@@ -522,7 +522,7 @@ fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     let current = read(&doc);
     let list = candidates(&current, "AC1").unwrap();
     assert_eq!(list.eligible[0].id, "PI");
-    assert_eq!(list.advisory, Some("sampledCurrent"));
+    assert_eq!(list.advisory, Some("sampledRipple"));
     let rows = [sample(800., 1., -130.), sample(950., -1., -140.)];
     let preview = predict(&current, &current, "AC1", "PI", rows).unwrap();
     assert_eq!(preview.advisory, list.advisory);
@@ -536,7 +536,7 @@ fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     assert_excluded(&doc, "TF", "sampledLoop");
     let list = candidates(&read(&doc), "AC1").unwrap();
     assert_eq!(list.eligible[0].id, "PI");
-    assert_eq!(list.advisory, Some("sampledCurrent"));
+    assert_eq!(list.advisory, Some("sampledRipple"));
 
     // An explicit PI clock alone is also a hold, even without a sampler.
     doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
@@ -546,6 +546,55 @@ fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     doc["parts"]["PI"]["parameters"]["sampleClock"] =
         json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
     assert_excluded(&doc, "TF", "sampledLoop");
+}
+
+#[test]
+fn tuning_checks_sampled_voltage_across_active_capacitors() {
+    let check = |doc: &Value, expected| {
+        let base = read(doc);
+        let list = candidates(&base, "AC1").unwrap();
+        assert_eq!(list.eligible[0].id, "PI");
+        assert_eq!(list.advisory, expected);
+        let preview = predict(&base, &base, "AC1", "PI", [sample(100., 1., -90.)]).unwrap();
+        assert_eq!(preview.advisory, expected);
+        assert!(!preview.response.summary.warned);
+    };
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["RS"] = json!({"type":"resistor","parameters":{"resistance_ohm":0.01}});
+    doc["parts"]["VS"]["parameters"]["gain"] = json!(100);
+    doc["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "C1.n", "R1.n", "VC.n"]);
+    doc["nets"]["sense"] = json!(["L1.n", "RS.p", "VS.p"]);
+    doc["nets"]["output"] = json!(["RS.n", "VS.n", "C1.p", "R1.p", "VC.p"]);
+    check(&doc, Some("sampledRipple"));
+
+    // Read across the series combination of RS and C1, then short RS.
+    doc["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS.n"));
+    doc["nets"]["sense"] = json!(["L1.n", "RS.p", "VS.p", "R1.p", "VC.p"]);
+    doc["nets"]["output"] = json!(["RS.n", "C1.p"]);
+    check(&doc, Some("sampledRipple"));
+    doc["parts"]["RS"]["state"] = json!("bypassed");
+    check(&doc, None);
+    let mut mixed = doc.clone();
+    mixed["parts"]["SW_V"] = json!({"type":"voltageSensor","parameters":{"gain":1}});
+    mixed["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    mixed["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("SW_V.p"));
+    mixed["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("SW_V.n"));
+    mixed["nets"]["voltage_sense"] = json!(["VS.out", "SUM.in1"]);
+    mixed["nets"]["switch_sense"] = json!(["SW_V.out", "SUM.in2"]);
+    mixed["nets"]["sum"] = json!(["SUM.out", "AC1.in"]);
+    check(&mixed, Some("sampledRipple"));
+
+    doc["parts"]["C1"]["state"] = json!("disabled");
+    check(&doc, Some("sampledRipple"));
 }
 
 #[test]
@@ -629,6 +678,7 @@ fn tuning_uses_compiled_fixed_pwm_and_isr_periods() {
     }
     let digital = read(&split(DIGITAL, "voltage_sense"));
     let list = candidates(&digital, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
     let pi = list.eligible.iter().find(|c| c.id == "PI_V").unwrap();
     let z = pi.block.at(62500.).unwrap();
     assert!((z.re - 0.08016).abs() < 1e-12 && (z.im + 0.00016).abs() < 1e-12);
