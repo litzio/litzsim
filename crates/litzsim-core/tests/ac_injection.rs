@@ -1,3 +1,7 @@
+use litzsim_core::circuit::ac_sweep::{
+    Point, response,
+    tuning::{Compensator, candidates, predict},
+};
 use litzsim_core::circuit::{Document, Operation, apply};
 use litzsim_core::solver::{
     AcInjection, injection_reference_hz, simulate, simulate_with_injections,
@@ -199,7 +203,6 @@ fn selects_one_instance_and_preserves_voltage_source_polarity() {
 
 #[test]
 fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() {
-    use litzsim_core::circuit::ac_sweep::{Point, response};
     let point = |hz, gain_db, phase_deg| {
         Some(Point {
             hz,
@@ -241,8 +244,599 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
     assert!((result.summary.phase_crossover.unwrap() - 1000_f64.sqrt()).abs() < 1e-10);
     assert_eq!(result.summary.phase_margin, Some(-10.));
     assert_eq!(result.summary.gain_margin, Some(-1.));
+    assert!(result.summary.warned);
     let transfer = response(points, false);
     assert_eq!(transfer.gain_crossings.len(), 3);
     assert!(transfer.phase_crossings.is_empty());
     assert!(transfer.summary.phase_margin.is_none() && transfer.summary.gain_margin.is_none());
+}
+
+fn sample(hz: f64, gain_db: f64, phase_deg: f64) -> Option<Point> {
+    Some(Point {
+        hz,
+        gain_db,
+        phase_deg,
+        warned: false,
+    })
+}
+
+#[test]
+fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
+    // Six rows bracketing the crossings from tuning.py's 28-point sample sweep.
+    // Independent complex calculation with h/(1-exp(-jωh)), log-f interpolation.
+    let rows = [
+        sample(99.76311574844398, 0.4008774832094897, -86.38816851382084),
+        sample(111.93605692841697, -0.4853746672049608, -86.07888515807345),
+        sample(397.1641173621408, -3.7547949597273877, -98.48956255243641),
+        sample(445.6254690668727, -2.317909403667775, -115.17091181720266),
+        sample(500., -1.9417328264814193, -148.21054886315503),
+        sample(561.0092271509818, -5.211228695170725, 177.09733123618798),
+    ];
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let base = read(&source);
+    let list = candidates(&base, "INJ").unwrap();
+    assert_eq!(list.advisory, None);
+    assert_eq!(list.eligible.len(), 1);
+    assert_eq!(list.eligible[0].id, "PI");
+    assert_eq!(list.eligible[0].targets.len(), 2);
+    source["parts"]["PI"]["parameters"]["kp"] = json!(0.05);
+    let result = predict(&base, &read(&source), "INJ", "PI", rows).unwrap();
+    assert_eq!(result.advisory, None);
+    let hits = &result.response.gain_crossings;
+    assert_eq!(hits.len(), 3);
+    for (hit, hz) in hits.iter().zip([108.83460123, 442.79294160, 514.91013188]) {
+        assert!((hit.hz - hz).abs() < 1e-7);
+    }
+    let summary = result.response.summary;
+    assert_eq!(summary.gain_crossover, Some(hits[2].hz));
+    assert!((summary.phase_margin.unwrap() - 39.45254631).abs() < 1e-7);
+    assert_eq!(summary.gain_status, "none");
+    assert!((result.points[4].unwrap().gain_db - 0.7612163431).abs() < 1e-9);
+}
+
+#[test]
+fn tuning_margins_minimize_signed_values_independently() {
+    let points = [
+        sample(1., -2., -170.),
+        sample(4., -1., 170.),
+        sample(16., 7., -170.),
+        sample(64., -5., 170.),
+    ];
+    let result = response(points, true);
+    assert_eq!(result.phase_crossings.len(), 3);
+    assert_eq!(result.summary.gain_margin, Some(-3.));
+    assert!((result.summary.phase_crossover.unwrap() - 8.).abs() < 1e-10);
+    assert_eq!(result.summary.phase_margin, Some(-7.5));
+    assert_eq!(
+        result.summary.gain_crossover,
+        Some(result.gain_crossings[0].hz)
+    );
+    assert_eq!(
+        response(points, false).summary.gain_crossover,
+        Some(result.gain_crossings[0].hz)
+    );
+    let mut only_phase = [sample(1., -1., -170.), sample(2., -2., 170.)];
+    only_phase[0].as_mut().unwrap().warned = true;
+    let result = response(only_phase, true);
+    assert!(result.summary.phase_margin.is_none());
+    assert!(result.summary.warned);
+}
+
+#[test]
+fn tuning_keeps_gaps_warnings_and_zero_denominator_reasons() {
+    let mut doc = split(BUCK, "voltage_sense");
+    let base = read(&doc);
+    let rows = [
+        sample(1., 1., -170.),
+        None,
+        sample(3., -1., 170.),
+        Some(Point {
+            hz: 4.,
+            gain_db: -1.,
+            phase_deg: 170.,
+            warned: true,
+        }),
+        sample(5., -1., 170.),
+    ];
+    let result = predict(&base, &base, "AC1", "PI", rows).unwrap();
+    assert!(result.points[3].unwrap().warned);
+    assert_eq!(result.points[1].unwrap_err(), "missingMeasurement");
+    assert!(
+        result.response.gain_crossings.is_empty() && result.response.phase_crossings.is_empty()
+    );
+    assert_eq!(result.response.summary.phase_status, "none");
+    assert!(!result.response.summary.warned);
+    doc["parts"]["PI"]["parameters"]["kp"] = json!(0.);
+    doc["parts"]["PI"]["parameters"]["ki"] = json!(0.);
+    let zero = read(&doc);
+    let result = predict(
+        &zero,
+        &base,
+        "AC1",
+        "PI",
+        [rows[0], sample(f64::INFINITY, 0., 0.)],
+    )
+    .unwrap();
+    assert_eq!(result.points[0].unwrap_err(), "noReference");
+    assert_eq!(result.points[1].unwrap_err(), "nonFinite");
+    assert!(
+        predict(&base, &zero, "AC1", "PI", [rows[0]])
+            .unwrap()
+            .points[0]
+            .is_err()
+    );
+}
+
+#[test]
+fn tuning_unchanged_preview_preserves_the_worst_warned_crossing() {
+    // Buck Kp=0.05, 20 ms warmup, 5 ms minimum settling. Only 501 Hz
+    // carries weakResponse. Keep the five rows bracketing all three hits.
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["PI"]["parameters"]["kp"] = json!(0.05);
+    let base = read(&doc);
+    let mut rows = [
+        sample(100., 0.6061190214, -79.51957012),
+        sample(125.892541179, -1.01191997, -77.31710013),
+        sample(398.107170553, -1.547795157, -83.54967069),
+        sample(501.187233627, 0.844119579, -134.87995941),
+        sample(600., -4.548965899, -177.58623829),
+    ];
+    rows[3].as_mut().unwrap().warned = true;
+    let measured = response(rows, true);
+    let result = predict(&base, &base, "AC1", "PI", rows).unwrap();
+    assert!(result.points[3].unwrap().warned);
+    assert_eq!(json!(measured.summary), json!(result.response.summary));
+    assert_eq!(result.response.phases, measured.phases);
+    assert_eq!(result.response.gain_crossings.len(), 3);
+    assert_eq!(result.response.gain_crossings[2].warned, [true, false]);
+    assert!(measured.summary.warned);
+    assert!((measured.summary.gain_crossover.unwrap() - 515.5041).abs() < 0.0001);
+    assert!((measured.summary.phase_margin.unwrap() - 38.4357).abs() < 0.0001);
+    rows[3].as_mut().unwrap().warned = false;
+    rows[0].as_mut().unwrap().warned = true;
+    assert!(!response(rows, true).summary.warned);
+}
+
+fn assert_excluded(doc: &Value, id: &str, reason: &str) {
+    let base = read(doc);
+    let list = candidates(&base, "AC1").unwrap();
+    assert_eq!(list.excluded[id], reason);
+    assert!(list.eligible.iter().all(|c| c.id != id));
+    let err = predict(&base, &base, "AC1", id, []).err().unwrap();
+    assert_eq!(err.target_id.as_deref(), Some(id));
+    assert_eq!(err.reason, Some(reason));
+}
+
+fn comparator_buck() -> Value {
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["PWM"] = json!({"type":"comparator","parameters":{}});
+    doc["parts"]["CAR"] = json!({"type":"carrier","parameters":{
+        "frequency_Hz":10000,"amplitude_pp":1,"offset":0.5,"phase_deg":0,"waveform":1}});
+    doc["nets"]["duty"] = json!(["PI.out", "PWM.plus"]);
+    doc["nets"]["carrier"] = json!(["CAR.out", "PWM.minus"]);
+    doc
+}
+
+fn normalize_carrier(doc: &mut Value) {
+    doc["parts"]["CAR"]["parameters"]["amplitude_pp"] = json!(2);
+    doc["parts"]["CAR"]["parameters"]["offset"] = json!(1);
+    doc["parts"]["NORM"] = json!({"type":"gain","parameters":{"gain":0.5}});
+    doc["nets"]["carrier"] = json!(["CAR.out", "NORM.in"]);
+    doc["nets"]["normalized"] = json!(["NORM.out", "PWM.minus"]);
+}
+
+#[test]
+fn tuning_rejects_all_candidates_for_injection_after_a_hold() {
+    for net in ["feedback", "duty"] {
+        let doc = split(BUCK, net);
+        assert_excluded(&doc, "PI", "injectionAfterSampler");
+    }
+
+    let dual = split(
+        include_str!("../../../examples/buck-dual-loop.litzsim"),
+        "voltage_feedback",
+    );
+    for id in ["PI_V", "PI_I"] {
+        assert_excluded(&dual, id, "injectionAfterSampler");
+    }
+}
+
+#[test]
+fn tuning_ignores_holds_on_reference_and_observation_branches() {
+    let mut doc = split(
+        include_str!("../../../examples/buck-s-variables.litzsim"),
+        "duty",
+    );
+    let sampler = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}}});
+    doc["parts"]["REF_H"] = sampler.clone();
+    doc["parts"]["OBS"] = sampler;
+    doc["nets"]["command"] = json!(["CMD.out", "REF_H.in"]);
+    doc["nets"]["held"] = json!(["REF_H.out", "ERR.in1"]);
+    doc["nets"]["duty"] = json!(["TF1.out", "AC1.in", "OBS.in"]);
+    assert_eq!(
+        candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
+        "TF1"
+    );
+}
+
+#[test]
+fn tuning_rejects_continuous_compensators_in_sampled_loops() {
+    let mut doc = comparator_buck();
+    doc["variables"]["wc"] = json!("2*pi*1k");
+    doc["parts"]["PI"] =
+        json!({"type":"transferFunction","parameters":{"expression":"(0.05+125/s)*wc/(s+wc)"}});
+    assert_excluded(&doc, "PI", "sampledLoop");
+
+    doc["parts"]["PI"]["parameters"]["expression"] = json!("0.05+125/s");
+    doc["parts"]["TF"] = json!({"type":"transferFunction","parameters":{"expression":"wc/(s+wc)"}});
+    doc["nets"]["filter"] = json!(["PI.out", "TF.in"]);
+    doc["nets"]["duty"] = json!(["TF.out", "PWM.plus"]);
+    for id in ["PI", "TF"] {
+        assert_excluded(&doc, id, "sampledLoop");
+    }
+    normalize_carrier(&mut doc);
+    for id in ["PI", "TF"] {
+        assert_excluded(&doc, id, "sampledLoop");
+    }
+    doc["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":1}});
+    assert_excluded(&doc, "TF", "sampledLoop");
+
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["TF"] =
+        json!({"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"}});
+    doc["nets"]["duty"] = json!(["PI.out", "TF.in"]);
+    doc["nets"]["filter"] = json!(["TF.out", "PWM.duty"]);
+    assert_excluded(&doc, "TF", "sampledLoop");
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+
+    let mut chain = doc.clone();
+    chain["parts"]["PI"] =
+        json!({"type":"transferFunction","parameters":{"expression":"0.05+125/s"}});
+    chain["parts"]["G"] = json!({"type":"gain","parameters":{"gain":1}});
+    chain["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    chain["parts"]["LIM"] = json!({"type":"limiter","parameters":{"min":0,"max":1}});
+    chain["nets"]["duty"] = json!(["PI.out", "G.in"]);
+    chain["nets"]["scaled"] = json!(["G.out", "SUM.in1"]);
+    chain["nets"]["reference"] = json!(["REF.out", "ERR.in1", "SUM.in2"]);
+    chain["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
+    chain["nets"]["limited"] = json!(["LIM.out", "TF.in"]);
+    for id in ["PI", "TF"] {
+        assert_excluded(&chain, id, "sampledLoop");
+    }
+    assert_eq!(
+        candidates(&read(&chain), "AC1").unwrap().eligible[0].id,
+        "G"
+    );
+    // A PI following a continuous filter does not inherit the sampler clock.
+    chain["parts"]["TF"] = doc["parts"]["PI"].clone();
+    assert_excluded(&chain, "TF", "sampledLoop");
+    assert_excluded(&chain, "PI", "sampledLoop");
+
+    let filter = doc["parts"]["TF"].take();
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["VS"]["type"] = json!("currentSensor");
+    doc["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "C1.n", "R1.n", "VC.n"]);
+    doc["nets"]["sense"] = json!(["L1.n", "VS.p"]);
+    doc["nets"]["output"] = json!(["VS.n", "C1.p", "R1.p", "VC.p"]);
+    let current = read(&doc);
+    let list = candidates(&current, "AC1").unwrap();
+    assert_eq!(list.eligible[0].id, "PI");
+    assert_eq!(list.advisory, Some("sampledRipple"));
+    let rows = [sample(800., 1., -130.), sample(950., -1., -140.)];
+    let preview = predict(&current, &current, "AC1", "PI", rows).unwrap();
+    assert_eq!(preview.advisory, list.advisory);
+    assert!(preview.response.summary.phase_margin.is_some());
+    assert!(!preview.response.summary.warned);
+
+    // A filter ahead of the injection still shares the sampled current loop.
+    doc["parts"]["TF"] = filter;
+    doc["nets"]["voltage_sense"] = json!(["VS.out", "TF.in"]);
+    doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
+    assert_excluded(&doc, "TF", "sampledLoop");
+    let list = candidates(&read(&doc), "AC1").unwrap();
+    assert_eq!(list.eligible[0].id, "PI");
+    assert_eq!(list.advisory, Some("sampledRipple"));
+
+    // An explicit PI clock alone is also a hold, even without a sampler.
+    doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
+    doc["layout"].as_object_mut().unwrap().remove("ZOH_V");
+    doc["nets"].as_object_mut().unwrap().remove("feedback");
+    doc["nets"]["added"] = json!(["AC1.out", "ERR.in2"]);
+    doc["parts"]["PI"]["parameters"]["sampleClock"] =
+        json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
+    assert_excluded(&doc, "TF", "sampledLoop");
+}
+
+#[test]
+fn tuning_checks_sampled_voltage_across_active_capacitors() {
+    let check = |doc: &Value, expected| {
+        let base = read(doc);
+        let list = candidates(&base, "AC1").unwrap();
+        assert_eq!(list.eligible[0].id, "PI");
+        assert_eq!(list.advisory, expected);
+        let preview = predict(&base, &base, "AC1", "PI", [sample(100., 1., -90.)]).unwrap();
+        assert_eq!(preview.advisory, expected);
+        assert!(!preview.response.summary.warned);
+    };
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["RS"] = json!({"type":"resistor","parameters":{"resistance_ohm":0.01}});
+    doc["parts"]["VS"]["parameters"]["gain"] = json!(100);
+    doc["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "C1.n", "R1.n", "VC.n"]);
+    doc["nets"]["sense"] = json!(["L1.n", "RS.p", "VS.p"]);
+    doc["nets"]["output"] = json!(["RS.n", "VS.n", "C1.p", "R1.p", "VC.p"]);
+    check(&doc, Some("sampledRipple"));
+
+    // Read across the series combination of RS and C1, then short RS.
+    doc["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS.n"));
+    doc["nets"]["sense"] = json!(["L1.n", "RS.p", "VS.p", "R1.p", "VC.p"]);
+    doc["nets"]["output"] = json!(["RS.n", "C1.p"]);
+    check(&doc, Some("sampledRipple"));
+    doc["parts"]["RS"]["state"] = json!("bypassed");
+    check(&doc, None);
+    let mut mixed = doc.clone();
+    mixed["parts"]["SW_V"] = json!({"type":"voltageSensor","parameters":{"gain":1}});
+    mixed["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    mixed["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("SW_V.p"));
+    mixed["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("SW_V.n"));
+    mixed["nets"]["voltage_sense"] = json!(["VS.out", "SUM.in1"]);
+    mixed["nets"]["switch_sense"] = json!(["SW_V.out", "SUM.in2"]);
+    mixed["nets"]["sum"] = json!(["SUM.out", "AC1.in"]);
+    check(&mixed, Some("sampledRipple"));
+
+    doc["parts"]["C1"]["state"] = json!("disabled");
+    check(&doc, Some("sampledRipple"));
+}
+
+#[test]
+fn tuning_uses_slowest_carrier_for_sampled_pi() {
+    let mut doc = comparator_buck();
+    normalize_carrier(&mut doc);
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+    doc["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(20000);
+    assert_excluded(&doc, "PI", "fastPi");
+
+    doc["parts"]["OTHER"] = doc["parts"]["CAR"].clone();
+    doc["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    doc["parts"]["LIM"] = json!({"type":"limiter","parameters":{"min":0,"max":1}});
+    doc["nets"]["normalized"] = json!(["NORM.out", "SUM.in1"]);
+    doc["nets"]["other"] = json!(["OTHER.out", "SUM.in2"]);
+    doc["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
+    doc["nets"]["limited"] = json!(["LIM.out", "PWM.minus"]);
+    for (car, other) in [(10000, 20000), (20000, 10000)] {
+        doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(car);
+        doc["parts"]["OTHER"]["parameters"]["frequency_Hz"] = json!(other);
+        assert_excluded(&doc, "PI", "fastPi");
+    }
+    doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(20000);
+    doc["parts"]["OTHER"] = json!({"type":"constant","parameters":{"value":0}});
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+    doc["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":1}});
+    assert_excluded(&doc, "PI", "unknownCarrier");
+}
+
+#[test]
+fn tuning_rejects_pi_faster_than_either_adjacent_clock() {
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["PI"]["parameters"]["sampleClock"] =
+        json!({"mode":"fixed","frequency_Hz":20000,"phase_deg":0});
+    for (sample, latch) in [(10000, 10000), (10000, 20000), (20000, 10000)] {
+        doc["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(sample);
+        doc["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(latch);
+        assert_excluded(&doc, "PI", "fastPi");
+
+        let mut filtered = doc.clone();
+        filtered["parts"]["TF"] =
+            json!({"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"}});
+        filtered["parts"]["INT"] =
+            json!({"type":"integrator","parameters":{"initialValue":0,"min":-10,"max":10}});
+        filtered["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+        filtered["nets"]["filtered"] = json!(["TF.out", "PI.in"]);
+        filtered["nets"]["duty"] = json!(["PI.out", "INT.in"]);
+        filtered["nets"]["integrated"] = json!(["INT.out", "PWM.duty"]);
+        if sample == 20000 {
+            // INT inherits the PI clock, so the slower latch is beyond it.
+            assert_eq!(
+                candidates(&read(&filtered), "AC1").unwrap().eligible[0].id,
+                "PI"
+            );
+        }
+        // Break inheritance so the search must pass the continuous integrator.
+        filtered["parts"]["LP"] = filtered["parts"]["TF"].clone();
+        filtered["nets"]["duty"] = json!(["PI.out", "LP.in"]);
+        filtered["nets"]["continuous"] = json!(["LP.out", "INT.in"]);
+        assert_excluded(&filtered, "PI", "fastPi");
+    }
+}
+
+#[test]
+fn tuning_uses_compiled_fixed_pwm_and_isr_periods() {
+    let mut doc = split(BUCK, "voltage_sense");
+    for (clock, h) in [
+        (
+            json!({"mode":"fixed","frequency_Hz":5000,"phase_deg":0}),
+            0.0002,
+        ),
+        (json!({"mode":"pwm","pwm":"PWM","position":0}), 0.0001),
+    ] {
+        doc["parts"]["PI"]["parameters"]["sampleClock"] = clock;
+        let list = candidates(&read(&doc), "AC1").unwrap();
+        let z = list.eligible[0].block.at(0.25 / h).unwrap();
+        // z = j: 1/(1+j) = (1-j)/2.
+        assert!(
+            (z.re - 0.025 - 125. * h / 2.).abs() < 1e-12 && (z.im + 125. * h / 2.).abs() < 1e-12
+        );
+    }
+    let digital = read(&split(DIGITAL, "voltage_sense"));
+    let list = candidates(&digital, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
+    let pi = list.eligible.iter().find(|c| c.id == "PI_V").unwrap();
+    let z = pi.block.at(62500.).unwrap();
+    assert!((z.re - 0.08016).abs() < 1e-12 && (z.im + 0.00016).abs() < 1e-12);
+}
+
+#[test]
+fn tuning_series_candidates_resolve_labels_and_reject_both_kinds_of_bypass() {
+    let clllc = read(&split(
+        include_str!("../../../examples/clllc-current-loop.litzsim"),
+        "freq",
+    ));
+    let list = candidates(&clllc, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
+    assert_eq!(
+        list.eligible
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["AVG", "PI"]
+    );
+    let z = list.eligible[0].block.at(10000. / TAU).unwrap();
+    assert!((z.re - 0.5).abs() < 1e-12 && (z.im + 0.5).abs() < 1e-12);
+    assert!(matches!(
+        list.eligible[1].block,
+        Compensator::Pi { period_s: None, .. }
+    ));
+    let dual = include_str!("../../../examples/buck-dual-loop.litzsim");
+    let outer = read(&split(dual, "voltage_sample"));
+    let list = candidates(&outer, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
+    assert_eq!(
+        predict(&outer, &outer, "AC1", "PI_V", []).unwrap().advisory,
+        None
+    );
+    assert_eq!(list.eligible.len(), 1);
+    assert_eq!(list.eligible[0].id, "PI_V");
+    assert_eq!(list.excluded["PI_I"], "feedback");
+    assert!(predict(&outer, &outer, "AC1", "PI_I", []).is_err());
+    let inner = read(&split(dual, "current_sample"));
+    let list = candidates(&inner, "AC1").unwrap();
+    assert!(list.eligible.is_empty());
+    assert_eq!(list.excluded["PI_I"], "feedback");
+    assert_eq!(list.excluded["PI_V"], "bypass");
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    doc["nets"]["error"] = json!(["ERR.out", "PI.in", "ADD.in1"]);
+    doc["nets"]["pi"] = json!(["PI.out", "ADD.in2"]);
+    doc["nets"]["duty"] = json!(["ADD.out", "PWM.duty"]);
+    doc["parts"]["REF_GAIN"] = json!({"type":"gain","parameters":{"gain":1}});
+    doc["nets"]["reference"] = json!(["REF.out", "REF_GAIN.in"]);
+    doc["nets"]["command"] = json!(["REF_GAIN.out", "ERR.in1"]);
+    let branch = read(&doc);
+    let list = candidates(&branch, "AC1").unwrap();
+    assert_eq!(list.excluded["REF_GAIN"], "outsideLoop");
+    assert!(predict(&branch, &branch, "AC1", "PI", []).is_err());
+    assert_eq!(list.excluded["PI"], "bypass");
+}
+
+#[test]
+fn tuning_traces_rational_variables_coefficients_and_shared_values() {
+    let mut doc = split(
+        include_str!("../../../examples/buck-s-variables.litzsim"),
+        "duty",
+    );
+    let list = candidates(&read(&doc), "AC1").unwrap();
+    let tf = &list.eligible[0];
+    assert_eq!(tf.source["expression"], "Gc*Gf");
+    let paths: Vec<_> = tf.targets.iter().map(|t| t.path.as_str()).collect();
+    assert_eq!(paths, ["/variables/Ki", "/variables/Kp", "/variables/wc"]);
+    assert_eq!(tf.targets[2].source, "2*pi*10k");
+    assert!((tf.targets[2].value - TAU * 10000.).abs() < 1e-9);
+    doc["parts"]["TF1"]["parameters"] = json!({"numerator":[-2,"Ki"],"denominator":[2,4]});
+    let list = candidates(&read(&doc), "AC1").unwrap();
+    let tf = &list.eligible[0];
+    assert!(
+        tf.targets
+            .iter()
+            .any(|t| t.path == "/parts/TF1/parameters/numerator/0" && t.value == -2.)
+    );
+    let z = tf.block.at(2. / TAU).unwrap();
+    // (50 - 4j)/(4 + 4j)
+    assert!((z.re - 5.75).abs() < 1e-12 && (z.im + 6.75).abs() < 1e-12);
+
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["variables"] = json!({"K":0.025,"R":"400*K"});
+    doc["parts"]["PI"]["parameters"]["kp"] = json!("K");
+    doc["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("R");
+    let base = read(&doc);
+    doc["variables"]["K"] = json!(0.05);
+    let err = predict(&base, &read(&doc), "AC1", "PI", []).err().unwrap();
+    assert_eq!(err.related_ids, ["R1"]);
+    doc["variables"]["R"] = json!("200*K");
+    assert!(predict(&base, &read(&doc), "AC1", "PI", []).is_ok());
+}
+
+#[test]
+fn tuning_shared_definition_and_instance_override_are_distinct_edits() {
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["subcircuits"] = json!({"Stage":{
+        "variables":{"K":2,"A":"K/2"},
+        "parts":{"i":{"type":"inputPort","parameters":{"side":"left"}},
+                 "G":{"type":"gain","parameters":{"gain":"A"}},
+                 "o":{"type":"outputPort","parameters":{"side":"right"}}},
+        "nets":{"a":["i.p","G.in"],"b":["G.out","o.p"]},"layout":{}
+    }});
+    for id in ["X", "Y"] {
+        doc["parts"][id] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+    }
+    doc["nets"]["duty"] = json!(["PI.out", "X.i"]);
+    doc["nets"]["link"] = json!(["X.o", "Y.i"]);
+    doc["nets"]["drive"] = json!(["Y.o", "PWM.duty"]);
+    let base = read(&doc);
+    let list = candidates(&base, "AC1").unwrap();
+    assert_eq!(
+        list.eligible
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["PI", "X/G", "Y/G"]
+    );
+    assert!(
+        list.eligible[1]
+            .targets
+            .iter()
+            .all(|t| t.definition.as_deref() == Some("Stage"))
+    );
+    doc["subcircuits"]["Stage"]["variables"]["K"] = json!(4);
+    assert_eq!(
+        predict(&base, &read(&doc), "AC1", "X/G", [])
+            .err()
+            .unwrap()
+            .related_ids,
+        ["Y/G"]
+    );
+    doc["subcircuits"]["Stage"]["variables"]["K"] = json!(2);
+    doc["parts"]["X"]["parameters"]["K"] = json!("2*2");
+    let list = candidates(&read(&doc), "AC1").unwrap();
+    assert!(
+        list.eligible[1]
+            .targets
+            .iter()
+            .any(|t| t.definition.is_none()
+                && t.path == "/parts/X/parameters/K"
+                && t.source == "2*2"
+                && t.value == 4.)
+    );
+    doc["variables"] = json!({"outer":-4});
+    doc["parts"]["X"]["parameters"]["K"] = json!("outer");
+    let draft = read(&doc);
+    let list = candidates(&draft, "AC1").unwrap();
+    let t = list.eligible[1]
+        .targets
+        .iter()
+        .find(|t| t.definition.is_none())
+        .unwrap();
+    assert_eq!(t.path, "/variables/outer");
+    assert_eq!(t.value, -4.);
+    let result = predict(&base, &draft, "AC1", "X/G", [sample(100., 0., 30.)]).unwrap();
+    let p = result.points[0].unwrap();
+    assert!((p.gain_db - 6.020599913).abs() < 1e-8 && (p.phase_deg + 150.).abs() < 1e-10);
 }

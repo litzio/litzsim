@@ -79,12 +79,40 @@ impl Tone {
 pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Error> {
     let flat = document.flatten()?;
     let document = flat.numeric();
+    let control = sweep_control(document, id)?;
+    reference(document, &control.blocks, control.outputs[id])
+}
+
+/// Nominal block and SOC periods after inheritance and ISR scheduling.
+/// Include command latches, using the longest period for variable PWM.
+pub(crate) fn sweep_sample_periods<'a>(
+    document: &'a Document,
+    id: &str,
+) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
+    let control = sweep_control(document, id)?;
+    reference(document, &control.blocks, control.outputs[id])?;
+    let mut periods = std::collections::BTreeMap::new();
+    for sampler in &control.samplers {
+        periods.insert(control.blocks[sampler.index].id, sampler.clock.period());
+    }
+    for block in &control.blocks {
+        if let Some(clock) = &block.clock {
+            periods.insert(block.id, clock.period());
+        } else if matches!(block.equation, super::Equation::DutyPwm { .. }) {
+            periods.insert(block.id, 1. / pwm_frequency(document, block.id)?);
+        } else if matches!(block.equation, super::Equation::PhaseShiftPwm { .. }) {
+            let params = &document.circuit().parts[block.id].parameters;
+            periods.insert(block.id, 1. / params["minFrequency_Hz"].as_f64().unwrap());
+        }
+    }
+    Ok(periods)
+}
+
+fn sweep_control<'a>(document: &'a Document, id: &str) -> Result<Control<'a>, Error> {
     require_block(document, id)?;
     let connections = document.circuit().connections();
     let probes = super::super::signal_probes(document, &connections);
-    let control =
-        Control::compile(document, &connections, &probes)?.expect("injection is a control block");
-    reference(document, &control.blocks, control.outputs[id])
+    Ok(Control::compile(document, &connections, &probes)?.expect("injection is a control block"))
 }
 
 pub(in crate::solver) fn require_block(document: &Document, id: &str) -> Result<(), Error> {

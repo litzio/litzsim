@@ -661,6 +661,9 @@ fn print_summary(table: &Value) {
         );
         eprintln!("{target} {frequency}  {margin} {value}");
     }
+    if summary["warned"] == true {
+        eprintln!("warning: selected crossover includes a warned measurement");
+    }
 }
 
 fn needs_retry(row: &Value) -> bool {

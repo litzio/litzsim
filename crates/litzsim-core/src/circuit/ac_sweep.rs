@@ -1,5 +1,6 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
+pub mod tuning;
 use super::{DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, part_catalog};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,7 +163,7 @@ pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> 
 }
 
 /// One completed point. A missing point separates independent phase traces.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Point {
     pub hz: f64,
     pub gain_db: f64,
@@ -196,6 +197,8 @@ pub struct Margins {
     pub phase_status: &'static str,
     #[serde(rename = "gainMarginStatus")]
     pub gain_status: &'static str,
+    /// At least one selected crossing has a warning on either endpoint.
+    pub warned: bool,
 }
 
 pub struct Response {
@@ -254,8 +257,18 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
         }
         previous = Some(b);
     }
-    let gain = gain_crossings.first();
-    let phase = phase_crossings.first();
+    // The two signed minima can occur at unrelated frequencies. A transfer
+    // ratio has no phase margin, so keep its first 0 dB crossing.
+    let gain = if loop_gain {
+        gain_crossings
+            .iter()
+            .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
+    } else {
+        gain_crossings.first()
+    };
+    let phase = phase_crossings
+        .iter()
+        .min_by(|a, b| (-a.gain_db).total_cmp(&-b.gain_db));
     let status = |found| {
         if !loop_gain {
             "notApplicable"
@@ -272,6 +285,10 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
         gain_margin: phase.map(|c| -c.gain_db),
         phase_status: status(gain.is_some()),
         gain_status: status(phase.is_some()),
+        warned: gain
+            .into_iter()
+            .chain(phase)
+            .any(|c| c.warned.contains(&true)),
     };
     Response {
         phases,
