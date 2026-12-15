@@ -137,7 +137,7 @@ pub(super) enum Equation {
         max: f64,
     },
     /// Boxed so the other blocks keep their size.
-    TransferFunction(Box<StateSpace>),
+    TransferFunction(TransferState),
     Pwm,
     DutyPwm {
         duty: f64,
@@ -172,7 +172,7 @@ pub(super) enum Equation {
 impl Equation {
     fn breaks_feedback(&self) -> bool {
         matches!(self, Self::Integrator { .. })
-            || matches!(self, Self::TransferFunction(space) if space.d == 0.0)
+            || matches!(self, Self::TransferFunction(space) if space.feedthrough() == 0.0)
     }
 
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
@@ -293,9 +293,9 @@ impl Equation {
             "comparator" => Self::Comparator,
             "sampler" => Self::Sampler,
             NOT_KIND => Self::Not { digital: false },
-            TRANSFER_FUNCTION_KIND => Self::TransferFunction(Box::new(StateSpace::new(
+            TRANSFER_FUNCTION_KIND => Self::TransferFunction(TransferState::new(
                 &TransferFunction::read(id, &part.parameters)?,
-            ))),
+            )),
             _ => unreachable!("control library and equations use the same block types"),
         })
     }
@@ -507,30 +507,80 @@ fn theta_bounds(signed: bool) -> (f64, f64) {
     if signed { (-PI, PI) } else { (0.0, TAU) }
 }
 
+// Keep the original allocation and trial copy size for orders 1–3.
+const SMALL_ORDER: usize = 3;
+const MAX_STATE_ORDER: usize = 8;
+const _: () = assert!(MAX_TRANSFER_ORDER <= MAX_STATE_ORDER);
+
+#[derive(Clone)]
+pub(super) enum TransferState {
+    Low(Box<StateSpace<SMALL_ORDER>>),
+    High(Box<StateSpace<MAX_STATE_ORDER>>),
+}
+
+impl TransferState {
+    fn new(function: &TransferFunction) -> Self {
+        if function.order() <= SMALL_ORDER {
+            Self::Low(Box::new(StateSpace::new(function)))
+        } else {
+            Self::High(Box::new(StateSpace::new(function)))
+        }
+    }
+
+    fn feedthrough(&self) -> f64 {
+        match self {
+            Self::Low(space) => space.d,
+            Self::High(space) => space.d,
+        }
+    }
+
+    fn advance(&mut self, u: f64, interval: f64) -> f64 {
+        match self {
+            Self::Low(space) => space.advance(u, interval),
+            Self::High(space) => space.advance(u, interval),
+        }
+    }
+
+    fn feedback(&mut self, previous: f64, u: f64, interval: f64, predict: bool) -> f64 {
+        match self {
+            Self::Low(space) => space.feedback(previous, u, interval, predict),
+            Self::High(space) => space.feedback(previous, u, interval, predict),
+        }
+    }
+
+    fn take_evaluated_state(&mut self, evaluated: &Self) {
+        match (self, evaluated) {
+            (Self::Low(space), Self::Low(value)) => space.take_evaluated_state(value),
+            (Self::High(space), Self::High(value)) => space.take_evaluated_state(value),
+            _ => unreachable!("trial and accepted blocks have the same order"),
+        }
+    }
+}
+
 /// The controllable canonical realization of a transfer function, advanced
 /// with the trapezoidal rule
 /// `(I − hA/2)xₖ = (I + hA/2)xₖ₋₁ + (h/2)B(uₖ₋₁ + uₖ)`.
 #[derive(Clone)]
-pub(super) struct StateSpace {
+pub(super) struct StateSpace<const N: usize> {
     order: usize,
-    a: [f64; MAX_TRANSFER_ORDER],
-    c: [f64; MAX_TRANSFER_ORDER],
+    a: [f64; N],
+    c: [f64; N],
     d: f64,
-    state: [f64; MAX_TRANSFER_ORDER],
+    state: [f64; N],
     /// The input of the previous evaluation, None before the first.
     input: Option<f64>,
-    factors: [Option<TransferFactors>; 2],
+    factors: [Option<TransferFactors<N>>; 2],
     next_factor: usize,
 }
 
-impl StateSpace {
+impl<const N: usize> StateSpace<N> {
     fn new(function: &TransferFunction) -> Self {
         let mut space = Self {
             order: function.order(),
-            a: [0.0; MAX_TRANSFER_ORDER],
-            c: [0.0; MAX_TRANSFER_ORDER],
+            a: [0.0; N],
+            c: [0.0; N],
             d: function.d,
-            state: [0.0; MAX_TRANSFER_ORDER],
+            state: [0.0; N],
             input: None,
             factors: [const { None }; 2],
             next_factor: 0,
@@ -548,30 +598,44 @@ impl StateSpace {
         self.output(&self.state, u)
     }
 
-    fn output(&self, state: &[f64; MAX_TRANSFER_ORDER], u: f64) -> f64 {
+    fn feedback(&mut self, previous: f64, u: f64, interval: f64, predict: bool) -> f64 {
+        let input = if predict && self.d == 0.0 {
+            previous
+        } else {
+            u
+        };
+        let state = self.advanced_state(Some(previous), input, interval);
+        if !predict {
+            self.state = state;
+            self.input = Some(input);
+        }
+        self.output(&state, input)
+    }
+
+    fn take_evaluated_state(&mut self, evaluated: &Self) {
+        self.state = evaluated.state;
+        self.input = evaluated.input;
+    }
+
+    fn output(&self, state: &[f64; N], u: f64) -> f64 {
         (0..self.order).map(|j| self.c[j] * state[j]).sum::<f64>() + self.d * u
     }
 
-    fn advanced_state(
-        &mut self,
-        previous: Option<f64>,
-        u: f64,
-        interval: f64,
-    ) -> [f64; MAX_TRANSFER_ORDER] {
+    fn advanced_state(&mut self, previous: Option<f64>, u: f64, interval: f64) -> [f64; N] {
         let n = self.order;
         if interval > 0.0
             && let Some(previous) = previous
         {
             let half = interval / 2.0;
             // ẋ = Ax + Bu with A's superdiagonal of ones, last row −a and B = eₙ.
-            let derivative = |x: &[f64; MAX_TRANSFER_ORDER], row: usize| {
+            let derivative = |x: &[f64; N], row: usize| {
                 if row + 1 < n {
                     x[row + 1]
                 } else {
                     -(0..n).map(|j| self.a[j] * x[j]).sum::<f64>()
                 }
             };
-            let mut rhs = [0.0; MAX_TRANSFER_ORDER];
+            let mut rhs = [0.0; N];
             for (row, value) in rhs[..n].iter_mut().enumerate() {
                 *value = self.state[row] + half * derivative(&self.state, row);
             }
@@ -597,17 +661,17 @@ impl StateSpace {
 }
 
 #[derive(Clone)]
-struct TransferFactors {
+struct TransferFactors<const N: usize> {
     interval: u64,
-    upper: [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
-    pivots: [usize; MAX_TRANSFER_ORDER],
-    factors: [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
+    upper: [[f64; N]; N],
+    pivots: [usize; N],
+    factors: [[f64; N]; N],
 }
 
-impl TransferFactors {
-    fn new(a: &[f64; MAX_TRANSFER_ORDER], n: usize, interval: f64) -> Self {
+impl<const N: usize> TransferFactors<N> {
+    fn new(a: &[f64; N], n: usize, interval: f64) -> Self {
         let half = interval / 2.0;
-        let mut matrix = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
+        let mut matrix = [[0.0; N]; N];
         for row in 0..n {
             matrix[row][row] = 1.0;
             if row + 1 < n {
@@ -618,8 +682,8 @@ impl TransferFactors {
                 }
             }
         }
-        let mut pivots = [0; MAX_TRANSFER_ORDER];
-        let mut factors = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
+        let mut pivots = [0; N];
+        let mut factors = [[0.0; N]; N];
         for column in 0..n {
             let pivot = (column..n)
                 .max_by(|&i, &j| matrix[i][column].abs().total_cmp(&matrix[j][column].abs()))
@@ -642,7 +706,7 @@ impl TransferFactors {
         }
     }
 
-    fn solve(&self, rhs: &mut [f64; MAX_TRANSFER_ORDER], n: usize) -> [f64; MAX_TRANSFER_ORDER] {
+    fn solve(&self, rhs: &mut [f64; N], n: usize) -> [f64; N] {
         // Replay the original swaps and RHS elimination in column order.
         for column in 0..n {
             rhs.swap(column, self.pivots[column]);
@@ -650,7 +714,7 @@ impl TransferFactors {
                 rhs[row] -= self.factors[column][row] * rhs[column];
             }
         }
-        let mut x = [0.0; MAX_TRANSFER_ORDER];
+        let mut x = [0.0; N];
         for row in (0..n).rev() {
             let known: f64 = (row + 1..n).map(|j| self.upper[row][j] * x[j]).sum();
             x[row] = (rhs[row] - known) / self.upper[row][row];
@@ -916,8 +980,7 @@ impl Block<'_> {
                 *state = *value;
             }
             (Equation::TransferFunction(space), Equation::TransferFunction(value)) => {
-                space.state = value.state;
-                space.input = value.input;
+                space.take_evaluated_state(value);
             }
             _ => {}
         }
@@ -1906,7 +1969,7 @@ impl<'a> Control<'a> {
                 };
             } else if let Equation::TransferFunction(space) = &block.equation {
                 let input = block.inputs[0];
-                right[i] = held[i] + space.d * (right[input] - left[input]);
+                right[i] = held[i] + space.feedthrough() * (right[input] - left[input]);
             }
         }
         Ok(())
@@ -2910,19 +2973,7 @@ fn feedback_value(
             }
             next
         }
-        Equation::TransferFunction(space) => {
-            let input = if predict && space.d == 0.0 {
-                previous
-            } else {
-                u
-            };
-            let state = space.advanced_state(Some(previous), input, interval);
-            if !predict {
-                space.state = state;
-                space.input = Some(input);
-            }
-            space.output(&state, input)
-        }
+        Equation::TransferFunction(space) => space.feedback(previous, u, interval, predict),
         Equation::Pi {
             state,
             kp,
@@ -3492,4 +3543,96 @@ fn evaluation_order(
         }
     }
     Ok(order)
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn eighth_order_step_matches_repeated_pole_solution() {
+        // 1/(s+1)^8, y(t) = 1 - exp(-t) sum_{k=0}^7 t^k/k!
+        let mut space = TransferState::new(&TransferFunction {
+            a: vec![1., 8., 28., 56., 70., 56., 28., 8.],
+            c: vec![1., 0., 0., 0., 0., 0., 0., 0.],
+            d: 0.0,
+            initial_state: vec![0.0; 8],
+        });
+        assert_eq!(space.advance(1.0, 0.0), 0.0);
+        for i in 1..=10_000 {
+            let t = f64::from(i) * 0.001;
+            let sum = (1..=7).rev().fold(1.0, |s, k| 1.0 + s * t / f64::from(k));
+            let expected = 1.0 - (-t).exp() * sum;
+            assert!((space.advance(1.0, 0.001) - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fourth_order_feedback_and_trial_follow_split_intervals() {
+        // Compile the wiring with the same feedthrough paths, then supply
+        // internal coefficients without admitting higher orders in files.
+        let document = Document::from_bytes(
+            br#"{
+            "version":22, "layout":{},
+            "simulation":{"timeStep_s":0.5,"stopTime_s":0.5},
+            "parts":{
+                "X":{"type":"transferFunction","parameters":{"expression":"1/s"}},
+                "D":{"type":"transferFunction","parameters":{"expression":"(-s-1)/s"}},
+                "Y":{"type":"transferFunction","parameters":{"expression":"(s+1)/s"}},
+                "U":{"type":"step","parameters":{"stepTime_s":0.125,"before":0,"after":2}},
+                "C":{"type":"comparator","parameters":{}}
+            },
+            "nets":{"x":["X.out","D.in","Y.in"],"d":["D.out","X.in"],
+                "y":["Y.out","C.plus"],"u":["U.out","C.minus"]}
+        }"#,
+        )
+        .unwrap();
+        let doc = document.numeric();
+        let mut control = Control::compile(doc, &doc.circuit().connections(), &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        let [x, d, y] = ["X", "D", "Y"].map(|id| control.output_index(id));
+        // Keep all four origin poles: s^3/s^4 reads the last state.
+        for (index, gain, direct, initial) in [(x, 1., 0., 1.), (d, -1., -1., 0.), (y, 1., 1., 0.)]
+        {
+            control.blocks[index].equation =
+                Equation::TransferFunction(TransferState::new(&TransferFunction {
+                    a: vec![0.; 4],
+                    c: vec![0., 0., 0., gain],
+                    d: direct,
+                    initial_state: vec![0., 0., 0., initial],
+                }));
+        }
+        control.prepare_initial(0.5, &[]).unwrap();
+        let edge = control.next_event(0., false);
+        assert_eq!(edge, 0.125);
+        let mut trial = control.clone();
+        let sense = |_, _| unreachable!();
+        let (mut last, mut position, mut integral) = (0., 1., 0.);
+        for time in [edge, 0.5] {
+            let h = time - last;
+            let rate = -position - integral;
+            let predicted = position + h * rate;
+            let predicted_rate = -predicted - integral - h * (position + predicted) / 2.;
+            let next = position + h * (rate + predicted_rate) / 2.;
+            integral += h * (position + next) / 2.;
+            position = next;
+
+            trial
+                .trial_differences(0.5, 0.5 - last, sense, &mut [0.])
+                .unwrap();
+            trial.reset_trial(&control);
+            trial.trial_differences(time, h, sense, &mut [0.]).unwrap();
+            control
+                .run_step(&[], time, h, false, &[], None, Some(&trial), sense)
+                .unwrap();
+            // Dyadic intervals and coefficients make these checks exact.
+            for state in [&trial, &control] {
+                assert_eq!(state.values[x], position);
+                assert_eq!(state.values[d], -position - integral);
+                assert_eq!(state.values[y], position + integral);
+            }
+            last = time;
+        }
+    }
 }
