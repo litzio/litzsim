@@ -24,7 +24,7 @@
         "L1": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.0004,
+            "inductance_H": "Lphase",
             "initialCurrent_A": 0.0
           },
           "record": {
@@ -34,7 +34,7 @@
         "L2": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.0004,
+            "inductance_H": "Lphase",
             "initialCurrent_A": 0.0
           },
           "record": {
@@ -675,6 +675,9 @@
             "ret.p": 8
           }
         }
+      },
+      "variables": {
+        "Lphase": "400uH"
       }
     },
     "PfcControl": {
@@ -695,7 +698,7 @@
           "type": "carrier",
           "parameters": {
             "amplitude_pp": 1.0,
-            "frequency_Hz": 62500.0,
+            "frequency_Hz": "fsw",
             "offset": 0.5,
             "phase_deg": 0.0,
             "waveform": 1.0
@@ -705,7 +708,7 @@
           "type": "carrier",
           "parameters": {
             "amplitude_pp": 1.0,
-            "frequency_Hz": 62500.0,
+            "frequency_Hz": "fsw",
             "offset": 0.5,
             "phase_deg": 180.0,
             "waveform": 1.0
@@ -832,7 +835,7 @@
         "Feed": {
           "type": "gain",
           "parameters": {
-            "gain": 0.0025
+            "gain": "1/Vref"
           },
           "record": {
             "output": true
@@ -862,8 +865,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 12.0,
-            "kp": 0.008,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 0.5,
             "min": -0.5
           },
@@ -875,8 +878,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 12.0,
-            "kp": 0.008,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 0.5,
             "min": -0.5
           },
@@ -948,7 +951,7 @@
         "Vset": {
           "type": "constant",
           "parameters": {
-            "value": 400.0
+            "value": "Vref"
           }
         },
         "Zero": {
@@ -1686,6 +1689,12 @@
             "Zero.out": 2
           }
         }
+      },
+      "variables": {
+        "fsw": "62.5kHz",
+        "Kpi": 0.008,
+        "Kii": 12,
+        "Vref": 400
       }
     }
   },
@@ -1782,7 +1791,7 @@
     }
   },
   "simulation": {
-    "timeStep_s": 1e-6,
+    "timeStep_s": 5e-7,
     "stopTime_s": 0.14,
     "outputStep_s": 1e-6,
     "integrationMethod": "trapezoidal"

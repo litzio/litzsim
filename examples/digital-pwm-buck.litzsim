@@ -14,7 +14,7 @@
       "parameters": {
         "deadTime_s": 2e-8,
         "frequency_Hz": 250000.0,
-        "initialDuty": 0.4166666666666667,
+        "initialDuty": "Dinit",
         "isrDelay_s": 1e-7,
         "shadowLoad": "prd",
         "socEvent": "zero"
@@ -38,7 +38,8 @@
       "type": "inductor",
       "parameters": {
         "inductance_H": 0.00003,
-        "initialCurrent_A": 0.0
+        "initialCurrent_A": 0.0,
+        "dcr_ohm": 0.001
       },
       "record": {
         "current": true
@@ -51,16 +52,10 @@
         "frequency_Hz": 200.0
       }
     },
-    "LOAD_R": {
-      "type": "gain",
-      "parameters": {
-        "gain": -2.5
-      }
-    },
     "PI_V": {
       "type": "pi",
       "parameters": {
-        "initialIntegral": 0.4166666666666667,
+        "initialIntegral": "Dinit",
         "ki": 80.0,
         "kp": 0.08,
         "max": 0.99,
@@ -88,12 +83,6 @@
         "value": 5.0
       }
     },
-    "RL": {
-      "type": "resistor",
-      "parameters": {
-        "resistance_ohm": 0.001
-      }
-    },
     "RLOAD": {
       "type": "variableResistor",
       "parameters": {},
@@ -102,17 +91,11 @@
         "current": true
       }
     },
-    "R_FIX": {
-      "type": "constant",
-      "parameters": {
-        "value": 5.0
-      }
-    },
     "R_SUM": {
-      "type": "sum",
+      "type": "mathFunction",
       "parameters": {
-        "iconShape": "round",
-        "inputs": "|++"
+        "inputCount": 1,
+        "expression": "5 - 2.5*x"
       }
     },
     "Tag_gH_1": {
@@ -234,14 +217,6 @@
       "V1.p",
       "Q1.d"
     ],
-    "load_base": [
-      "R_FIX.out",
-      "R_SUM.in1"
-    ],
-    "load_delta": [
-      "LOAD_R.out",
-      "R_SUM.in2"
-    ],
     "load_resistance": [
       "R_SUM.out",
       "Tag_load_1.p"
@@ -250,16 +225,8 @@
       "RLOAD.r",
       "Tag_load_2.p"
     ],
-    "load_step": [
-      "LOAD.out",
-      "LOAD_R.in"
-    ],
-    "lr": [
-      "L1.n",
-      "RL.p"
-    ],
     "output": [
-      "RL.n",
+      "L1.n",
       "C1.p",
       "RLOAD.p",
       "VC.p",
@@ -281,6 +248,10 @@
     "voltage_sense_2": [
       "ZOH_V.in",
       "Tag_vout_2.p"
+    ],
+    "load_step": [
+      "LOAD.out",
+      "R_SUM.in1"
     ]
   },
   "layout": {
@@ -308,10 +279,6 @@
       "x": 20,
       "y": 16
     },
-    "LOAD_R": {
-      "x": 24,
-      "y": 16
-    },
     "PI_V": {
       "x": 8,
       "y": 13
@@ -328,19 +295,11 @@
       "x": 0,
       "y": 13
     },
-    "RL": {
-      "x": 13,
-      "y": 4
-    },
     "RLOAD": {
       "x": 23,
       "y": 6,
       "rotation": 90,
       "mirror": "horizontal"
-    },
-    "R_FIX": {
-      "x": 24,
-      "y": 13
     },
     "R_SUM": {
       "x": 28,
@@ -573,5 +532,8 @@
     "stopTime_s": 0.01,
     "outputStep_s": 2e-7,
     "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "Dinit": "5/12"
   }
 }
