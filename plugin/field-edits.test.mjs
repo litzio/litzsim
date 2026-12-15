@@ -716,6 +716,21 @@ test("number drafts follow a forward edit while typing and expire when undo chan
   assert.equal(keepValueDraft(before, { ...before, owner: "S2" }, true), false);
 });
 
+test("restoring a variable clears the tuning guard only when both fields are unchanged", () => {
+  const base = { source: 10, value: 10 };
+  const edit = (drafts, fields) => updateVariableDraft(drafts, "R", base, previous => ({ ...previous, ...fields }));
+  const changed = edit(new Map(), { draft: "11" });
+  assert.equal(changed.size, 1);
+  assert.equal(edit(changed, { draft: "10" }).size, 0);
+  const renamed = edit(changed, { rename: "load", draft: "10" });
+  assert.equal(renamed.size, 1);
+  assert.equal(edit(renamed, { rename: "R" }).size, 0);
+  assert.equal(edit(changed, { draft: "5+5" }).size, 1);
+  const added = updateVariableDraft(new Map(), undefined, undefined, () => ({ newName: "X", draft: "" }));
+  assert.equal(added.size, 1);
+  assert.equal(updateVariableDraft(added, undefined, undefined, () => ({ newName: "", draft: "" })).size, 0);
+});
+
 test("a preceding edit can recalculate the variable currently being typed", () => {
   const base = { source: "X*2", value: 4 };
   const variables = { Y: { source: "X*2", value: 6 } };
