@@ -5962,7 +5962,11 @@ fn variable_batches_preview_and_restore_through_file_commands() {
     };
 
     let schema = folder.run(&["apply", "--schema"], true)["schema"].to_string();
-    assert!(schema.contains("setVariable") && schema.contains("removeVariable"));
+    assert!(
+        schema.contains("setVariable")
+            && schema.contains("removeVariable")
+            && schema.contains("renameVariable")
+    );
     let drawing = folder.run(&["layout", file, "--json"], true);
     for key in [
         "revision",

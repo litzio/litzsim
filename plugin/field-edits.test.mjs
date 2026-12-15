@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
-import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
+import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, moveVariableDraft, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send, sourceFunction } from "./fixtures.mjs";
@@ -176,7 +176,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
     sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"), sourceFunction(editor, "acceptEdit"),
     sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"), sourceFunction(editor, "editExtraction"),
     sourceFunction(editor, "restorePartEdit"), sourceFunction(editor, "restoreEdit"), sourceFunction(popover, "dismiss"),
-    sourceFunction(editor, "restoreSheet"),
+    sourceFunction(editor, "restoreSheet"), sourceFunction(editor, "followVariableRename"),
   ].join("\n");
   return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "undoRenamed",
     "applyVariableExtraction", "editorSheet", "subcircuitTrail", "callCore", "initial", "otherPart", "panel", `
@@ -710,6 +710,34 @@ test("queued fields follow a rename and merge clock fields with the latest accep
   const result = await call("apply", { document: first.document, expectedRevision: first.layout.revision, ops });
   assert.deepEqual(result.document.parts.Ramp.parameters.sampleClock, { mode: "fixed", frequency_Hz: 100, phase_deg: 45 });
   assert.equal(queuedFieldOps(queued, initial.document, [], { sheet: first, history: [] }), null);
+});
+
+test("a variable rename follows its row, draft, queued value and scoped sweep without altering the snapshot", async () => {
+  const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const before = await apply(opened, [{ op: "setVariable", name: "R", value: 2 }]);
+  const variableRename = { op: "renameVariable", name: "R", newName: "load" };
+  const after = await apply(before, [variableRename]);
+  const history = [{ previous: before.document, next: after.document, variableRename }];
+  assert.equal(variableRowKeys(history).get("load"), "R");
+  assert.notEqual(variableRowKeys(history).get("R"), "R");
+  const queued = [{ op: "setVariable", name: "R", value: 10 }];
+  assert.deepEqual(queuedFieldOps(queued, before.document, [], { sheet: after, history }), [{ ...queued[0], name: "load" }]);
+  const drafts = new Map([["R", { base: before.layout.variables.R, rename: "load", draft: "bad", failure: { action: "edit" } }]]);
+  const moved = pruneVariableDraftsAfterEdit(moveVariableDraft(drafts, variableRename), after.layout.variables);
+  assert.equal(moved.get("load").draft, "bad");
+  assert.equal(moved.get("load").failure, undefined);
+  assert.equal(moved.has("R"), false);
+  assert.equal(pruneVariableDraftsAfterEdit(drafts, { R: { source: 3, value: 3 } }, "R").get("R").rename, "load");
+
+  const key = name => JSON.stringify({ op: "setVariable", name, in: "Stage" });
+  const form = { key: key("R"), list: "1,2" };
+  assert.equal(renamedSweepForm(form, {}, undefined, variableRename), form);
+  const next = renamedSweepForm(form, {}, "Stage", variableRename);
+  assert.deepEqual(next, { key: key("load"), list: "1,2" });
+  assert.equal(form.key, key("R"));
+  const block = { parts: { X: { definition: "Stage" } } };
+  const override = { key: JSON.stringify({ op: "setParameter", id: "X", key: "R" }) };
+  assert.equal(JSON.parse(renamedSweepForm(override, block, "Stage", variableRename).key).key, "load");
 });
 
 test("a queued value edit cannot recreate a deleted variable", async () => {

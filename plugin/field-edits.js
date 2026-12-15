@@ -14,9 +14,14 @@ export function queuedFieldOps(ops, document, history, current, scope) {
   for (const op of ops) {
     let { id } = op;
     if (id === undefined) {
-      if ((op.op === "setVariable" || op.op === "removeVariable") && Object.hasOwn(variablesOf(document), op.name)
-        && intervening.some(({ next }) => !Object.hasOwn(variablesOf(next), op.name))) return null;
-      resolved.push(op);
+      let name = op.name;
+      if (["setVariable", "removeVariable", "renameVariable"].includes(op.op) && Object.hasOwn(variablesOf(document), name)) {
+        for (const { next, variableRename } of intervening) {
+          if (variableRename?.name === name) name = variableRename.newName;
+          if (!Object.hasOwn(variablesOf(next), name)) return null;
+        }
+      }
+      resolved.push(name === op.name ? op : { ...op, name });
       continue;
     }
     for (const { receipt } of intervening) {
@@ -46,14 +51,40 @@ export function partFieldOwner(id, history) {
   return id;
 }
 
+// Keep the input nodes (including focus and selection) when sorting moves a renamed row.
+export function variableRowKeys(history, scope) {
+  const keys = new Map();
+  history.forEach(({ variableRename, scope: owner }, index) => {
+    if (!variableRename || owner !== scope) return;
+    const { name, newName } = variableRename;
+    keys.set(newName, keys.get(name) ?? name);
+    keys.set(name, "vacated-" + index);
+  });
+  return keys;
+}
+
+export function moveVariableDraft(drafts, { name, newName }) {
+  if (!drafts.has(name)) return drafts;
+  const updated = new Map(drafts);
+  const { base, draft, attempted, pending } = drafts.get(name);
+  updated.delete(name);
+  // Re-preview the value at its new path instead of carrying an error for the old name.
+  if (draft !== undefined) updated.set(newName, { base, draft, attempted, pending });
+  return updated;
+}
+
 /** Recalculation can happen while the user types or the row's edit waits in the queue. */
 export function pruneVariableDraftsAfterEdit(drafts, variables, activeName) {
   let rebased = drafts;
   for (const [name, draft] of drafts) {
     if (name === undefined || (name !== activeName && !draft.pending)) continue;
     const current = ownEntry(variables, name);
-    if (current && Object.is(draft.base.source, current.source) && !sameVariableValue(draft.base, current)) {
+    if (!current || sameVariableValue(draft.base, current)) continue;
+    if (Object.is(draft.base.source, current.source)) {
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
+    } else if (draft.rename !== undefined && draft.rename !== name) {
+      // The value's blur can finish after typing has already begun in the name field.
+      rebased = updateVariableDraft(rebased, name, current, ({ rename, renameError }) => ({ rename, renameError }));
     }
   }
   return pruneVariableDrafts(rebased, variables);

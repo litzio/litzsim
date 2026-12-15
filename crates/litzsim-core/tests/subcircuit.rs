@@ -1106,6 +1106,53 @@ fn pass_through_reports_the_open_block_input() {
 }
 
 #[test]
+fn rename_variable_follows_definition_keys_but_keeps_outer_expressions() {
+    let mut source = fixture("nested.litzsim");
+    source["variables"]["k"] = json!(4);
+    source["subcircuits"]["Drive"]["variables"]["k"] = json!(2);
+    source["subcircuits"]["Drive"]["parts"]["S1"]["parameters"]["k"] = json!(" k ");
+    source["parts"]["X2"] =
+        json!({"type":"subcircuit","definition":"Stage","parameters":{"k":"k + k_total"}});
+    let before = document(&source);
+    let after = edit(
+        &before,
+        Some("Stage"),
+        json!([
+            {"op":"renameVariable","name":"k","newName":"mid"},
+            {"op":"renameVariable","name":"mid","newName":"factor"}
+        ]),
+    )
+    .unwrap();
+    let stored = json!(&after);
+    assert_eq!(
+        stored["parts"]["X2"]["parameters"],
+        json!({"factor":"k + k_total"})
+    );
+    let drive = &stored["subcircuits"]["Drive"]["parts"];
+    assert_eq!(drive["S1"]["parameters"], json!({"factor":" k "}));
+    assert_eq!(drive["S2"]["parameters"], json!({"factor":"kb"}));
+    assert_eq!(
+        stored["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"],
+        "factor"
+    );
+    let outer = edit(
+        &after,
+        None,
+        json!([{"op":"renameVariable","name":"k","newName":"factor"}]),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(&outer)["parts"]["X2"]["parameters"],
+        json!({"factor":"factor + k_total"})
+    );
+    assert_eq!(json!(&outer)["subcircuits"], stored["subcircuits"]);
+    assert_eq!(
+        json!(before.instance_info())["X1/S1"]["variables"]["k"],
+        json!(outer.instance_info())["X1/S1"]["variables"]["factor"]
+    );
+}
+
+#[test]
 fn blocks_are_added_and_parameters_return_to_the_default() {
     let nested = document(&fixture("nested.litzsim"));
     let added = apply(

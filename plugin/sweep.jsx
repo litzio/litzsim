@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { failureText, sameFile, sweepInterval } from "./rules.js";
+import { failureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
 import { observeRun, RUN_REVEAL_MS } from "./run-progress.js";
@@ -182,7 +182,10 @@ export function useSweep(adapter, file, setError) {
     : stopped ? { label: "스윕 중지됨" }
     : failures ? { label: failures + "개 실패", tone: "error" }
     : { label: "스윕 완료", tone: "ok" };
-  return { form, status, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
+  function renameVariable(document, scope, rename) {
+    setForm(previous => renamedSweepForm(previous, document, scope, rename));
+  }
+  return { form, status, renameVariable, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
     active: !!result?.active, progress: result?.progress, job, applied };
 }
 

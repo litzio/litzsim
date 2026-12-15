@@ -1027,6 +1027,22 @@ export function waveformRunSelection(selected, file, progress) {
   return { run, status };
 }
 
+export function renamedSweepForm(form, document, scope, { name, newName }) {
+  if (!form.key) return form;
+  // A restored sweep can carry a key from an earlier screen version.
+  let target;
+  try { target = JSON.parse(form.key); } catch { return form; }
+  if (!target) return form;
+  if (target.op === "setVariable" && target.in === scope && target.name === name) {
+    target.name = newName;
+  } else if (scope && target.op === "setParameter" && target.key === name) {
+    const body = target.in ? ownEntry(document.subcircuits, target.in) : document;
+    if (ownEntry(body?.parts, target.id)?.definition !== scope) return form;
+    target.key = newName;
+  } else return form;
+  return { ...form, key: JSON.stringify(target) };
+}
+
 export function sweepInterval({ from, to }, { outputStart_s = 0, stopTime_s }) {
   // Display seconds in ms (×10³). Only convert typed ms back to seconds.
   return {

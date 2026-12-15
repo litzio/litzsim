@@ -82,18 +82,23 @@ impl<'a> Scalar<'a> {
     }
 }
 
+fn validate_variable_name(name: &str) -> Result<(), Error> {
+    if !expression::identifier(name) || expression::reserved(name) {
+        return Err(variable_error(
+            name,
+            Problem::syntax("Invalid or reserved variable name"),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn variable_values(
     source: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<&str, f64>, Error> {
     let definitions = source
         .iter()
         .map(|(name, value)| {
-            if !expression::identifier(name) || expression::reserved(name) {
-                return Err(variable_error(
-                    name,
-                    Problem::syntax("Invalid or reserved variable name"),
-                ));
-            }
+            validate_variable_name(name)?;
             let source = Scalar::read(value).map_err(|problem| variable_error(name, problem))?;
             Ok((name.as_str(), source))
         })
@@ -391,14 +396,6 @@ pub(super) type VariableValues = BTreeMap<String, f64>;
 pub(super) struct References(BTreeMap<String, BTreeSet<String>>);
 
 impl References {
-    fn insert(&mut self, path: String, source: &Value, allow_s: bool) {
-        if let Some(text) = source.as_str()
-            && let Ok(expression) = Expression::parse(text, allow_s)
-        {
-            self.insert_names(path, expression.names());
-        }
-    }
-
     fn insert_names<'a>(&mut self, path: String, names: impl Iterator<Item = &'a str>) {
         let names: BTreeSet<_> = names.map(str::to_owned).collect();
         if !names.is_empty() {
@@ -443,52 +440,167 @@ impl References {
     }
 }
 
+/// The source slots shared by dependency reporting and edits in one scope.
+/// A block's values belong here, but its keys belong to its definition.
+enum Source<T> {
+    Variable(T),
+    Parameter(T, T),
+    Coefficient(T, T, usize),
+}
+
+impl Source<&str> {
+    fn path(&self) -> String {
+        match *self {
+            Self::Variable(name) => variable_path(name),
+            Self::Parameter(id, key) => parameter_path(id, key),
+            Self::Coefficient(id, key, index) => format!("{}/{index}", parameter_path(id, key)),
+        }
+    }
+
+    fn owned(self) -> Source<String> {
+        match self {
+            Self::Variable(name) => Source::Variable(name.into()),
+            Self::Parameter(id, key) => Source::Parameter(id.into(), key.into()),
+            Self::Coefficient(id, key, i) => Source::Coefficient(id.into(), key.into(), i),
+        }
+    }
+}
+
+impl Source<String> {
+    fn replace(self, circuit: &mut Circuit, text: String) {
+        match self {
+            Self::Variable(name) => {
+                circuit.variables.insert(name, text.into());
+            }
+            Self::Parameter(id, key) => {
+                circuit
+                    .parts
+                    .get_mut(&id)
+                    .unwrap()
+                    .parameters
+                    .insert(key, text.into());
+            }
+            Self::Coefficient(id, key, index) => {
+                circuit
+                    .parts
+                    .get_mut(&id)
+                    .unwrap()
+                    .parameters
+                    .get_mut(&key)
+                    .unwrap()[index] = text.into();
+            }
+        }
+    }
+}
+
 impl Circuit {
-    pub(super) fn references(&self) -> References {
-        let mut references = References::default();
+    fn expressions<'a>(
+        &'a self,
+        mut visit: impl FnMut(Source<&'a str>, &'a str, Expression<'a>, bool),
+    ) {
+        // Incomplete drafts are diagnosed by final batch validation.
+        let mut read = |slot, value: &'a Value, allow_s, math| {
+            if let Some(text) = value.as_str()
+                && let Ok(expression) = Expression::parse(text, allow_s)
+            {
+                visit(slot, text, expression, math);
+            }
+        };
         for (name, value) in &self.variables {
-            references.insert(variable_path(name), value, false);
+            read(Source::Variable(name), value, false, false);
         }
         for (id, part) in &self.parts {
-            if part.kind == math_block::KIND {
-                if let Some(text) = part.parameters.get(EXPRESSION).and_then(Value::as_str)
-                    && let Ok(expression) = Expression::parse(text, false)
-                {
-                    references.insert_names(
-                        parameter_path(id, EXPRESSION),
-                        expression
-                            .names()
-                            .filter(|name| !math_block::local_name(name)),
-                    );
+            let math = part.kind == math_block::KIND;
+            let transfer = part.kind == TRANSFER_FUNCTION_KIND;
+            if math || transfer {
+                if let Some(value) = part.parameters.get(EXPRESSION) {
+                    read(Source::Parameter(id, EXPRESSION), value, transfer, math);
                 }
-            } else if part.kind == TRANSFER_FUNCTION_KIND {
-                if let Some(expression) = part.parameters.get(EXPRESSION) {
-                    references.insert(parameter_path(id, EXPRESSION), expression, true);
-                }
-                for key in COEFFICIENT_KEYS {
-                    if let Some(items) = part.parameters.get(key).and_then(Value::as_array) {
-                        for (index, value) in items.iter().enumerate() {
-                            references.insert(
-                                format!("{}/{index}", parameter_path(id, key)),
-                                value,
-                                false,
-                            );
+                if transfer {
+                    for key in COEFFICIENT_KEYS {
+                        if let Some(items) = part.parameters.get(key).and_then(Value::as_array) {
+                            for (index, value) in items.iter().enumerate() {
+                                read(Source::Coefficient(id, key, index), value, false, false);
+                            }
                         }
                     }
                 }
             } else if part.kind == SUBCIRCUIT_KIND {
                 for (key, value) in &part.parameters {
-                    references.insert(parameter_path(id, key), value, false);
+                    read(Source::Parameter(id, key), value, false, false);
                 }
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {
                     if let Some(value) = part.parameters.get(key) {
-                        references.insert(parameter_path(id, key), value, false);
+                        read(Source::Parameter(id, key), value, false, false);
                     }
                 }
             }
         }
+    }
+
+    pub(super) fn references(&self) -> References {
+        let mut references = References::default();
+        self.expressions(|slot, _, expression, math| {
+            references.insert_names(
+                slot.path(),
+                expression
+                    .names()
+                    .filter(|name| !math || !math_block::local_name(name)),
+            );
+        });
         references
+    }
+
+    pub(super) fn rename_variable(&mut self, name: &str, new_name: &str) -> Result<(), Error> {
+        if !self.variables.contains_key(name) {
+            return Err(
+                Error::invalid(name, "Unknown variable").at("undefined", variable_path(name))
+            );
+        }
+        if self.variables.contains_key(new_name) {
+            return Err(variable_error(
+                new_name,
+                Problem::syntax("Variable name already exists"),
+            ));
+        }
+        validate_variable_name(new_name)?;
+
+        let mut replacements = Vec::new();
+        let mut conflict = None;
+        self.expressions(|slot, text, expression, math| {
+            if conflict.is_some() {
+                return;
+            }
+            // A new definition can also shadow a local or a unit in an unrelated expression.
+            if let Err(problem) = expression.validate_units(|unit| unit == new_name) {
+                conflict =
+                    Some(Error::invalid(new_name, problem.message).at(problem.reason, slot.path()));
+            } else if math
+                && math_block::local_name(new_name)
+                && expression
+                    .names()
+                    .any(|token| token == name || token == new_name)
+            {
+                conflict = Some(
+                    Error::invalid(new_name, "Ambiguous math function name")
+                        .at("syntax", slot.path()),
+                );
+            } else if !(math && math_block::local_name(name))
+                && let Some(updated) = expression.renamed(text, name, new_name)
+            {
+                replacements.push((slot.owned(), updated));
+            }
+        });
+        if let Some(error) = conflict {
+            return Err(error);
+        }
+        for (slot, text) in replacements {
+            slot.replace(self, text);
+        }
+        let source = self.variables.remove(name).expect("checked variable");
+        self.variables.insert(new_name.into(), source);
+        Ok(())
     }
 }
 

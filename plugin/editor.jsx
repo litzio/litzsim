@@ -11,7 +11,7 @@ import {
   openCircuitWaveform, panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, moveVariableDraft, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -661,6 +661,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
+  function followVariableRename(next, scope, rename, undoing = false) {
+    if (!rename) return;
+    const { name, newName } = rename;
+    const change = undoing ? { name: newName, newName: name } : rename;
+    if (scope === next.scope) setVariableDrafts(drafts => moveVariableDraft(drafts, change));
+    sweep.renameVariable(next.rootDocument, scope, change);
+  }
+
   function commit(next, history, redoHistory = [], edit) {
     if (!edit) setRestoreVersion(version => version + 1);
     setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
@@ -1080,16 +1088,18 @@ export function Editor({ ui, adapter, fileOpen }) {
       : await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = await restoreSheet(response.document, before, response.layout, scope);
-    return acceptEdit(before, next, response.receipt, undoable, { kind, started, scope, onApplied });
+    const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
+    return acceptEdit(before, next, response.receipt, undoable, { kind, started, scope, onApplied, variableRename });
   }
 
-  function acceptEdit(before, next, receipt, undoable, { kind, started, scope, onApplied }) {
+  function acceptEdit(before, next, receipt, undoable, { kind, started, scope, onApplied, variableRename }) {
     const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
     onApplied?.(next.document);
-    commit(next, [...undoable, { previous: before.rootDocument, next: next.rootDocument, scope, receipt }], [], { activeName });
+    followVariableRename(next, scope, variableRename);
+    commit(next, [...undoable, { previous: before.rootDocument, next: next.rootDocument, scope, receipt, variableRename }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
@@ -1215,6 +1225,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const next = await restoreSheet(response.document, current, response.layout);
       const nextHistory = undoing ? undoable.slice(0, -1) : [...undoable, last];
       const nextRedo = undoing ? [...redoable, last] : redoable.slice(0, -1);
+      followVariableRename(next, last.scope, last.variableRename, undoing);
       if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, nextHistory, nextRedo);
       else commit(next, nextHistory, nextRedo);
       setSuggestion(null);
@@ -2590,7 +2601,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
             style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
             <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
-              drafts={variableDrafts} changeDraft={changeVariableDraft}
+              drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
