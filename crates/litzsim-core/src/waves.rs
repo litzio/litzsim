@@ -10,6 +10,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+mod step;
+pub use step::{StepMetrics, StepResponse, StepWindow, step_response};
+
 const MAGIC: &[u8; 8] = b"LITZWV02";
 const HEADER_SIZE: u64 = 20;
 const WRITE_BUFFER_TARGET: usize = 64 * 1024;
@@ -1277,7 +1280,7 @@ fn read_rows_into(
     width: usize,
     row_count: u64,
     mut last: (f64, bool),
-) -> io::Result<()> {
+) -> io::Result<(f64, bool)> {
     let total_values = usize::try_from(
         row_count
             .checked_mul(width as u64)
@@ -1337,7 +1340,7 @@ fn read_rows_into(
         }
         remaining -= batch;
     }
-    Ok(())
+    Ok(last)
 }
 
 /// Read all original rows. Signal values remain in their stored order.
@@ -1797,6 +1800,10 @@ impl FourierWeights {
     }
 }
 
+fn interpolate(a: (f64, f64), b: (f64, f64), time: f64) -> f64 {
+    a.1 + (b.1 - a.1) * (time - a.0) / (b.0 - a.0)
+}
+
 struct Interval {
     previous: f64,
     area: f64,
@@ -2163,7 +2170,7 @@ impl Waveform {
             return self.row(next)[column];
         }
         let (a, b) = (self.row(next - 1), self.row(next));
-        a[column] + (b[column] - a[column]) * (time - a[0]) / (b[0] - a[0])
+        interpolate((a[0], a[column]), (b[0], b[column]), time)
     }
 
     /// Average, RMS, minimum and maximum of the joined rows over `low..=high`.
