@@ -18,6 +18,12 @@
     "description": "전압·전류 제어 루프의 소프트스타트와 가변저항의 6 ms 부하 계단 응답을 관찰합니다."
   },
   {
+    "file": "buck-ac-sweep.litzsim",
+    "title": "폐루프 벅의 AC 스윕",
+    "category": "DC-DC",
+    "description": "전압 센서와 샘플러 사이의 INJ에 정현파를 더해 CLI에서 루프 이득과 위상을 측정합니다."
+  },
+  {
     "file": "buck-analog-open-loop.litzsim",
     "title": "아날로그 개루프 벅 컨버터",
     "category": "DC-DC",

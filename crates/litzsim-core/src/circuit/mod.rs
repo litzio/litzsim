@@ -1,3 +1,4 @@
+pub mod ac_sweep;
 mod connections;
 mod edit;
 mod expression;

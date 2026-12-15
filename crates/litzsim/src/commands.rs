@@ -247,6 +247,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
         }
+        [cmd, file, options @ ..] if cmd == "ac-sweep" => {
+            return runs::batch::sweep::execute(Path::new(file), options);
+        }
         [cmd, file, flag, cases, options @ ..] if cmd == "batch" && flag == "--cases" => {
             let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
             let opened = circuit::open(&file).map_err(core_error)?;
