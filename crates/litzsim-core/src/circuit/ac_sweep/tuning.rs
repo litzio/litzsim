@@ -187,57 +187,31 @@ fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) 
     false
 }
 
-// A carrier comparator converts the command to a pulse each cycle. It is a
-// downstream sampling boundary only: it supplies no held analog input.
-fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
-    let parts = &paths.circuit.parts;
-    if parts[id].kind != "comparator" {
-        return None;
-    }
-    let carrier = paths
-        .inputs
-        .get(id)?
-        .iter()
-        .find(|&&input| parts[input].kind == "carrier")?;
-    Some(1. / parts[*carrier].parameters["frequency_Hz"].as_f64()?)
-}
-
-// Follow signal wires through all unclocked blocks, never across the plant.
-// Stop at the first clock on each return path and keep the slowest of those.
-fn adjacent_period(paths: &Paths<'_>, injection: &str, id: &str, upstream: bool) -> Option<f64> {
-    let links = if upstream {
-        &paths.inputs
-    } else {
-        &paths.outputs
-    };
+// Follow signal wires only, stopping at the first match on each branch.
+fn first_signals<'a>(links: &Graph<'a>, id: &str, stop: impl Fn(&str) -> bool) -> Vec<&'a str> {
     let mut pending = links.get(id).cloned().unwrap_or_default();
     let mut visited = BTreeSet::new();
-    let mut longest: Option<f64> = None;
+    let mut found = Vec::new();
     while let Some(node) = pending.pop() {
         if !visited.insert(node) {
             continue;
         }
-        let period = paths.periods.get(node).copied().or_else(|| {
-            if upstream {
-                None
-            } else {
-                comparator_period(paths, node)
-            }
-        });
-        if let Some(period) = period {
-            let (from, to) = if upstream {
-                (injection, node)
-            } else {
-                (node, injection)
-            };
-            if reaches(&paths.edges, from, to, None) {
-                longest = Some(longest.map_or(period, |h| h.max(period)));
-            }
+        if stop(node) {
+            found.push(node);
         } else if let Some(next) = links.get(node) {
             pending.extend(next);
         }
     }
-    longest
+    found
+}
+
+// Either input may combine several carriers before reaching the comparator.
+fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
+    let parts = &paths.circuit.parts;
+    first_signals(&paths.inputs, id, |node| parts[node].kind == "carrier")
+        .into_iter()
+        .map(|node| 1. / parts[node].parameters["frequency_Hz"].as_f64().unwrap())
+        .reduce(f64::max)
 }
 
 // A block must dominate the return to the injection, and cannot remain
@@ -251,19 +225,37 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
     } else if reaches(graph, id, id, Some(injection)) {
         Some("feedback")
     } else {
-        let input = || adjacent_period(paths, injection, id, true);
-        let output = || adjacent_period(paths, injection, id, false);
+        let clocked = |node: &str| paths.periods.contains_key(node);
+        let mut inputs = first_signals(&paths.inputs, id, clocked)
+            .into_iter()
+            .filter(|node| reaches(graph, injection, node, None));
         match (part.kind.as_str(), paths.periods.get(id)) {
-            (TRANSFER_FUNCTION_KIND | "pi", None) if input().is_some() && output().is_some() => {
-                Some("resampledTransfer")
-            }
+            (TRANSFER_FUNCTION_KIND | "pi", None) => inputs.next().map(|_| "heldInput"),
             ("pi", Some(&h)) => {
                 let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
-                if input().is_some_and(slower) || output().is_some_and(slower) {
-                    Some("fastPi")
-                } else {
-                    None
+                if inputs.any(|node| slower(paths.periods[node])) {
+                    return Some("fastPi");
                 }
+                let outputs = first_signals(&paths.outputs, id, |node| {
+                    clocked(node) || paths.circuit.parts[node].kind == "comparator"
+                });
+                for node in outputs {
+                    if !reaches(graph, node, injection, None) {
+                        continue;
+                    }
+                    let Some(period) = paths
+                        .periods
+                        .get(node)
+                        .copied()
+                        .or_else(|| comparator_period(paths, node))
+                    else {
+                        return Some("unknownCarrier");
+                    };
+                    if slower(period) {
+                        return Some("fastPi");
+                    }
+                }
+                None
             }
             _ => None,
         }

@@ -406,23 +406,57 @@ fn assert_excluded(doc: &Value, id: &str, reason: &str) {
     assert_eq!(err.reason, Some(reason));
 }
 
+fn comparator_buck() -> Value {
+    let mut doc = split(BUCK, "voltage_sense");
+    doc["parts"]["PWM"] = json!({"type":"comparator","parameters":{}});
+    doc["parts"]["CAR"] = json!({"type":"carrier","parameters":{
+        "frequency_Hz":10000,"amplitude_pp":1,"offset":0.5,"phase_deg":0,"waveform":1}});
+    doc["nets"]["duty"] = json!(["PI.out", "PWM.plus"]);
+    doc["nets"]["carrier"] = json!(["CAR.out", "PWM.minus"]);
+    doc
+}
+
+fn normalize_carrier(doc: &mut Value) {
+    doc["parts"]["CAR"]["parameters"]["amplitude_pp"] = json!(2);
+    doc["parts"]["CAR"]["parameters"]["offset"] = json!(1);
+    doc["parts"]["NORM"] = json!({"type":"gain","parameters":{"gain":0.5}});
+    doc["nets"]["carrier"] = json!(["CAR.out", "NORM.in"]);
+    doc["nets"]["normalized"] = json!(["NORM.out", "PWM.minus"]);
+}
+
 #[test]
-fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
+fn tuning_rejects_continuous_compensators_with_held_input() {
+    let mut doc = comparator_buck();
+    doc["variables"]["wc"] = json!("2*pi*1k");
+    doc["parts"]["PI"] =
+        json!({"type":"transferFunction","parameters":{"expression":"(0.05+125/s)*wc/(s+wc)"}});
+    assert_excluded(&doc, "PI", "heldInput");
+
+    doc["parts"]["PI"]["parameters"]["expression"] = json!("0.05+125/s");
+    doc["parts"]["TF"] = json!({"type":"transferFunction","parameters":{"expression":"wc/(s+wc)"}});
+    doc["nets"]["filter"] = json!(["PI.out", "TF.in"]);
+    doc["nets"]["duty"] = json!(["TF.out", "PWM.plus"]);
+    for id in ["PI", "TF"] {
+        assert_excluded(&doc, id, "heldInput");
+    }
+    normalize_carrier(&mut doc);
+    for id in ["PI", "TF"] {
+        assert_excluded(&doc, id, "heldInput");
+    }
+    doc["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":1}});
+    assert_excluded(&doc, "TF", "heldInput");
+
     let mut doc = split(BUCK, "duty");
     doc["parts"]["TF"] =
         json!({"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"}});
     doc["nets"]["duty"] = json!(["PI.out", "TF.in"]);
     doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
-    assert_excluded(&doc, "TF", "resampledTransfer");
+    assert_excluded(&doc, "TF", "heldInput");
     assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
 
-    // Splitting the same continuous compensator must not hide either clock.
     let mut chain = doc.clone();
     chain["parts"]["PI"] =
         json!({"type":"transferFunction","parameters":{"expression":"0.05+125/s"}});
-    for id in ["PI", "TF"] {
-        assert_excluded(&chain, id, "resampledTransfer");
-    }
     chain["parts"]["G"] = json!({"type":"gain","parameters":{"gain":1}});
     chain["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
     chain["parts"]["LIM"] = json!({"type":"limiter","parameters":{"min":0,"max":1}});
@@ -432,7 +466,7 @@ fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
     chain["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
     chain["nets"]["limited"] = json!(["LIM.out", "TF.in"]);
     for id in ["PI", "TF"] {
-        assert_excluded(&chain, id, "resampledTransfer");
+        assert_excluded(&chain, id, "heldInput");
     }
     assert_eq!(
         candidates(&read(&chain), "AC1").unwrap().eligible[0].id,
@@ -440,13 +474,13 @@ fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
     );
     // A PI following a continuous filter does not inherit the sampler clock.
     chain["parts"]["TF"] = doc["parts"]["PI"].clone();
-    assert_excluded(&chain, "TF", "resampledTransfer");
-    assert_excluded(&chain, "PI", "resampledTransfer");
+    assert_excluded(&chain, "TF", "heldInput");
+    assert_excluded(&chain, "PI", "heldInput");
 
-    doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
-    doc["layout"].as_object_mut().unwrap().remove("ZOH_V");
-    doc["nets"].as_object_mut().unwrap().remove("feedback");
-    doc["nets"]["voltage_sense"] = json!(["VS.out", "ERR.in2"]);
+    // An analog sensor filter before the sampler remains eligible.
+    doc["nets"]["voltage_sense"] = json!(["VS.out", "TF.in"]);
+    doc["nets"]["filter"] = json!(["TF.out", "ZOH_V.in"]);
+    doc["nets"]["duty"] = json!(["PI.out", "AC1.in"]);
     assert!(
         candidates(&read(&doc), "AC1")
             .unwrap()
@@ -454,34 +488,33 @@ fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
             .iter()
             .any(|c| c.id == "TF")
     );
+}
 
-    let mut doc = split(
-        include_str!("../../../examples/buck-s-variables.litzsim"),
-        "duty",
-    );
-    assert_eq!(
-        candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
-        "TF1"
-    );
-    let sampler = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}}});
-    doc["parts"]["H"] = sampler.clone();
-    doc["nets"]["error"] = json!(["ERR.out", "H.in"]);
-    doc["nets"]["held"] = json!(["H.out", "TF1.in"]);
-    doc["parts"]["OBS"] = sampler;
-    doc["nets"]["duty"] = json!(["TF1.out", "AC1.in", "OBS.in"]);
-    assert_excluded(&doc, "TF1", "resampledTransfer");
-    // A fixed threshold and an observation-only sampler do not resample the loop.
-    doc["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":0.5}});
-    assert_eq!(
-        candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
-        "TF1"
-    );
-    doc["nets"]["duty"] = json!(["TF1.out", "OBS.in"]);
-    doc["nets"]["sampled"] = json!(["OBS.out", "AC1.in"]);
-    assert_excluded(&doc, "TF1", "resampledTransfer");
-    doc["parts"]["OBS"] = json!({"type":"pi","parameters":{"kp":1,"ki":0,"initialIntegral":0,"min":-1,"max":1,
-        "sampleClock":{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}}});
-    assert_excluded(&doc, "TF1", "resampledTransfer");
+#[test]
+fn tuning_uses_slowest_carrier_for_sampled_pi() {
+    let mut doc = comparator_buck();
+    normalize_carrier(&mut doc);
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+    doc["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(20000);
+    assert_excluded(&doc, "PI", "fastPi");
+
+    doc["parts"]["OTHER"] = doc["parts"]["CAR"].clone();
+    doc["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    doc["parts"]["LIM"] = json!({"type":"limiter","parameters":{"min":0,"max":1}});
+    doc["nets"]["normalized"] = json!(["NORM.out", "SUM.in1"]);
+    doc["nets"]["other"] = json!(["OTHER.out", "SUM.in2"]);
+    doc["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
+    doc["nets"]["limited"] = json!(["LIM.out", "PWM.minus"]);
+    for (car, other) in [(10000, 20000), (20000, 10000)] {
+        doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(car);
+        doc["parts"]["OTHER"]["parameters"]["frequency_Hz"] = json!(other);
+        assert_excluded(&doc, "PI", "fastPi");
+    }
+    doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(20000);
+    doc["parts"]["OTHER"] = json!({"type":"constant","parameters":{"value":0}});
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+    doc["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":1}});
+    assert_excluded(&doc, "PI", "unknownCarrier");
 }
 
 #[test]
