@@ -84,11 +84,9 @@ export function plotRanges(cache, { signals, settings }, extremes) {
   return ranges;
 }
 
-/** Reset one graph on double-click or every graph on full view. */
-export function resetPlotRanges(cache, graphs, graphId) {
-  for (const graph of graphs) {
-    if (graphId === undefined || graph.id === graphId) cache.delete(graph.signals);
-  }
+/** Full view recomputes the automatic ranges for every graph. */
+export function resetPlotRanges(cache, graphs) {
+  for (const graph of graphs) cache.delete(graph.signals);
 }
 
 function nextTraceColor(used, index) {
@@ -195,8 +193,12 @@ export function axisUnits(signals) {
   return [...new Set(signals.map(signal => signal.unit).filter(unit => unit && unit !== "1"))].join(", ");
 }
 
-export function graphDoubleClickAction(signals) {
-  return signals.length ? "fullView" : "addSignal";
+/** Ignore click jitter until a pan or cursor drag starts, then track even a return to the origin. */
+export function plotDragDelta(drag, x) {
+  const delta = x - drag.x;
+  if (!drag.moved && Math.abs(delta) < 4) return null;
+  drag.moved = true;
+  return delta;
 }
 
 export function showsTimeAxis(index, graphCount, showEachTimeAxis) {

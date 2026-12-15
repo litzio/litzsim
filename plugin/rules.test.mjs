@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  hangulToKeys, plotChannelSelection, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  hangulToKeys, plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1828,13 +1828,10 @@ test("X zoom and pan keep the cached Y range through waveform replies", () => {
   assert.deepEqual(plotRanges(cache, manual, extremes).left, [5.001, 5.002]);
   const other = { id: 2, signals: added, settings };
   const otherRange = plotRanges(cache, other, extremes).left;
-  resetPlotRanges(cache, [graph, other], graph.id);
-  const afterDoubleClick = plotRanges(cache, graph, extremes).left;
-  assert.deepEqual(afterDoubleClick, original);
-  assert.notStrictEqual(afterDoubleClick, original);
-  assert.strictEqual(plotRanges(cache, other, extremes).left, otherRange);
   resetPlotRanges(cache, [graph, other]);
-  assert.notStrictEqual(plotRanges(cache, graph, extremes).left, afterDoubleClick);
+  const afterFullView = plotRanges(cache, graph, extremes).left;
+  assert.deepEqual(afterFullView, original);
+  assert.notStrictEqual(afterFullView, original);
   assert.notStrictEqual(plotRanges(cache, other, extremes).left, otherRange);
   cache = new WeakMap();
   assert.deepEqual(plotRanges(cache, graph, new Map([["voltage", [6, 6]]])).left, [5.4, 6.6]);
@@ -1870,9 +1867,14 @@ test("trace colors stay assigned as signals are added, removed and reordered by 
   assert.deepEqual(newRun.signals, remaining);
 });
 
-test("double-click opens signal search only for an empty graph", () => {
-  assert.equal(graphDoubleClickAction([]), "addSignal");
-  assert.equal(graphDoubleClickAction([{ name: "Vout" }]), "fullView");
+test("click jitter cannot pan or move a cursor, but an active drag tracks every pixel", () => {
+  for (const drag of [{ x: 20 }, { x: 20, cursor: 0 }]) {
+    assert.equal(plotDragDelta(drag, 21), null);
+    assert.equal(plotDragDelta(drag, 17), null);
+    assert.equal(plotDragDelta(drag, 16), -4);
+    assert.equal(plotDragDelta(drag, 19), -1);
+    assert.equal(plotDragDelta(drag, 20), 0);
+  }
 });
 
 test("a shared time axis is shown on the last graph, including a single graph", () => {
