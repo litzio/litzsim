@@ -47,6 +47,7 @@ const CONTROL_LABELS = {
   ramp: "램프 지령",
   multiply: "곱셈",
   divide: "나눗셈",
+  acInjection: "AC 주입",
   mathFunction: "수식",
   sin: "사인 (sin)",
   cos: "코사인 (cos)",
@@ -73,7 +74,7 @@ const CONTROL_LABELS = {
 
 const CONTROL_SUBGROUPS = [
   { id: "control:sensors", label: "센서", kinds: ["voltageSensor", "currentSensor"] },
-  { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp"] },
+  { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp", "acInjection"] },
   { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"] },
   { id: "control:transforms", label: "좌표 변환", kinds: ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"] },
   { id: "control:controllers", label: "제어기·블록", kinds: ["pi", "integrator", "transferFunction", "limiter", "sampler"] },

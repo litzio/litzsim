@@ -47,9 +47,9 @@ use std::{borrow::Cow, collections::BTreeMap};
 use std::{fmt, sync::Arc};
 
 pub(crate) use library::{
-    DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, SIGNAL_CURRENT_KIND,
-    SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
-    TRANSFORMER_PINS, TURNS_RATIO,
+    AC_INJECTION_KIND, DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND,
+    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
 };
 use library::{PORT_KINDS, PORT_SIDES};
 
@@ -81,7 +81,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 21;
+const FILE_VERSION: i32 = 22;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1556,10 +1556,13 @@ impl Circuit {
         )
     }
 
-    fn validate_net<'a>(&self, terminals: impl Iterator<Item = &'a str>) -> Result<(), Error> {
+    fn validate_net<'a>(
+        &self,
+        terminals: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<(), Error> {
         let mut domain: Option<(&str, bool)> = None;
         let mut output = None;
-        for terminal in terminals {
+        for terminal in terminals.clone() {
             let kind = self.require_pin(terminal)?;
             if matches!(kind, PinKind::VoltageProbe | PinKind::NetLabel) {
                 continue;
@@ -1567,6 +1570,23 @@ impl Circuit {
             if let Some((first, signal)) = domain
                 && kind.is_signal() != signal
             {
+                if let Some(id) = terminals
+                    .filter_map(|pin| pin.rsplit_once('.').map(|(id, _)| id))
+                    .find(|id| {
+                        self.parts
+                            .get(*id)
+                            .is_some_and(|p| p.kind == AC_INJECTION_KIND)
+                    })
+                {
+                    let mut error = Error::invalid(
+                        id,
+                        format!(
+                            "{id}: AC injection requires a signal net, got {first}, {terminal}"
+                        ),
+                    );
+                    error.code = "invalidInjection";
+                    return Err(error);
+                }
                 return Err(Error::invalid(
                     terminal,
                     format!("Cannot connect signal and electrical terminals: {first}, {terminal}"),

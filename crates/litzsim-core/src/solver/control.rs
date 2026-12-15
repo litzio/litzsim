@@ -1,3 +1,4 @@
+pub(super) mod injection;
 use super::digital_pwm;
 use super::same_clock_time;
 use crate::circuit::{
@@ -7,6 +8,7 @@ use crate::circuit::{
     TRANSFER_FUNCTION_KIND, TransferFunction, math_block, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
+use injection::{AcInjection, Tone};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::{PI, TAU};
@@ -112,6 +114,7 @@ pub(super) enum Equation {
     Multiply,
     Divide,
     MathFunction(Box<ScalarEvaluator>),
+    Injection(Tone),
     Sin,
     Cos,
     Atan2,
@@ -224,6 +227,7 @@ impl Equation {
             "sin" => Self::Sin,
             "cos" => Self::Cos,
             "atan2" => Self::Atan2,
+            crate::circuit::AC_INJECTION_KIND => Self::Gain(1.0),
             "gain" => Self::Gain(param("gain")),
             "limiter" | "integrator" | "pi" => {
                 let (min, max) = (param("min"), param("max"));
@@ -312,6 +316,7 @@ impl Equation {
             self,
             Self::Multiply
                 | Self::Divide
+                | Self::Injection(_)
                 | Self::MathFunction(_)
                 | Self::Sin
                 | Self::Cos
@@ -354,6 +359,7 @@ impl Equation {
                 .evaluate(time, input)
                 .map_err(|problem| math_block::runtime_error(id, time, problem))?
                 .unwrap_or(0.0),
+            Self::Injection(tone) => tone.add(time, input(0)),
             Self::Sin => input(0).sin(),
             Self::Cos => input(0).cos(),
             Self::Atan2 => input(0).atan2(input(1)),
@@ -952,7 +958,7 @@ pub(super) struct Control<'a> {
     feedback: Vec<Vec<FeedbackBlock>>,
     values: Vec<f64>,
     recorded: Vec<usize>,
-    probes: Vec<(&'a str, usize)>,
+    probes: Vec<(String, usize)>,
     outputs: BTreeMap<&'a str, usize>,
     /// Each switch's gate source and whether a NOT chain inverts it.
     gates: BTreeMap<&'a str, (GateSource<'a>, bool)>,
@@ -990,6 +996,15 @@ impl<'a> Control<'a> {
         document: &'a Document,
         connections: &crate::circuit::Connections<'a>,
         signal_probes: &BTreeMap<&'a str, &'a str>,
+    ) -> Result<Option<Self>, Error> {
+        Self::compile_for_run(document, connections, signal_probes, None)
+    }
+
+    pub(super) fn compile_for_run(
+        document: &'a Document,
+        connections: &crate::circuit::Connections<'a>,
+        signal_probes: &BTreeMap<&'a str, &'a str>,
+        request: Option<AcInjection<'_>>,
     ) -> Result<Option<Self>, Error> {
         let circuit = document.circuit();
         let parts: Vec<_> = document.control_parts().collect();
@@ -1244,6 +1259,20 @@ impl<'a> Control<'a> {
                 observed: part.record.output,
                 sample_input: false,
             });
+        }
+        let mut probes = Vec::new();
+        if let Some(request) = request {
+            let index = indices[request.block_id];
+            request.validate(injection::reference(document, &blocks, index)?)?;
+            let block = &mut blocks[index];
+            block.equation = Equation::Injection(Tone::new(request));
+            if !block.observed {
+                block.observed = true;
+                recorded.push(index);
+            }
+            let input = block.inputs[0];
+            blocks[input].observed = true;
+            probes.push((Channel::part_name(request.block_id, "in"), input));
         }
         let owner_of = |index| extra(index).map_or(index, |(owner, _)| owner);
         let graph: Vec<_> = blocks
@@ -1531,6 +1560,7 @@ impl<'a> Control<'a> {
                 | Equation::Multiply
                 | Equation::Divide
                 | Equation::MathFunction(_)
+                | Equation::Injection(_)
                 | Equation::Sin
                 | Equation::Cos
                 | Equation::Atan2
@@ -1599,22 +1629,19 @@ impl<'a> Control<'a> {
             .collect();
         // Probes share the driver's held value and recording events without
         // participating in the dependency graph.
-        let probes = signal_probes
-            .iter()
-            .map(|(&id, net)| {
-                let &driver = drivers.get(net).ok_or_else(|| {
-                    connections.nets[net].describe_labels(
-                        Error::invalid(
-                            id,
-                            format!("Unconnected signal input {id}.p: expected a signal output"),
-                        ),
-                        false,
-                    )
-                })?;
-                blocks[driver].observed = true;
-                Ok((id, driver))
-            })
-            .collect::<Result<_, Error>>()?;
+        for (&id, net) in signal_probes {
+            let &driver = drivers.get(net).ok_or_else(|| {
+                connections.nets[net].describe_labels(
+                    Error::invalid(
+                        id,
+                        format!("Unconnected signal input {id}.p: expected a signal output"),
+                    ),
+                    false,
+                )
+            })?;
+            blocks[driver].observed = true;
+            probes.push((id.to_owned(), driver));
+        }
         let mut values = vec![0.0; blocks.len()];
         for (value, block) in values.iter_mut().zip(&blocks) {
             if let Equation::DigitalPwm { shadow, .. } = block.equation {
@@ -2813,7 +2840,7 @@ impl<'a> Control<'a> {
                 let block = &self.blocks[index];
                 (Channel::part_name(block.id, block.name), index)
             })
-            .chain(self.probes.iter().map(|&(id, driver)| (id.into(), driver)))
+            .chain(self.probes.iter().cloned())
             .map(|(name, index)| Channel {
                 name,
                 unit: if matches!(
@@ -2833,11 +2860,18 @@ impl<'a> Control<'a> {
             .iter()
             .copied()
             .chain(self.probes.iter().map(|&(_, driver)| driver))
-            .map(move |index| match &self.blocks[index].equation {
-                // Both sides of an electrical event carry the phase at this timestamp.
-                equation @ Equation::SineTheta { .. } => equation.source_value(time),
-                _ => self.values[index],
-            })
+            .map(move |index| self.recorded_value(index, time))
+    }
+
+    fn recorded_value(&self, index: usize, time: f64) -> f64 {
+        let block = &self.blocks[index];
+        match &block.equation {
+            // Even on left-limit rows the continuous tone belongs to this
+            // timestamp, while its input follows the driver's recording rule.
+            Equation::SineTheta { .. } => block.equation.source_value(time),
+            Equation::Injection(tone) => tone.add(time, self.recorded_value(block.inputs[0], time)),
+            _ => self.values[index],
+        }
     }
 }
 

@@ -180,6 +180,7 @@ pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
 pub(crate) const SIGNAL_VOLTAGE_KIND: &str = "signalVoltage";
 pub(crate) const SIGNAL_CURRENT_KIND: &str = "signalCurrent";
+pub(crate) const AC_INJECTION_KIND: &str = "acInjection";
 pub(crate) const NOT_KIND: &str = "not";
 pub(crate) const SUBCIRCUIT_KIND: &str = "subcircuit";
 pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
@@ -323,7 +324,7 @@ define_part_terminals! {
         ),
         MATH_FUNCTION => (&["in1", "out"], &[]),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
-        NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
+        AC_INJECTION_KIND | NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
         "port" | "inputPort" | "outputPort" => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
         SUBCIRCUIT_KIND => (&[], &[]),
@@ -372,6 +373,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         | "pi"
         | MATH_FUNCTION
         | TRANSFER_FUNCTION_KIND
+        | AC_INJECTION_KIND
         | NOT_KIND
         | "sin"
         | "cos" => &[[-1, 0], [1, 0]],
@@ -429,6 +431,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "integrator" => "INT",
         "pi" => "PI",
         TRANSFER_FUNCTION_KIND => "TF",
+        AC_INJECTION_KIND => "AC",
         NOT_KIND => "NOT",
         "port" => "P",
         "inputPort" => "IN",
@@ -505,6 +508,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             | "pi"
             | MATH_FUNCTION
             | TRANSFER_FUNCTION_KIND
+            | AC_INJECTION_KIND
             | NOT_KIND
             | "sin"
             | "cos" => &[SignalInput, SignalOutput],

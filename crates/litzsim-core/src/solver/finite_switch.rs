@@ -1513,7 +1513,7 @@ impl<'a> BranchPoint<'a> {
         until: f64,
         stop: impl FnMut(f64) -> bool,
     ) -> Result<Self, Error> {
-        let state = initial(document.numeric())?;
+        let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
         let (state, wave) = advance(state, None, Some(tick), stop)?;
         let before = source_paths(&state.devices, state.integration.applied_s);
@@ -1575,16 +1575,20 @@ pub(crate) fn branch_tick(
 
 pub(super) fn simulate(
     document: &Document,
+    injection: Option<AcInjection<'_>>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
-    advance(initial(document)?, None, None, should_stop).map(finish)
+    advance(initial(document, injection)?, None, None, should_stop).map(finish)
 }
 
-fn initial(document: &Document) -> Result<State<'_>, Error> {
+fn initial<'a>(
+    document: &'a Document,
+    injection: Option<AcInjection<'_>>,
+) -> Result<State<'a>, Error> {
     let settings = &document.circuit().simulation;
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
-    let mut control = Control::compile(document, &connections, &signal_probes)?;
+    let mut control = Control::compile_for_run(document, &connections, &signal_probes, injection)?;
     let super::assemble::Assembly {
         devices,
         size,
@@ -2420,7 +2424,7 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) = simulate(&circuit, |_| false).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, None, |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

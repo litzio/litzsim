@@ -941,7 +941,7 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["phaseShiftPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["divide", undefined],
-    ["mathFunction", undefined], ["sin", undefined], ["cos", undefined], ["atan2", undefined],
+    ["acInjection", undefined], ["mathFunction", undefined], ["sin", undefined], ["cos", undefined], ["atan2", undefined],
     ["abcToAlphaBeta", undefined], ["alphaBetaToAbc", undefined],
     ["alphaBetaToDq", undefined], ["dqToAlphaBeta", undefined], ["gain", undefined],
     ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
@@ -1034,7 +1034,7 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["mathFunction", "수식"], ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
+    ["acInjection", "AC 주입"], ["mathFunction", "수식"], ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
     ["abcToAlphaBeta", "클라크 변환 (abc → αβ)"], ["alphaBetaToAbc", "역 클라크 변환 (αβ → abc)"],
     ["alphaBetaToDq", "파크 변환 (αβ → dq)"], ["dqToAlphaBeta", "역 파크 변환 (dq → αβ)"],
     ["multiply", "곱셈"], ["divide", "나눗셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
@@ -2266,11 +2266,11 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
-    ["sources", 5], ["passive", 5], ["switches", 3], ["control", 29], ["connections", 1], ["meters", 3],
+    ["sources", 5], ["passive", 5], ["switches", 3], ["control", 30], ["connections", 1], ["meters", 3],
   ]);
   assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
     ["센서", ["voltageSensor", "currentSensor"]],
-    ["지령·신호원", ["constant", "step", "ramp"]],
+    ["지령·신호원", ["constant", "step", "ramp", "acInjection"]],
     ["연산", ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
     ["제어기·블록", ["pi", "integrator", "transferFunction", "limiter", "sampler"]],
