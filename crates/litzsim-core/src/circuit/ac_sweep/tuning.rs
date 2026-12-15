@@ -6,7 +6,8 @@ mod targets;
 use super::{Point, Response, response};
 use crate::circuit::transfer::stored_numbers;
 use crate::circuit::{
-    Circuit, Document, Error, Part, PinKind, SampleTiming, TRANSFER_FUNCTION_KIND,
+    Circuit, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind, SampleTiming,
+    TRANSFER_FUNCTION_KIND,
 };
 use crate::waves::{FrequencyRatio, Fundamental};
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,12 +103,19 @@ pub struct Candidates {
 
 type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
+enum LoopSampling {
+    NoHold,
+    Sampled,
+    InjectionAfterSampler,
+}
+
 struct Paths<'a> {
     circuit: &'a Circuit,
     edges: Graph<'a>,
     inputs: Graph<'a>,
     outputs: Graph<'a>,
     periods: BTreeMap<&'a str, f64>,
+    sampling: LoopSampling,
 }
 
 fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
@@ -159,12 +167,33 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
             edges.entry(source).or_default().push(id);
         }
     }
+    let periods = crate::solver::sweep_sample_periods(doc, injection)?;
+    let mut sampling = LoopSampling::NoHold;
+    for &id in periods.keys() {
+        // Command latches constrain the PI rate but do not hold a loop signal.
+        if matches!(
+            circuit.parts[id].kind.as_str(),
+            "dutyPwm" | DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND
+        ) || !reaches(&edges, injection, id, None)
+            || !reaches(&edges, id, injection, None)
+        {
+            continue;
+        }
+        // A held output invalidates the measurement only when it reaches INJ
+        // over signal wires, without passing through the power stage.
+        if reaches(&downstream, id, injection, None) {
+            sampling = LoopSampling::InjectionAfterSampler;
+            break;
+        }
+        sampling = LoopSampling::Sampled;
+    }
     Ok(Paths {
         circuit,
         edges,
         inputs: upstream,
         outputs: downstream,
-        periods: crate::solver::sweep_sample_periods(doc, injection)?,
+        periods,
+        sampling,
     })
 }
 
@@ -218,22 +247,30 @@ fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
 // in a cycle when the injection is cut.
 fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Option<&'static str> {
     let graph = &paths.edges;
-    if !reaches(graph, injection, id, None) || !reaches(graph, id, injection, None) {
+    if matches!(paths.sampling, LoopSampling::InjectionAfterSampler) {
+        Some("injectionAfterSampler")
+    } else if !reaches(graph, injection, id, None) || !reaches(graph, id, injection, None) {
         Some("outsideLoop")
     } else if reaches(graph, injection, injection, Some(id)) {
         Some("bypass")
     } else if reaches(graph, id, id, Some(injection)) {
         Some("feedback")
     } else {
-        let clocked = |node: &str| paths.periods.contains_key(node);
-        let mut inputs = first_signals(&paths.inputs, id, clocked)
-            .into_iter()
-            .filter(|node| reaches(graph, injection, node, None));
         match (part.kind.as_str(), paths.periods.get(id)) {
-            (TRANSFER_FUNCTION_KIND | "pi", None) => inputs.next().map(|_| "heldInput"),
+            (TRANSFER_FUNCTION_KIND | "pi", None)
+                if matches!(paths.sampling, LoopSampling::Sampled) =>
+            {
+                Some("sampledLoop")
+            }
             ("pi", Some(&h)) => {
+                let clocked = |node: &str| paths.periods.contains_key(node);
                 let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
-                if inputs.any(|node| slower(paths.periods[node])) {
+                if first_signals(&paths.inputs, id, clocked)
+                    .into_iter()
+                    .any(|node| {
+                        slower(paths.periods[node]) && reaches(graph, injection, node, None)
+                    })
+                {
                     return Some("fastPi");
                 }
                 let outputs = first_signals(&paths.outputs, id, |node| {

@@ -425,33 +425,67 @@ fn normalize_carrier(doc: &mut Value) {
 }
 
 #[test]
-fn tuning_rejects_continuous_compensators_with_held_input() {
+fn tuning_rejects_all_candidates_for_injection_after_a_hold() {
+    for net in ["feedback", "duty"] {
+        let doc = split(BUCK, net);
+        assert_excluded(&doc, "PI", "injectionAfterSampler");
+    }
+
+    let dual = split(
+        include_str!("../../../examples/buck-dual-loop.litzsim"),
+        "voltage_feedback",
+    );
+    for id in ["PI_V", "PI_I"] {
+        assert_excluded(&dual, id, "injectionAfterSampler");
+    }
+}
+
+#[test]
+fn tuning_ignores_holds_on_reference_and_observation_branches() {
+    let mut doc = split(
+        include_str!("../../../examples/buck-s-variables.litzsim"),
+        "duty",
+    );
+    let sampler = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}}});
+    doc["parts"]["REF_H"] = sampler.clone();
+    doc["parts"]["OBS"] = sampler;
+    doc["nets"]["command"] = json!(["CMD.out", "REF_H.in"]);
+    doc["nets"]["held"] = json!(["REF_H.out", "ERR.in1"]);
+    doc["nets"]["duty"] = json!(["TF1.out", "AC1.in", "OBS.in"]);
+    assert_eq!(
+        candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
+        "TF1"
+    );
+}
+
+#[test]
+fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     let mut doc = comparator_buck();
     doc["variables"]["wc"] = json!("2*pi*1k");
     doc["parts"]["PI"] =
         json!({"type":"transferFunction","parameters":{"expression":"(0.05+125/s)*wc/(s+wc)"}});
-    assert_excluded(&doc, "PI", "heldInput");
+    assert_excluded(&doc, "PI", "sampledLoop");
 
     doc["parts"]["PI"]["parameters"]["expression"] = json!("0.05+125/s");
     doc["parts"]["TF"] = json!({"type":"transferFunction","parameters":{"expression":"wc/(s+wc)"}});
     doc["nets"]["filter"] = json!(["PI.out", "TF.in"]);
     doc["nets"]["duty"] = json!(["TF.out", "PWM.plus"]);
     for id in ["PI", "TF"] {
-        assert_excluded(&doc, id, "heldInput");
+        assert_excluded(&doc, id, "sampledLoop");
     }
     normalize_carrier(&mut doc);
     for id in ["PI", "TF"] {
-        assert_excluded(&doc, id, "heldInput");
+        assert_excluded(&doc, id, "sampledLoop");
     }
     doc["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":1}});
-    assert_excluded(&doc, "TF", "heldInput");
+    assert_excluded(&doc, "TF", "sampledLoop");
 
-    let mut doc = split(BUCK, "duty");
+    let mut doc = split(BUCK, "voltage_sense");
     doc["parts"]["TF"] =
         json!({"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"}});
     doc["nets"]["duty"] = json!(["PI.out", "TF.in"]);
-    doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
-    assert_excluded(&doc, "TF", "heldInput");
+    doc["nets"]["filter"] = json!(["TF.out", "PWM.duty"]);
+    assert_excluded(&doc, "TF", "sampledLoop");
     assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
 
     let mut chain = doc.clone();
@@ -466,7 +500,7 @@ fn tuning_rejects_continuous_compensators_with_held_input() {
     chain["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
     chain["nets"]["limited"] = json!(["LIM.out", "TF.in"]);
     for id in ["PI", "TF"] {
-        assert_excluded(&chain, id, "heldInput");
+        assert_excluded(&chain, id, "sampledLoop");
     }
     assert_eq!(
         candidates(&read(&chain), "AC1").unwrap().eligible[0].id,
@@ -474,20 +508,28 @@ fn tuning_rejects_continuous_compensators_with_held_input() {
     );
     // A PI following a continuous filter does not inherit the sampler clock.
     chain["parts"]["TF"] = doc["parts"]["PI"].clone();
-    assert_excluded(&chain, "TF", "heldInput");
-    assert_excluded(&chain, "PI", "heldInput");
+    assert_excluded(&chain, "TF", "sampledLoop");
+    assert_excluded(&chain, "PI", "sampledLoop");
 
-    // An analog sensor filter before the sampler remains eligible.
+    // A filter ahead of the injection still shares the sampled current loop.
+    doc["parts"]["VS"]["type"] = json!("currentSensor");
+    doc["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "C1.n", "R1.n", "VC.n"]);
+    doc["nets"]["sense"] = json!(["L1.n", "VS.p"]);
+    doc["nets"]["output"] = json!(["VS.n", "C1.p", "R1.p", "VC.p"]);
     doc["nets"]["voltage_sense"] = json!(["VS.out", "TF.in"]);
-    doc["nets"]["filter"] = json!(["TF.out", "ZOH_V.in"]);
-    doc["nets"]["duty"] = json!(["PI.out", "AC1.in"]);
-    assert!(
-        candidates(&read(&doc), "AC1")
-            .unwrap()
-            .eligible
-            .iter()
-            .any(|c| c.id == "TF")
-    );
+    doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
+    doc["nets"]["duty"] = json!(["PI.out", "PWM.duty"]);
+    assert_excluded(&doc, "TF", "sampledLoop");
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+
+    // An explicit PI clock alone is also a hold, even without a sampler.
+    doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
+    doc["layout"].as_object_mut().unwrap().remove("ZOH_V");
+    doc["nets"].as_object_mut().unwrap().remove("feedback");
+    doc["nets"]["added"] = json!(["AC1.out", "ERR.in2"]);
+    doc["parts"]["PI"]["parameters"]["sampleClock"] =
+        json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
+    assert_excluded(&doc, "TF", "sampledLoop");
 }
 
 #[test]
@@ -597,13 +639,13 @@ fn tuning_series_candidates_resolve_labels_and_reject_both_kinds_of_bypass() {
         Compensator::Pi { period_s: None, .. }
     ));
     let dual = include_str!("../../../examples/buck-dual-loop.litzsim");
-    let outer = read(&split(dual, "voltage_feedback"));
+    let outer = read(&split(dual, "voltage_sample"));
     let list = candidates(&outer, "AC1").unwrap();
     assert_eq!(list.eligible.len(), 1);
     assert_eq!(list.eligible[0].id, "PI_V");
     assert_eq!(list.excluded["PI_I"], "feedback");
     assert!(predict(&outer, &outer, "AC1", "PI_I", []).is_err());
-    let inner = read(&split(dual, "current_feedback"));
+    let inner = read(&split(dual, "current_sample"));
     let list = candidates(&inner, "AC1").unwrap();
     assert!(list.eligible.is_empty());
     assert_eq!(list.excluded["PI_I"], "feedback");
