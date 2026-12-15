@@ -133,6 +133,15 @@ The destination keeps its simulation settings.",
         "Evaluate draft setVariable or setParameter operations without writing the circuit. Returns the input revision and the candidate's variables, resolved parameters and transfer functions.",
     ),
     (
+        "step-response",
+        "FILE [--preview | --request STEP.json] [--expect REV]",
+        "Use --preview for DC loops, stimuli, feedback channels and editable compensators.
+Default: raise a DC reference by 10%. One fixed PWM is required.
+Example request: {\"stimulus\":{\"kind\":\"resistance\",\"id\":\"R1\",\"after\":5},\"averages\":true}.
+Optional: sum, channel, start_s, duration_s, tolerance (fraction), blockId, in, compareOps (array of edits).
+Only completed runs have metrics. Peak and settling times are relative to the actual step.",
+    ),
+    (
         "run",
         "FILE OUT",
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",

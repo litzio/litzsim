@@ -92,6 +92,20 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 실행 중이거나 측정이 끝나지 않은 조건의 폴더는 자동 정리하지 않습니다. 일시적으로 보관 한도를 넘으면 측정이 끝날 때 다시 정리합니다. 먼저 접수한 조건의 폴더가 정리돼도 결과 표에 `runId`와 측정값은 남고 `runDirectory: null`, `runDirectoryReason: "pruned"`가 표시됩니다. 표를 받은 뒤에도 다음 실행에서 폴더가 정리될 수 있습니다. 계속 보관할 실행은 `pin`으로 고정합니다.
 
+## 계단 응답 실행
+
+`litzsim serve`의 한 연결에서 [계단 응답](cli.md#계단-응답)을 실행합니다. 고정 주파수 PWM 하나와 직류 지령, 저항 부하를 지원합니다.
+
+1. `stepResponsePreview`에 작업본 `document`를 보내 후보와 `revision`을 받습니다.
+2. `stepResponseStart`에 같은 `document`, 저장 파일 경로 `file`, `expectedRevision`을 보냅니다. 선택 사항인 `settings`는 CLI 요청 파일과 같은 객체입니다. 응답의 `stepId`로 조회합니다.
+3. `stepResponseStatus`에 `stepId`를 보냅니다. 실행 중인 각 행에 `simulatedTime`, `stopTime`(초), `stage`(`warmup` 또는 `observation`)가 있습니다. `stepResponseStop`에도 같은 ID를 보냅니다. `done: true` 응답은 한 번만 받으며 조회 성공은 `ok`, 실행 성공은 `stepOk`입니다.
+
+`rows`는 `before`, `after` 순입니다. 실패·중지된 행에는 지표가 없고 완료한 행은 유지됩니다. 계단 직전 20주기 중 하나라도 허용대를 벗어나면 비교를 보류합니다(`comparisonReady: false`). 직전 또는 마지막 20주기 평균이 모두 허용대의 같은 쪽 밖에 있고 변동 폭이 허용 반폭의 10% 이내이면 표본 시점을 확인하라는 안내가 나옵니다. PWM 한 시점의 표본은 목표를 따라도 주기 평균은 다를 수 있습니다. 이 안내는 정착 판정을 바꾸지 않습니다.
+
+요청에 `"averages":true`를 넣으면 직전 20주기의 `preAverages`와 계단 이후의 `averages`를 받습니다. 계단을 0초로 놓고 주기 번호를 각각 −20과 0부터 세면 점의 시각은 `(번호 + 0.5) × period_s`입니다. `rawRange`는 마지막 주기의 원파형 최솟값과 최댓값입니다.
+
+실행별 `case.json`에 원본 리비전, 계단 조건, 편집 연산, 빌드가 남습니다. 같은 연결에서 파일별로 최근 완료한 조정 전 결과를 기억합니다. 해석 리비전, 사본의 해석 조건, 빌드, 계단과 채널·관찰 구간·허용대가 같은 비교에서는 조정 후만 실행합니다(`reused: true`). 파형이 정리되면 `runId`와 집계값은 남고 `runDirectory`는 `null`입니다.
+
 ## AC 스윕 요약
 
 [AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/sweeps/<회로 파일 이름>/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.

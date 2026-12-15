@@ -4749,6 +4749,120 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
 }
 
 #[test]
+fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
+    let folder = TestDirectory::new("step-response");
+    let file = folder.0.join("buck.litzsim");
+    let source = include_bytes!("../../../examples/buck-ac-sweep.litzsim");
+    std::fs::write(&file, source).unwrap();
+    let doc: Value = serde_json::from_slice(source).unwrap();
+    let cli = folder.run(&["step-response", "buck.litzsim"], true);
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |value: Value| -> Value {
+        writeln!(input, "{value}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let preview = request(json!({"op":"stepResponsePreview","document":doc}));
+    assert_eq!(
+        preview,
+        folder.run(&["step-response", "buck.litzsim", "--preview"], true)
+    );
+    assert_eq!(preview["loops"][0]["defaultChannel"], "VC_V");
+    let mut start =
+        json!({"op":"stepResponseStart","file":file,"document":doc,"expectedRevision":"stale"});
+    assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
+    start["expectedRevision"] = preview["revision"].clone();
+    let mut before = Value::Null;
+    for case in ["single", "compare", "invalid", "stop"] {
+        let mut settings =
+            json!({"compareOps":[{"op":"setParameter","id":"PI","key":"ki","value":62.5}]});
+        match case {
+            "single" => settings = json!({}),
+            "compare" => settings["averages"] = json!(true),
+            "invalid" => settings["compareOps"][0]["key"] = json!("initialIntegral"),
+            "stop" => settings["duration_s"] = json!(100),
+            _ => unreachable!(),
+        }
+        start["settings"] = settings;
+        let accepted = request(start.clone());
+        assert_eq!(accepted["ok"], true, "{accepted}");
+        let id = &accepted["stepId"];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut stopped = false;
+        let result = loop {
+            let status = request(json!({"op":"stepResponseStatus","stepId":id}));
+            assert_eq!(status["stepId"], *id, "{status}");
+            if status["rows"][0]["reused"] == true {
+                assert!(status["rows"][0]["runDirectory"].is_null());
+            }
+            if status["done"] == true {
+                break status;
+            }
+            if case == "stop" && !stopped && status["rows"][0]["status"] == "running" {
+                assert_eq!(request(start.clone())["error"]["code"], "runInProgress");
+                assert_eq!(
+                    request(json!({"op":"stepResponseStop","stepId":id}))["ok"],
+                    true
+                );
+                stopped = true;
+            }
+            assert!(std::time::Instant::now() < deadline, "{status}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let a = &result["rows"][0];
+        let b = &result["rows"][1];
+        match case {
+            "single" => {
+                assert_eq!(a["peak"], cli["rows"][0]["peak"]);
+                assert!(a["peak"].is_number() && a.get("averages").is_none());
+                before = a.clone();
+                assert_eq!(
+                    request(json!({"op":"delete","directory":folder.0,"runId":a["runId"]}))["ok"],
+                    true
+                );
+            }
+            "compare" | "invalid" => {
+                assert_eq!(a["runId"], before["runId"]);
+                assert_eq!(a["runDirectoryReason"], "pruned");
+                assert!(a["runDirectory"].is_null());
+                assert_eq!(a["peak"], before["peak"]);
+                if case == "compare" {
+                    assert_eq!(result["stepOk"], true);
+                    assert_eq!(a["averages"].as_array().unwrap().len(), 400);
+                    assert_eq!(a["preAverages"].as_array().unwrap().len(), 20);
+                    assert_eq!(b["peakAtEnd"], true);
+                    assert_eq!(result["applyOps"], start["settings"]["compareOps"]);
+                } else {
+                    assert_eq!(result["stepOk"], false);
+                    assert!(a.get("averages").is_none() && b.get("peak").is_none());
+                    assert_eq!(b["stage"], "candidate");
+                    assert_eq!(result["applyOps"], json!([]));
+                }
+            }
+            "stop" => {
+                assert!(stopped);
+                assert_eq!(a["status"], "canceled");
+                assert_ne!(a["runId"], before["runId"]);
+                assert!(a.get("peak").is_none() && b.get("peak").is_none());
+            }
+            _ => unreachable!(),
+        }
+    }
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+    assert_eq!(std::fs::read(file).unwrap(), source);
+}
+
+#[test]
 fn serve_ac_sweep_preview_stop_and_saved_results() {
     let folder = TestDirectory::new("serve-ac-sweep");
     let file = folder.0.join("buck.litzsim");

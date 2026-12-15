@@ -353,6 +353,31 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 - 분기 시각을 기록할 때는 기존 저항으로 좌극한을 기록합니다. 그 시각의 표본·제어 처리를 마치고 저항 변경과 전환을 함께 반영합니다. 같은 저항값을 지정하면 분기 때문에 행이 추가되지는 않습니다.
 - 공통 해석이 실패하면 모든 갈래가 영향을 받습니다. 개별 조건의 실패나 중지는 다른 갈래에 영향을 주지 않습니다. [한 갈래 재실행](runs.md#일괄-실행의-조건-기록)에는 분기 전 원본과 해당 행의 목록을 사용합니다.
 
+### 계단 응답
+
+고정 주파수 PWM 하나로 제어하는 직류 지령이나 출력 양단의 저항 부하를 바꿔 봅니다. AC 주입 블록은 없어도 됩니다. 원본을 저장하지 않고 각 사본을 초기조건부터 실행합니다.
+
+```powershell
+litzsim step-response examples/buck-ac-sweep.litzsim --preview
+litzsim step-response examples/buck-ac-sweep.litzsim
+```
+
+`--preview`는 `revision`, 루프별 지령·부하(`stimuli`), 출력(`outputs`), 보상기(`compensators`), 기본값과 제외 사유(`excluded`)를 보여 줍니다. 두 번째 명령은 40 ms에 REF를 2.5 → 2.75 V로 올리고 40 ms 더 관찰합니다. VC_V의 오버슈트는 약 10.18 mV, 정착 시간은 13.7 ms입니다.
+
+부하를 바꾸면서 PI 조정 전후를 비교하려면 다음 내용을 UTF-8로 저장하고 `litzsim step-response FILE --request step.json --expect REV`를 실행합니다. `REV`는 미리보기의 리비전입니다.
+
+```json
+{
+  "stimulus": {"kind":"resistance","id":"R1","after":5},
+  "compareOps": [{"op":"setParameter","id":"PI","key":"ki","value":62.5}]
+}
+```
+
+- `stimulus`의 기본은 지령(`reference`) +10%이고, 저항은 기본 절반입니다. 0 지령은 `after`가 필요합니다. 기본 선택이 없으면 `sum`, `stimulus.id`, `channel`을 지정합니다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`에 정의 이름을 줍니다. `compareOps`를 빼면 현재 회로만 실행합니다.
+- `start_s`와 `duration_s`는 각각 종료 시각과 40 ms 중 긴 쪽이 기본이며 PWM 경계까지 올립니다. `tolerance`는 지령 변화량 또는 부하 시험의 유지 목표 절댓값에 대한 비율입니다(기본 0.02). `target ± band`가 허용대입니다.
+- 표준 오류에서 전 → 후를 비교합니다. 표준 출력 JSON의 `under`, `over`, `peak`는 출력 단위이고 `peak_s`, `settled_s`는 실제 계단 시각 `start_s`부터 잰 초입니다. 주기 평균이 끝까지 10주기 이상 허용대에 머문 첫 시각이 정착 시간입니다. 미정착이면 `null`입니다. 적용할 때는 `applyOps`와 해당하는 `in`만 사용합니다.
+- [상주 요청과 그래프 데이터](runs.md#계단-응답-실행)에서 진행·중지와 경고를 확인합니다.
+
 ### AC 스윕
 
 [폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. `ZOH_V`는 PWM 주기가 시작될 때마다 전압을 읽습니다. `fsw`를 바꾸면 스위칭 주파수와 표본 주파수가 함께 바뀝니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
