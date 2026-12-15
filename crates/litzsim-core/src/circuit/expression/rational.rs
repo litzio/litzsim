@@ -61,14 +61,12 @@ impl<'a> Term<'a> {
         numerator: Polynomial,
         denominator: Polynomial,
     ) -> Result<Self, Problem> {
-        if denominator.coefficients[denominator.degree] == 0.0 {
-            return Err(Problem::domain(
-                "denominator leading coefficient must be nonzero",
-            ));
-        }
+        // The next operation must see the same degrees for inline and named operands.
+        let denominator = denominator.trimmed();
+        denominator.check_divisor()?;
         Ok(Self::Transfer {
             source,
-            numerator,
+            numerator: numerator.trimmed(),
             denominator,
         })
     }
@@ -89,17 +87,20 @@ impl<'a> Term<'a> {
             }
             Ok(result)
         };
-        Self::fraction(
-            "tf",
-            polynomial("numerator", numerator)?,
-            polynomial("denominator", denominator)?,
-        )
+        let numerator = polynomial("numerator", numerator)?;
+        let denominator = polynomial("denominator", denominator)?;
+        if denominator.coefficients[denominator.degree] == 0.0 {
+            return Err(Problem::domain(
+                "denominator leading coefficient must be nonzero",
+            ));
+        }
+        Self::fraction("tf", numerator, denominator)
     }
 
     pub(in crate::circuit) fn coefficients(self) -> (Vec<f64>, Vec<f64>) {
         (
-            self.numerator().descending(true),
-            self.denominator().descending(false),
+            self.numerator().descending(),
+            self.denominator().descending(),
         )
     }
 
@@ -145,11 +146,11 @@ impl<'a> Term<'a> {
         let (a, b) = (self.numerator(), self.denominator());
         let (c, d) = (rhs.numerator(), rhs.denominator());
         if polynomial_sides {
-            return Self::fraction(
+            return Ok(Self::Transfer {
                 source,
-                a.binary(op, c, MAX_ORDER)?,
-                Polynomial::constant(1.0),
-            );
+                numerator: a.binary(op, c, MAX_ORDER)?,
+                denominator: Polynomial::constant(1.0),
+            });
         }
 
         // Bound every product before expanding any of them. Do not cancel common factors.
@@ -202,7 +203,7 @@ impl<'a> Term<'a> {
 
 impl Polynomial {
     fn check_divisor(self) -> Result<(), Problem> {
-        if self.coefficients[..=self.degree].iter().all(|&v| v == 0.0) {
+        if self.degree == 0 && self.coefficients[0] == 0.0 {
             return Err(division_by_zero());
         }
         Ok(())

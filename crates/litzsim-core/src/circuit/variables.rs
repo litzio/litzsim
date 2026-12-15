@@ -753,6 +753,9 @@ mod s_variables {
             "tf":"sqrt(4)", "FromArray":"tf([Kp, max(Ki, tf)], [1, 0])",
             "Closed":"Gc/(1+Gc)", "Inverse":"-(s+1)**(-tf)",
             "A":"Gc*Gc", "B":"A*A", "C":"B*B",
+            "Tf":0, "Off":"1/(Tf*s+1)", "Small":"1/(1e-100*s+1)",
+            "Reduced":"1/(s^2-s^2+s)", "Squared":"(1/(1e-200*s+1))^2",
+            "F":"tf([0,100],[1,100])", "H":"(s+10)^8/(s+12)^7", "Y":"F*H",
             "Filter":"10000^2/(s+10000)^2", "Six":"Filter^3",
             "Constant":"s^0", "Zero":"s-s", "Gain":"tf([1],[2])"
         }))
@@ -776,6 +779,27 @@ mod s_variables {
                 vec![1e24],
                 vec![1., 6e4, 15e8, 20e12, 15e16, 6e20, 1e24],
             ),
+            ("Off", vec![1.], vec![1.]),
+            ("Small", vec![1.], vec![1e-100, 1.]),
+            ("Reduced", vec![1.], vec![1., 0.]),
+            ("Squared", vec![1.], vec![2e-200, 1.]),
+            ("F", vec![100.], vec![1., 100.]),
+            // Binomial expansion of 100(s+10)^8 / ((s+100)(s+12)^7).
+            (
+                "Y",
+                vec![100., 8000., 280000., 5600000., 7e7, 56e7, 28e8, 8e9, 1e10],
+                vec![
+                    1.,
+                    184.,
+                    11424.,
+                    362880.,
+                    6773760.,
+                    77801472.,
+                    543449088.,
+                    2126020608.,
+                    3583180800.,
+                ],
+            ),
             ("Constant", vec![1.], vec![1.]),
             ("Zero", vec![0.], vec![1.]),
             ("Gain", vec![1.], vec![2.]),
@@ -798,6 +822,21 @@ mod s_variables {
             expression.transfer(&values).unwrap(),
             values["Alias"].coefficients()
         );
+
+        let source = serde_json::from_value(json!({
+            "Kp":0, "Ki":200, "C":"Kp+Ki/s", "T":"500/(s+500)",
+            "Named":"T/C", "Inline":"T/(Kp+Ki/s)", "Reciprocal":"T*C^-1"
+        }))
+        .unwrap();
+        let values = resolve_variables(&source, Syntax::Rational).unwrap();
+        // T / (200/s) = 500s / (200s + 100000).
+        for name in ["Named", "Inline", "Reciprocal"] {
+            assert_eq!(
+                values[name].coefficients(),
+                (vec![500., 0.], vec![200., 100000.]),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -816,7 +855,8 @@ mod s_variables {
             ("tf([],[1])", "syntax", "Expected"),
             ("tf([missing],[1,0])", "undefined", "missing"),
             ("2mH/s", "syntax", "Ambiguous unit"),
-            ("1/(s^2-s^2+s)", "domain", "leading coefficient"),
+            ("1/(0*s+0)", "nonFinite", "Division by zero"),
+            ("tf([1],[1e-200])^2", "nonFinite", "Division by zero"),
             ("1/(s-s)", "nonFinite", "Division by zero"),
             ("(s-s)^-1", "nonFinite", "Division by zero"),
             ("s^0.5", "domain", "integer"),

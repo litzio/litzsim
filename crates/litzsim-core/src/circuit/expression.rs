@@ -410,8 +410,8 @@ impl<'a> Expression<'a> {
         };
         let terms = self.evaluate(values, true)?;
         Ok((
-            terms[numerator].numerator().descending(true),
-            terms[denominator].numerator().descending(false),
+            terms[numerator].numerator().trimmed().descending(),
+            terms[denominator].numerator().descending(),
         ))
     }
 
@@ -920,7 +920,7 @@ impl<'a> Parser<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Polynomial {
     coefficients: [f64; MAX_EXPRESSION_ORDER + 1],
-    // Keep the degree of the expression even if a coefficient evaluates to zero.
+    // v22 keeps the written degree until the numerator is exported.
     degree: usize,
 }
 
@@ -949,12 +949,19 @@ impl Polynomial {
         })
     }
 
-    pub(super) fn descending(&self, trim: bool) -> Vec<f64> {
-        let mut degree = self.degree;
-        while trim && degree > 0 && self.coefficients[degree] == 0.0 {
-            degree -= 1;
+    fn trimmed(mut self) -> Self {
+        while self.degree > 0 && self.coefficients[self.degree] == 0.0 {
+            self.degree -= 1;
         }
-        self.coefficients[..=degree].iter().rev().copied().collect()
+        self
+    }
+
+    fn descending(&self) -> Vec<f64> {
+        self.coefficients[..=self.degree]
+            .iter()
+            .rev()
+            .copied()
+            .collect()
     }
 
     fn scalar(self, context: &str) -> Result<f64, Problem> {
