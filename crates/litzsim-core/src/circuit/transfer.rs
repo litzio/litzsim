@@ -3,7 +3,7 @@ use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The highest denominator order. Higher orders are connected in series.
+/// File and expression limit, independent of the solver storage sizes.
 pub(crate) const MAX_ORDER: usize = 3;
 pub(super) const INITIAL_STATE: &str = "initialState";
 
@@ -52,14 +52,17 @@ impl TransferFunction {
         let Some(order) = denominator.len().checked_sub(1).filter(|&order| order > 0) else {
             return Err(domain(
                 "denominator",
-                "denominator must have order 1 to 3 (2 to 4 coefficients); use a gain for a constant".into(),
+                format!(
+                    "denominator must have order 1 to {MAX_ORDER} (2 to {} coefficients); use a gain for a constant",
+                    MAX_ORDER + 1
+                ),
             ));
         };
         if order > MAX_ORDER {
             return Err(domain(
                 "denominator",
                 format!(
-                    "denominator order {order} exceeds 3; connect transfer functions in series"
+                    "denominator order {order} exceeds {MAX_ORDER}; connect transfer functions in series"
                 ),
             ));
         }
