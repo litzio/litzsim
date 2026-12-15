@@ -318,8 +318,10 @@ fn paired_times(wave: &Waveform) -> Vec<f64> {
 
 #[test]
 fn bridge_waveform_reopens_with_commutation_near_a_grid_sample() {
-    let mut input: Value =
-        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    let mut input: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/solver/diode-bridge.litzsim"
+    ))
+    .unwrap();
     input["simulation"]["stopTime_s"] = json!(0.05);
     let path = std::env::temp_dir().join(format!(
         "litzsim-bridge-grid-event-{}.litzwave",
@@ -969,7 +971,7 @@ fn renamed_clamp_buck_keeps_scheduled_times_and_natural_events() {
     assert_eq!(rows.last().unwrap()[0], 2.0 * BUCK_PERIOD);
 }
 
-// examples/buck.litzsim: x = (iL, Uc), v = R (Uc + ESR iL)/(R + ESR),
+// tests/fixtures/solver/buck.litzsim: x = (iL, Uc), v = R (Uc + ESR iL)/(R + ESR),
 // x' = ((Vs - v)/L, (iL - v/R)/C) with Vs = 5 V until 50 us and 0 afterwards.
 // One BE step is (I - hA)^-1 (x + hb). In the freewheel step that contains
 // the root, the partial-step current numerator i + tau (A12 U - A22 i)
@@ -1009,7 +1011,7 @@ fn buck_first_extinction_is_the_discrete_root_and_converges() {
     let (supply, inductance) = (5.0, 1e-3);
     let leak = supply / SWITCH_OFF_OHMS;
     let mut input: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     for part in ["D1", "Q1", "L1"] {
         input["parts"][part]["record"] = json!({"voltage":true,"current":true});
     }
@@ -1611,7 +1613,7 @@ fn trapezoidal_buck_extinctions_restart_at_fixed_storage() {
     let leak = supply / SWITCH_OFF_OHMS;
     let time_limit = NATURAL_TIME_FRACTION * step;
     let mut input: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     for part in ["D1", "Q1", "L1"] {
         input["parts"][part]["record"] = json!({"current":true,"voltage":true});
     }
@@ -2198,9 +2200,10 @@ fn synchronous_buck_diode_handoff_preserves_the_inductor_and_capacitor() {
             [c * slope + out / resistance, out]
         };
         for h in [100e-9, 50e-9] {
-            let mut input: Value =
-                serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim"))
-                    .unwrap();
+            let mut input: Value = serde_json::from_str(include_str!(
+                "../../../tests/fixtures/solver/synchronous-buck.litzsim"
+            ))
+            .unwrap();
             input["simulation"]["timeStep_s"] = json!(h);
             input["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
             input["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(initial_voltage);

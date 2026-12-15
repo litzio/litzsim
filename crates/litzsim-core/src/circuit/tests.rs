@@ -8,7 +8,7 @@ mod save_test;
 
 const RC: &[u8] = include_bytes!("../../../../examples/rc.litzsim");
 const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
-const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
+const BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/solver/buck.litzsim");
 // Automatic editing and migration cases need the original required bends.
 const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.litzsim");
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
@@ -3385,7 +3385,7 @@ fn series_insertion_finds_the_nearest_clear_position_without_moving_fixed_wires(
 
     // At x=10 the body hits gnd. At x=9 and 11 a pin hits it instead.
     let d = Document::from_bytes(include_bytes!(
-        "../../../../examples/interleaved-buck.litzsim"
+        "../../../../tests/fixtures/solver/interleaved-buck.litzsim"
     ))
     .unwrap();
     let after = route_batch(
@@ -3507,7 +3507,7 @@ fn fixed_buck_cuts_keep_file_ids_and_meter_polarity() {
 #[test]
 fn fixed_route_connects_not_to_synchronous_gate() {
     let d = Document::from_bytes(include_bytes!(
-        "../../../../examples/synchronous-buck.litzsim"
+        "../../../../tests/fixtures/solver/synchronous-buck.litzsim"
     ))
     .unwrap();
     let mut ops = operation_schema()["examples"]

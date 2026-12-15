@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="837" height="550" viewBox="-52 64 837 550" font-family="'Pretendard Variable', Pretendard, 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif" text-anchor="middle" dominant-baseline="central">
+<rect x="-52" y="64" width="837" height="550" fill="white"/>
+<g stroke="#000" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" fill="none">
+<path d="M0 288L0 320"/>
+<path d="M0 320L248 320A8 8 0 0 1 264 320L480 320"/>
+<path d="M480 320L480 352"/>
+<path d="M480 320L480 160"/>
+<path d="M0 320L0 544"/>
+<path d="M256 160L256 224"/>
+<path d="M256 224L256 352"/>
+<path d="M0 224L256 224"/>
+<path d="M704 288L704 448"/>
+<path d="M480 448L704 448"/>
+<path d="M480 448L480 416"/>
+<path d="M256 448L480 448"/>
+<path d="M256 448L256 416"/>
+<path d="M256 96L480 96"/>
+<path d="M480 96L704 96"/>
+<path d="M704 96L704 224"/>
+<g opacity="1"><g stroke="#000" transform="translate(256 128) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(480 128) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(480 384) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(256 384) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(0 576) scale(1 1) rotate(0)">
+<polyline points="0,-32 0,-4"/>
+<polyline points="-12,-4 12,-4"/>
+<polyline points="-8,1 8,1"/>
+<polyline points="-3,6 3,6"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(704 256) scale(1 1) rotate(90)">
+<polyline points="-32,0 -24,0 -20,-8 -12,8 -4,-8 4,8 12,-8 20,8 24,0 32,0"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(0 256) scale(1 1) rotate(0)">
+<circle cx="0" cy="0" r="20" fill="none"/>
+<polyline points="0,-32 0,-20"/>
+<polyline points="0,20 0,32"/>
+<path d="M-14,0C-10,-15 -5,-15 0,0"/>
+<path d="M0,0C5,15 10,15 14,0"/>
+</g>
+</g>
+</g>
+<circle cx="0" cy="320" r="3.5" fill="#000"/>
+<circle cx="480" cy="320" r="3.5" fill="#000"/>
+<circle cx="256" cy="224" r="3.5" fill="#000"/>
+<circle cx="480" cy="448" r="3.5" fill="#000"/>
+<circle cx="480" cy="96" r="3.5" fill="#000"/>
+<text x="284" y="117" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D1</text>
+<text x="508" y="117" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D2</text>
+<text x="508" y="373" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D3</text>
+<text x="284" y="373" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D4</text>
+<text x="34" y="565" font-size="16" font-weight="700" fill="#000" textLength="30" lengthAdjust="spacingAndGlyphs">GND</text>
+<text x="724" y="245" font-size="16" font-weight="700" fill="#000" textLength="10" lengthAdjust="spacingAndGlyphs">R</text>
+<text x="735" y="268.5" font-size="13" font-weight="400" fill="#000" textLength="32" lengthAdjust="spacingAndGlyphs">10 Ω</text>
+<text x="32" y="245" font-size="16" font-weight="700" fill="#000" textLength="10" lengthAdjust="spacingAndGlyphs">V</text>
+<text x="59" y="268.5" font-size="13" font-weight="400" fill="#000" textLength="64" lengthAdjust="spacingAndGlyphs">12 V RMS</text>
+</svg>

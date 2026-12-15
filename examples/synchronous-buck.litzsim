@@ -4,25 +4,25 @@
     "C1": {
       "type": "capacitor",
       "parameters": {
-        "capacitance_F": 0.00001,
+        "capacitance_F": 4.7e-05,
         "esr_ohm": 0.0,
-        "initialVoltage_V": 22.0
+        "initialVoltage_V": 3.295
       }
     },
     "CAR1": {
       "type": "carrier",
       "parameters": {
         "amplitude_pp": 1.0,
-        "frequency_Hz": 100000.0,
+        "frequency_Hz": "fsw",
         "offset": 0.5,
-        "phase_deg": 0.0,
+        "phase_deg": "360*dead*fsw",
         "waveform": 1.0
       }
     },
     "CMD": {
       "type": "constant",
       "parameters": {
-        "value": 0.3
+        "value": "duty+2*dead*fsw"
       }
     },
     "CMP1": {
@@ -32,10 +32,6 @@
         "output": true
       }
     },
-    "D1": {
-      "type": "diode",
-      "parameters": {}
-    },
     "GND": {
       "type": "ground",
       "parameters": {}
@@ -43,8 +39,8 @@
     "L1": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 0.000014985507246376809,
-        "initialCurrent_A": 0.0
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 2.702
       },
       "record": {
         "current": true
@@ -53,8 +49,8 @@
     "PWM": {
       "type": "pwm",
       "parameters": {
-        "duty": 0.27,
-        "frequency_Hz": 100000.0
+        "duty": "duty",
+        "frequency_Hz": "fsw"
       },
       "record": {
         "output": true
@@ -66,18 +62,21 @@
     },
     "Q2": {
       "type": "nmos",
-      "parameters": {}
+      "parameters": {},
+      "record": {
+        "current": true
+      }
     },
     "R1": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 120.0
+        "resistance_ohm": 1.0
       }
     },
     "V1": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 48.0
+        "voltage_V": 12.0
       }
     },
     "VC": {
@@ -97,7 +96,6 @@
     "ground": [
       "GND.ref",
       "V1.n",
-      "D1.a",
       "C1.n",
       "R1.n",
       "VC.n",
@@ -119,7 +117,6 @@
     ],
     "sw": [
       "Q1.s",
-      "D1.k",
       "L1.p",
       "Q2.d"
     ],
@@ -143,10 +140,6 @@
     },
     "CMP1": {
       "x": 9,
-      "y": 18
-    },
-    "D1": {
-      "x": 20,
       "y": 18
     },
     "GND": {
@@ -195,10 +188,6 @@
           19
         ],
         [
-          20,
-          19
-        ],
-        [
           28,
           19
         ],
@@ -219,10 +208,6 @@
           21
         ],
         [
-          20,
-          21
-        ],
-        [
           28,
           21
         ],
@@ -238,27 +223,27 @@
       "edges": [
         [
           0,
-          6
+          5
         ],
         [
           1,
-          7
+          6
         ],
         [
           2,
-          8
+          7
         ],
         [
           3,
-          9
+          8
         ],
         [
           4,
-          10
+          9
         ],
         [
           5,
-          11
+          6
         ],
         [
           6,
@@ -271,24 +256,15 @@
         [
           8,
           9
-        ],
-        [
-          9,
-          10
-        ],
-        [
-          10,
-          11
         ]
       ],
       "pins": {
-        "C1.n": 3,
-        "D1.a": 2,
-        "GND.ref": 7,
+        "C1.n": 2,
+        "GND.ref": 6,
         "Q2.s": 1,
-        "R1.n": 4,
+        "R1.n": 3,
         "V1.n": 0,
-        "VC.n": 5
+        "VC.n": 4
       }
     },
     "input": {
@@ -395,8 +371,13 @@
     }
   },
   "simulation": {
-    "timeStep_s": 1e-7,
-    "stopTime_s": 0.00006,
+    "timeStep_s": 1e-08,
+    "stopTime_s": 5e-05,
     "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "fsw": "200kHz",
+    "duty": 0.275,
+    "dead": "50n"
   }
 }

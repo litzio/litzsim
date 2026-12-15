@@ -115,7 +115,7 @@
           <div class="scope-head wrap">
             <p class="eyebrow">Solver output</p>
             <h2 id="scope-title">From a 140 ms waveform<br>to switching ripple</h2>
-            <p class="scope-lede">Inspect the link voltage as it recovers in a two-phase interleaved totem-pole PFC, then zoom in to one switching period to compare the inductor currents. The plot shows the minimum and maximum in each visible bin across 280,001 rows recorded at 1 µs intervals.</p>
+            <p class="scope-lede">Inspect the link voltage as it recovers in a two-phase interleaved totem-pole PFC, then zoom in to one switching period to compare the inductor currents. The 140 ms simulation uses a 500 ns solver step and records at 1 µs intervals. The plot shows the minimum and maximum in each visible bin across 280,001 rows.</p>
           </div>
           <div class="scope-screen">
             <canvas data-scope-canvas role="img" aria-label="Inductor currents L1_A and L2_A and link voltage Cdc_V of the PFC example. The view can zoom from the full 140 ms down to the switching period."></canvas>
@@ -267,22 +267,22 @@
           <div class="term" data-term>
             <div class="term-bar"><span>Measure load current in a buck converter</span><small>CLI</small></div>
             <pre class="term-body" tabindex="0"><code><span class="t-c"># Insert an ammeter in the branch between the inductor and the load</span>
-<span class="t-p">$</span> litzsim apply buck.litzsim --expect 41c6ffa8… --ops ops.json
+<span class="t-p">$</span> litzsim apply buck.litzsim --expect ef3f8b83… --ops ops.json
 <span class="t-in">[{"op":"insertInBranch","type":"ammeter",
-  "terminals":["L1.n","R1.p"],"from":[512,128],"to":[640,128]}]</span>
+  "terminals":["L1.n","R1.p"],"from":[576,64],"to":[672,64]}]</span>
 <span class="t-out">{"receipt":{"created":["AM1"],
   "nets":{"output":{"before":["L1.n","C1.p","R1.p","VC.p"],
                     "after": ["L1.n","C1.p","AM1.p"]},
           "net1":  {"before":null,"after":["AM1.n","R1.p","VC.p"]}},
-  "beforeRevision":"41c6ffa8…","afterRevision":"3e282693…"}}</span>
+  "beforeRevision":"ef3f8b83…","afterRevision":"53047656…"}}</span>
 
 <span class="t-p">$</span> litzsim run buck.litzsim buck.litzwave
-<span class="t-out">{"ok":true,"rows":10045,"stopTime_s":0.001,"warnings":[],
- "channels":["time","AM1_A","VC_V","PWM_out"]}</span>
+<span class="t-out">{"ok":true,"rows":24361,"stopTime_s":0.0012,"warnings":[],
+ "channels":["time","AM1_A","L1_A","VC_V","PWM_out"]}</span>
 
-<span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.0008 --to 0.001
-<span class="t-out">{"name":"AM1_A","unit":"A","average":0.0047204,"rms":0.0047211,
- "minimum":0.0046142,"maximum":0.0048675}</span></code></pre>
+<span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.001 --to 0.0012
+<span class="t-out">{"name":"AM1_A","unit":"A","average":2.4999871,"rms":2.5000039,
+ "minimum":2.4866866,"maximum":2.5119008}</span></code></pre>
             <p class="term-note">In <code>buck.litzsim</code>, the ammeter reads positive from <code>terminals[0]</code> toward <code>terminals[1]</code>. The output excerpt uses shortened hashes and rounded values.</p>
           </div>
         </div>
@@ -394,36 +394,33 @@
     <section class="ex" id="examples" aria-labelledby="ex-title">
       <div class="wrap">
         <p class="eyebrow">Bundled examples</p>
-        <h2 id="ex-title">Explore power converters<br>with 25 examples</h2>
+        <h2 id="ex-title">Explore power converters<br>with 22 examples</h2>
         <p class="section-lede">Browse the waveforms to find a circuit and try different component values or control settings. On the LitzSim start screen, select <b>Examples</b> (예제), click <b>Make a copy</b> (사본 만들기) in the circuit’s row, and choose where to save and what to name the copy. It opens in a new circuit tab.</p>
         <ul class="ex-grid" data-examples>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/pfc.litzsim" data-example="pfc"><b>Two-phase interleaved totem-pole PFC</b><span>Link-voltage regulation and current tracking of both phases as the load goes from 50% to 100%</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clllc-current-loop.litzsim" data-example="clllc-current-loop"><b>CLLLC battery charging current control</b><span>A PI changes the switching frequency to hold the charging current of a 400 V battery at 6 A</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-dual-loop.litzsim" data-example="buck-dual-loop"><b>Closed-loop (dual-loop) buck converter</b><span>Soft start of the voltage and current loops and a load step at 6 ms</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/digital-pwm-buck.litzsim" data-example="digital-pwm-buck"><b>Digital PWM synchronous buck converter</b><span>Load response driven with SOC sampling, an ISR, shadow load, and dead time</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-transfer-function.litzsim" data-example="buck-transfer-function"><b>Buck converter with a transfer-function compensator</b><span>Start-up from 28 V to 15 V with a lead transfer function and an integrator</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/digital-pwm-buck.litzsim" data-example="digital-pwm-buck"><b>Digital PWM synchronous buck converter</b><span>Response to a 200 Hz load change with Dinit setting both the initial duty cycle and the initial PI integral</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-transfer-function.litzsim" data-example="buck-transfer-function"><b>Buck converter with a transfer-function compensator</b><span>Startup of a 28 V to 15 V buck with a lead compensator and a PI controller</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-s-variables.litzsim" data-example="buck-s-variables"><b>Buck converter with a PI and a filter</b><span>One Gc*Gf block controls start-up to 5 V and a load step at 10 ms</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-pi.litzsim" data-example="buck-analog-pi"><b>Analog PI closed-loop buck converter</b><span>The sensor wired straight into the PI path, with a load step at 10 ms</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-open-loop.litzsim" data-example="buck-analog-open-loop"><b>Analog open-loop buck converter</b><span>A constant reference compared with a carrier drives the NMOS</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck.litzsim" data-example="buck"><b>Open-loop buck converter</b><span>A fixed-duty PWM gate signal and the output voltage</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/synchronous-buck.litzsim" data-example="synchronous-buck"><b>Synchronous buck converter</b><span>High-side and low-side gate signals and the inductor current</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/interleaved-buck.litzsim" data-example="interleaved-buck"><b>Two-phase interleaved buck converter</b><span>Inductor currents of two phases half a period apart</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck.litzsim" data-example="buck"><b>Open-loop buck converter</b><span>Output voltage and inductor current at startup, stepping down from 12 V to 5 V</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/synchronous-buck.litzsim" data-example="synchronous-buck"><b>Synchronous buck converter</b><span>Current through Q2 during the 50 ns dead time with its gate off</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/interleaved-buck.litzsim" data-example="interleaved-buck"><b>Two-phase interleaved buck converter</b><span>With a 180° phase shift, ripple falls from 1.31 A per phase to 0.44 A in the sum</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-dcm.litzsim" data-example="boost-dcm"><b>Boost converter in discontinuous conduction</b><span>The part of each period where the inductor current rests at 0 A</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/bridge-boost.litzsim" data-example="bridge-boost"><b>Bridge rectifier and boost converter</b><span>Inductor current after the rectifier and the boost diode current</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/diode-bridge.litzsim" data-example="diode-bridge"><b>Diode bridge rectifier</b><span>The diodes that conduct in each half cycle and the full-wave rectified voltage</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/diode-bridge.litzsim" data-example="diode-bridge"><b>Diode bridge rectifier</b><span>50 Hz AC input and 100 Hz full-wave rectified voltage across the load</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/half-wave.litzsim" data-example="half-wave"><b>Capacitor-input half-wave rectifier</b><span>Charging current in each positive half cycle and the voltage ripple</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clamp-buck.litzsim" data-example="clamp-buck"><b>Buck converter with a clamped output voltage</b><span>When the freewheeling diode current stops with the output held at 3 V</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-series-inductors.litzsim" data-example="buck-series-inductors"><b>Buck converter with series inductors</b><span>The shared current of two series inductors and the voltage of each winding</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-parallel-inductors.litzsim" data-example="boost-parallel-inductors"><b>Boost converter with parallel inductors</b><span>How two parallel inductors share the current</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/ideal-transformer.litzsim" data-example="ideal-transformer"><b>Ideal transformer</b><span>Secondary voltage and load current of a 2:1 ideal transformer</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/three-phase-dq.litzsim" data-example="three-phase-dq"><b>Balanced three-phase grid and DQ transform</b><span>Measure 50 Hz three-phase voltages and check the d and q axes</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/three-phase-dq.litzsim" data-example="three-phase-dq"><b>Balanced three-phase grid and DQ transform</b><span>Use the phase angle of Va to check 100 V on the d axis and 0 V on the q axis over two 50 Hz cycles</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clarke-park.litzsim" data-example="clarke-park"><b>Clarke and Park coordinate transforms</b><span>Turn an unbalanced abc input into dq and restore it</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/trig-control.litzsim" data-example="trig-control"><b>Trigonometric functions and angle recovery</b><span>Sine and cosine of a ramp angle, and the angle recovered with atan2</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/integrator-oscillator.litzsim" data-example="integrator-oscillator"><b>Harmonic oscillator from two integrators</b><span>Position and velocity of two integrators, with position fed back as acceleration</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/math-function.litzsim" data-example="math-function"><b>Driving an RC circuit with an expression</b><span>A 60 Hz sine made from time t drives a signal-input voltage source</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/square-wave-rc.litzsim" data-example="square-wave-rc"><b>RC driven by a signal-input voltage source</b><span>A 2/12 V square wave made from PWM with gain and offset, charging and discharging</span></a></li>
         </ul>
-        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">Example files</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">Example catalog</a> · All 25 ran at their default settings.</p>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">Example files</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">Example catalog</a> · All 22 ran at their default settings.</p>
       </div>
     </section>
 

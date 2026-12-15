@@ -46,7 +46,7 @@ fn drive(d: &mut Value, id: &str, gate: &str, phase: f64, inverse: bool, delayed
 
 fn fixture(case: Circuit, nonzero: bool, h: f64) -> Value {
     let mut d: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     d["layout"] = json!({});
     d.as_object_mut().unwrap().remove("bends");
     d.as_object_mut().unwrap().remove("routes");
@@ -609,7 +609,7 @@ fn review_sensor_ground_is_a_voltage_reference_on_either_net() {
 
 fn buck_with_sine_capacitor(frequency: u32) -> Value {
     let mut input: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     input.as_object_mut().unwrap().remove("routes");
     input["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":500e-6});
     input["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
@@ -656,7 +656,7 @@ fn review_sine_capacitor_history_is_independent_of_buck_edges() {
 #[test]
 fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
     let mut d: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     d.as_object_mut().unwrap().remove("routes");
     d["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":5e-4});
     d["parts"]["VX"] = json!({"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10}});

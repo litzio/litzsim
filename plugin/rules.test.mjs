@@ -2090,7 +2090,7 @@ test("the waveform window opens the newest completed run of the circuit folder a
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-wave-screen-"));
   try {
     const file = path.join(folder, "buck.litzsim");
-    copyFileSync(`${root}examples/buck.litzsim`, file);
+    copyFileSync(`${root}tests/fixtures/solver/buck.litzsim`, file);
     const opened = await call("inspect", { file });
     assert.deepEqual((await call("runs", { file })).runs, []);
     const recording = { op: "setRecording", id: "L1", quantity: "current" };

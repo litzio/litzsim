@@ -333,6 +333,12 @@ fn bundled_query_responses_match_their_selectable_fields() {
         .iter()
         .map(|entry| examples.join(entry["file"].as_str().unwrap()))
         .collect();
+    // Keep the original query coverage for circuits retired from the start screen.
+    paths.extend([
+        examples.join("clamp-buck.litzsim"),
+        examples.join("buck-series-inductors.litzsim"),
+        examples.join("boost-parallel-inductors.litzsim"),
+    ]);
     let mut warned: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     warned["parts"]["QueryLabel"] = json!({"type":"label","parameters":{"text":"Unpaired"}});
@@ -1943,7 +1949,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         (
             19,
             include_bytes!("../../../tests/fixtures/v19/buck.litzsim").as_slice(),
-            include_bytes!("../../../examples/buck.litzsim").as_slice(),
+            include_bytes!("../../../tests/fixtures/solver/buck.litzsim").as_slice(),
         ),
         (
             20,
@@ -2957,8 +2963,10 @@ fn renamed_buck_capacitor_runs() -> (
     use litzsim_core::waves;
 
     let folder = TestDirectory::new("rename-capacitor");
-    let mut input: Value =
-        serde_json::from_slice(include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    let mut input: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/solver/buck.litzsim"
+    ))
+    .unwrap();
     for part in ["D1", "Q1"] {
         input["parts"][part]["record"] = json!({"voltage":true,"current":true});
     }
@@ -3056,7 +3064,11 @@ fn renaming_a_recorded_inductor_preserves_samples_and_undo_restores_file() {
     let folder = TestDirectory::new("rename-recording");
     let file = folder.0.join("buck.litzsim");
     let ops = folder.0.join("ops.json");
-    std::fs::write(&file, include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    std::fs::write(
+        &file,
+        include_bytes!("../../../tests/fixtures/solver/buck.litzsim"),
+    )
+    .unwrap();
     let inspect = folder.run(&["inspect", "buck.litzsim", "--json"], true);
     let apply = |revision, operation: &str| {
         std::fs::write(&ops, operation).unwrap();
@@ -3661,7 +3673,7 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
 fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let folder = TestDirectory::new("managed-buck");
     let mut buck: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     buck["parts"]["L1"]["record"] = json!({"current": true});
     std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
     let started = folder.run(&["start", "buck.litzsim"], true);
@@ -4027,7 +4039,7 @@ fn folder_run_list_skips_only_the_run_with_a_damaged_waveform() {
 fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     let folder = TestDirectory::new("live-wave");
     let mut buck: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     buck["parts"]["L1"]["record"] = json!({"current": true});
     let stop_time = buck["simulation"]["stopTime_s"].as_f64().unwrap();
     let output_start = stop_time / 3.0;

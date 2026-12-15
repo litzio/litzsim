@@ -4,7 +4,7 @@
     "C1": {
       "type": "capacitor",
       "parameters": {
-        "capacitance_F": 1e-6,
+        "capacitance_F": 2.2e-05,
         "initialVoltage_V": 0.0
       }
     },
@@ -19,15 +19,18 @@
     "L1": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 0.001,
+        "inductance_H": 3.3e-05,
         "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
       }
     },
     "PWM": {
       "type": "pwm",
       "parameters": {
-        "duty": 0.5,
-        "frequency_Hz": 10000.0
+        "duty": 0.4166666666666667,
+        "frequency_Hz": 100000.0
       },
       "record": {
         "output": true
@@ -40,13 +43,13 @@
     "R1": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 1000.0
+        "resistance_ohm": 2.0
       }
     },
     "V1": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 5.0
+        "voltage_V": 12.0
       }
     },
     "VC": {
@@ -246,8 +249,8 @@
     }
   },
   "simulation": {
-    "timeStep_s": 1e-7,
-    "stopTime_s": 0.001,
+    "timeStep_s": 5e-08,
+    "stopTime_s": 0.0012,
     "integrationMethod": "trapezoidal"
   }
 }

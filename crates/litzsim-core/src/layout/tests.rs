@@ -9,7 +9,7 @@ fn layout(document: &Document) -> Layout<'_> {
 
 const RC: &[u8] = include_bytes!("../../../../examples/rc.litzsim");
 const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
-const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
+const BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/solver/buck.litzsim");
 
 #[test]
 fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
