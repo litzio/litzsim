@@ -143,10 +143,12 @@ impl Progress {
         self.stopping.load(Ordering::Acquire)
     }
 
-    pub fn finished(&self, index: usize, row: &Row<'_>, group: Option<&RunGroup>) {
+    pub fn finished(&self, index: usize, row: Option<&Row<'_>>, group: Option<&RunGroup>) {
         let mut state = self.lock();
         state.finished += 1;
-        if self.report_rows {
+        if self.report_rows
+            && let Some(row) = row
+        {
             state.rows.insert(index, json!(row));
             if let Some(id) = &row.run_id {
                 state.retained.insert(id.clone(), index);
@@ -343,7 +345,7 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
                 if values[i] == 0 {
                     row.error = Some(result.err().unwrap());
                     assert!(row.run_id.is_none());
-                    progress.finished(i, &row, group.as_ref().ok());
+                    progress.finished(i, Some(&row), group.as_ref().ok());
                 } else {
                     let run = result.unwrap().unwrap();
                     assert!(!progress.common_finished(0.0005, 2));

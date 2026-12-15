@@ -138,6 +138,14 @@ The destination keeps its simulation settings.",
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
+        "ac-sweep",
+        "FILE --inject ID (--loop | --output CHANNEL [--input CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
+        "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.
+Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
+Omit --peak to estimate it from the operating point. Use --loop for -INJ_in/INJ_out.
+Read the table on stderr and JSON on stdout. Any failed point exits nonzero.",
+    ),
+    (
         "batch",
         "FILE --cases CASES.json [--expect REV] [--jobs N]",
         "Run independent operating points without saving changes. Use the revision from inspect.

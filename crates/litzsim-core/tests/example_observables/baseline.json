@@ -68,6 +68,35 @@
       }
     }
   },
+  "buck-ac-sweep.litzsim": {
+    "stop_time_s": 0.01,
+    "channels": {
+      "ERR_out": {
+        "average": 0.4004903192874937,
+        "rms": 0.7153537845032936,
+        "minimum": -0.08941589085721802,
+        "maximum": 2.5
+      },
+      "PI_out": {
+        "average": 0.4267737491836629,
+        "rms": 0.4379993139721283,
+        "minimum": 0.09375,
+        "maximum": 0.5021318554437374
+      },
+      "PWM_out": {
+        "average": 0.4267737491836729,
+        "rms": 0.6532792275770545,
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "VC_V": {
+        "average": 2.113156217048965,
+        "rms": 2.189490727008128,
+        "minimum": 0.0,
+        "maximum": 2.596541585703626
+      }
+    }
+  },
   "buck-analog-open-loop.litzsim": {
     "stop_time_s": 0.002,
     "channels": {

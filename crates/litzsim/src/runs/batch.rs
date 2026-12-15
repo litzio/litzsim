@@ -1,4 +1,5 @@
 mod jobs;
+pub mod sweep;
 use super::{
     KEEP_BYTES, RESULT, RunGroup, State, admission_lock, error, io_error, measure_waveform,
     prune_except, publish_run, supervise_solver,
@@ -103,50 +104,39 @@ fn execute_with_progress<'a>(
         .transpose()?;
     let group = RunGroup::acquire(file);
     let mut rows: Vec<_> = batch.cases.iter().map(new_row).collect();
-    // Assign each worker its own output slot. Admit in input order so that
-    // retention and run IDs are independent of the order of solver exits.
-    let count = jobs.min(rows.len());
-    let queue = Mutex::new(batch.cases.iter().zip(&mut rows).enumerate());
-    let work = || loop {
-        let mut queue = queue.lock().unwrap();
-        let Some((index, (case, row))) = queue.next() else {
-            break;
-        };
-        let admitted = admit_case(
-            &group,
-            source,
-            batch,
-            case,
-            row,
-            index,
-            progress,
-            branches.as_ref(),
-        );
-        drop(queue);
-        match admitted {
-            Ok(Some(run)) => match run_case(run, batch, row, branches.as_ref()) {
-                Ok(()) => {
-                    row.status = "completed";
+    parallel_rows(
+        &mut rows,
+        jobs,
+        |index, row| {
+            admit_case(
+                &group,
+                source,
+                batch,
+                &batch.cases[index],
+                row,
+                index,
+                progress,
+                branches.as_ref(),
+            )
+        },
+        |index, row, admitted| {
+            match admitted {
+                Ok(Some(run)) => match run_case(run, batch, row, branches.as_ref()) {
+                    Ok(()) => {
+                        row.status = "completed";
+                        row.stage = None;
+                    }
+                    Err(e) => row.error = Some(e),
+                },
+                Ok(None) => {
+                    row.status = "skipped";
                     row.stage = None;
                 }
                 Err(e) => row.error = Some(e),
-            },
-            Ok(None) => {
-                row.status = "skipped";
-                row.stage = None;
             }
-            Err(e) => row.error = Some(e),
-        }
-        progress.finished(index, row, group.as_ref().ok());
-    };
-    thread::scope(|scope| {
-        for _ in 1..count {
-            if thread::Builder::new().spawn_scoped(scope, work).is_err() {
-                break; // Already started workers and the caller drain the queue.
-            }
-        }
-        work();
-    });
+            progress.finished(index, Some(row), group.as_ref().ok());
+        },
+    );
     let mut ok = rows.iter().all(|r| r.status == "completed");
     for diff in plan.differences {
         let result = slope(&rows, &diff);
@@ -171,6 +161,35 @@ fn execute_with_progress<'a>(
         base_revision: expected,
         rows,
     })
+}
+
+fn parallel_rows<R: Send, A>(
+    rows: &mut [R],
+    jobs: usize,
+    admit: impl Fn(usize, &mut R) -> A + Sync,
+    finish: impl Fn(usize, &mut R, A) + Sync,
+) {
+    // Assign each worker its own output slot. Admit in input order so that
+    // retention and run IDs are independent of the order of solver exits.
+    let count = jobs.min(rows.len());
+    let queue = Mutex::new(rows.iter_mut().enumerate());
+    let work = || loop {
+        let mut queue = queue.lock().unwrap();
+        let Some((index, row)) = queue.next() else {
+            break;
+        };
+        let admitted = admit(index, row);
+        drop(queue);
+        finish(index, row, admitted);
+    };
+    thread::scope(|scope| {
+        for _ in 1..count {
+            if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                break; // Already started workers and the caller drain the queue.
+            }
+        }
+        work();
+    });
 }
 
 struct Admitted {
@@ -255,23 +274,47 @@ fn admit_case(
     } else {
         Resistances::default()
     };
+    let Some((path, id)) = admit_record(
+        group,
+        index,
+        progress,
+        &candidate,
+        flat.numeric(),
+        record,
+        branches.map(|_| source),
+    )?
+    else {
+        return Ok(None);
+    };
+    row.run_id = Some(id);
+    row.run_directory = Some(path.clone());
+    Ok(Some(Admitted { path, resistances }))
+}
+
+fn admit_record(
+    group: &RunGroup,
+    index: usize,
+    progress: &Progress,
+    candidate: &Document,
+    numeric: &Document,
+    record: Value,
+    base: Option<&Document>,
+) -> Result<Option<(PathBuf, String)>, Value> {
     let mut state = progress.lock();
     if progress.stopping() {
         return Ok(None);
     }
     let _admission = admission_lock(&group.root)?;
     let (path, status) = group.admit_with_case(
-        &candidate,
-        flat.numeric(),
+        candidate,
+        numeric,
         candidate.revision(),
-        Some((record, branches.map(|_| source))),
+        Some((record, base)),
     )?;
-    row.run_id = Some(status.run_id.clone());
-    row.run_directory = Some(path.clone());
     state.current.insert(index, path.clone());
-    state.latest = status.run_id;
+    state.latest = status.run_id.clone();
     state.prune(group);
-    Ok(Some(Admitted { path, resistances }))
+    Ok(Some((path, status.run_id)))
 }
 
 fn run_case<'a>(

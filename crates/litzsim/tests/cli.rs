@@ -4662,6 +4662,328 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
 }
 
 #[test]
+fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
+    use std::fs;
+    let folder = TestDirectory::new("ac-order");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    // Shorten this scheduling test without changing the example.
+    buck["simulation"] = json!({"timeStep_s":5e-6,"stopTime_s":0.001});
+    let original = buck.to_string();
+    fs::write(folder.0.join("buck.litzsim"), &original).unwrap();
+    let sweep = |jobs| {
+        let result = folder
+            .command()
+            .current_dir(&folder.0)
+            .args([
+                "ac-sweep",
+                "buck.litzsim",
+                "--inject",
+                "INJ",
+                "--loop",
+                "--from-hz",
+                "500",
+                "--to-hz",
+                "5100",
+                "--cycles",
+                "2",
+                "--settle-cycles",
+                "1",
+                "--jobs",
+                jobs,
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let table: String = String::from_utf8(result.stderr).unwrap();
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data["ok"], false);
+        assert_eq!(data["peakSelection"]["method"], "operatingPoint");
+        assert_eq!(data["peakSelection"]["fraction"], 0.02);
+        let rows = data["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 12);
+        let first = &rows[0];
+        assert_eq!(first["frequency_Hz"], 500.);
+        assert_eq!(first["runDirectoryReason"], "pruned");
+        assert!(first["runDirectory"].is_null());
+        let line = table.lines().nth(1).unwrap();
+        assert!(line.contains("completed (pruned)"));
+        for key in ["gain_dB", "phase_deg"] {
+            assert!(line.contains(&format!("{:.5}", first[key].as_f64().unwrap())));
+        }
+        for r in &rows[10..] {
+            assert_eq!(r["error"]["code"], "frequencyOutOfRange");
+            assert!(r["gain_dB"].is_null() && r["phase_deg"].is_null());
+            assert_eq!(r["warnings"], json!(["aboveRecommendedBand"]));
+        }
+        data
+    };
+    let serial = sweep("1");
+    let parallel = sweep("3");
+    for i in 0..12 {
+        for key in [
+            "frequency_Hz",
+            "gain_dB",
+            "phase_deg",
+            "status",
+            "warnings",
+            "error",
+            "runDirectoryReason",
+        ] {
+            assert_eq!(serial["rows"][i][key], parallel["rows"][i][key]);
+        }
+    }
+    let point = &parallel["rows"][8];
+    let path = Path::new(point["runDirectory"].as_str().unwrap());
+    let record: Value = serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
+    let inj = &record["injection"];
+    assert_eq!(record["baseRevision"], parallel["baseRevision"]);
+    assert_eq!(inj["start_s"], 0.001);
+    assert_eq!(inj["frequency_Hz"], point["frequency_Hz"]);
+    assert_eq!(inj["peak"], parallel["peak"]);
+    let f = inj["frequency_Hz"].to_string();
+    let again = folder.run(
+        &[
+            "ac-sweep",
+            path.join("circuit.litzsim").to_str().unwrap(),
+            "--inject",
+            inj["blockId"].as_str().unwrap(),
+            "--loop",
+            "--from-hz",
+            &f,
+            "--to-hz",
+            &f,
+            "--peak",
+            &inj["peak"].to_string(),
+            "--warmup-s",
+            &inj["start_s"].to_string(),
+            "--min-settle-s",
+            &inj["minSettle_s"].to_string(),
+            "--settle-cycles",
+            &inj["settleCycles"].to_string(),
+            "--cycles",
+            &inj["cycles"].to_string(),
+        ],
+        true,
+    );
+    assert_eq!(again["rows"].as_array().unwrap().len(), 1);
+    for key in ["gain_dB", "phase_deg"] {
+        assert_eq!(point[key], again["rows"][0][key]);
+    }
+    let transfer = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--input",
+            "INJ_out",
+            "--output",
+            "INJ_in",
+            "--from-hz",
+            &f,
+            "--to-hz",
+            &f,
+            "--peak",
+            &inj["peak"].to_string(),
+            "--settle-cycles",
+            "1",
+            "--cycles",
+            "2",
+        ],
+        true,
+    );
+    let ratio = &transfer["rows"][0];
+    assert_eq!(point["gain_dB"], ratio["gain_dB"]);
+    let delta = point["phase_deg"].as_f64().unwrap() - ratio["phase_deg"].as_f64().unwrap();
+    assert!((delta.abs() - 180.).abs() < 1e-10);
+    assert_eq!(
+        fs::read_to_string(folder.0.join("buck.litzsim")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn ac_sweep_recording_step_cannot_alias_switching_ripple_into_loop_gain() {
+    let folder = TestDirectory::new("ac-alias");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let measure = |doc: &Value| {
+        let file = folder.0.join("buck.litzsim");
+        let original = doc.to_string();
+        std::fs::write(&file, &original).unwrap();
+        let result = folder.run(
+            &[
+                "ac-sweep",
+                "buck.litzsim",
+                "--inject",
+                "INJ",
+                "--loop",
+                "--warmup-s",
+                "0.03",
+                "--min-settle-s",
+                "0.02",
+                "--to-hz",
+                "100",
+                "--peak",
+                "0.05",
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+        result["rows"][0].clone()
+    };
+    let full = measure(&buck);
+    buck["simulation"]["outputStep_s"] = json!(0.000099);
+    let coarse = measure(&buck);
+    for key in [
+        "gain_dB",
+        "phase_deg",
+        "referenceAmplitude",
+        "responseAmplitude",
+        "warnings",
+    ] {
+        assert_eq!(coarse[key], full[key], "{key}: {coarse}");
+    }
+    let run = Path::new(coarse["runDirectory"].as_str().unwrap());
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run.join("circuit.litzsim")).unwrap()).unwrap();
+    assert!(saved["simulation"].get("outputStep_s").is_none());
+}
+
+#[test]
+fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
+    let folder = TestDirectory::new("ac-error");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck.as_object_mut().unwrap().remove("routes");
+    for key in ["parts", "layout"] {
+        buck[key].as_object_mut().unwrap().remove("ZOH_V");
+    }
+    let nets = &mut buck["nets"];
+    nets.as_object_mut().unwrap().remove("feedback");
+    nets["voltage_sense"] = json!(["VS.out", "ERR.in2"]);
+    nets["error"] = json!(["ERR.out", "INJ.in"]);
+    nets["injected"] = json!(["INJ.out", "PI.in"]);
+    for step in [None, Some(0.0000995)] {
+        if let Some(step) = step {
+            buck["simulation"]["outputStep_s"] = json!(step);
+        }
+        std::fs::write(folder.0.join("error.litzsim"), buck.to_string()).unwrap();
+        let result = folder.run(
+            &[
+                "ac-sweep",
+                "error.litzsim",
+                "--inject",
+                "INJ",
+                "--loop",
+                "--warmup-s",
+                "0.06",
+                "--min-settle-s",
+                "0.02",
+                "--to-hz",
+                "100",
+            ],
+            false,
+        );
+        assert_eq!(result["error"]["code"], "peakRequired");
+    }
+}
+
+#[test]
+fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
+    use std::fs;
+    let folder = TestDirectory::new("ac-peak");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck["parts"]["VS"]["parameters"]["gain"] = json!(0.);
+    buck["parts"]["PI"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
+    buck["simulation"] = json!({"timeStep_s":5e-6,"stopTime_s":0.001});
+    fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
+    let args = [
+        "ac-sweep",
+        "buck.litzsim",
+        "--inject",
+        "INJ",
+        "--to-hz",
+        "1000",
+        "--from-hz",
+        "1000",
+        "--cycles",
+        "1",
+    ];
+    let missing = folder.run(&[&args[..], &["--loop"]].concat(), false);
+    assert_eq!(missing["error"]["code"], "peakRequired");
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--peak")
+    );
+    let zero = folder.run(
+        &[
+            &args[..],
+            &["--peak", "0.05", "--input", "INJ_in", "--output", "VC_V"],
+        ]
+        .concat(),
+        false,
+    );
+    assert_eq!(zero["rows"][0]["error"]["code"], "noReference");
+    assert!(zero["rows"][0]["gain_dB"].is_null());
+    assert_eq!(zero["rows"][0]["warnings"], json!(["clipped"]));
+
+    // Even one saved sample per tone period must not thin the sweep.
+    buck["parts"]["VS"]["parameters"]["gain"] = json!(1.);
+    buck["simulation"]["outputStep_s"] = json!(0.001);
+    fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
+    let sparse = folder.run(
+        &[
+            &args[..],
+            &[
+                "--peak",
+                "0.05",
+                "--warmup-s",
+                "0.00025",
+                "--output",
+                "VC_V",
+            ],
+        ]
+        .concat(),
+        true,
+    );
+    assert_eq!(sparse["rows"][0]["warnings"], json!([]));
+
+    // The sampler still misses the perturbation near its Nyquist limit.
+    let weak = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--loop",
+            "--from-hz",
+            "4999.99",
+            "--to-hz",
+            "4999.99",
+            "--peak",
+            "0.05",
+            "--warmup-s",
+            "0.03",
+            "--min-settle-s",
+            "0.02",
+        ],
+        true,
+    );
+    assert_eq!(
+        weak["rows"][0]["warnings"],
+        json!(["aboveRecommendedBand", "weakResponse"])
+    );
+}
+
+#[test]
 fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     use std::fs;
     let folder = TestDirectory::new("batch-retention");

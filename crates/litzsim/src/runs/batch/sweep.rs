@@ -1,0 +1,354 @@
+use super::{Progress, RunGroup, admit_record, default_jobs, error, parallel_rows};
+use crate::runs::{self, Response, State, io_error, measure_waveform};
+use litzsim_core::{
+    circuit::{
+        self, Document,
+        ac_sweep::{self, Limit},
+    },
+    solver::{self, AcInjection},
+    waves::{FrequencyRatio, Waveform},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
+
+const AUTO_FRACTION: f64 = 0.02;
+
+pub fn execute(file: &Path, options: &[OsString]) -> Response {
+    let file = file.canonicalize().map_err(io_error)?;
+    let source = circuit::open(&file).map_err(|e| json!(e))?;
+    let invalid = |msg: &str| error("invalidRequest", msg);
+    let mut args = BTreeMap::new();
+    let mut iter = options.iter();
+    while let Some(arg) = iter.next() {
+        let key = arg
+            .to_str()
+            .ok_or_else(|| invalid("Expected UTF-8 option"))?;
+        let value = if key == "--loop" {
+            ""
+        } else {
+            iter.next()
+                .and_then(|v| v.to_str())
+                .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .ok_or_else(|| invalid(&format!("Missing value for {key}")))?
+        };
+        if args.insert(key, value).is_some() {
+            return Err(invalid(&format!("Duplicate {key}")));
+        }
+    }
+    let id = args
+        .remove("--inject")
+        .ok_or_else(|| invalid("Specify --inject ID"))?;
+    let loop_gain = args.remove("--loop").is_some();
+    let channels = match (loop_gain, args.remove("--input"), args.remove("--output")) {
+        (true, None, None) => [format!("{id}_out"), format!("{id}_in")],
+        (false, input, Some(output)) => [
+            input
+                .map(String::from)
+                .unwrap_or_else(|| format!("{id}_out")),
+            output.to_string(),
+        ],
+        _ => {
+            return Err(invalid(
+                "Specify --loop or --output CHANNEL [--input CHANNEL]",
+            ));
+        }
+    };
+    let reference = solver::injection_reference_hz(&source.document, id).map_err(|e| json!(e))?;
+    let explicit_peak = args.contains_key("--peak");
+    let mut number = |key: &str, default: f64| match args.remove(key) {
+        Some(v) => v
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite() && *x >= 0.)
+            .ok_or_else(|| invalid(&format!("Expected finite nonnegative {key}"))),
+        None => Ok(default),
+    };
+    let from = number("--from-hz", 100.)?;
+    let to = number("--to-hz", reference / 10.)?;
+    let warm = number("--warmup-s", source.document.stop_time_s())?;
+    let wait = number("--min-settle-s", 0.)?;
+    let requested = number("--peak", 0.)?;
+    if from <= 0. || from > to || (explicit_peak && requested == 0.) {
+        return Err(invalid("Expected 0 < from-hz <= to-hz and positive peak"));
+    }
+    let mut count = |key: &str, default: usize| match args.remove(key) {
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0 || key == "--settle-cycles")
+            .ok_or_else(|| invalid(&format!("Invalid count for {key}"))),
+        None => Ok(default),
+    };
+    let density = count("--per-decade", 10)?;
+    let settle = count("--settle-cycles", 3)?;
+    let cycles = count("--cycles", 8)?;
+    let jobs = count("--jobs", default_jobs())?;
+    if let Some(key) = args.keys().next() {
+        return Err(invalid(&format!("Unknown option {key}")));
+    }
+    let frequencies = grid(from, to, density)?;
+    let (doc, limits) = ac_sweep::recording(&source.document, id).map_err(|e| json!(e))?;
+    let group = RunGroup::acquire(&file)?;
+    let (peak, method) = if explicit_peak {
+        (requested, json!({"method":"explicit"}))
+    } else {
+        automatic_peak(&doc, id, warm, reference)?
+    };
+    let settings = json!({
+        "blockId": id, "peak": peak, "peakSelection": method, "start_s": warm,
+        "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
+        "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
+    });
+    let analysis = Analysis {
+        channels: &channels,
+        limits: &limits,
+        loop_gain,
+        cycles,
+    };
+    let progress = Progress::default();
+    let mut rows: Vec<_> = frequencies
+        .iter()
+        .map(|&hz| {
+            let mut row = json!({
+                "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "failed",
+                "warnings": [], "runId": null, "runDirectory": null
+            });
+            if hz > reference / 10. {
+                warn(&mut row, "aboveRecommendedBand");
+            }
+            row
+        })
+        .collect();
+    parallel_rows(
+        &mut rows,
+        jobs,
+        |index, row| {
+            let hz = frequencies[index];
+            let start = warm + wait.max(settle as f64 / hz);
+            let end = start + cycles as f64 / hz;
+            let candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
+            let flat = runs::validated_run(&candidate)?;
+            let mut injection = settings.clone();
+            injection["frequency_Hz"] = json!(hz);
+            let record = json!({
+                "baseRevision": source.revision, "caseId": format!("ac-{}",index+1),
+                "injection": injection, "window": {"from_s": start, "to_s": end}
+            });
+            let (path, run_id) = admit_record(
+                &group,
+                index,
+                &progress,
+                &candidate,
+                flat.numeric(),
+                record,
+                None,
+            )?
+            .expect("synchronous sweep cannot be skipped");
+            row["runId"] = json!(run_id);
+            row["runDirectory"] = json!(path);
+            Ok((path, candidate, start, end))
+        },
+        |index, row, admitted: Result<_, Value>| {
+            let result = admitted.and_then(|(path, candidate, start, end)| {
+                let tone = AcInjection {
+                    block_id: id,
+                    frequency_hz: frequencies[index],
+                    peak,
+                    start_s: warm,
+                };
+                let result = runs::stage_simulation(&path, &Default::default(), |observe| {
+                    solver::simulate_with_injections(&candidate, &[tone], observe)
+                });
+                let (status, control) =
+                    runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { result })?;
+                drop(control);
+                if status.state != State::Completed {
+                    return Err(status
+                        .error
+                        .unwrap_or_else(|| error("runNotCompleted", "Simulation stopped")));
+                }
+                row["sizeBytes"] = json!(runs::directory_size(&path).ok());
+                row["solverWarnings"] = json!(status.warnings);
+                let wave = litzsim_core::waves::read(&path.join(runs::RESULT)).map_err(io_error)?;
+                analysis.measure(&wave, tone, start, end, row)
+            });
+            match result {
+                Ok(()) => row["status"] = json!("completed"),
+                Err(err) => row["error"] = err,
+            }
+            progress.finished(index, None, Some(&group));
+        },
+    );
+    print_table(&mut rows);
+    Ok(json!({
+        "ok": rows.iter().all(|r|r["status"]=="completed"), "baseRevision": source.revision,
+        "peak": peak, "peakSelection": method, "reference_Hz": reference, "rows": rows
+    }))
+}
+
+fn print_table(rows: &mut [Value]) {
+    eprintln!("Hz\tdB\tphase_deg\tstatus");
+    for row in rows {
+        let pruned = row["runDirectory"]
+            .as_str()
+            .is_some_and(|dir| !Path::new(dir).is_dir());
+        if pruned {
+            row["runDirectory"] = Value::Null;
+            row["runDirectoryReason"] = json!("pruned");
+        }
+        let cell = |key: &str| row[key].as_f64().map_or("-".into(), |v| format!("{v:.5}"));
+        eprintln!(
+            "{}\t{}\t{}\t{}{} {} {} {}",
+            row["frequency_Hz"],
+            cell("gain_dB"),
+            cell("phase_deg"),
+            row["status"].as_str().unwrap(),
+            if pruned { " (pruned)" } else { "" },
+            row["warnings"],
+            row["error"]["code"].as_str().unwrap_or(""),
+            row["error"]["message"].as_str().unwrap_or("")
+        );
+    }
+}
+
+fn grid(from: f64, to: f64, density: usize) -> Result<Vec<f64>, Value> {
+    let mut frequencies = vec![];
+    for i in 0..=10_000 {
+        let hz = from * 10_f64.powf(i as f64 / density as f64);
+        if hz >= to * (1. - 8. * f64::EPSILON) && (i != 0 || from == to) {
+            break;
+        }
+        frequencies.push(hz);
+    }
+    if frequencies.len() >= 10_000 {
+        return Err(error("invalidRequest", "At most 10,000 points per sweep"));
+    }
+    frequencies.push(to);
+
+    Ok(frequencies)
+}
+
+fn automatic_peak(
+    doc: &Document,
+    id: &str,
+    warm: f64,
+    reference: f64,
+) -> Result<(f64, Value), Value> {
+    let missing = || {
+        error(
+            "peakRequired",
+            "운전점 평균이 0에 가깝거나 기동 구간이 짧습니다. --peak 값을 지정하거나 센서 출력에 AC 주입 블록을 놓고 충분히 기동하면 자동으로 정할 수 있습니다.",
+        )
+    };
+    // Tail sixth of startup, rounded down to whole reference periods.
+    let n = (warm * reference / 6.).floor().max(1.);
+    let start = warm - n / reference;
+    if start < 0. || start >= warm {
+        return Err(missing());
+    }
+    let candidate = ac_sweep::window(doc, start, warm).map_err(|e| json!(e))?;
+    let wave = solver::simulate(&candidate, || false).map_err(|e| json!(e))?;
+    let m = measure_waveform(&wave, &[format!("{id}_out")], start, warm, None)?;
+    let stats = &m.channels[0];
+    let avg = stats
+        .average
+        .filter(|v| v.is_finite() && v.abs() > 1e-9_f64.max(0.01 * stats.rms.unwrap_or(0.)))
+        .ok_or_else(missing)?;
+    Ok((
+        avg.abs() * AUTO_FRACTION,
+        json!({"method":"operatingPoint","average":avg,"fraction":AUTO_FRACTION,"from_s":start,"to_s":warm}),
+    ))
+}
+
+fn warn(row: &mut Value, code: &str) {
+    row["warnings"].as_array_mut().unwrap().push(json!(code));
+}
+
+struct Analysis<'a> {
+    channels: &'a [String; 2],
+    limits: &'a [Limit],
+    loop_gain: bool,
+    cycles: usize,
+}
+
+impl Analysis<'_> {
+    fn measure(
+        &self,
+        wave: &Waveform,
+        tone: AcInjection<'_>,
+        start: f64,
+        end: f64,
+        row: &mut Value,
+    ) -> Result<(), Value> {
+        let response = |a, b| {
+            let m = measure_waveform(wave, self.channels, a, b, Some(tone.frequency_hz))?;
+            let component = |i: usize| {
+                m.channels[i].fundamental.flatten().ok_or_else(|| {
+                    error(
+                        "incompleteWindow",
+                        "Recording does not cover the measurement window",
+                    )
+                })
+            };
+            let input = component(0)?;
+            let mut output = component(1)?;
+            if self.loop_gain {
+                output.re = -output.re;
+                output.im = -output.im;
+            }
+            Ok::<_, Value>((
+                FrequencyRatio::new(input, output),
+                input.re.hypot(input.im),
+                output.re.hypot(output.im),
+            ))
+        };
+        let (ratio, input, output) = response(start, end)?;
+        row["referenceAmplitude"] = json!(input);
+        row["responseAmplitude"] = json!(output);
+        // A PI output and a PWM command can share a channel but have different bounds.
+        for limit in self.limits {
+            let stats =
+                measure_waveform(wave, std::slice::from_ref(&limit.channel), start, end, None)?;
+            let s = &stats.channels[0];
+            if s.minimum.is_some_and(|x| x <= limit.min)
+                || s.maximum.is_some_and(|x| x >= limit.max)
+            {
+                warn(row, "clipped");
+                break;
+            }
+        }
+        if ratio.status != "completed" {
+            if ratio.status == "noResponse" {
+                warn(row, "weakResponse");
+            }
+            return Err(error(ratio.status, "Cannot form a frequency ratio"));
+        }
+        // A complete window can still span a half-period between two
+        // recorded samples. Interpolation cannot recover the missing tone.
+        let sparse = wave
+            .rows()
+            .zip(wave.rows().skip(1))
+            .any(|(a, b)| b[0] > start && a[0] < end && (b[0] - a[0]) * tone.frequency_hz >= 0.5);
+        let mut weak = sparse || (self.loop_gain && output < 0.001 * tone.peak);
+        if self.cycles.is_multiple_of(2) {
+            let mid = start + (end - start) / 2.;
+            let (a, ..) = response(start, mid)?;
+            let (b, ..) = response(mid, end)?;
+            weak |= match (a.gain_db, b.gain_db, a.phase_deg, b.phase_deg) {
+                (Some(x), Some(y), Some(p), Some(q)) => {
+                    let gain = (x - y).abs();
+                    let phase = ((p - q + 180.).rem_euclid(360.) - 180.).abs();
+                    row["halfWindowDifference"] = json!({"gain_dB":gain,"phase_deg":phase});
+                    gain > 1. || phase > 5.
+                }
+                _ => true,
+            };
+        }
+        if weak {
+            warn(row, "weakResponse");
+        }
+        row["gain_dB"] = json!(ratio.gain_db);
+        row["phase_deg"] = json!(ratio.phase_deg);
+        Ok(())
+    }
+}

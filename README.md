@@ -79,6 +79,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 [파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 `& $cli plot $result.waveFile rc-wave.svg --panel VC_V`를 실행합니다. 기존 `rc-wave.svg`는 덮어씁니다.
 
+폐루프 벅에서 주파수별 루프 이득과 위상을 보려면 [AC 스윕](docs/guide/cli.md#ac-스윕)의 예제와 `ac-sweep`을 사용합니다.
+
 원본 회로를 그대로 두고 여러 입력 전압에서 출력 평균과 기울기를 비교하려면 [운전점 일괄 실행](docs/guide/cli.md#운전점-일괄-실행)의 조건 목록과 `batch`를 사용합니다. 기본은 병렬 실행이며 `--jobs 1`을 붙이면 한 조건씩 실행합니다.
 
 같은 기동 뒤 여러 부하로 바꿀 때는 조건 목록에 [`commonUntil_s`](docs/guide/cli.md#공통-구간-뒤-분기-실행)를 넣습니다. 지정한 시각까지 한 번만 계산하고, 고정 저항값을 바꾼 갈래마다 공통 구간을 포함한 파형을 남깁니다.
