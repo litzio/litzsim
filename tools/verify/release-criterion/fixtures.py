@@ -36,6 +36,10 @@ def example(name):
     return read(ROOT / "examples" / (name + ".litzsim"))
 
 
+def solver_fixture(name):
+    return read(ROOT / "tests/fixtures/solver" / (name + ".litzsim"))
+
+
 def cases():
     dual = example("buck-dual-loop")
     parameters(dual, "LOAD", before=100, after=100)
@@ -50,7 +54,7 @@ def cases():
     parameters(boost, "PWM", duty=0.3)
     record(boost, "D1", "voltage")
     record(boost, "D1", "current")
-    sync = example("synchronous-buck")
+    sync = solver_fixture("synchronous-buck")
     parameters(sync, "V1", voltage_V=12)
     parameters(sync, "L1", inductance_H=1e-5)
     parameters(sync, "C1", capacitance_F=1e-4, initialVoltage_V=5, esr_ohm=0)
@@ -76,12 +80,12 @@ def cases():
     record(half, "C", "voltage")
     return {
         "dual": (dual, 100e-9, .004), "pi": (pi, 78.125e-9, .03),
-        "buck1": (example("buck"), 100e-9, .001), "buck20": (example("buck"), 100e-9, .02),
+        "buck1": (solver_fixture("buck"), 100e-9, .001), "buck20": (solver_fixture("buck"), 100e-9, .02),
         "clamp": (clamp, 1e-6, .005), "boost": (boost, 100e-9, .002),
-        "bridge": (example("diode-bridge"), 7e-6, .05),
+        "bridge": (solver_fixture("diode-bridge"), 7e-6, .05),
         "capbridge": (bridge, 10e-6, .2), "bridgeboost": (bridge_boost, 1e-6, .01),
         "half": (half, 1e-6, .2), "sync": (sync, 10e-9, .0002),
-        "interleave": (example("interleaved-buck"), 10e-9, .0004),
+        "interleave": (solver_fixture("interleaved-buck"), 10e-9, .0004),
         "pfc": (example("pfc"), 1e-6, .14),
     }
 

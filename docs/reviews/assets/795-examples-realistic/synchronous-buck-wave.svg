@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1212" height="924" viewBox="0 0 1212 924" font-family="'Pretendard Variable', Pretendard, 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif" font-size="12" dominant-baseline="central" fill="rgb(84,92,104)">
+<rect width="1212" height="924" fill="white"/>
+<text x="20" y="23" font-size="14" font-weight="600">synchronous-buck.litzwave · 46.25 µs – 46.55 µs</text>
+<clipPath id="plot"><rect width="1100" height="240"/></clipPath>
+<g transform="translate(64 76)">
+<rect x="0" y="-20" width="16" height="4" rx="2" fill="#2f6fdb"/><text x="21" y="-18" font-weight="600">PWM_out</text>
+<rect x="114" y="-20" width="16" height="4" rx="2" fill="#d4512b"/><text x="135" y="-18" font-weight="600">CMP1_out</text>
+<path stroke="#e7eaf0" d="M0.00 0v240"/>
+<path stroke="#e7eaf0" d="M183.33 0v240"/>
+<path stroke="#e7eaf0" d="M366.67 0v240"/>
+<path stroke="#e7eaf0" d="M550.00 0v240"/>
+<path stroke="#e7eaf0" d="M733.33 0v240"/>
+<path stroke="#e7eaf0" d="M916.67 0v240"/>
+<path stroke="#e7eaf0" d="M1100.00 0v240"/>
+<path stroke="#e7eaf0" d="M0 229.09h1100"/><text text-anchor="end" x="-6" y="229.09">0</text>
+<path stroke="#e7eaf0" d="M0 185.45h1100"/><text text-anchor="end" x="-6" y="185.45">200m</text>
+<path stroke="#e7eaf0" d="M0 141.82h1100"/><text text-anchor="end" x="-6" y="141.82">400m</text>
+<path stroke="#e7eaf0" d="M0 98.18h1100"/><text text-anchor="end" x="-6" y="98.18">600m</text>
+<path stroke="#e7eaf0" d="M0 54.55h1100"/><text text-anchor="end" x="-6" y="54.55">800m</text>
+<path stroke="#e7eaf0" d="M0 10.91h1100"/><text text-anchor="end" x="-6" y="10.91">1</text>
+<g fill="none" stroke-width="1.25" stroke-linejoin="round" clip-path="url(#plot)"><polyline stroke="#2f6fdb" points="0.00,10.91 36.67,10.91 73.33,10.91 110.00,10.91 146.67,10.91 183.33,10.91 220.00,10.91 256.67,10.91 293.33,10.91 330.00,10.91 366.67,10.91 403.33,10.91 440.00,10.91 458.33,10.91 458.33,229.09 476.67,229.09 513.33,229.09 550.00,229.09 586.67,229.09 623.33,229.09 641.67,229.09 660.00,229.09 696.67,229.09 733.33,229.09 770.00,229.09 806.67,229.09 843.33,229.09 880.00,229.09 916.67,229.09 953.33,229.09 990.00,229.09 1026.67,229.09 1063.33,229.09 1100.00,229.09 "/>
+<polyline stroke="#d4512b" points="0.00,229.09 36.67,229.09 73.33,229.09 110.00,229.09 146.67,229.09 183.33,229.09 220.00,229.09 256.67,229.09 293.33,229.09 330.00,229.09 366.67,229.09 403.33,229.09 440.00,229.09 458.33,229.09 476.67,229.09 513.33,229.09 550.00,229.09 586.67,229.09 623.33,229.09 641.67,229.09 641.67,10.91 660.00,10.91 696.67,10.91 733.33,10.91 770.00,10.91 806.67,10.91 843.33,10.91 880.00,10.91 916.67,10.91 953.33,10.91 990.00,10.91 1026.67,10.91 1063.33,10.91 1100.00,10.91 "/>
+</g><rect width="1100" height="240" fill="none" stroke="#d9dde4"/></g>
+<g transform="translate(64 360)">
+<rect x="0" y="-20" width="16" height="4" rx="2" fill="#2f6fdb"/><text x="21" y="-18" font-weight="600">Q2_A (A)</text>
+<path stroke="#e7eaf0" d="M0.00 0v240"/>
+<path stroke="#e7eaf0" d="M183.33 0v240"/>
+<path stroke="#e7eaf0" d="M366.67 0v240"/>
+<path stroke="#e7eaf0" d="M550.00 0v240"/>
+<path stroke="#e7eaf0" d="M733.33 0v240"/>
+<path stroke="#e7eaf0" d="M916.67 0v240"/>
+<path stroke="#e7eaf0" d="M1100.00 0v240"/>
+<path stroke="#e7eaf0" d="M0 234.77h1100"/><text text-anchor="end" x="-6" y="234.77">-4</text>
+<path stroke="#e7eaf0" d="M0 178.80h1100"/><text text-anchor="end" x="-6" y="178.80">-3</text>
+<path stroke="#e7eaf0" d="M0 122.84h1100"/><text text-anchor="end" x="-6" y="122.84">-2</text>
+<path stroke="#e7eaf0" d="M0 66.87h1100"/><text text-anchor="end" x="-6" y="66.87">-1</text>
+<path stroke="#e7eaf0" d="M0 10.91h1100"/><text text-anchor="end" x="-6" y="10.91">0</text>
+<g fill="none" stroke-width="1.25" stroke-linejoin="round" clip-path="url(#plot)"><polyline stroke="#2f6fdb" points="0.00,10.91 36.67,10.91 73.33,10.91 110.00,10.91 146.67,10.91 183.33,10.91 220.00,10.91 256.67,10.91 293.33,10.91 330.00,10.91 366.67,10.91 403.33,10.91 440.00,10.91 458.33,10.91 458.33,229.09 476.67,229.00 513.33,228.81 550.00,228.63 586.67,228.45 623.33,228.26 641.67,228.17 641.67,228.17 660.00,228.08 696.67,227.89 733.33,227.71 770.00,227.52 806.67,227.34 843.33,227.15 880.00,226.97 916.67,226.78 953.33,226.60 990.00,226.42 1026.67,226.23 1063.33,226.05 1100.00,225.86 "/>
+</g><rect width="1100" height="240" fill="none" stroke="#d9dde4"/></g>
+<g transform="translate(64 644)">
+<rect x="0" y="-20" width="16" height="4" rx="2" fill="#2f6fdb"/><text x="21" y="-18" font-weight="600">L1_A (A)</text>
+<path stroke="#e7eaf0" d="M0.00 0v240"/>
+<path stroke="#e7eaf0" d="M183.33 0v240"/>
+<path stroke="#e7eaf0" d="M366.67 0v240"/>
+<path stroke="#e7eaf0" d="M550.00 0v240"/>
+<path stroke="#e7eaf0" d="M733.33 0v240"/>
+<path stroke="#e7eaf0" d="M916.67 0v240"/>
+<path stroke="#e7eaf0" d="M1100.00 0v240"/>
+<path stroke="#e7eaf0" d="M0 208.61h1100"/><text text-anchor="end" x="-6" y="208.61">3.8</text>
+<path stroke="#e7eaf0" d="M0 168.51h1100"/><text text-anchor="end" x="-6" y="168.51">3.82</text>
+<path stroke="#e7eaf0" d="M0 128.41h1100"/><text text-anchor="end" x="-6" y="128.41">3.84</text>
+<path stroke="#e7eaf0" d="M0 88.31h1100"/><text text-anchor="end" x="-6" y="88.31">3.86</text>
+<path stroke="#e7eaf0" d="M0 48.20h1100"/><text text-anchor="end" x="-6" y="48.20">3.88</text>
+<path stroke="#e7eaf0" d="M0 8.10h1100"/><text text-anchor="end" x="-6" y="8.10">3.9</text>
+<g fill="none" stroke-width="1.25" stroke-linejoin="round" clip-path="url(#plot)"><polyline stroke="#2f6fdb" points="0.00,229.09 36.67,211.64 73.33,194.18 110.00,176.72 146.67,159.27 183.33,141.81 220.00,124.36 256.67,106.90 293.33,89.45 330.00,72.00 366.67,54.54 403.33,37.09 440.00,19.64 458.33,10.91 458.33,10.91 476.67,14.21 513.33,20.82 550.00,27.43 586.67,34.04 623.33,40.65 641.67,43.95 660.00,47.26 696.67,53.87 733.33,60.47 770.00,67.08 806.67,73.69 843.33,80.30 880.00,86.92 916.67,93.53 953.33,100.14 990.00,106.75 1026.67,113.36 1063.33,119.97 1100.00,126.58 "/>
+</g><rect width="1100" height="240" fill="none" stroke="#d9dde4"/></g>
+<text text-anchor="middle" x="64.00" y="901">46.25 µs</text>
+<text text-anchor="middle" x="247.33" y="901">46.3 µs</text>
+<text text-anchor="middle" x="430.67" y="901">46.35 µs</text>
+<text text-anchor="middle" x="614.00" y="901">46.4 µs</text>
+<text text-anchor="middle" x="797.33" y="901">46.45 µs</text>
+<text text-anchor="middle" x="980.67" y="901">46.5 µs</text>
+<text text-anchor="middle" x="1164.00" y="901">46.55 µs</text>
+</svg>

@@ -267,22 +267,22 @@
           <div class="term" data-term>
             <div class="term-bar"><span>벅 컨버터의 부하 전류 측정</span><small>CLI</small></div>
             <pre class="term-body" tabindex="0"><code><span class="t-c"># 인덕터와 부하 사이 가지에 전류계를 끼웁니다</span>
-<span class="t-p">$</span> litzsim apply buck.litzsim --expect 41c6ffa8… --ops ops.json
+<span class="t-p">$</span> litzsim apply buck.litzsim --expect ef3f8b83… --ops ops.json
 <span class="t-in">[{"op":"insertInBranch","type":"ammeter",
-  "terminals":["L1.n","R1.p"],"from":[512,128],"to":[640,128]}]</span>
+  "terminals":["L1.n","R1.p"],"from":[576,64],"to":[672,64]}]</span>
 <span class="t-out">{"receipt":{"created":["AM1"],
   "nets":{"output":{"before":["L1.n","C1.p","R1.p","VC.p"],
                     "after": ["L1.n","C1.p","AM1.p"]},
           "net1":  {"before":null,"after":["AM1.n","R1.p","VC.p"]}},
-  "beforeRevision":"41c6ffa8…","afterRevision":"3e282693…"}}</span>
+  "beforeRevision":"ef3f8b83…","afterRevision":"53047656…"}}</span>
 
 <span class="t-p">$</span> litzsim run buck.litzsim buck.litzwave
-<span class="t-out">{"ok":true,"rows":10045,"stopTime_s":0.001,"warnings":[],
- "channels":["time","AM1_A","VC_V","PWM_out"]}</span>
+<span class="t-out">{"ok":true,"rows":24361,"stopTime_s":0.0012,"warnings":[],
+ "channels":["time","AM1_A","L1_A","VC_V","PWM_out"]}</span>
 
-<span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.0008 --to 0.001
-<span class="t-out">{"name":"AM1_A","unit":"A","average":0.0047204,"rms":0.0047211,
- "minimum":0.0046142,"maximum":0.0048675}</span></code></pre>
+<span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.001 --to 0.0012
+<span class="t-out">{"name":"AM1_A","unit":"A","average":2.4999871,"rms":2.5000039,
+ "minimum":2.4866866,"maximum":2.5119008}</span></code></pre>
             <p class="term-note"><code>buck.litzsim</code>에서 전류계의 양의 방향은 <code>terminals[0]</code>에서 <code>terminals[1]</code> 쪽입니다. 위 예시는 출력 일부를 발췌하고 해시와 소수 자릿수를 줄였습니다.</p>
           </div>
         </div>
@@ -394,7 +394,7 @@
     <section class="ex" id="examples" aria-labelledby="ex-title">
       <div class="wrap">
         <p class="eyebrow">동봉 예제</p>
-        <h2 id="ex-title">예제 25개로 살펴보는<br>전력변환 회로</h2>
+        <h2 id="ex-title">예제 22개로 살펴보는<br>전력변환 회로</h2>
         <p class="section-lede">아래 파형에서 관심 있는 회로를 찾아 소자 값이나 제어 조건을 바꿔 보세요. LitzSim 시작 화면의 <b>예제</b>에서 해당 회로 행의 <b>사본 만들기</b>를 누르고 위치와 이름을 정하면 사본이 새 회로 탭에 열립니다.</p>
         <ul class="ex-grid" data-examples>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/pfc.litzsim" data-example="pfc"><b>2상 인터리브드 토템폴 PFC</b><span>부하 50% → 100%에서 링크 전압 조정과 두 상의 전류 추종</span></a></li>
@@ -405,16 +405,13 @@
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-s-variables.litzsim" data-example="buck-s-variables"><b>PI와 필터를 연결한 벅 컨버터</b><span>Gc*Gf 한 블록으로 5 V 기동과 10 ms 부하 계단을 관찰</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-pi.litzsim" data-example="buck-analog-pi"><b>아날로그 PI 폐루프 벅 컨버터</b><span>센서를 PI 경로에 직결하고 10 ms 부하 계단을 관찰</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-open-loop.litzsim" data-example="buck-analog-open-loop"><b>아날로그 개루프 벅 컨버터</b><span>상수 지령과 캐리어를 비교해 NMOS를 구동</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck.litzsim" data-example="buck"><b>개루프 벅 컨버터</b><span>고정 듀티 PWM 게이트 신호와 출력 전압</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/synchronous-buck.litzsim" data-example="synchronous-buck"><b>동기 벅 컨버터</b><span>상·하측 게이트 신호와 인덕터 전류</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/interleaved-buck.litzsim" data-example="interleaved-buck"><b>2상 인터리브 벅 컨버터</b><span>반 주기 어긋난 두 상의 인덕터 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck.litzsim" data-example="buck"><b>개루프 벅 컨버터</b><span>12 V에서 5 V로 낮출 때 기동 전압과 인덕터 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/synchronous-buck.litzsim" data-example="synchronous-buck"><b>동기 벅 컨버터</b><span>하측 게이트가 꺼진 50 ns 데드타임에도 이어지는 Q2 환류 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/interleaved-buck.litzsim" data-example="interleaved-buck"><b>2상 인터리브 벅 컨버터</b><span>180° 위상차로 각 상의 1.31 A 리플이 합산 전류에서 0.44 A로 감소</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-dcm.litzsim" data-example="boost-dcm"><b>불연속 전도 부스트 컨버터</b><span>주기마다 인덕터 전류가 0 A에 머무는 구간</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/bridge-boost.litzsim" data-example="bridge-boost"><b>브리지 정류기와 부스트 컨버터</b><span>정류기 뒤 인덕터 전류와 부스트 다이오드 전류</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/diode-bridge.litzsim" data-example="diode-bridge"><b>다이오드 브리지 정류기</b><span>두 반주기에서 도통하는 다이오드와 전파 정류 전압</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/diode-bridge.litzsim" data-example="diode-bridge"><b>다이오드 브리지 정류기</b><span>50 Hz 교류 입력과 저항 부하에 걸리는 100 Hz 전파 정류 전압</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/half-wave.litzsim" data-example="half-wave"><b>커패시터 입력 반파 정류기</b><span>양의 반주기마다 흐르는 충전 전류와 전압 리플</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clamp-buck.litzsim" data-example="clamp-buck"><b>출력 전압 클램프 벅 컨버터</b><span>출력을 3 V로 고정했을 때 환류 다이오드 전류가 끊기는 시점</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-series-inductors.litzsim" data-example="buck-series-inductors"><b>직렬 인덕터 벅 컨버터</b><span>직렬인 두 인덕터의 공통 전류와 권선 전압</span></a></li>
-          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-parallel-inductors.litzsim" data-example="boost-parallel-inductors"><b>병렬 인덕터 부스트 컨버터</b><span>병렬인 두 인덕터의 전류 분담</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/ideal-transformer.litzsim" data-example="ideal-transformer"><b>이상 변압기</b><span>2:1 이상 변압기의 2차 전압과 부하 전류</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/three-phase-dq.litzsim" data-example="three-phase-dq"><b>3상 평형 계통과 DQ 변환</b><span>50 Hz 3상 전압을 계측해 d축과 q축을 확인</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clarke-park.litzsim" data-example="clarke-park"><b>클라크·파크 좌표 변환</b><span>불평형 abc 입력을 dq로 바꾸고 다시 복원</span></a></li>
@@ -423,7 +420,7 @@
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/math-function.litzsim" data-example="math-function"><b>수식으로 RC 회로 구동</b><span>시각 t로 만든 60 Hz 사인파로 신호 입력 전압원을 구동</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/square-wave-rc.litzsim" data-example="square-wave-rc"><b>신호 입력 전압원으로 구동하는 RC</b><span>PWM에 이득과 오프셋을 더한 2/12 V 구형파와 충·방전</span></a></li>
         </ul>
-        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">예제 폴더</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">예제 카탈로그</a> · 기본 설정에서 25개 모두 실행 완료</p>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">예제 폴더</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">예제 카탈로그</a> · 기본 설정에서 22개 모두 실행 완료</p>
       </div>
     </section>
 

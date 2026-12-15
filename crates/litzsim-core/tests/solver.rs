@@ -7,7 +7,7 @@ use std::time::Instant;
 
 const RC: &str = include_str!("../../../examples/rc.litzsim");
 const RLC: &str = include_str!("../../../examples/rlc.litzsim");
-const BUCK: &str = include_str!("../../../examples/buck.litzsim");
+const BUCK: &str = include_str!("../../../tests/fixtures/solver/buck.litzsim");
 const CONTROL: &str = include_str!("../../../examples/control-signals.litzsim");
 const VOLTAGE_LOOP: &str = include_str!("../../../examples/buck-voltage-loop.litzsim");
 
@@ -164,8 +164,10 @@ fn coarse_step_keeps_buck_shunt_load_with_ammeter() {
 
 #[test]
 fn coarse_step_keeps_bridge_diagonals_with_ammeter() {
-    let mut bridge: Value =
-        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    let mut bridge: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/solver/diode-bridge.litzsim"
+    ))
+    .unwrap();
     bridge["simulation"]["timeStep_s"] = json!(20e-6);
     bridge["simulation"]["outputStep_s"] = json!(20e-6);
     let parts = &mut bridge["parts"];

@@ -177,6 +177,8 @@ pub(super) fn check() {
 
     let mut paths = Vec::new();
     example_paths(&examples, &mut paths);
+    let fixtures = crate_dir.join("../../tests/fixtures");
+    example_paths(&fixtures.join("solver"), &mut paths);
     paths.sort();
     assert!(!paths.is_empty(), "no examples found");
     let mut actual = Snapshot::new();
@@ -184,6 +186,7 @@ pub(super) fn check() {
     for path in paths {
         let name = path
             .strip_prefix(&examples)
+            .or_else(|_| path.strip_prefix(&fixtures))
             .unwrap()
             .to_str()
             .unwrap()

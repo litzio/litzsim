@@ -44,7 +44,7 @@ CASES = {
 
 
 def circuit(waveform, command, variant):
-    value = json.loads((REPO / "examples/synchronous-buck.litzsim").read_text(encoding="utf-8"))
+    value = json.loads((REPO / "tests/fixtures/solver/synchronous-buck.litzsim").read_text(encoding="utf-8"))
     value["simulation"] = {"timeStep_s": 1e-7, "stopTime_s": STOP}
     parts, nets, layout = value["parts"], value["nets"], value["layout"]
     for removed in ("PWM", "CMP1"):

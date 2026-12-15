@@ -73,6 +73,13 @@ function stillSvg({ width, height, title, lanes }) {
 }
 
 try {
+  const picks = JSON.parse(readFileSync(path.join(ROOT, "tools/site/example-channels.json"), "utf8"));
+  const catalog = JSON.parse(readFileSync(path.join(ROOT, "examples/catalog.json"), "utf8"));
+  const bundled = new Set(catalog.map(entry => entry.file));
+  for (const name of Object.keys(picks)) {
+    if (!bundled.has(`${name}.litzsim`)) throw new Error(`Gallery example missing from catalog: ${name}`);
+  }
+
   // ── Zoom scene: PFC inductor currents from the whole run down to a few switching periods ──
   const pfc = run("pfc");
   const PFC_FOCUS = 0.1221; // s. Near 50% duty after the load step: the two phases' ripple is 180° apart.
@@ -116,26 +123,25 @@ try {
     }));
   }
 
-  // ── Example gallery: one small real waveform per bundled example ──
-  const picks = JSON.parse(readFileSync(path.join(ROOT, "tools/site/example-channels.json"), "utf8"));
-  const catalog = JSON.parse(readFileSync(path.join(ROOT, "examples/catalog.json"), "utf8"));
+  // ── Example gallery: only the examples featured on the page ──
   const gallery = {};
   let total = 0, warnings = 0;
-  for (const { file } of catalog) {
-    const name = file.replace(/\.litzsim$/, "");
-    if (!picks[name]) throw new Error(`tools/site/example-channels.json has no channels for ${name}`);
+  for (const [name, channels] of Object.entries(picks)) {
     const result = name === "pfc" ? pfc : name === "buck-dual-loop" ? buck : run(name);
     total += result.seconds; warnings += result.warnings;
-    const traces = wave(result.waveFile, picks[name], 0, result.stopTime, 150).map(channel => {
-      const range = channel.maximum - channel.minimum;
-      // x in 0..1000 of the run, y in 0..100 of the channel's own range (0 = minimum). A constant sits in the middle.
-      const d = channel.points.map(point => [Math.round(point.t_s / result.stopTime * 1000), range ? Math.round((point.value - channel.minimum) / range * 100) : 50]);
+    const signals = wave(result.waveFile, channels, 0, result.stopTime, 150);
+    // Keep a common scale where the card compares ripple amplitudes or voltage polarity.
+    const shared = name === "interleaved-buck" || name === "diode-bridge";
+    const traces = signals.map(channel => {
+      const low = shared ? Math.min(...signals.map(s => s.minimum)) : channel.minimum;
+      const high = shared ? Math.max(...signals.map(s => s.maximum)) : channel.maximum;
+      const d = channel.points.map(point => [Math.round(point.t_s / result.stopTime * 1000), high > low ? Math.round((point.value - low) / (high - low) * 100) : 50]);
       return { name: channel.name, unit: channel.unit, min: +channel.minimum.toPrecision(4), max: +channel.maximum.toPrecision(4), d: d.flat() };
     });
     gallery[name] = { stopTime: result.stopTime, rows: result.rows, traces };
   }
   write(path.join(SITE, "data/examples.json"), gallery);
-  console.log(`ran ${catalog.length} examples in ${total.toFixed(2)} s wall time (process start to exit, including writing the wave file), ${warnings} warnings`);
+  console.log(`ran ${Object.keys(gallery).length} examples in ${total.toFixed(2)} s wall time (process start to exit, including writing the wave file), ${warnings} warnings`);
 
   // ── Schematics, drawn by the core's layout ──
   for (const name of ["buck-dual-loop", "clllc-current-loop", "pfc"]) {

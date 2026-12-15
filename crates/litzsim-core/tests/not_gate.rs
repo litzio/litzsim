@@ -503,8 +503,10 @@ fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
 /// swapped inputs.
 fn low_duty_synchronous_buck(not: bool) -> Value {
     const STOP: f64 = 2e-4;
-    let mut value: Value =
-        serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim")).unwrap();
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/solver/synchronous-buck.litzsim"
+    ))
+    .unwrap();
     value["simulation"] = json!({"timeStep_s": 1e-7, "stopTime_s": STOP});
     for id in ["PWM", "CMP1"] {
         value["parts"].as_object_mut().unwrap().remove(id);

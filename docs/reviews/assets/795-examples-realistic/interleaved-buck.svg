@@ -1,0 +1,242 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1072" height="856" viewBox="-47 -40 1072 856" font-family="'Pretendard Variable', Pretendard, 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif" text-anchor="middle" dominant-baseline="central">
+<rect x="-47" y="-40" width="1072" height="856" fill="white"/>
+<g stroke="#000" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" fill="none">
+<path stroke="#315fd4" stroke-width="1.5" d="M448 640L480 640"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M448 640L448 672"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M224 672L448 672"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M448 672L448 704"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M448 704L480 704"/>
+<path d="M320 224L320 416"/>
+<path d="M0 416L320 416"/>
+<path d="M0 416L0 288"/>
+<path d="M320 416L416 416"/>
+<path d="M416 416L416 384"/>
+<path d="M416 416L800 416"/>
+<path d="M800 416L800 384"/>
+<path d="M800 416L928 416"/>
+<path d="M928 416L928 384"/>
+<path d="M576 96L672 96"/>
+<path d="M672 96L672 288"/>
+<path d="M576 288L672 288"/>
+<path d="M672 288L704 288"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M384 576L480 576"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M384 768L480 768"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M544 608L608 608"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M192 32L192 64"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M544 736L608 736"/>
+<path stroke="#315fd4" stroke-width="1.5" d="M192 320L192 352"/>
+<path d="M128 96L160 96"/>
+<path d="M128 96L128 288"/>
+<path d="M128 288L160 288"/>
+<path d="M0 96L128 96"/>
+<path d="M0 96L0 224"/>
+<path d="M768 288L800 288"/>
+<path d="M800 288L928 288"/>
+<path d="M928 288L928 320"/>
+<path d="M800 288L800 320"/>
+<path d="M224 96L320 96"/>
+<path d="M320 96L320 160"/>
+<path d="M320 96L512 96"/>
+<path d="M224 288L312 288A8 8 0 0 1 328 288L416 288"/>
+<path d="M416 288L416 320"/>
+<path d="M416 288L512 288"/>
+<g opacity="1"><g stroke="#000" transform="translate(736 288) scale(1 1) rotate(0)">
+<circle cx="0" cy="0" r="20" fill="none"/>
+<polyline points="-32,0 -20,0"/>
+<polyline points="20,0 32,0"/>
+</g>
+<polyline points="726,297 746,297"/><polyline points="741,293 746,297 741,301"/>
+<text x="736" y="281" font-size="14" fill="#000" stroke="none">A</text>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(800 352) scale(1 1) rotate(0)">
+<polyline points="0,-32 0,-4"/>
+<polyline points="-15,-4 15,-4"/>
+<polyline points="-15,4 15,4"/>
+<polyline points="0,4 0,32"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(352 576) scale(1 1) rotate(0)">
+<polyline points="-20,-16 20,-16 20,16 -20,16 -20,-16"/>
+<polyline points="20,0 32,0"/>
+<polyline points="-14,7 0,-7 0,7 14,-7 14,7"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(352 768) scale(1 1) rotate(0)">
+<polyline points="-20,-16 20,-16 20,16 -20,16 -20,-16"/>
+<polyline points="20,0 32,0"/>
+<polyline points="-14,7 0,-7 0,7 14,-7 14,7"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(192 672) scale(1 1) rotate(0)">
+<polyline points="-20,-16 20,-16 20,16 -20,16 -20,-16"/>
+<polyline points="20,0 32,0"/>
+<polyline points="-12,0 12,0"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(320 192) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(416 352) scale(1 1) rotate(0)">
+<polyline points="0,32 0,10"/>
+<polyline points="0,-10 0,-32"/>
+<polyline points="-11,-10 11,-10"/>
+<polygon points="-10,10 0,-10 10,10" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(416 448) scale(1 1) rotate(0)">
+<polyline points="0,-32 0,-4"/>
+<polyline points="-12,-4 12,-4"/>
+<polyline points="-8,1 8,1"/>
+<polyline points="-3,6 3,6"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(512 608) scale(1 -1) rotate(0)">
+<polyline points="-19,-44 22,0 -19,44 -19,-44"/>
+<polyline points="-32,-32 -19,-32"/>
+<polyline points="-32,32 -19,32"/>
+<polyline points="22,0 32,0"/>
+<polyline points="-16,-27 -8,-27"/>
+<polyline points="-12,-31 -12,-23"/>
+<polyline points="-16,27 -8,27"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(512 736) scale(1 1) rotate(0)">
+<polyline points="-19,-44 22,0 -19,44 -19,-44"/>
+<polyline points="-32,-32 -19,-32"/>
+<polyline points="-32,32 -19,32"/>
+<polyline points="22,0 32,0"/>
+<polyline points="-16,-27 -8,-27"/>
+<polyline points="-12,-31 -12,-23"/>
+<polyline points="-16,27 -8,27"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(544 96) scale(1 1) rotate(0)">
+<polyline points="-32,0 -24,0"/>
+<path d="M-24 0A6 9 0 0 1 -12 0"/>
+<path d="M-12 0A6 9 0 0 1 0 0"/>
+<path d="M0 0A6 9 0 0 1 12 0"/>
+<path d="M12 0A6 9 0 0 1 24 0"/>
+<polyline points="24,0 32,0"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(544 288) scale(1 1) rotate(0)">
+<polyline points="-32,0 -24,0"/>
+<path d="M-24 0A6 9 0 0 1 -12 0"/>
+<path d="M-12 0A6 9 0 0 1 0 0"/>
+<path d="M0 0A6 9 0 0 1 12 0"/>
+<path d="M12 0A6 9 0 0 1 24 0"/>
+<polyline points="24,0 32,0"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(192 96) scale(1 -1) rotate(270)">
+<polyline points="-32,0 -22,0"/>
+<polyline points="-22,-24 -22,24"/>
+<polyline points="-16,-24 -16,-13"/>
+<polyline points="-16,-6 -16,6"/>
+<polyline points="-16,13 -16,24"/>
+<polyline points="0,-32 0,-20"/>
+<polyline points="0,20 0,32"/>
+<polyline points="-16,-20 13,-20 13,-7"/>
+<polyline points="-16,20 13,20 13,7"/>
+<polyline points="-16,0 4,0 4,20"/>
+<polygon points="-16,0 -8,-4 -8,4" fill="#000"/>
+<polyline points="5,-7 21,-7"/>
+<polygon points="6,7 13,-7 20,7" fill="#000"/>
+<circle cx="0" cy="-20" r="1" fill="#000"/>
+<circle cx="0" cy="20" r="1" fill="#000"/>
+<circle cx="4" cy="20" r="1" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(192 288) scale(1 1) rotate(270)">
+<polyline points="-32,0 -22,0"/>
+<polyline points="-22,-24 -22,24"/>
+<polyline points="-16,-24 -16,-13"/>
+<polyline points="-16,-6 -16,6"/>
+<polyline points="-16,13 -16,24"/>
+<polyline points="0,-32 0,-20"/>
+<polyline points="0,20 0,32"/>
+<polyline points="-16,-20 13,-20 13,-7"/>
+<polyline points="-16,20 13,20 13,7"/>
+<polyline points="-16,0 4,0 4,20"/>
+<polygon points="-16,0 -8,-4 -8,4" fill="#000"/>
+<polyline points="5,-7 21,-7"/>
+<polygon points="6,7 13,-7 20,7" fill="#000"/>
+<circle cx="0" cy="-20" r="1" fill="#000"/>
+<circle cx="0" cy="20" r="1" fill="#000"/>
+<circle cx="4" cy="20" r="1" fill="#000"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(928 352) scale(1 1) rotate(90)">
+<polyline points="-32,0 -24,0 -20,-8 -12,8 -4,-8 4,8 12,-8 20,8 24,0 32,0"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#315fd4" transform="translate(608 576) scale(1 1) rotate(0)">
+<polyline points="0,17 32,17 40,32 32,47 0,47 0,17"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#315fd4" transform="translate(160 32) scale(1 1) rotate(270)">
+<polyline points="0,17 32,17 40,32 32,47 0,47 0,17"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#315fd4" transform="translate(608 704) scale(1 1) rotate(0)">
+<polyline points="0,17 32,17 40,32 32,47 0,47 0,17"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#315fd4" transform="translate(224 352) scale(1 1) rotate(90)">
+<polyline points="0,17 32,17 40,32 32,47 0,47 0,17"/>
+</g>
+</g>
+<g opacity="1"><g stroke="#000" transform="translate(0 256) scale(1 1) rotate(0)">
+<polyline points="0,-32 0,-4"/>
+<polyline points="-15,-4 15,-4"/>
+<polyline points="-8,4 8,4"/>
+<polyline points="0,4 0,32"/>
+</g>
+</g>
+</g>
+<circle cx="448" cy="672" r="3.5" fill="#315fd4"/>
+<circle cx="320" cy="416" r="3.5" fill="#000"/>
+<circle cx="416" cy="416" r="3.5" fill="#000"/>
+<circle cx="800" cy="416" r="3.5" fill="#000"/>
+<circle cx="672" cy="288" r="3.5" fill="#000"/>
+<circle cx="128" cy="96" r="3.5" fill="#000"/>
+<circle cx="800" cy="288" r="3.5" fill="#000"/>
+<circle cx="320" cy="96" r="3.5" fill="#000"/>
+<circle cx="416" cy="288" r="3.5" fill="#000"/>
+<text x="736" y="254" font-size="16" font-weight="700" fill="#000" textLength="30" lengthAdjust="spacingAndGlyphs">AM1</text>
+<text x="827" y="341" font-size="16" font-weight="700" fill="#000" textLength="10" lengthAdjust="spacingAndGlyphs">C</text>
+<text x="846" y="364.5" font-size="13" font-weight="400" fill="#000" textLength="48" lengthAdjust="spacingAndGlyphs">100 µF</text>
+<text x="352" y="546" font-size="16" font-weight="700" fill="#000" textLength="40" lengthAdjust="spacingAndGlyphs">CAR0</text>
+<text x="352" y="738" font-size="16" font-weight="700" fill="#000" textLength="40" lengthAdjust="spacingAndGlyphs">CAR1</text>
+<text x="192" y="642" font-size="16" font-weight="700" fill="#000" textLength="30" lengthAdjust="spacingAndGlyphs">CMD</text>
+<text x="192" y="701.5" font-size="13" font-weight="400" fill="#000" textLength="24" lengthAdjust="spacingAndGlyphs">0.4</text>
+<text x="348" y="181" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D0</text>
+<text x="444" y="341" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">D1</text>
+<text x="450" y="437" font-size="16" font-weight="700" fill="#000" textLength="30" lengthAdjust="spacingAndGlyphs">GND</text>
+<text x="512" y="550" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">K0</text>
+<text x="512" y="678" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">K1</text>
+<text x="544" y="73" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">L0</text>
+<text x="544" y="109.5" font-size="13" font-weight="400" fill="#000" textLength="40" lengthAdjust="spacingAndGlyphs">22 µH</text>
+<text x="544" y="265" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">L1</text>
+<text x="544" y="301.5" font-size="13" font-weight="400" fill="#000" textLength="40" lengthAdjust="spacingAndGlyphs">22 µH</text>
+<text x="147" y="111.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">D</text>
+<text x="209" y="50.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">G</text>
+<text x="237" y="111.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">S</text>
+<text x="192" y="144" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">Q0</text>
+<text x="147" y="273.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">D</text>
+<text x="209" y="333.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">G</text>
+<text x="237" y="273.5" font-size="13" font-weight="400" fill="#000" textLength="8" lengthAdjust="spacingAndGlyphs">S</text>
+<text x="192" y="240" font-size="16" font-weight="700" fill="#000" textLength="20" lengthAdjust="spacingAndGlyphs">Q1</text>
+<text x="948" y="341" font-size="16" font-weight="700" fill="#000" textLength="10" lengthAdjust="spacingAndGlyphs">R</text>
+<text x="967" y="364.5" font-size="13" font-weight="400" fill="#000" textLength="48" lengthAdjust="spacingAndGlyphs">800 mΩ</text>
+<text x="624" y="608" font-size="16" font-weight="700" fill="#315fd4" textLength="20" lengthAdjust="spacingAndGlyphs">g0</text>
+<text x="192" y="16" font-size="16" font-weight="700" fill="#315fd4" transform="rotate(-90 192 16)" textLength="20" lengthAdjust="spacingAndGlyphs">g0</text>
+<text x="624" y="736" font-size="16" font-weight="700" fill="#315fd4" textLength="20" lengthAdjust="spacingAndGlyphs">g1</text>
+<text x="192" y="368" font-size="16" font-weight="700" fill="#315fd4" transform="rotate(-90 192 368)" textLength="20" lengthAdjust="spacingAndGlyphs">g1</text>
+<text x="27" y="245" font-size="16" font-weight="700" fill="#000" textLength="10" lengthAdjust="spacingAndGlyphs">V</text>
+<text x="38" y="268.5" font-size="13" font-weight="400" fill="#000" textLength="32" lengthAdjust="spacingAndGlyphs">12 V</text>
+</svg>

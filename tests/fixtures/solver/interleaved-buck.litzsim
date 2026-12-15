@@ -1,0 +1,487 @@
+{
+  "version": 23,
+  "parts": {
+    "C": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.0001,
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 0.0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "CAR0": {
+      "type": "carrier",
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": 100000.0,
+        "offset": 0.5,
+        "phase_deg": 0.0,
+        "waveform": 1.0
+      }
+    },
+    "CAR1": {
+      "type": "carrier",
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": 100000.0,
+        "offset": 0.5,
+        "phase_deg": 180.0,
+        "waveform": 1.0
+      }
+    },
+    "CMD": {
+      "type": "constant",
+      "parameters": {
+        "value": 0.3
+      }
+    },
+    "D0": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "K0": {
+      "type": "comparator",
+      "parameters": {}
+    },
+    "K1": {
+      "type": "comparator",
+      "parameters": {}
+    },
+    "L0": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Q0": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 20.0
+      }
+    },
+    "Tag_g0_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g0"
+      }
+    },
+    "Tag_g0_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g0"
+      }
+    },
+    "Tag_g1_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g1"
+      }
+    },
+    "Tag_g1_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g1"
+      }
+    },
+    "V": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 12.0
+      }
+    }
+  },
+  "nets": {
+    "car0": [
+      "CAR0.out",
+      "K0.minus"
+    ],
+    "car1": [
+      "CAR1.out",
+      "K1.minus"
+    ],
+    "cmd": [
+      "CMD.out",
+      "K0.plus",
+      "K1.plus"
+    ],
+    "gate0": [
+      "K0.out",
+      "Tag_g0_1.p"
+    ],
+    "gate0_2": [
+      "Q0.g",
+      "Tag_g0_2.p"
+    ],
+    "gate1": [
+      "K1.out",
+      "Tag_g1_1.p"
+    ],
+    "gate1_2": [
+      "Q1.g",
+      "Tag_g1_2.p"
+    ],
+    "gnd": [
+      "G.ref",
+      "V.n",
+      "C.n",
+      "R.n",
+      "D0.a",
+      "D1.a"
+    ],
+    "in": [
+      "V.p",
+      "Q0.d",
+      "Q1.d"
+    ],
+    "out": [
+      "C.p",
+      "R.p",
+      "L0.n",
+      "L1.n"
+    ],
+    "sw0": [
+      "Q0.s",
+      "D0.k",
+      "L0.p"
+    ],
+    "sw1": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ]
+  },
+  "layout": {
+    "C": {
+      "x": 21,
+      "y": 11
+    },
+    "CAR0": {
+      "x": 11,
+      "y": 18
+    },
+    "CAR1": {
+      "x": 11,
+      "y": 24
+    },
+    "CMD": {
+      "x": 6,
+      "y": 21
+    },
+    "D0": {
+      "x": 10,
+      "y": 6
+    },
+    "D1": {
+      "x": 13,
+      "y": 11
+    },
+    "G": {
+      "x": 13,
+      "y": 14
+    },
+    "K0": {
+      "x": 16,
+      "y": 19,
+      "mirror": "vertical"
+    },
+    "K1": {
+      "x": 16,
+      "y": 23
+    },
+    "L0": {
+      "x": 17,
+      "y": 3
+    },
+    "L1": {
+      "x": 17,
+      "y": 9
+    },
+    "Q0": {
+      "x": 6,
+      "y": 3,
+      "rotation": 270,
+      "mirror": "vertical"
+    },
+    "Q1": {
+      "x": 6,
+      "y": 9,
+      "rotation": 270
+    },
+    "R": {
+      "x": 25,
+      "y": 11,
+      "rotation": 90
+    },
+    "Tag_g0_1": {
+      "x": 19,
+      "y": 18
+    },
+    "Tag_g0_2": {
+      "x": 5,
+      "y": 1,
+      "rotation": 270
+    },
+    "Tag_g1_1": {
+      "x": 19,
+      "y": 22
+    },
+    "Tag_g1_2": {
+      "x": 7,
+      "y": 11,
+      "rotation": 90
+    },
+    "V": {
+      "x": 0,
+      "y": 8
+    }
+  },
+  "routes": {
+    "cmd": {
+      "points": [
+        [
+          14,
+          20
+        ],
+        [
+          15,
+          20
+        ],
+        [
+          7,
+          21
+        ],
+        [
+          14,
+          21
+        ],
+        [
+          14,
+          22
+        ],
+        [
+          15,
+          22
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "CMD.out": 2,
+        "K0.plus": 1,
+        "K1.plus": 5
+      }
+    },
+    "gnd": {
+      "points": [
+        [
+          10,
+          7
+        ],
+        [
+          0,
+          9
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          21,
+          12
+        ],
+        [
+          25,
+          12
+        ],
+        [
+          0,
+          13
+        ],
+        [
+          10,
+          13
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          21,
+          13
+        ],
+        [
+          25,
+          13
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          5
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          8
+        ],
+        [
+          4,
+          9
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "pins": {
+        "C.n": 3,
+        "D0.a": 0,
+        "D1.a": 2,
+        "G.ref": 7,
+        "R.n": 4,
+        "V.n": 1
+      }
+    },
+    "out": {
+      "points": [
+        [
+          18,
+          3
+        ],
+        [
+          21,
+          3
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          21,
+          9
+        ],
+        [
+          25,
+          9
+        ],
+        [
+          21,
+          10
+        ],
+        [
+          25,
+          10
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          4,
+          6
+        ]
+      ],
+      "pins": {
+        "C.p": 5,
+        "L0.n": 0,
+        "L1.n": 2,
+        "R.p": 6
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-7,
+    "stopTime_s": 0.00012,
+    "integrationMethod": "trapezoidal"
+  }
+}

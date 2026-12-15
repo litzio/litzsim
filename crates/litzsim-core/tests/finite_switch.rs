@@ -10,8 +10,10 @@ fn default_kernel_finishes_every_example() {
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};
 
-    let bridge: Value =
-        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    let bridge: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/solver/diode-bridge.litzsim"
+    ))
+    .unwrap();
     let mut input = json!({
         "version": bridge["version"],
         "simulation": bridge["simulation"],

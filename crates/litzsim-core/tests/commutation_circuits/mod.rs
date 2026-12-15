@@ -37,8 +37,10 @@ pub fn offset_rectifier(offset: f64) -> Value {
 }
 
 pub fn clamp_buck(initial: f64) -> Value {
-    let mut value: Value =
-        serde_json::from_str(include_str!("../../../../examples/buck.litzsim")).unwrap();
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/solver/buck.litzsim"
+    ))
+    .unwrap();
     value["simulation"] = json!({"timeStep_s": 0.37e-6, "stopTime_s": 2.0 * BUCK_PERIOD});
     value["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(0);
     value["parts"]["C1"] =

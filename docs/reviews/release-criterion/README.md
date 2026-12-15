@@ -10,7 +10,9 @@
 cargo test -p litzsim-core --release --test finite_switch default_kernel_finishes_every_example -- --exact
 ```
 
-시험은 `examples/` 아래 모든 `.litzsim` 파일에서 마지막 행이 요청 종료 시각에 도달했는지 확인한다. 채널별 전체 구간의 시간 가중 평균·RMS·최솟값·최댓값을 기준값과 비교한다. 기준 채널의 최대 절댓값과 RMS 중 큰 값의 10⁻⁶배와 절대 허용오차 10⁻⁹ 중 큰 쪽을 적용한다. 행 수는 빌드에 따라 달라질 수 있다. [#532](https://github.com/litzio/litzsim/issues/532)
+예전 벅·동기 벅·2상 인터리브 벅·다이오드 브리지의 측정값을 재현할 때는 [고정 회로](../../../tests/fixtures/solver/)에서 같은 이름의 파일을 사용한다. [부하 스윕 시안](../../spikes/2026-12-14-sweep-mockups.md)의 `batch` 명령에는 [10 kHz 벅](../../../tests/fixtures/solver/buck.litzsim) 사본을 쓴다.
+
+시험은 `examples/`와 `tests/fixtures/solver/` 아래 모든 `.litzsim` 파일에서 마지막 행이 요청 종료 시각에 도달했는지 확인한다. 채널별 전체 구간의 시간 가중 평균·RMS·최솟값·최댓값을 기준값과 비교한다. 기준 채널의 최대 절댓값과 RMS 중 큰 값의 10⁻⁶배와 절대 허용오차 10⁻⁹ 중 큰 쪽을 적용한다. 행 수는 빌드에 따라 달라질 수 있다. [#532](https://github.com/litzio/litzsim/issues/532)
 
 기준값을 의도적으로 갱신할 때는 `LITZSIM_UPDATE_EXAMPLE_OBSERVABLES`를 `1`로 설정한 뒤 같은 Release 시험을 실행하고 환경 변수를 해제한다. [기준값 파일](../../../crates/litzsim-core/tests/example_observables/baseline.json)이 바뀌면 예제·채널·변화의 크기와 이유를 PR 본문에 적는다.
 

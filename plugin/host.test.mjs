@@ -170,7 +170,7 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
   trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-sweep-"));
   const file = path.join(folder, "buck.litzsim");
-  const document = JSON.parse(readFileSync(new URL("../examples/buck.litzsim", import.meta.url), "utf8"));
+  const document = JSON.parse(readFileSync(new URL("../tests/fixtures/solver/buck.litzsim", import.meta.url), "utf8"));
   document.simulation.stopTime_s = 0.0042;
   writeFileSync(file, JSON.stringify(document));
   const host = await activate();

@@ -1,12 +1,16 @@
 {
   "version": 23,
   "parts": {
+    "AM1": {
+      "type": "ammeter",
+      "parameters": {}
+    },
     "C": {
       "type": "capacitor",
       "parameters": {
         "capacitance_F": 0.0001,
         "esr_ohm": 0.0,
-        "initialVoltage_V": 0.0
+        "initialVoltage_V": 4.8009
       },
       "record": {
         "voltage": true
@@ -16,7 +20,7 @@
       "type": "carrier",
       "parameters": {
         "amplitude_pp": 1.0,
-        "frequency_Hz": 100000.0,
+        "frequency_Hz": "fsw",
         "offset": 0.5,
         "phase_deg": 0.0,
         "waveform": 1.0
@@ -26,7 +30,7 @@
       "type": "carrier",
       "parameters": {
         "amplitude_pp": 1.0,
-        "frequency_Hz": 100000.0,
+        "frequency_Hz": "fsw",
         "offset": 0.5,
         "phase_deg": 180.0,
         "waveform": 1.0
@@ -35,7 +39,7 @@
     "CMD": {
       "type": "constant",
       "parameters": {
-        "value": 0.3
+        "value": 0.4
       }
     },
     "D0": {
@@ -61,8 +65,8 @@
     "L0": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 0.00001,
-        "initialCurrent_A": 0.0
+        "inductance_H": "Lphase",
+        "initialCurrent_A": 2.34545
       },
       "record": {
         "current": true
@@ -71,8 +75,8 @@
     "L1": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 0.00001,
-        "initialCurrent_A": 0.0
+        "inductance_H": "Lphase",
+        "initialCurrent_A": 3.43636
       },
       "record": {
         "current": true
@@ -89,7 +93,7 @@
     "R": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 20.0
+        "resistance_ohm": 0.8
       }
     },
     "Tag_g0_1": {
@@ -167,10 +171,9 @@
       "Q1.d"
     ],
     "out": [
-      "C.p",
-      "R.p",
       "L0.n",
-      "L1.n"
+      "L1.n",
+      "AM1.p"
     ],
     "sw0": [
       "Q0.s",
@@ -181,11 +184,20 @@
       "Q1.s",
       "D1.k",
       "L1.p"
+    ],
+    "load": [
+      "AM1.n",
+      "C.p",
+      "R.p"
     ]
   },
   "layout": {
+    "AM1": {
+      "x": 23,
+      "y": 9
+    },
     "C": {
-      "x": 21,
+      "x": 25,
       "y": 11
     },
     "CAR0": {
@@ -241,7 +253,7 @@
       "rotation": 270
     },
     "R": {
-      "x": 25,
+      "x": 29,
       "y": 11,
       "rotation": 90
     },
@@ -339,11 +351,11 @@
           12
         ],
         [
-          21,
+          25,
           12
         ],
         [
-          25,
+          29,
           12
         ],
         [
@@ -359,11 +371,11 @@
           13
         ],
         [
-          21,
+          25,
           13
         ],
         [
-          25,
+          29,
           13
         ]
       ],
@@ -433,16 +445,8 @@
           9
         ],
         [
-          25,
+          22,
           9
-        ],
-        [
-          21,
-          10
-        ],
-        [
-          25,
-          10
         ]
       ],
       "edges": [
@@ -461,27 +465,22 @@
         [
           3,
           4
-        ],
-        [
-          3,
-          5
-        ],
-        [
-          4,
-          6
         ]
       ],
       "pins": {
-        "C.p": 5,
+        "AM1.p": 4,
         "L0.n": 0,
-        "L1.n": 2,
-        "R.p": 6
+        "L1.n": 2
       }
     }
   },
   "simulation": {
-    "timeStep_s": 1e-7,
-    "stopTime_s": 0.00012,
+    "timeStep_s": 5e-08,
+    "stopTime_s": 0.0001,
     "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "fsw": "100kHz",
+    "Lphase": "22uH"
   }
 }

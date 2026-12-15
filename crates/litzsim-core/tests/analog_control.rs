@@ -25,7 +25,7 @@ fn column(wave: &Waveform, channel: &str) -> usize {
 
 fn buck(intervals: u32, comparator: bool, waveform: u32) -> Value {
     let mut value: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     value["simulation"] =
         json!({"timeStep_s": PERIOD / f64::from(intervals), "stopTime_s": CYCLES as f64 * PERIOD});
     value["parts"]["V1"]["parameters"]["voltage_V"] = json!(12);
@@ -1920,7 +1920,7 @@ fn comparator_gate_reports_missing_driver() {
 #[test]
 fn comparator_gate_integrates_only_elapsed_intervals() {
     let mut value: Value =
-        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
     value["simulation"] = json!({"timeStep_s": 10e-6, "stopTime_s": 25e-6});
     value["parts"].as_object_mut().unwrap().remove("PWM");
     value["layout"].as_object_mut().unwrap().remove("PWM");

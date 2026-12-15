@@ -51,7 +51,7 @@ cargo build --release -p litzsim
 node tools/site/build-data.mjs
 ```
 
-`examples/catalog.json`의 예제를 모두 `litzsim run`으로 실행하고, 제품의 파형 화면이 쓰는 `litzsim wave`(구간별 최소·최대)로 줄여 `data/*.json`에 씁니다. 회로도는 `litzsim layout --json`의 결과를 플러그인과 같은 배선 규칙(`plugin/rules.js`)으로 그려 `assets/schematic-*.svg`에 씁니다. 스크립트가 꺼진 브라우저용 정지 그림 `assets/wave-*.svg`도 같은 실행에서 나옵니다. 카드에 그릴 신호는 `tools/site/example-channels.json`에서 고릅니다. 예제를 추가하면 이 파일과 두 페이지의 예제 목록에 함께 추가합니다.
+`examples/catalog.json`의 예제 중 `tools/site/example-channels.json`에 있는 회로만 `litzsim run`으로 실행하고, 제품의 파형 화면이 쓰는 `litzsim wave`(구간별 최소·최대)로 줄여 `data/*.json`에 씁니다. 회로도는 `litzsim layout --json`의 결과를 플러그인과 같은 배선 규칙(`plugin/rules.js`)으로 그려 `assets/schematic-*.svg`에 씁니다. 스크립트가 꺼진 브라우저용 정지 그림 `assets/wave-*.svg`도 같은 실행에서 나옵니다. 카드에 그릴 신호는 `tools/site/example-channels.json`에서 고릅니다. 소개할 예제는 카탈로그에 있는지 확인한 뒤 채널표와 두 페이지의 예제 목록에 함께 추가합니다.
 
 페이지 본문에 적은 행 수(280,001행, 124,770행 등)는 이 실행의 결과입니다. 해석기가 바뀌어 값이 달라지면 본문도 고칩니다.
 
@@ -99,7 +99,7 @@ python tools/site/fonts.py --sans PretendardVariable.woff2 --mono jetbrains-mono
 | --- | --- |
 | PFC 140 ms를 1 µs로 기록한 280,001행, 62.5 kHz·180° 캐리어, 50 Hz, 40 ms에 부하 50% → 100% | `examples/pfc.litzsim`, `tools/site/build-data.mjs` 실행 결과 |
 | 이중루프 벅 12 ms · 124,770행, 6 ms 부하 계단 | `examples/buck-dual-loop.litzsim`, 같은 실행 결과 |
-| 페이지의 예제 25개가 끝까지 실행됨 | `tools/site/example-channels.json`에 있는 회로별 `litzsim run` 결과(기존 PFC에서 `coarseTimeStep` 경고 1개) |
+| 페이지의 예제 22개가 끝까지 실행됨 | `tools/site/example-channels.json`에 있는 회로별 `litzsim run` 결과(기존 PFC에서 `coarseTimeStep` 경고 1개) |
 | 전류계 삽입·실행·측정 기록 | `examples/buck.litzsim` 사본에 CLI를 직접 실행한 출력 |
 | 허용 차이 — 평균·RMS·피크 1%, 리플 5% | [제품 목적](../docs/purpose.md#정확도와-속도) |
 | CLLC 세 조건의 차이와 실행시간, 충전 전류 증가량 차이 1.36%와 게이트 전환 시 401 V 초과 표본 | [개루프·전류 폐루프 대조](../docs/spikes/2026-12-08-psim-cllc-reference.md), [주파수 스텝 대조](../docs/spikes/2026-12-08-psim-cllc-edf.md) |
