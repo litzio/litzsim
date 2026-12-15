@@ -1163,6 +1163,11 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         "stepResponsePreview" => {
             runs::batch::step::preview(&document(required(request.document, "document")?)?)
         }
+        "stepTuningPreview" => runs::batch::step::tuning_preview(
+            &document(required(request.document, "document")?)?,
+            required(request.expected_revision, "expectedRevision")?,
+            required(request.settings, "settings")?.get(),
+        ),
         "stepResponseStart" => runs.steps.start_step(
             required(request.file, "file")?,
             document(required(request.document, "document")?)?,

@@ -9,7 +9,7 @@ const kind = { pi: "PI", gain: "이득", transferFunction: "전달함수" };
 const concise = n => Number.isFinite(n) ? String(Number(n.toPrecision(7))) : "—";
 const empty = { values: {} };
 
-function editorRequest(channel, file, revision, type, payload = {}) {
+export function editorRequest(channel, file, revision, type, payload = {}) {
   return new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const off = channel?.subscribe(m => {
@@ -27,67 +27,113 @@ function editorRequest(channel, file, revision, type, payload = {}) {
   });
 }
 
-export function useCompensator(adapter, file, revision, sweepId) {
+export function useCompensator(adapter, file, revision, sweepId, stepLoop, initiallyOpen = false) {
   const [session, setSession] = useState({});
   const [draft, setDraft] = useState(empty);
   const [reply, setReply] = useState();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
+  const [version, setVersion] = useState();
+  const write = useRef(Promise.resolve());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
   const reveal = useRef();
   const { value, editor } = revision;
   const request = { file, expectedRevision: value, sweepId };
-  const active = sweepId && session.revision === value && session.sweepId === sweepId && session.editor === editor;
+  const active = (stepLoop || sweepId) && session.stepLoop === stepLoop && session.revision === value &&
+    session.sweepId === sweepId && session.editor === editor;
   const catalog = active ? session : {};
   const candidates = catalog.candidates ?? [];
-  const candidate = candidates.find(c => c.blockId === draft.blockId) ?? (candidates.length === 1 ? candidates[0] : null);
+  const candidate = candidates.find(c => c.blockId === draft.blockId) ?? (!draft.blockId && candidates.length === 1 ? candidates[0] : null);
+  const measured = candidate && (!stepLoop || candidate.measuredTargets);
+  const measurement = measured ? sweepId : null;
   const blockId = candidate?.blockId;
-  const preview = candidate && currentPreview(reply, value, sweepId, draft);
+  const preview = candidate && currentPreview(reply, value, measurement, draft);
 
   useEffect(() => {
-    if (!value || !sweepId) return;
+    if (!value || !(stepLoop || sweepId)) return;
     let live = true;
+    let latest = -1;
+    async function sync() {
+      try {
+        const pending = write.current;
+        await pending;
+        const result = await adapter.call("readTuningDraft", { file, expectedRevision: value });
+        if (!live || pending !== write.current || result.version <= latest) return;
+        latest = result.version;
+        setDraft(result.draft ?? empty);
+        setVersion(result.version);
+        setError(null);
+      } catch (e) { if (live) setError(e); }
+    }
+    const off = adapter.channel?.subscribe(m => {
+      if (m?.type === "tuningChanged" && sameFile(file, m.file)) sync();
+    });
     async function load() {
       try {
-        if (editor) await editorRequest(adapter.channel, file, value, "tuningSource");
+        if (editor && !stepLoop) await editorRequest(adapter.channel, file, value, "tuningSource");
         if (!live) return;
-        const result = await adapter.call("tuningCandidates", request);
-        if (live) {
-          setReply(null);
-          setDraft(result.draft ?? empty);
-          setSession({ ...result, editor });
-          setError(null);
-        }
+        const result = sweepId ? await adapter.call("tuningCandidates", request).catch(e => {
+          if (!stepLoop) throw e;
+          return {};
+        }) : {};
+        await sync();
+        if (!live) return;
+        // The DC loop can include blocks that cannot predict a frequency response.
+        const candidates = stepLoop ? stepLoop.compensators.map(c => {
+          const ac = result.candidates?.find(a => a.blockId === c.id);
+          return { blockId: c.id, source: c.source, before: [], after: [],
+            block: { type: c.kind, values: {} }, ...ac,
+            targets: c.targets.map(t => ({ ...t, definition: t.in,
+              uses: ac?.targets.find(a => a.path === t.path && a.definition === t.in)?.uses ?? [] })) };
+        }) : result.candidates;
+        setReply(null);
+        setSession({ ...(!stepLoop && result), revision: value, sweepId, editor, stepLoop, candidates });
       } catch (error) {
-        if (live) setSession({ revision: value, sweepId, editor, error });
+        if (live) setSession({ revision: value, sweepId, editor, stepLoop, error });
       }
     }
     load();
-    return () => { live = false; };
-  }, [adapter, file, value, editor, sweepId]);
+    return () => { live = false; off?.(); };
+  }, [adapter, file, value, editor, sweepId, stepLoop]);
 
   useEffect(() => {
-    if (!candidate || !active || !open) return;
+    if (!candidate || !active || (!open && !stepLoop) || version == null) return;
     let live = true;
     const timer = setTimeout(async () => {
       const input = tuningInput(candidate, draft);
+      if (!input || (!measurement && draft.goal)) return;
       try {
-        const result = await adapter.call("tuningPreview", { ...request, draft: { ...draft, blockId }, input });
-        if (live) setReply({ ...result, draft });
+        const result = await adapter.call("tuningPreview", { ...request, draft, input, version,
+          sum: stepLoop?.sum, sweepId: measurement });
+        if (live) setReply({ ...result, sweepId: measurement, draft });
       } catch (error) {
-        if (live) setReply({ revision: value, sweepId, draft, error });
+        if (live) setReply({ revision: value, sweepId: measurement, draft, error });
       }
     }, 90);
     return () => { live = false; clearTimeout(timer); };
-  }, [adapter, file, candidate, draft, active, open, value, sweepId]);
+  }, [adapter, file, candidate, draft, active, open, value, measurement, version, stepLoop]);
+
+  function change(next) {
+    const draft = { blockId, ...next };
+    setError(null);
+    setReply(null);
+    setDraft(draft);
+    setVersion(null);
+    const task = write.current.then(() => adapter.call("writeTuningDraft", { file, expectedRevision: value, draft }));
+    const pending = task.then(result => {
+      if (write.current === pending) setVersion(result.version);
+      postSignal(adapter.channel, { type: "tuningChanged", file });
+    }, setError);
+    write.current = pending;
+  }
 
   useLayoutEffect(() => {
     if (!editor || !open || !blockId) return;
-    const mark = blockId => postSignal(adapter.channel, { type: "tuningMarker", blockId, file, revision: value });
+    const mark = blockId => postSignal(adapter.channel, { type: "tuningMarker", source: stepLoop ? "step" : "bode", blockId, file, revision: value });
     mark(blockId);
     const timer = setInterval(() => mark(blockId), 1200);
     return () => { clearInterval(timer); mark(null); };
-  }, [adapter.channel, file, open, editor, value, blockId]);
+  }, [adapter.channel, file, open, editor, value, blockId, stepLoop]);
 
   useEffect(() => adapter.channel?.subscribe(m => {
     const pending = reveal.current;
@@ -106,7 +152,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
   async function command(type) {
     setBusy(true);
     setError(null);
-    try { await editorRequest(adapter.channel, file, value, type, { sweepId, token: preview.token }); }
+    try { await editorRequest(adapter.channel, file, value, type, { sweepId: measurement, token: preview.token }); }
     catch (e) { setError(e); }
     finally { setBusy(false); }
   }
@@ -114,12 +160,12 @@ export function useCompensator(adapter, file, revision, sweepId) {
     candidate.targets.some(f => matchingTarget(candidate.measuredTargets, f)?.source !== f.source);
   return { open, setOpen, editor, catalog, candidate, candidates, draft, preview, applied, busy, locate, command,
     error: error ?? catalog.error ?? preview?.error,
-    change: next => { setError(null); setReply(null); setDraft({ blockId, ...next }); } };
+    change, version, active, measurement, stepLoop };
 }
 
 export function CompensatorRow({ ui, tuning }) {
   const { open, setOpen, catalog, candidates, candidate, draft, preview, error, applied, change, busy, editor } = tuning;
-  const goal = draft.goal;
+  const goal = tuning.measurement && draft.goal;
   const problem = goal && goalProblem(goal);
   const range = preview?.phaseMarginRange_deg ?? error?.phaseMarginRange_deg;
   const fields = candidate ? tuningFields(candidate) : [];
@@ -157,6 +203,8 @@ export function CompensatorRow({ ui, tuning }) {
           <path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} />
         </svg>보상기
       </ui.Button>
+      {open && tuning.active && draft.blockId && !candidate && <ui.Button variant="ghost" size="sm" onClick={() => change({ blockId: undefined, values: {} })}>
+        {draft.blockId} 사용 불가 · 원래대로</ui.Button>}
       {open && candidates.length > 1 && <div style={{ width: 154 }}><ui.Select compact label="보상기 선택" hideLabel
         placeholder="블록 선택…" disabled={busy} value={candidate?.blockId ?? ""}
         options={candidates.map(c => ({ value: c.blockId, label: c.blockId + " · " + kind[c.block.type] }))}
@@ -165,8 +213,8 @@ export function CompensatorRow({ ui, tuning }) {
         {open && candidate.before.length > 0 && <>{candidate.before.map(link)} →</>}
         {link(candidate.blockId)}
         {open && candidate.after.length > 0 && <>→ {candidate.after.map(link)}</>}
-        {kind[candidate.block.type]} {candidate.block.values.period_s && concise(candidate.block.values.period_s * 1e6) + " µs"}
-        {open && <div style={{ ...row, marginLeft: "auto" }}>
+        {candidate.blockId !== kind[candidate.block.type] && kind[candidate.block.type]} {candidate.block.values.period_s && concise(candidate.block.values.period_s * 1e6) + " µs"}
+        {open && tuning.measurement && <div style={{ ...row, marginLeft: "auto" }}>
           <ui.Button size="sm" variant={goal ? "ghost" : "default"} aria-pressed={!goal} disabled={busy} onClick={() => goal && direct()}>직접 입력</ui.Button>
           <ui.Button size="sm" variant={goal ? "default" : "ghost"} aria-pressed={!!goal} disabled={busy}
             onClick={() => !goal && change({ values: {}, goal: { frequency: "", margin: "" } })}>목표로 구하기</ui.Button>
@@ -199,7 +247,7 @@ export function CompensatorRow({ ui, tuning }) {
         <div style={{ ...row, marginLeft: "auto" }}>
           <ui.Button size="sm" variant="ghost" disabled={busy} onClick={() => change(empty)}>원래대로</ui.Button>
           {!editor && <span>적용하려면 회로 탭을 여세요.</span>}
-          {applied ? <><b>적용됨 · 재측정 전</b><ui.Button size="sm" variant="default" disabled={busy || !editor}
+          {applied && !tuning.stepLoop ? <><b>적용됨 · 재측정 전</b><ui.Button size="sm" variant="default" disabled={busy || !editor}
             onClick={() => tuning.command("repeatTuning")}>재측정</ui.Button></>
             : <ui.Button size="sm" variant="default" disabled={busy || !editor || !preview?.ops?.length || preview.draftRevision === catalog.revision}
               onClick={() => tuning.command("applyTuning")}>회로에 적용</ui.Button>}

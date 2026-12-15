@@ -1,7 +1,7 @@
 //! Fixed PWM, DC step experiments. Select by expanded error sum, stimulus
 //! and channel. Discovery and preparation never run the solver.
 mod prepare;
-pub use prepare::{Comparison, Prepared, Request, prepare};
+pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 
 use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
 use super::connections::ElectricalNodes;

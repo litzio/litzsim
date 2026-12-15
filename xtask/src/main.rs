@@ -150,6 +150,8 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "ac-sweep.jsx",
         "ac-sweep.js",
         "bode-screen.jsx",
+        "step-screen.jsx",
+        "step-response.js",
         "compensator.js",
         "compensator.jsx",
         "part-tile.jsx",

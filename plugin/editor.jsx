@@ -1252,7 +1252,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!await refreshDisk()) return;
     const { sheet: current, storage } = latest.current;
     if (!sameFile(storage.file, message.file) || current.revision !== message.revision ||
-      message.sweepId !== ac.result?.sweepId || !ac.result.done) return;
+      (message.type !== "applyTuning" || message.sweepId != null) &&
+      (message.sweepId !== ac.result?.sweepId || !ac.result?.done)) return;
     const { token, sweepId, revision } = message;
     const plan = await adapter.call("tuningPlan", { file, token, sweepId, revision });
     if (message.type === "applyTuning") {
@@ -1268,15 +1269,21 @@ export function Editor({ ui, adapter, fileOpen }) {
   useEffect(() => {
     if (!file) return;
     let timer;
+    const markers = new Map();
+    function refreshMarker() {
+      clearTimeout(timer);
+      for (const [key, item] of markers) if (item.until <= Date.now()) markers.delete(key);
+      setTuning([...markers.values()].at(-1)?.message ?? null);
+      if (markers.size) timer = setTimeout(refreshMarker, Math.min(...[...markers.values()].map(m => m.until)) - Date.now());
+    }
     const unsubscribe = adapter.channel?.subscribe(message => {
       const current = latest.current;
       if (!message || !sameFile(message.file, file) || !sameFile(file, current.storage.file) || !current.sheet) return;
       const reply = error => postSignal(adapter.channel, { type: "tuningReply", file, id: message.id, error });
       if (message.type === "tuningMarker") {
-        clearTimeout(timer);
-        setTuning(message.blockId ? message : null);
-        // An unmounted screen's channel may already be closed before cleanup.
-        if (message.blockId) timer = setTimeout(() => setTuning(null), 3500);
+        if (message.blockId) markers.set(message.source, { message, until: Date.now() + 3500 });
+        else markers.delete(message.source);
+        refreshMarker();
       } else if (message.type === "tuningSource" && current.sheet.revision === message.revision) {
         adapter.call("shareTuningSource", { file, revision: message.revision, document: current.sheet.rootDocument })
           .then(() => reply(null), error => reply(failureText(error)));
@@ -2581,6 +2588,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
+      <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}
         disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />

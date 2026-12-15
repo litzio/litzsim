@@ -4781,6 +4781,8 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
         json!({"op":"stepResponseStart","file":file,"document":doc,"expectedRevision":"stale"});
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
     start["expectedRevision"] = preview["revision"].clone();
+    start["settings"] = json!([]);
+    assert_eq!(request(start.clone())["error"]["code"], "invalidRequest");
     let mut before = Value::Null;
     for case in ["single", "compare", "invalid", "stop"] {
         let mut settings =

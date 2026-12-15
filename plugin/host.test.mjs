@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { draftKey, initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -392,11 +393,69 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const plan = { file, sweepId, revision, token: preview.token };
   assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
   await assert.rejects(call("tuningPlan", { ...plan, file: other }));
+  await call("shareTuningSource", { file, document, revision });
+  const { version } = await call("readTuningDraft", base);
+  const input = tuningInput(candidate, draft);
+  const step = await call("tuningPreview", { ...base, version, draft, input, sum: "ERR" });
+  assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
+  assert.deepEqual((await call("tuningPlan", { ...plan, token: step.token })).ops, preview.ops);
   await call("tuningPreview", { ...base, draft: { values: {} }, input: null });
+  await assert.rejects(call("tuningPlan", { ...plan, token: step.token }));
+  await assert.rejects(call("tuningPreview", { ...base, version, draft, input, sum: "ERR" }));
   await assert.rejects(call("tuningPlan", plan));
   const repeat = repeatSettings(result.settings);
   for (const [key, value] of Object.entries(settings)) assert.equal(repeat[key], value);
   assert.equal((await call("acSweepPreview", { document, settings: repeat })).count, 1);
+});
+
+test("step tab keeps one-shot results by file and validates unmeasured drafts", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-step-"));
+  const file = path.join(folder, "buck.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
+  writeFileSync(file, JSON.stringify(document));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const { revision } = await call("inspect", { file });
+  const base = { file, expectedRevision: revision };
+  const catalog = await call("stepResponsePreview", base);
+  const form = initialStep(catalog);
+  const settings = stepSettings(form);
+  assert.equal(settings.duration_s, 0.04);
+  assert.equal(settings.tolerance, 0.02);
+  const draft = { blockId: "PI", values: { [JSON.stringify([null, "/parts/PI/parameters/ki"])]: "127" } };
+  const { version } = await call("writeTuningDraft", { ...base, draft });
+  const candidate = catalog.loops[0].compensators[0];
+  const input = tuningInput({ blockId: candidate.id, targets: candidate.targets.map(t => ({ ...t, definition: t.in })) }, draft);
+  const preview = { ...base, draft, version, sum: form.sum, sweepId: null };
+  await assert.rejects(call("tuningPreview", { ...preview, input: { ...input,
+    ops: [{ op: "setParameter", id: "PI", key: "initialIntegral", value: 1 }] } }));
+  const { token } = await call("tuningPreview", { ...preview, input });
+  await call("stepResponseStart", { ...base, settings, version, comparison: { sweepId: null, token },
+    snapshot: { form, draft: draftKey(draft) } });
+  const read = () => call("readStep", { file });
+  const session = await waitFor(async () => {
+    const result = await read();
+    return result.step.done && result;
+  });
+  assert.deepEqual(session.step.rows.map(r => r.status), ["completed", "completed"]);
+  assert.equal(session.step.rows[1].preAverages.length, 20);
+  assert.deepEqual(await read(), session);
+  assert.equal((await call("readStep", { file: path.join(folder, "other.litzsim") })).step, null);
+  assert.equal(stepStale(session, revision, form, draft), false);
+  assert.equal(stepStale(session, revision, form, { values: {} }), true);
+  assert.equal(stepStale(session, revision, { ...form, duration: "4" }, draft), true);
+  assert.equal(stepStale(session, "changed", form, draft), true);
+});
+
+test("step trace retains pre-edge midpoints and both extrema in a single column", () => {
+  const row = { preAverages: [1, 2], averages: [3, 8, 4, -1, 5] };
+  const points = stepTrace(row, 1, -1, 5, 1);
+  assert.deepEqual(points, [{ t: -.5, v: 2 }, { t: 1.5, v: 8 }, { t: 3.5, v: -1 }, { t: 4.5, v: 5 }]);
 });
 
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {

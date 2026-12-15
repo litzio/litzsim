@@ -102,7 +102,11 @@ pub fn prepare(
 
 // Check both the authored address and the effective edit in every expanded
 // instance. A variable may feed the reference, a clock or another controller.
-fn draft(source: &Document, path: &ControlLoop, edit: Comparison<'_>) -> Result<Document, Error> {
+pub fn draft(
+    source: &Document,
+    path: &ControlLoop,
+    edit: Comparison<'_>,
+) -> Result<Document, Error> {
     let block = path
         .compensators
         .iter()
