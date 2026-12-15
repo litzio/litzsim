@@ -133,6 +133,12 @@ pub enum Operation {
         #[schemars(schema_with = "variable_value_schema")]
         value: Value,
     },
+    /// Rename a variable and its direct references in the selected scope.
+    RenameVariable {
+        name: String,
+        #[serde(rename = "newName")]
+        new_name: String,
+    },
     /// Delete a variable with no references in the final batch.
     RemoveVariable {
         name: String,
@@ -830,6 +836,13 @@ fn apply_batch(
                     .or_default()
                     .insert(key.clone(), index);
             }),
+            Operation::RenameVariable { name, new_name } => {
+                next.0.rename_variable(name, new_name).map(|()| {
+                    if let Some(origin) = edits.variables.remove(name) {
+                        edits.variables.insert(new_name.clone(), origin);
+                    }
+                })
+            }
             Operation::SetVariable { name, .. } | Operation::RemoveVariable { name } => {
                 next.0.apply(op).map(|()| {
                     edits.variables.insert(name.clone(), index);
@@ -996,6 +1009,17 @@ fn apply_definition(
                 None => error,
             }
         })?;
+    for (index, op) in ops.iter().enumerate() {
+        if let Operation::RenameVariable {
+            name: old,
+            new_name,
+        } = op
+        {
+            next.0
+                .rename_overrides(name, old, new_name)
+                .map_err(|error| operation_failed(error, index))?;
+        }
+    }
     for (index, op) in ops.iter().enumerate() {
         if let Operation::RemoveVariable { name: variable } = op
             && !next.0.subcircuits[name].variables.contains_key(variable)
@@ -1617,6 +1641,7 @@ impl Circuit {
             | Operation::ImportSubcircuit { .. }
             | Operation::RemoveBranch { .. }
             | Operation::InsertInBranch { .. }
+            | Operation::RenameVariable { .. }
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }

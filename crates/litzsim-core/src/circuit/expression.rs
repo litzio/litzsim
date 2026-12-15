@@ -179,6 +179,22 @@ impl<'a> Expression<'a> {
         })
     }
 
+    pub(super) fn renamed(&self, source: &'a str, name: &str, new_name: &str) -> Option<String> {
+        let mut result = String::new();
+        let mut end = 0;
+        for token in self.names().filter(|&token| token == name) {
+            let start = token.as_ptr().addr() - source.as_ptr().addr();
+            result.push_str(&source[end..start]);
+            result.push_str(new_name);
+            end = start + token.len();
+        }
+        if end == 0 {
+            return None;
+        }
+        result.push_str(&source[end..]);
+        Some(result)
+    }
+
     /// Keep the runtime expression and write out its local constants.
     pub(super) fn with_constants(&self, source: &'a str, values: &BTreeMap<&str, f64>) -> String {
         let mut result = String::new();

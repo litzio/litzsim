@@ -49,7 +49,7 @@ const ICONS = {
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
-function useValueDraft({ shown, document, owner, restoreVersion, editValue, operations, confirmedValue = shown, batch }) {
+function useValueDraft({ shown, document, owner, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch }) {
   const [draft, setDraft] = React.useState(null);
   const [feedback, setFeedback] = React.useState(null);
   const field = React.useRef({ draft: null, applied: null });
@@ -63,12 +63,12 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
   }
   React.useLayoutEffect(() => {
     const previous = confirmed.current;
-    const current = { owner, value: confirmedValue, restoreVersion };
+    const current = { owner, value: confirmedValue, restoreVersion, variableRename };
     confirmed.current = current;
     // A reused panel field gets a new owner. Work already queued retains its original draft record.
     if (previous.owner !== owner) field.current = { draft: null, applied: null };
     if (!keepValueDraft(previous, current, field.current.applied === document)) change(null);
-  }, [confirmedValue, owner, restoreVersion, document]);
+  }, [confirmedValue, owner, restoreVersion, document, variableRename]);
 
   function submit() {
     const source = field.current;
@@ -101,7 +101,7 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
   };
 }
 
-function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled,
+function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
   editValue, document, read = values => values[name], operations, format = formatSI, toParameter = Number,
   context, resolved, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
@@ -109,7 +109,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const shown = display(value);
   const parse = text => textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
   const convert = value => typeof value === "string" ? value : toParameter(value);
-  const submission = useValueDraft({ shown, document, owner: fieldOwner, restoreVersion, editValue, confirmedValue, batch,
+  const submission = useValueDraft({ shown, document, owner: fieldOwner, restoreVersion, variableRename, editValue, confirmedValue, batch,
     operations: (text, values, id) => {
       if ((batch && !text.trim()) || text === display(read(values))) return [];
       const parameter = convert(parse(text));
@@ -346,7 +346,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
-  const scope = { document: sheet.document, owner: fieldOwner, restoreVersion,
+  const scope = { document: sheet.document, owner: fieldOwner, restoreVersion, variableRename: sheet.variableRename,
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
@@ -389,7 +389,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   const { ids, fields } = common;
   const owner = JSON.stringify(ids.map(id => partFieldOwner(id, history)));
   const scope = {
-    document: sheet.document, owner, restoreVersion, batch: true,
+    document: sheet.document, owner, restoreVersion, variableRename: sheet.variableRename, batch: true,
     editValue: (operations, onApplied) => editValue(ids, operations, onApplied),
   };
   return <FieldGroup>

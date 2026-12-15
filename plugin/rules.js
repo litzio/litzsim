@@ -98,10 +98,12 @@ export function measurementRows(sheet, recordings, changedIds) {
   }));
 }
 
+export const duplicateVariableName = "이미 정의된 변수 이름입니다.";
+
 export function variableEdit(variables, name, newName, draft) {
   const adding = name === undefined;
   const target = name ?? newName.trim();
-  if (adding && Object.hasOwn(variables, target)) return { nameError: "이미 정의된 변수 이름입니다." };
+  if (adding && Object.hasOwn(variables, target)) return { nameError: duplicateVariableName };
   if (!target) return { nameError: draft.trim() ? "변수 이름을 입력하세요." : "" };
   if (!adding && draft === String(ownEntry(variables, name)?.source)) return {};
   if (!draft.trim()) return { valueError: adding && !newName ? "" : "수식 또는 값을 입력하세요." };
@@ -1025,6 +1027,22 @@ export function waveformRunSelection(selected, file, progress) {
     && (activeRun(selected) || progress.state === selected?.state);
   const status = matches ? progress : selected?.waveFile ? null : selected;
   return { run, status };
+}
+
+export function renamedSweepForm(form, document, scope, { name, newName }) {
+  if (!form.key) return form;
+  // A restored sweep can carry a key from an earlier screen version.
+  let target;
+  try { target = JSON.parse(form.key); } catch { return form; }
+  if (!target) return form;
+  if (target.op === "setVariable" && target.in === scope && target.name === name) {
+    target.name = newName;
+  } else if (scope && target.op === "setParameter" && target.key === name) {
+    const body = target.in ? ownEntry(document.subcircuits, target.in) : document;
+    if (ownEntry(body?.parts, target.id)?.definition !== scope) return form;
+    target.key = newName;
+  } else return form;
+  return { ...form, key: JSON.stringify(target) };
 }
 
 export function sweepInterval({ from, to }, { outputStart_s = 0, stopTime_s }) {

@@ -524,6 +524,119 @@ fn batch_attributes_a_parameter_failure_to_its_own_edit() {
 }
 
 #[test]
+fn rename_variable_preserves_expression_tokens_values_and_history() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"Kp":2, "Kp2":"  sqrt(Kp) + Kp * (2.0e-3kHz) "});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(" Kp + Kp2 ");
+    source["parts"]["TF1"] =
+        json!({"type":"transferFunction","parameters":{"expression":"Kp/(s + Kp2)"}});
+    source["parts"]["TF2"] = json!({"type":"transferFunction","parameters":{"numerator":["Kp"],"denominator":[1," Kp "]}});
+    source["parts"]["M1"] =
+        json!({"type":"mathFunction","parameters":{"inputCount":1,"expression":"sin(t) + x1*Kp"}});
+    let before = read(&source).unwrap();
+    let ops: Vec<circuit::Operation> = serde_json::from_value(json!([
+        {"op":"renameVariable","name":"Kp","newName":"gain"}
+    ]))
+    .unwrap();
+    let result = circuit::apply(&before, &before.revision(), &ops).unwrap();
+    let after = &result.document;
+    let stored = json!(after);
+    assert_eq!(
+        stored["variables"],
+        json!({"gain":2,"Kp2":"  sqrt(gain) + gain * (2.0e-3kHz) "})
+    );
+    assert_eq!(
+        stored["parts"]["R1"]["parameters"]["resistance_ohm"],
+        " gain + Kp2 "
+    );
+    assert_eq!(
+        stored["parts"]["TF1"]["parameters"]["expression"],
+        "gain/(s + Kp2)"
+    );
+    assert_eq!(stored["parts"]["TF2"]["parameters"]["numerator"][0], "gain");
+    assert_eq!(
+        stored["parts"]["TF2"]["parameters"]["denominator"][1],
+        " gain "
+    );
+    assert_eq!(
+        stored["parts"]["M1"]["parameters"]["expression"],
+        "sin(t) + x1*gain"
+    );
+    assert_eq!(
+        json!(before.inspect())["resolvedParameters"],
+        json!(after.inspect())["resolvedParameters"]
+    );
+    assert_eq!(result.receipt.modified, ["M1", "R1", "TF1", "TF2"]);
+    assert_eq!(result.receipt.affected_parts, result.receipt.modified);
+    assert_eq!(result.receipt.changed_variables, ["Kp", "Kp2", "gain"]);
+    let capture = circuit::Operation::RenameVariable {
+        name: "gain".into(),
+        new_name: "x".into(),
+    };
+    let error = circuit::apply(after, &after.revision(), &[capture]).unwrap_err();
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/M1/parameters/expression")
+    );
+    let undo = circuit::undo(after, &after.revision(), &before.revision(), &before).unwrap();
+    assert_eq!(undo.document, before);
+    assert_eq!(
+        circuit::redo(&undo.document, &before.revision(), &after.revision(), after)
+            .unwrap()
+            .document,
+        *after
+    );
+}
+
+#[test]
+fn rename_variable_rejects_capture_at_the_responsible_operation() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"other":"2mH"});
+    source["parts"]["M1"] =
+        json!({"type":"mathFunction","parameters":{"inputCount":1,"expression":"x1+t"}});
+    let before = read(&source).unwrap();
+    let apply = |from: &str, to: &str, value: &str| {
+        let ops: Vec<circuit::Operation> = serde_json::from_value(json!([
+            {"op":"setVariable","name":"k","value":2},
+            {"op":"renameVariable","name":from,"newName":to},
+            {"op":"setParameter","id":"R1","key":"resistance_ohm","value":value}
+        ]))
+        .unwrap();
+        circuit::apply(&before, &before.revision(), &ops)
+    };
+    for name in [
+        "other", "k", "pi", "s", "SQRT", "1x", "", "x1", "t", "H", "mH",
+    ] {
+        let error = apply("k", name, "new").unwrap_err();
+        assert_eq!(error.operation, Some(2), "{error:?}");
+        let expected = match name {
+            "x1" | "t" => "/parts/M1/parameters/expression".into(),
+            "H" | "mH" => "/variables/other".into(),
+            _ => format!("/variables/{name}"),
+        };
+        assert_eq!(error.path, Some(expected));
+    }
+    assert_eq!(
+        apply("missing", "new", "new").unwrap_err().operation,
+        Some(2)
+    );
+    let invalid: Vec<circuit::Operation> = serde_json::from_value(json!([
+        {"op":"setVariable","name":"k","value":"missing"},
+        {"op":"renameVariable","name":"k","newName":"new"}
+    ]))
+    .unwrap();
+    assert_eq!(
+        circuit::apply(&before, &before.revision(), &invalid)
+            .unwrap_err()
+            .operation,
+        Some(1)
+    );
+    assert_eq!(apply("k", "new", "-new").unwrap_err().operation, Some(3));
+    assert_eq!(apply("k", "new", "new").unwrap().receipt.modified, ["R1"]);
+    assert_eq!(before, read(&source).unwrap());
+}
+
+#[test]
 fn batch_validates_variable_drafts_and_attributes_indirect_failures() {
     let document = Document::from_bytes(RC).unwrap();
     let apply = |document: &Document, ops: Value| {

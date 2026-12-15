@@ -78,7 +78,7 @@ The response includes file, width and height in pixels, bytes, revision and warn
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
 Use rotateGroup with ids for a clockwise quarter turn. Use mirrorGroup with ids and axis (horizontal or vertical) to reflect the same selection.
 Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
-Use setVariable and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
+Use setVariable, renameVariable (name, newName) and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
@@ -98,8 +98,8 @@ Use litzsim import for definitions from another file, or importSubcircuit with a
 Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
 setParameter on a block takes a definition variable as key and a number or expression in the
 variables where the block is placed; null restores the definition's value.
---in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable
-and removeVariable its variables. Expressions inside a definition use only its own variables.
+--in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable,
+renameVariable and removeVariable its variables. Renaming updates block override keys. Expressions inside a definition use only its own variables.
 Before removing a definition variable, clear any block overrides for it with setParameter null.
 Add port, inputPort or outputPort there for block terminals. Renaming a port renames the
 terminal where blocks use it; deleting a port that a block connects is rejected.

@@ -468,6 +468,30 @@ impl Circuit {
         Ok(())
     }
 
+    pub(super) fn rename_overrides(
+        &mut self,
+        name: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), Error> {
+        // An earlier removal in this batch may have left overrides under the destination key.
+        self.check_override_removal(name, new)?;
+        let rename = |parts: &mut BTreeMap<String, Part>| {
+            for part in parts.values_mut() {
+                if part.definition.as_deref() == Some(name)
+                    && let Some(source) = part.parameters.remove(old)
+                {
+                    part.parameters.insert(new.into(), source);
+                }
+            }
+        };
+        rename(&mut self.parts);
+        for definition in self.subcircuits.values_mut() {
+            rename(&mut definition.parts);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_override_removal(&self, name: &str, variable: &str) -> Result<(), Error> {
         let overrides = |parts: &BTreeMap<String, Part>, prefix: &str| {
             parts

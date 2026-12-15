@@ -1,8 +1,9 @@
 import React from "react";
 import { PARAMETER_LABELS, formatSI } from "./parts.js";
-import { expressionProblem, variableEdit } from "./rules.js";
+import { duplicateVariableName, expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
+import { variableRowKeys } from "./field-edits.js";
 import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -26,6 +27,70 @@ function VariableUses({ ui, paths, jumpToPart }) {
         : <span style={muted}>{section === "variables" ? target : path}</span>}</li>;
     })}
   </ul>;
+}
+
+const keepDraft = target => target?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize]");
+
+function renameProblem(problem) {
+  const { message, path } = problem;
+  if (message === "Variable name already exists") return duplicateVariableName;
+  if (message === "Invalid or reserved variable name") return "예약어이거나 변수 이름 규칙에 맞지 않습니다.";
+  if (message === "Ambiguous math function name") return "수식 블록의 입력이나 시각 이름과 겹칩니다. " + path;
+  if (message?.startsWith("Ambiguous unit")) return "수식의 단위와 겹칩니다. " + path;
+  return expressionProblem(problem);
+}
+
+function VariableName({ ui, name, variable, disabled, commit, drafts, changeDraft }) {
+  const { rename = name, renameError } = drafts.get(name) ?? {};
+  const errorId = React.useId();
+  const { run, clear } = useFieldCommit();
+  const editing = React.useRef(false);
+  const [pending, setPending] = React.useState(false);
+  const changed = rename !== name;
+
+  React.useLayoutEffect(() => {
+    if (!drafts.has(name)) {
+      editing.current = false;
+      clear();
+    }
+  }, [drafts, name, clear]);
+
+  function update(value) {
+    clear();
+    editing.current = value !== name;
+    changeDraft(name, variable, previous => ({ ...previous, rename: value, renameError: null }));
+  }
+
+  function submit() {
+    if (!changed || pending) return;
+    editing.current = false;
+    setPending(true);
+    run(async () => {
+      try {
+        const result = await commit([{ op: "renameVariable", name, newName: rename }]);
+        if (result?.problem) changeDraft(name, variable, previous => previous.rename !== rename ? previous
+          : { ...previous, renameError: renameProblem(result.problem) }, true);
+        return !!result && !result.problem;
+      } finally {
+        setPending(false);
+      }
+    });
+  }
+
+  return <>
+    <ui.Input aria-label={name + " 이름"} title="Enter로 적용, Esc로 취소" value={rename}
+      aria-invalid={!!renameError} aria-describedby={renameError ? errorId : undefined}
+      data-variable-name={name} data-circuit-draft={changed || undefined}
+      readOnly={disabled || pending} spellCheck={false} autoComplete="off"
+      onChange={event => update(event.target.value)}
+      onBlur={event => { if (editing.current && !keepDraft(event.relatedTarget)) submit(); }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || pending) return;
+        if (event.key === "Enter") { event.preventDefault(); submit(); }
+        if (event.key === "Escape") update(name);
+      }} />
+    {renameError && <span role="alert" id={errorId} style={errorStyle}>{renameError}</span>}
+  </>;
 }
 
 function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
@@ -76,7 +141,8 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
   function cancel() {
     editedSinceFocus.current = false;
     clearCommit();
-    changeDraft(name, variable, () => undefined);
+    changeDraft(name, variable, previous => !adding && previous.rename !== undefined
+      ? { rename: previous.rename, renameError: previous.renameError } : undefined);
   }
 
   async function apply(op, action) {
@@ -84,13 +150,18 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
     if (adding) pending.current = true;
     try {
       const result = await commit([op]);
+      // The current variables already supply the name error, which clears if the rename is undone.
+      if (adding && result?.problem?.reason === "duplicateVariable") return false;
       if (result?.problem) {
         changeDraft(name, variable, previous => action === "edit" && !adding && previous.draft !== draft
           ? previous : { ...previous, pending: false, failure: { problem: result.problem, action } }, true);
         return false;
       }
       if (!result) return false;
-      changeDraft(name, variable, previous => action === "edit" && previous.draft !== draft ? previous : undefined);
+      changeDraft(name, variable, previous => {
+        if (action === "edit" && previous.draft !== draft) return previous;
+        if (!adding && previous.rename !== undefined) return { rename: previous.rename, renameError: previous.renameError };
+      });
       if (adding) addNameInput.current?.focus();
       return true;
     } finally {
@@ -118,7 +189,7 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") { event.preventDefault(); valueInput.current?.focus(); }
             if (event.key === "Escape") cancel();
-          }} /> : <code>{name}</code>}
+          }} /> : <VariableName {...{ ui, name, variable, disabled, commit, drafts, changeDraft }} />}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
     </td>
@@ -135,7 +206,7 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
             updateInput("draft", event.target.value);
           }}
           onBlur={adding ? undefined : event => {
-            if (editedSinceFocus.current && !event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize]")) commitValue();
+            if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
@@ -156,8 +227,9 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
   </tr>;
 }
 
-export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
+export function VariableTable({ ui, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
   const variables = sheet.layout.variables;
+  const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft };
   const addNameInput = React.useRef(null);
@@ -187,7 +259,7 @@ export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, disab
         </tr>
       </thead>
       <tbody>
-        {Object.keys(variables).map(name => <VariableRow key={name} name={name} {...rowProps} />)}
+        {Object.keys(variables).map(name => <VariableRow key={keys.get(name) ?? name} name={name} {...rowProps} />)}
         <VariableRow key="add-variable" {...rowProps} addNameInput={addNameInput} />
       </tbody>
     </table>
