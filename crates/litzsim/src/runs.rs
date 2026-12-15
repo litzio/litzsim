@@ -460,6 +460,7 @@ impl Drop for Runs {
         for child in &mut self.supervisors {
             drop(child.stdin.take());
         }
+        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps);
         for child in &mut self.supervisors {
             let _ = child.wait();
         }

@@ -4395,8 +4395,54 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
         inspection["simulationRevision"]
     );
     assert_eq!(status["circuit"], "rc.litzsim");
+
+    // Hold the single run's final publication until the sweep has saved
+    // its summary. EOF must stop both before waiting for either one.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while request(json!({"op":"status","runId":started["runId"]}))["solverPid"].is_null() {
+        assert!(std::time::Instant::now() < deadline);
+    }
+    let gate = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(folder.0.join("runs/admission.lock"))
+        .unwrap();
+    gate.lock().unwrap();
+    let other = folder.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let buck = other.join("buck.litzsim");
+    let source = include_bytes!("../../../examples/buck-ac-sweep.litzsim");
+    std::fs::write(&buck, source).unwrap();
+    let doc: Value = serde_json::from_slice(source).unwrap();
+    let preview = request(json!({"op":"acSweepPreview","document":doc}));
+    let sweep = request(json!({"op":"acSweepStart","document":doc,"file":buck,
+        "expectedRevision":preview["revision"],
+        "settings":{"blockId":"INJ","peak":0.05,"jobs":1,"to_Hz":125}}));
+    let id = sweep["sweepId"].as_str().unwrap();
+    loop {
+        let live = request(json!({"op":"acSweepStatus","sweepId":id}));
+        assert_eq!(live["done"], false, "{live}");
+        assert_eq!(live["rows"][1]["status"], "notRun");
+        if live["rows"][0]["status"] == "running" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
     drop(input);
+    let summary = other
+        .join("runs/sweeps/buck.litzsim")
+        .join(format!("{id}.json"));
+    while !summary.is_file() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    drop(gate);
     assert!(serve.wait().unwrap().success());
+    let saved = folder.run(&["runs", "other/buck.litzsim", "--sweep", id], true);
+    let rows = &saved["sweep"]["rows"];
+    assert_eq!(rows[1]["status"], "notRun");
+    assert!(rows[1]["runId"].is_null());
+    assert_eq!(rows[0]["status"], "canceled");
     let run = started["runDirectory"].as_str().unwrap();
     let canceled = folder.run(&["status", run], true);
     assert_eq!(canceled["state"], "canceled");
@@ -4741,6 +4787,23 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         assert_eq!(accepted["ok"], true, "{accepted}");
         let id = &accepted["sweepId"];
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        if stage == "complete" {
+            // Remove a waveform after publication but before the final poll.
+            let summary = folder
+                .0
+                .join("runs/sweeps/buck.litzsim")
+                .join(format!("{}.json", id.as_str().unwrap()));
+            while !summary.is_file() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
+            let first = &saved["sweep"]["rows"][0];
+            assert!(first["runDirectory"].is_string());
+            let deleted =
+                request(json!({"op":"delete","directory":folder.0,"runId":first["runId"]}));
+            assert_eq!(deleted["ok"], true, "{deleted}");
+        }
         let mut stopped = false;
         let result = loop {
             let status = request(json!({"op":"acSweepStatus","sweepId":id}));
@@ -4781,6 +4844,8 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
             }
             "complete" => {
                 assert_eq!(result["state"], "completed");
+                assert!(result["rows"][0]["runDirectory"].is_null());
+                assert_eq!(result["rows"][0]["runDirectoryReason"], "pruned");
                 assert_eq!(result["summary"]["phaseMarginStatus"], "available");
                 assert_eq!(std::fs::read(&file).unwrap(), disk);
                 std::fs::write(&file, source).unwrap();

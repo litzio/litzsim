@@ -140,6 +140,11 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
         }
         Err(e) => return Err(io_error(e)),
     };
+    refresh_directories(&dir, &mut table);
+    Ok(json!({"ok":true,"sweep":table}))
+}
+
+pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {
     if let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) {
         for row in rows {
             if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
@@ -153,7 +158,6 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
             }
         }
     }
-    Ok(json!({"ok":true,"sweep":table}))
 }
 
 fn partial(data: &[u8]) -> Response {

@@ -196,6 +196,10 @@ impl Progress {
 
     pub(super) fn stop(&self) -> Response {
         self.stopping.store(true, Ordering::Release);
+        self.stop_current()
+    }
+
+    fn stop_current(&self) -> Response {
         let state = self.lock();
         let mut result = Ok(json!({"ok":true}));
         for path in state.current.values() {
@@ -221,6 +225,17 @@ fn unknown() -> Value {
 }
 
 impl Jobs {
+    pub fn stop_all(batches: &Self, ac_sweeps: &Jobs<String>) {
+        // Block all admissions before a single run's status lock can delay EOF.
+        let jobs = batches.0.values().chain(ac_sweeps.0.values());
+        for job in jobs.clone() {
+            job.progress.stopping.store(true, Ordering::Release);
+        }
+        for job in jobs {
+            let _ = job.progress.stop_current();
+        }
+    }
+
     pub fn start(
         &mut self,
         file: PathBuf,
@@ -352,13 +367,12 @@ impl Jobs<String> {
     pub fn status_ac(&mut self, id: &str) -> Response {
         let job = self.0.get(id).ok_or_else(unknown_ac)?;
         if job.worker.is_finished() {
-            let table = self
-                .0
-                .remove(id)
-                .unwrap()
+            let job = self.0.remove(id).unwrap();
+            let mut table = job
                 .worker
                 .join()
                 .map_err(|_| error("sweepFailed", "AC 스윕이 예기치 않게 종료되었습니다."))??;
+            crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
             return Ok(super::sweep::status(table, true, false));
         }
         let table = job.progress.sweep_snapshot()?;
@@ -391,9 +405,6 @@ impl Progress {
 
 impl<K> Drop for Jobs<K> {
     fn drop(&mut self) {
-        for job in self.0.values() {
-            let _ = job.progress.stop();
-        }
         for (_, job) in self.0.drain() {
             let _ = job.worker.join();
         }
