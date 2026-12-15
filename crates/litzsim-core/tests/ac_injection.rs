@@ -291,6 +291,31 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
     let summary = result.response.summary;
     assert_eq!(summary.gain_crossover, Some(hits[2].hz));
     assert!((summary.phase_margin.unwrap() - 39.45254631).abs() < 1e-7);
+    // Inverting the interpolated plant for kp=0.05, ki=125 gives the
+    // following target at the first crossing. The third one is limiting.
+    use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
+    let goal = Goal {
+        hz: 108.81851011558024,
+        margin: Some(101.24981267170503),
+    };
+    let preview = request(
+        &base,
+        &base,
+        &base.revision(),
+        "INJ",
+        &rows,
+        Some(("PI", Preview::Goal(goal))),
+    )
+    .unwrap();
+    assert_eq!(preview["goalCrossing"], 1);
+    assert_eq!(preview["gainCrossings"].as_array().unwrap().len(), 3);
+    assert!((preview["summary"]["phaseMargin_deg"].as_f64().unwrap() - 39.45254631).abs() < 1e-7);
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("belowTargetPhaseMargin"))
+    );
     assert_eq!(summary.gain_status, "none");
     assert!((result.points[4].unwrap().gain_db - 0.7612163431).abs() < 1e-9);
 }
@@ -402,6 +427,23 @@ fn assert_excluded(doc: &Value, id: &str, reason: &str) {
     let base = read(doc);
     let list = candidates(&base, "AC1").unwrap();
     assert_eq!(list.excluded[id], reason);
+    let reply = litzsim_core::circuit::ac_sweep::tuning::request(
+        &base,
+        &base,
+        &base.revision(),
+        "AC1",
+        &[],
+        None,
+    )
+    .unwrap();
+    let excluded = reply["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["blockId"] == id)
+        .unwrap();
+    assert_eq!(excluded["reason"], reason);
+    assert!(excluded["message"].as_str().unwrap().contains("측정"));
     assert!(list.eligible.iter().all(|c| c.id != id));
     let err = predict(&base, &base, "AC1", id, []).err().unwrap();
     assert_eq!(err.target_id.as_deref(), Some(id));
@@ -557,6 +599,34 @@ fn tuning_checks_sampled_voltage_across_active_capacitors() {
         assert_eq!(list.advisory, expected);
         let preview = predict(&base, &base, "AC1", "PI", [sample(100., 1., -90.)]).unwrap();
         assert_eq!(preview.advisory, expected);
+        use litzsim_core::circuit::ac_sweep::tuning::{Preview, request};
+        let reply = request(
+            &base,
+            &base,
+            &base.revision(),
+            "AC1",
+            &[sample(100., 1., -90.)],
+            Some((
+                "PI",
+                Preview::Edit {
+                    scope: None,
+                    ops: vec![Operation::SetParameter {
+                        id: "PI".into(),
+                        key: "kp".into(),
+                        value: json!(0.05),
+                    }],
+                },
+            )),
+        )
+        .unwrap();
+        assert_eq!(reply["advisory"], json!(expected));
+        assert_eq!(
+            reply["advisoryMessage"]
+                .as_str()
+                .is_some_and(|s| s.contains("다시 측정")),
+            expected.is_some()
+        );
+        assert_eq!(reply["summary"]["warned"], false);
         assert!(!preview.response.summary.warned);
     };
     let mut doc = split(BUCK, "voltage_sense");
@@ -746,8 +816,43 @@ fn tuning_traces_rational_variables_coefficients_and_shared_values() {
     let list = candidates(&read(&doc), "AC1").unwrap();
     let tf = &list.eligible[0];
     assert_eq!(tf.source["expression"], "Gc*Gf");
+    use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
+    let solve = |source: &Value| {
+        let base = read(source);
+        request(
+            &base,
+            &base,
+            &base.revision(),
+            "AC1",
+            &[sample(100., -20. * 2f64.log10(), -90.)],
+            Some((
+                "TF1",
+                Preview::Goal(Goal {
+                    hz: 100.,
+                    margin: None,
+                }),
+            )),
+        )
+    };
+    assert_eq!(solve(&doc).unwrap_err()["reason"], "noScale");
+    let mut scaled = doc.clone();
+    scaled["variables"]["K"] = json!(3);
+    scaled["variables"]["Gc"] = json!("K*(Kp+Ki/s)");
+    let result = solve(&scaled).unwrap();
+    assert_eq!(result["ops"][0]["name"], "K");
+    assert!((result["ops"][0]["value"].as_f64().unwrap() - 6.).abs() < 1e-10);
+    scaled["parts"]["TF1"]["parameters"] = json!({"numerator":[2],"denominator":[1,1]});
+    let result = solve(&scaled).unwrap();
+    assert_eq!(result["ops"][0]["key"], "numerator");
+    assert!((result["ops"][0]["value"][0].as_f64().unwrap() - 4.).abs() < 1e-10);
     let paths: Vec<_> = tf.targets.iter().map(|t| t.path.as_str()).collect();
     assert_eq!(paths, ["/variables/Ki", "/variables/Kp", "/variables/wc"]);
+    assert!(
+        tf.targets[2]
+            .uses
+            .iter()
+            .any(|path| path == "/parts/TF1/parameters/expression")
+    );
     assert_eq!(tf.targets[2].source, "2*pi*10k");
     assert!((tf.targets[2].value - TAU * 10000.).abs() < 1e-9);
     doc["parts"]["TF1"]["parameters"] = json!({"numerator":[-2,"Ki"],"denominator":[2,4]});
@@ -839,4 +944,83 @@ fn tuning_shared_definition_and_instance_override_are_distinct_edits() {
     let result = predict(&base, &draft, "AC1", "X/G", [sample(100., 0., 30.)]).unwrap();
     let p = result.points[0].unwrap();
     assert!((p.gain_db - 6.020599913).abs() < 1e-8 && (p.phase_deg + 150.).abs() < 1e-10);
+}
+
+#[test]
+fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
+    use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
+    let doc =
+        Document::from_bytes(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let run = |rows: &[Option<Point>], margin| {
+        request(
+            &doc,
+            &doc,
+            &doc.revision(),
+            "INJ",
+            rows,
+            Some(("PI", Preview::Goal(Goal { hz: 120., margin }))),
+        )
+    };
+    // Neighbors from the 28-point measurement. Independent reference from
+    // tools/verify/ac-sweep/tuning.py using the complex exponential.
+    let mut rows = [
+        sample(111.93605692841697, -0.4853746672049475, -86.07888515807363),
+        sample(125.594321575479, -1.342126691770642, -85.72648069011869),
+        sample(397.1641173621408, -3.7547949597273877, -98.48956255243641),
+        sample(445.6254690668727, -2.317909403667775, -115.17091181720266),
+        sample(500., -1.9417328264814193, -148.21054886315503),
+        sample(561.0092271509818, -5.211228695170725, 177.09733123618798),
+    ];
+    let range = run(&rows, None).unwrap();
+    assert!(range.get("ops").is_none());
+    let bounds = &range["phaseMarginRange_deg"];
+    let lo = bounds["min"].as_f64().unwrap();
+    let hi = bounds["max"].as_f64().unwrap();
+    assert!((hi - lo - (90. - 180. * 120. / 10000.)).abs() < 1e-10);
+    for m in [lo, lo + 1e-7, hi - 1e-7, hi] {
+        let r = run(&rows, Some(m)).unwrap();
+        for op in r["ops"].as_array().unwrap() {
+            assert!(op["value"].as_f64().unwrap() >= 0.);
+        }
+    }
+    for m in [lo - 1e-7, hi + 1e-7, 75.] {
+        let e = run(&rows, Some(m)).unwrap_err();
+        assert_eq!(e["phaseMarginRange_deg"], *bounds);
+        assert!(e.get("ops").is_none());
+    }
+    let r = run(&rows, Some(94.)).unwrap();
+    assert!((r["ops"][0]["value"].as_f64().unwrap() - 0.02762199).abs() < 1e-7);
+    assert!((r["ops"][1]["value"].as_f64().unwrap() - 140.363).abs() < 0.001);
+    assert!(
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lowGainMargin"))
+    );
+    let margin = r["summary"]["phaseMargin_deg"].as_f64().unwrap();
+    assert!((93.999..94.).contains(&margin));
+    assert!(
+        !r["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("belowTargetPhaseMargin"))
+    );
+    let multiple = run(&rows, Some(100.)).unwrap();
+    assert!(multiple["gainCrossings"].as_array().unwrap().len() > 1);
+    assert!(
+        multiple["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("belowTargetPhaseMargin"))
+    );
+    rows[1].as_mut().unwrap().warned = true;
+    assert_eq!(
+        run(&rows, Some(94.)).unwrap_err()["reason"],
+        "unmeasuredGoal"
+    );
+    rows[1] = None;
+    assert_eq!(
+        run(&rows, Some(94.)).unwrap_err()["reason"],
+        "unmeasuredGoal"
+    );
 }

@@ -1058,6 +1058,10 @@ impl Document {
     /// Identity of a run's inputs, including channel selection. Start from the
     /// normalized document so new fields count unless explicitly excluded.
     pub fn simulation_revision(&self) -> String {
+        revision(&serde_json::to_vec(&self.simulation_inputs()).expect("serializable circuit"))
+    }
+
+    fn simulation_inputs(&self) -> Circuit {
         let mut circuit = self.0.clone();
         circuit.layout.clear();
         circuit.bends = None;
@@ -1093,7 +1097,7 @@ impl Document {
                 part.parameters.remove("iconShape");
             }
         }
-        revision(&serde_json::to_vec(&circuit).expect("serializable circuit"))
+        circuit
     }
 
     pub fn stop_time_s(&self) -> f64 {

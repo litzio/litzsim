@@ -10,7 +10,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// Never put the source document into the table cloned for status polling.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSweep<'a> {
+    #[serde(flatten)]
+    table: &'a Value,
+    measured_document: &'a Value,
+}
+
 pub(super) struct Journal {
+    measured_document: Value,
     root: PathBuf,
     id: String,
     file: Mutex<io::Result<File>>,
@@ -72,13 +82,23 @@ impl Journal {
         Ok(())
     }
 
-    pub(super) fn start(group: &RunGroup, header: &Value) -> Result<Self, Value> {
+    pub(super) fn start(
+        group: &RunGroup,
+        header: &Value,
+        measured_document: Value,
+    ) -> Result<Self, Value> {
         let root = group.root.join("sweeps").join(&group.circuit);
         let id = header["sweepId"].as_str().unwrap().to_owned();
         let mut file = File::create_new(root.join(format!("{id}.jsonl"))).map_err(io_error)?;
-        file.write_all(format!("{header}\n").as_bytes())
-            .map_err(io_error)?;
+        let mut bytes = serde_json::to_vec(&StoredSweep {
+            table: header,
+            measured_document: &measured_document,
+        })
+        .map_err(io_error)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes).map_err(io_error)?;
         let journal = Self {
+            measured_document,
             root,
             id,
             file: Mutex::new(Ok(file)),
@@ -108,7 +128,11 @@ impl Journal {
     }
 
     pub(super) fn finish(self, table: &Value) -> Result<(), Value> {
-        replace_json(&self.root, &format!("{}.json", self.id), table).map_err(io_error)?;
+        let saved = StoredSweep {
+            table,
+            measured_document: &self.measured_document,
+        };
+        replace_json(&self.root, &format!("{}.json", self.id), &saved).map_err(io_error)?;
         self.prune();
         drop(self.file);
         let _ = fs::remove_file(self.root.join(format!("{}.jsonl", self.id)));
@@ -122,11 +146,25 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
     let Some(id) = id else {
         return Ok(json!({"ok":true,"sweeps":ids(&root).map_err(io_error)?}));
     };
+    let mut table = load(&root, id)?;
+    if let Some(fields) = table.as_object_mut() {
+        fields.remove("measuredDocument");
+    }
+    refresh_directories(&dir, &mut table);
+    Ok(json!({"ok":true,"sweep":table}))
+}
+
+pub(crate) fn for_tuning(file: &Path, id: &str) -> Response {
+    let (dir, circuit) = circuit_file(file)?;
+    load(&dir.join("runs/sweeps").join(circuit), id)
+}
+
+fn load(root: &Path, id: &str) -> Response {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(error("invalidRequest", "Invalid sweep ID"));
     }
     let path = root.join(format!("{id}.json"));
-    let mut table: Value = match super::read_json(&path) {
+    let table: Value = match super::read_json(&path) {
         Ok(table) => table,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             match fs::read(root.join(format!("{id}.jsonl"))) {
@@ -140,8 +178,7 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
         }
         Err(e) => return Err(io_error(e)),
     };
-    refresh_directories(&dir, &mut table);
-    Ok(json!({"ok":true,"sweep":table}))
+    Ok(table)
 }
 
 pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {

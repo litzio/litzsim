@@ -1,3 +1,4 @@
+mod tuning;
 use crate::runs::{self, Runs};
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode, SubcircuitSource},
@@ -84,6 +85,33 @@ impl<'a> Selection<'a> {
                 "transferFunctions",
                 "variables",
             ],
+            "tuningCandidates" => &[
+                "ok",
+                "revision",
+                "sweepId",
+                "candidates",
+                "excluded",
+                "advisory",
+                "advisoryMessage",
+            ],
+            "tuningPreview" => &[
+                "ok",
+                "revision",
+                "sweepId",
+                "blockId",
+                "goal",
+                "goalCrossing",
+                "phaseMarginRange_deg",
+                "rows",
+                "gainCrossings",
+                "phaseCrossings",
+                "summary",
+                "warnings",
+                "advisory",
+                "advisoryMessage",
+                "ops",
+                "in",
+            ],
             "apply" => &[
                 "diskRevision",
                 "document",
@@ -95,7 +123,7 @@ impl<'a> Selection<'a> {
             ],
             _ => {
                 return Err(request_error(
-                    "only is supported for inspect, layout and apply",
+                    "only is supported for inspect, layout, apply, tuningCandidates and tuningPreview",
                 ));
             }
         };
@@ -246,6 +274,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         }
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
+        }
+        [cmd, file, options @ ..] if cmd == "tuning-candidates" || cmd == "tuning-preview" => {
+            return tuning::cli(cmd == "tuning-preview", Path::new(file), options);
         }
         [cmd, file, options @ ..] if cmd == "ac-sweep" => {
             return runs::batch::sweep::execute(Path::new(file), options);
@@ -771,6 +802,8 @@ struct Request<'a> {
     run_id: Option<&'a str>,
     batch_id: Option<u64>,
     sweep_id: Option<&'a str>,
+    block_id: Option<&'a str>,
+    goal: Option<circuit::ac_sweep::tuning::Goal>,
     sweeps: Option<bool>,
     settings: Option<&'a RawValue>,
     batch: Option<&'a RawValue>,
@@ -810,9 +843,11 @@ pub fn serve_request<'a>(runs: &'a mut Runs, line: &str) -> Reply<'a> {
         Ok(request) if request.op != "measure" && request.fundamental_frequency.is_some() => {
             Err(request_error("fundamentalFrequency_Hz requires measure"))
         }
-        Ok(request) if request.only.is_some() && matches!(request.op, "wave" | "measure") => Err(
-            request_error("only is supported for inspect, layout and apply"),
-        ),
+        Ok(request) if request.only.is_some() && matches!(request.op, "wave" | "measure") => {
+            Err(request_error(
+                "only is supported for inspect, layout, apply, tuningCandidates and tuningPreview",
+            ))
+        }
         Ok(request) if request.op == "wave" => {
             return match wave_view(runs, request) {
                 Ok(view) => Reply::Wave { ok: true, view },
@@ -878,6 +913,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 | "layout"
                 | "apply"
                 | "preview"
+                | "tuningPreview"
                 | "copy"
                 | "paste"
                 | "labelRenameMerges"
@@ -1099,6 +1135,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let values = runs::batch::values(request.text, request.range)?;
             Ok(success(json!({"values":values})))
         }
+        "tuningCandidates" | "tuningPreview" => tuning::serve(&request),
         "acSweepPreview" => runs::batch::sweep::preview(
             &document(required(request.document, "document")?)?,
             request.settings.map_or("{}", RawValue::get),

@@ -160,6 +160,7 @@ fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, Value> {
 
 pub(super) struct Plan {
     pub table: Value,
+    measured_document: Value,
     doc: Document,
     limits: Vec<Limit>,
     id: String,
@@ -328,6 +329,7 @@ fn prepare(
     table["settings"]["jobs"] = json!(jobs);
     Ok(Plan {
         table,
+        measured_document: json!(source),
         doc,
         limits,
         id,
@@ -348,6 +350,7 @@ fn prepare(
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
     let Plan {
         mut table,
+        measured_document,
         doc,
         limits,
         id,
@@ -376,7 +379,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 peak
             }
             Err(err) if resident => {
-                let journal = Journal::start(&group, &table)?;
+                let journal = Journal::start(&group, &table, measured_document)?;
                 if progress.stopping() {
                     table["state"] = json!("canceled");
                 } else {
@@ -395,7 +398,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
     } else {
         Journal::reserve(&group, &mut table, |_| false)?;
     }
-    let journal = Journal::start(&group, &table)?;
+    let journal = Journal::start(&group, &table, measured_document)?;
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     // Only the summary records grid and scheduling options.
     let mut settings = table["settings"].clone();
@@ -750,25 +753,24 @@ fn restart(
     Ok(true)
 }
 
+pub(crate) fn measured_point(r: &Value) -> Option<ac_sweep::Point> {
+    if r["status"] != "completed" {
+        return None;
+    }
+    Some(ac_sweep::Point {
+        hz: r["frequency_Hz"].as_f64()?,
+        gain_db: r["gain_dB"].as_f64()?,
+        phase_deg: r["phase_deg"].as_f64()?,
+        warned: ["warnings", "solverWarnings"]
+            .iter()
+            .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
+    })
+}
+
 pub(in crate::runs) fn summarize(table: &mut Value) {
     let loop_gain = table["settings"]["mode"] == "loop";
     let rows = table["rows"].as_array_mut().unwrap();
-    let result = ac_sweep::response(
-        rows.iter().map(|r| {
-            if r["status"] != "completed" {
-                return None;
-            }
-            Some(ac_sweep::Point {
-                hz: r["frequency_Hz"].as_f64()?,
-                gain_db: r["gain_dB"].as_f64()?,
-                phase_deg: r["phase_deg"].as_f64()?,
-                warned: ["warnings", "solverWarnings"]
-                    .iter()
-                    .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
-            })
-        }),
-        loop_gain,
-    );
+    let result = ac_sweep::response(rows.iter().map(measured_point), loop_gain);
     for (row, phase) in rows.iter_mut().zip(result.phases) {
         row["unwrappedPhase_deg"] = json!(phase);
     }

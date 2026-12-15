@@ -4851,6 +4851,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         let mut stopped = false;
         let result = loop {
             let status = request(json!({"op":"acSweepStatus","sweepId":id}));
+            assert!(status.get("measuredDocument").is_none());
             assert_eq!(status["ok"], true, "{status}");
             if status["done"] == true {
                 break status;
@@ -4922,6 +4923,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
                 .contains(id)
         );
         let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
+        assert!(saved["sweep"].get("measuredDocument").is_none());
         for key in ["rows", "baseRevision", "summary", "state"] {
             assert_eq!(saved["sweep"][key], result[key], "{key}");
         }
@@ -5293,7 +5295,10 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
     let rows: Vec<_> = (1..=5)
         .map(|f| json!({"frequency_Hz":f,"status":"notRun"}))
         .collect();
-    let header = json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
+    let mut header =
+        json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
+    header["measuredDocument"] =
+        serde_json::from_slice(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
     let point = |hz, gain, phase| json!([hz-1, {"frequency_Hz":hz, "status":"completed", "gain_dB":gain, "phase_deg":phase}]);
     let failed = json!([1, {"frequency_Hz":2, "status":"failed", "error":{"code":"noResponse"}}]);
     // Termination cut off the last write, so the fourth point is unavailable.
@@ -5306,6 +5311,7 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
     std::fs::write(root.join("42.jsonl"), log).unwrap();
     let result = folder.run(&["runs", file, "--sweep", "42"], true);
     let sweep = &result["sweep"];
+    assert!(sweep.get("measuredDocument").is_none());
     assert_eq!(sweep["state"], "incomplete");
     assert_eq!(sweep["rows"][1]["error"]["code"], "noResponse");
     assert_eq!(sweep["rows"][2]["unwrappedPhase_deg"], 158.);
@@ -6763,4 +6769,156 @@ fn shared_transfer_edits_are_atomic_and_project_the_same_sources_after_reopening
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         assert_eq!(inspect(), after);
     }
+}
+
+#[test]
+fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
+    let folder = TestDirectory::new("tuning");
+    let file = folder.0.join("buck.litzsim");
+    std::fs::write(
+        &file,
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let table = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--loop",
+            "--from-hz",
+            "120",
+            "--to-hz",
+            "120",
+            "--peak",
+            "0.05",
+            "--warmup-s",
+            "0.04",
+            "--min-settle-s",
+            "0.04",
+            "--jobs",
+            "1",
+        ],
+        true,
+    );
+    let id = table["sweepId"].as_str().unwrap();
+    let rev = table["baseRevision"].as_str().unwrap();
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |value: Value| -> Value {
+        writeln!(input, "{value}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    assert!(table.get("measuredDocument").is_none());
+    let saved = folder.run(&["runs", "buck.litzsim", "--sweep", id], true);
+    assert_eq!(saved["sweep"], table);
+    let path = folder
+        .0
+        .join("runs/sweeps/buck.litzsim")
+        .join(format!("{id}.json"));
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let original = &stored["measuredDocument"];
+    assert!(original.is_object());
+    let mut query = json!({"op":"tuningCandidates","file":file,"sweepId":id,
+        "expectedRevision":rev,"document":original});
+    let list = folder.run(
+        &[
+            "tuning-candidates",
+            "buck.litzsim",
+            "--sweep",
+            id,
+            "--expect",
+            rev,
+        ],
+        true,
+    );
+    assert_eq!(request(query.clone()), list);
+    let c = &list["candidates"][0];
+    assert_eq!(c["before"], json!(["ERR"]));
+    assert_eq!(c["after"], json!(["PWM"]));
+    query["op"] = json!("tuningPreview");
+    query["blockId"] = json!("PI");
+    query["goal"] = json!({"frequency_Hz":120,"phaseMargin_deg":94});
+    let preview = |revision: &str, ok| {
+        folder.run(
+            &[
+                "tuning-preview",
+                "buck.litzsim",
+                "--sweep",
+                id,
+                "--expect",
+                revision,
+                "--block",
+                "PI",
+                "--frequency-hz",
+                "120",
+                "--phase-margin-deg",
+                "94",
+            ],
+            ok,
+        )
+    };
+    let r = preview(rev, true);
+    assert_eq!(request(query.clone()), r);
+    let mut edit = query.clone();
+    edit.as_object_mut().unwrap().remove("goal");
+    edit["ops"] = r["ops"].clone();
+    edit["only"] = json!("summary,warnings,ops,in");
+    let short = request(edit);
+    assert_eq!(short["summary"], r["summary"]);
+    assert!(short.get("rows").is_none());
+    std::fs::write(folder.0.join("ops.json"), r["ops"].to_string()).unwrap();
+    let applied = folder.run(
+        &[
+            "apply",
+            "buck.litzsim",
+            "--expect",
+            rev,
+            "--ops",
+            "ops.json",
+        ],
+        true,
+    );
+    let next = applied["receipt"]["afterRevision"].as_str().unwrap();
+    assert_eq!(preview(rev, false)["error"]["code"], "revisionConflict");
+    query["document"] = applied["document"].clone();
+    assert_eq!(request(query.clone())["error"]["code"], "revisionConflict");
+    query["expectedRevision"] = json!(next);
+    assert_eq!(request(query.clone())["rows"], r["rows"]);
+    assert_eq!(preview(next, true)["rows"], r["rows"]);
+    let mut drawing = query.clone();
+    drawing["document"]["parts"]["ERR"]["parameters"]["iconShape"] = json!("rectangular");
+    drawing["document"]["layout"]["ERR"]["x"] = json!(3);
+    drawing["document"]["nets"]["error"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    drawing["expectedRevision"] =
+        request(json!({"op":"acSweepPreview","document":drawing["document"]}))["revision"].clone();
+    assert_eq!(request(drawing)["rows"], r["rows"]);
+    let mut changed = query["document"].clone();
+    changed["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(5.);
+    query["expectedRevision"] =
+        request(json!({"op":"acSweepPreview","document":changed}))["revision"].clone();
+    query["document"] = changed;
+    let rejected = request(query);
+    assert_eq!(rejected["error"]["code"], "circuitChanged");
+    assert!(rejected["error"]["paths"].to_string().contains("R1"));
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+    // The public table also has the shape of a legacy record.
+    std::fs::write(path, table.to_string()).unwrap();
+    assert_eq!(preview(next, false)["error"]["code"], "circuitChanged");
+    std::fs::write(&file, original.to_string()).unwrap();
+    assert_eq!(preview(rev, true), r);
 }
