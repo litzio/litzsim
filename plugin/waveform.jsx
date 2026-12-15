@@ -62,7 +62,7 @@ const styles = {
   swatch: { width: "var(--space-4)", height: "var(--space-1)", borderRadius: "var(--id-radius-sm)" },
   canvas: { position: "absolute", inset: 0, width: "100%", height: "100%", display: "block", touchAction: "none", cursor: "crosshair", fontSize: "var(--font-size-xs)", fontFamily: "var(--font-family-sans)" },
   readout: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
-  facts: { display: "flex", flexWrap: "wrap", gap: "var(--space-4)", fontVariantNumeric: "tabular-nums" },
+  facts: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-4)", fontVariantNumeric: "tabular-nums" },
   tableWrap: { overflow: "auto", maxHeight: "var(--layout-reading-preview-height)", border, borderRadius: "var(--id-radius-md)" },
   table: { width: "100%", borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" },
   th: { textAlign: "left", fontWeight: "var(--font-weight-semibold)", padding: "var(--space-1) var(--space-3)", borderBottom: subtle, whiteSpace: "nowrap" },
@@ -166,6 +166,8 @@ function SignalEdit({ ui, signal, onSignal, close }) {
  * SOFTWARE.
  */
 const WAVE_ICONS = {
+  ChevronRight: [["path", { d: "m9 18 6-6-6-6", key: "mthhwq" }]],
+  ChevronDown: [["path", { d: "m6 9 6 6 6-6", key: "qrunsl" }]],
   Check: [
     ["path", { d: "M20 6 9 17l-5-5", key: "1gmf2c" }],
   ],
@@ -748,6 +750,145 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
   </div>;
 }
 
+const MAX_READOUT_SIGNALS = 12;
+
+// Capture alternatives for #761. Keep pointer updates local to this layer so that
+// moving over a trace neither repaints the canvases nor rebuilds the table.
+function PlotReadouts({ areaRef, canvases, live, call, preview, readout, children }) {
+  const [pointer, setPointer] = React.useState(null);
+  const [zooming, setZooming] = React.useState(false);
+  const [pressed, setPressed] = React.useState(false);
+  const [, refresh] = React.useReducer(n => n + 1, 0);
+  const latest = React.useRef(null);
+  const busy = React.useRef(false);
+  const zoomTimer = React.useRef(null);
+  const pinned = preview === "cursors";
+
+  function clear() {
+    latest.current = null;
+    setPointer(null);
+  }
+
+  React.useLayoutEffect(() => {
+    live.onPlotFrame = pinned ? refresh : clear;
+    clear();
+    return () => {
+      latest.current = null;
+      live.onPlotFrame = null;
+    };
+  }, [live.runKey, preview]);
+  React.useEffect(() => () => clearTimeout(zoomTimer.current), []);
+
+  function zoom() {
+    clear();
+    setZooming(true);
+    clearTimeout(zoomTimer.current);
+    zoomTimer.current = setTimeout(() => setZooming(false), 140);
+  }
+
+  // At most one point request in flight. Skip all intermediate positions.
+  async function measure() {
+    if (busy.current) return;
+    busy.current = true;
+    while (latest.current) {
+      const request = latest.current;
+      const { time, channels } = request;
+      let values;
+      try {
+        const result = await call("measure", { ...live.target, channels, from_s: time, to_s: time });
+        values = new Map(result.channels.map(s => [s.name, s.from.value]));
+      } catch {
+        // A live run may not yet have a readable row. Never reuse an older value.
+        values = new Map();
+      }
+      if (request !== latest.current) continue;
+      latest.current = null;
+      if (canRefreshWave(live, request)) setPointer({ ...request, values });
+    }
+    busy.current = false;
+  }
+
+  function track(event) {
+    const canvas = event.target;
+    if (pinned || event.buttons || zooming || live.drag || canvas.tagName !== "CANVAS") return clear();
+    const box = plotBox(canvas);
+    const { offsetX: x, offsetY: y } = event.nativeEvent;
+    if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) return clear();
+    const time = timeAt(box, live.view, x);
+    if (pointer?.canvas === canvas && pointer.time === time && pointer.values) {
+      setPointer({ ...pointer, y });
+      return;
+    }
+    const targets = live.graphs.filter(g => preview === "all" || canvases.current.get(g.id) === canvas);
+    const channels = [...new Set(targets.flatMap(g => g.signals.slice(0, MAX_READOUT_SIGNALS).map(s => s.name)))];
+    const request = { canvas, time, y, channels, seq: live.seq, runKey: live.runKey };
+    if (!channels.length || (live.streaming && time > live.writtenTime)) return clear();
+    setPointer(request);
+    latest.current = request;
+    measure();
+  }
+
+  function overlay(graph) {
+    const canvas = canvases.current.get(graph.id);
+    if (!canvas?.clientWidth) return null;
+    const box = plotBox(canvas);
+    const top = canvas.parentElement.offsetTop + box.y0;
+    const height = box.y1 - box.y0;
+    const x = time => xOf(box, live.view, time);
+    function card(time, values, label, y) {
+      if (!graph.signals.length || time < live.view[0] || time > live.view[1]) return null;
+      const capacity = Math.floor((height - 10) / 18) - 1;
+      const more = graph.signals.length > Math.min(MAX_READOUT_SIGNALS, capacity);
+      const rows = graph.signals.slice(0, Math.max(0, Math.min(MAX_READOUT_SIGNALS, capacity - Number(more))));
+      const left = x(time);
+      const right = box.x1 - left;
+      const flip = right < 220 && left - box.x0 > right;
+      const h = (1 + rows.length + Number(more)) * 18 + 10;
+      const below = y + 12 + h <= height;
+      const dy = Math.max(0, Math.min(height - h, below ? y + 12 : y - h - 12));
+      return <div key={label} className="litzsim-values" style={{
+        top: top + dy, left: left + (flip ? -12 : 12), transform: flip ? "translateX(-100%)" : undefined,
+        maxWidth: Math.max(0, (flip ? left - box.x0 : right) - 12), maxHeight: height,
+      }}>
+        <strong>{label}{formatValue(time, "s")}</strong>
+        {rows.map(signal => <div key={signal.name} style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+          <span style={{ ...styles.swatch, background: signal.color }} />
+          <span style={{ ...styles.ellipsis, flex: 1 }}>{plotSignalLabel(signal)}</span>
+          <span>{values ? formatValue(values.get(signal.name), axisUnits([signal])) : "…"}</span>
+        </div>)}
+        {more && <div>{graph.signals.length - rows.length}개 더</div>}
+      </div>;
+    }
+
+    if (pinned) {
+      if (!live.cursorsOn || !readout || readout.cursor.some((t, i) => t !== live.cursor[i])) return null;
+      return <React.Fragment key={graph.id}>
+        {readout.cursor.map((time, i) => card(time,
+          new Map(readout.channels.map(s => [s.name, (i ? s.to : s.from).value])), i ? "B · " : "A · ", i ? height : 0))}
+      </React.Fragment>;
+    }
+    if (!pointer) return null;
+    return <React.Fragment key={graph.id}>
+      <div style={{ position: "absolute", top, height, left: x(pointer.time), pointerEvents: "none",
+        borderLeft: "1px dashed var(--id-color-text-muted)" }} />
+      {(preview === "all" || canvas === pointer.canvas) &&
+        card(pointer.time, pointer.values, "", canvas === pointer.canvas ? pointer.y - box.y0 : 0)}
+    </React.Fragment>;
+  }
+
+  return <div ref={areaRef} style={{ ...styles.graphs, position: "relative" }}
+    onPointerMove={track} onPointerOut={clear} onScroll={clear}
+    onPointerDown={event => { clear(); setPressed(event.target.tagName === "CANVAS" && event.button === 0); }}
+    onPointerUp={() => setPressed(false)} onPointerCancel={() => setPressed(false)}
+    onLostPointerCapture={() => setPressed(false)} onWheel={zoom}
+    onKeyDown={event => { if (["Home", "=", "+", "-"].includes(event.key)) zoom(); }}>
+    {children}
+    {!pressed && !zooming && (pinned || pointer) && <div aria-hidden="true" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+      {live.graphs.map(overlay)}
+    </div>}
+  </div>;
+}
+
 function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) {
   const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
@@ -771,6 +912,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const [selectedGraphs, setGraphs] = useState(() => [{ id: 1, ...newWaveGraph() }]);
   const [graphsReady, setGraphsReady] = useState(false);
   const [cursorsOn, setCursorsOn] = useState(false);
+  const [tableCollapsed, setTableCollapsed] = useState(false);
+  const [preview, setPreview] = useState("pointer");
   const [readout, setReadout] = useState(null);
   const [drawn, setDrawn] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -833,7 +976,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
-  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep, showEachTimeAxis });
+  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, tableCollapsed, preview, timeStep, showEachTimeAxis });
   const targetsReady = Boolean(circuitFile && runs && graphsReady);
   Object.assign(live, { streaming, writtenTime, targetsReady });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
@@ -963,6 +1106,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         if (stored.cursor) live.cursor = stored.cursor;
       }
       setCursorsOn(stored.cursorsOn);
+      setTableCollapsed(stored.tableCollapsed);
     });
     const root = rootRef.current;
     const touches = ["pointerdown", "keydown", "wheel"];
@@ -987,7 +1131,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     viewState.current.save({
       graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
       sourceKey: live.sourceKey, view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
-      cursorsOn: live.cursorsOn, cursor: live.cursor,
+      cursorsOn: live.cursorsOn, cursor: live.cursor, tableCollapsed: live.tableCollapsed,
     });
   }
 
@@ -1006,7 +1150,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     // The first render has nothing of the user's to save.
     if (viewSaved.current) saveView();
     viewSaved.current = true;
-  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn]);
+  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn, tableCollapsed]);
 
   // When its circuit tab stops relaying, a known run can still be read from the core.
   useEffect(() => {
@@ -1146,6 +1290,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         const canvas = canvases.current.get(graph.id);
         if (canvas?.clientWidth) drawGraph(canvas, graph, live);
       }
+      live.onPlotFrame?.();
       const timing = live.frameTiming;
       live.frameTiming = null;
       if (timing?.seq === live.seq) shown(timing.seq, timing.sent, timing.received);
@@ -1264,8 +1409,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   /** Cursor values and statistics from the core for A (from) and B (to); a reply for older cursors is dropped. */
   function fetchMeasure() {
     const current = live.run;
-    const channels = shownChannels(live.graphs, current?.channels);
     if (!current || !live.cursorsOn || !canRefreshWave(live) || !plotWidth()) return;
+    // measure requires at least one channel, even for just the time summary.
+    const shown = shownChannels(live.graphs, current.channels);
+    const summaryOnly = !shown.length || (live.tableCollapsed && live.preview !== "cursors");
+    const channels = summaryOnly ? current.channels.slice(0, 1).map(channel => channel.name) : shown;
     live.measureSeq += 1;
     if (!channels.length) {
       setReadout(null);
@@ -1281,7 +1429,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const cursor = [...live.cursor];
     const canApply = () => canRefreshWave(live) && seq === live.measureSeq && live.runKey === key;
     adapter.call("measure", { ...live.target, channels, from_s: cursor[0], to_s: cursor[1] }).then(response => {
-      if (canApply()) setReadout({ cursor, ...response });
+      if (canApply()) setReadout({ cursor, ...response, summaryOnly });
     }).catch(failure => {
       if (canApply() && !(activeRun(current) && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
     })
@@ -1399,6 +1547,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     },
     keydown(graphId, canvas, event) {
       if (!live.run) return;
+      // Temporary #761 capture switch on a focused plot.
+      if (!event.ctrlKey && !event.altKey && !event.metaKey && ["1", "2", "3"].includes(event.key)) {
+        setPreview(["pointer", "all", "cursors"][Number(event.key) - 1]);
+        return;
+      }
       const middle = (live.view[0] + live.view[1]) / 2;
       if (event.key === "Home") fullView(event.timeStamp);
       else if (event.key === "+" || event.key === "=") zoomTime(1 / 1.25, middle, event);
@@ -1537,7 +1690,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   useEffect(() => {
     if (cursorsOn) fetchMeasure();
     else setReadout(null);
-  }, [runKey, channelKey, streaming, cursorsOn]);
+  }, [runKey, channelKey, streaming, cursorsOn, tableCollapsed, preview]);
 
   useEffect(() => {
     const area = areaRef.current;
@@ -1655,7 +1808,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   });
   const editingIndex = graphs.findIndex(graph => graph.id === editing);
   // The core sends A as `from`, B as `to` and their differences; the screen only formats them.
-  const readoutRows = readout?.channels.map(series => {
+  const readoutRows = tableCollapsed || readout?.summaryOnly ? [] : readout?.channels.map(series => {
     const value = number => formatValue(number, series.unit);
     const traces = graphs.flatMap(graph => graph.signals.filter(signal => signal.name === series.name));
     return {
@@ -1822,6 +1975,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
+      .litzsim-values {
+        position: absolute; box-sizing: border-box; width: 202px; overflow: hidden; white-space: nowrap;
+        padding: var(--space-1) var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
+        border: var(--border-width) solid var(--id-color-border); border-radius: var(--id-radius-sm);
+        box-shadow: var(--shadow-overlay); font-size: var(--font-size-xs); line-height: 18px; font-variant-numeric: tabular-nums;
+      }
       .litzsim-signal-group { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 32px;
         padding: 0 var(--space-1); border: 0; white-space: nowrap; color: var(--id-color-text);
         font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--id-color-surface-subtle); }
@@ -1871,7 +2030,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   return frame(<>
 
-    <div ref={areaRef} style={styles.graphs}>
+    <PlotReadouts areaRef={areaRef} canvases={canvases} live={live} call={adapter.call} preview={preview} readout={readout}>
       {graphs.map((graph, index) => (
         <div key={graph.id} style={styles.graph} data-graph={index + 1}>
           <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}
@@ -1897,10 +2056,13 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           </div>
         </div>
       ))}
-    </div>
+    </PlotReadouts>
 
     {cursorsOn && <div style={styles.readout} aria-live="polite">
       <div style={styles.facts}>
+        <IconButton ui={ui} label={tableCollapsed ? "측정표 펼치기" : "측정표 접기"}
+          icon={tableCollapsed ? WAVE_ICONS.ChevronRight : WAVE_ICONS.ChevronDown}
+          aria-expanded={!tableCollapsed} style={styles.graphTool} onClick={() => setTableCollapsed(value => !value)} />
         {readout ? <>
           <span>{`A ${formatValue(readout.cursor[0], "s")}`}</span>
           <span>{`B ${formatValue(readout.cursor[1], "s")}`}</span>
