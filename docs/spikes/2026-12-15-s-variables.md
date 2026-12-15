@@ -1,37 +1,37 @@
 # 변수 표에서 보상기를 정의하고 전달함수 블록에서 쓰기
 
-**[#467](https://github.com/litzio/litzsim/issues/467) · 설계 제안 · 소유자 승인 대기.** 기존 변수 표 한 곳에서 숫자와 s-수식을 함께 편집하는 **가안**을 권한다. 식에서 종류를 판정하고, Rust 코어가 블록마다 분자와 분모를 한 번 전개한다. **분모 8차까지 지금의 가제어 정준형**으로 푼다. 합성 8차의 빠른 계단에서는 네 방식 모두 1 µs에서 오차 1%를 넘었다. 100 ns에서는 모두 0.019% 이내였다.
+**[#467](https://github.com/litzio/litzsim/issues/467) · 2026-12-15 소유자 결정 · 화면은 나안, 8차 지원은 승인 대기.**
+
+자주 바꾸는 숫자와 한 번 정하면 오래 쓰는 s-수식을 나눠 본다. 분모 8차까지 기존 가제어 정준형을 권한다. 합성 8차 계단에서 네 방식 모두 오차가 1 µs 간격에서는 1%를 넘고 100 ns에서는 0.019% 이내였다.
 
 ```text
 Kp = 0.05       Ki = 200       wc = 2*pi*2k
 Gc = Kp + Ki/s
 Gf = wc/(s + wc)
+Gol = Gc*Gf
 ```
 
-블록에 `Gc*Gf`를 쓰면 `(Kp*s + Ki)*wc / (s^2 + wc*s)`다. `Ki` 한 줄을 고치면 `Gc`와 이를 쓰는 모든 블록의 계수가 바뀐다. 같은 보상기를 두 번 써도 각 블록의 상태는 따로다. 원본은 회로 파일 하나에 남는다. 이후 보상기 튜닝에서도 이 식과 코어가 계산한 계수를 그대로 쓸 수 있다.
+`Ki`를 고치면 `Gc`와 이를 쓰는 모든 블록의 계수가 바뀐다. 상태는 블록마다 따로 두고 원본은 회로 파일 하나에 남긴다. 이후 보상기 튜닝에서도 이 식과 계수를 그대로 쓸 수 있다.
 
-## 한 표에서 어떻게 읽을까
+## 숫자와 s-수식을 나눠 보기
 
-**가 · 이름순 한 표를 유지한다.** [기존 자리](../ui-rules.md)에서 숫자는 공학 표기, s-수식은 계산 결과 칸에 분수와 분모 차수를 보인다. `Kp`를 찾을 때 종류를 먼저 알 필요가 없고, 값이 식으로 바뀌어도 행이 이동하지 않는다. 긴 분수는 글자를 계속 줄이지 않고 `s-수식 2차`로 접는다.
+[변수 표](../ui-rules.md)에서 부품 분류와 같은 화살표로 두 묶음을 각각 접고 펼친다. 묶음 안은 이름순이다. 가안은 이름순 한 표에 두 종류가 섞여 숫자만 조정하기 불편했다. **s-수식이 없으면** 묶음 제목을 생략해 기존 표를 유지하길 권한다.
 
-![가안에서 Gc, Gf, loop의 계산 결과와 notch의 차수, 숫자 8개의 직접 사용처](../reviews/assets/467-s-variables/a.png)
+맨 아래 빈 행 하나에 이름과 식만 입력한다. 적용하면 코어가 판정한 묶음에 행을 넣는다. 기존 행도 종류가 바뀌면 적용 후에만 옮긴다. 대상 묶음을 펼치고 그 행으로 초점을 옮긴다.
 
-**나 · 숫자와 s-수식을 묶는다.** 네 식만 훑기는 쉽다. 대신 `Gc`를 고치며 `Kp`를 확인하려면 두 묶음을 오간다. 종류가 바뀌는 편집은 확정 뒤에만 행을 옮겨야 한다.
+기본인 **숫자** 보기에서는 계수를 계산한 분수를 보인다. s-수식 묶음 제목 줄의 **숫자 | 변수명** 단추 하나로 모든 식을 함께 전환하고 선택은 Host 화면 저장소에 기억한다. 어느 쪽이든 긴 식은 `s-수식 N차`로 줄인다.
 
-![나안에서 같은 변수 12개를 숫자 8개와 s-수식 4개로 나눈 표](../reviews/assets/467-s-variables/b.png)
+![숫자 보기에서 Gc와 Gf를 곱한 Gol의 계수와 차수](../reviews/assets/467-s-variables/b.png)
 
-| 편집 장면 | 표시와 동작 |
-| --- | --- |
-| [왼쪽에 보기](../reviews/assets/467-s-variables/left.png) | 도면을 남기고 결과는 종류와 차수로 줄인다. 긴 원문은 말줄임하고 초점을 받으면 입력 칸에서 끝까지 읽는다. |
-| [입력 중 미리보기](../reviews/assets/467-s-variables/preview.png) | `loop`에 `*notch`를 더하면 행 아래에 곱을 조판하고 2차에서 4차로 바뀐다. 좁으면 식 안에서 가로로 스크롤한다. |
-| [함수 인자 오류 · 어두운 테마](../reviews/assets/467-s-variables/error-dark.png) | `sin(Gc)`를 입력하면 이전 결과를 비우고 같은 칸 아래에 이유를 쓴다. |
-| [숫자 칸 오류](../reviews/assets/467-s-variables/scalar.png) | 오른쪽 R1 저항에 `Gc`를 쓰면 해당 칸에서 거절한다. 도면에는 확정값 2.5 Ω이 남는다. |
+**변수명**에서는 참조한 s-수식만 원식으로 펼친다. `Gol`은 `(Kp + Ki/s)·wc/(s + wc)`다. 숫자 변수는 이름으로 남기고 합과 곱을 전개하거나 동류항을 모으지 않는다.
 
-**전달함수 편집**에서는 원문과 펼친 식을 함께 둔다. 아래는 TF1의 `Gc`에 필터를 곱하는 초안이다. 적용하면 `Gf`의 직접 사용처에도 TF1이 생긴다. 차수별 네 칸에 고차 배열을 잘라 넣지 않는다. 4차부터는 기존 **계수 배열** 또는 **s-수식**으로 연다.
+![같은 표의 변수명 보기에서 Gol의 두 인자와 줄인 notch](../reviews/assets/467-s-variables/b-names.png)
 
-![TF1에 Gc*Gf를 입력한 대화상자와 전개식, 분모 2차, 직접 전달 없음, 평가된 숫자식](../reviews/assets/467-s-variables/dialog.png)
+[숫자 접기](../reviews/assets/467-s-variables/collapsed.png) · [왼쪽 좁은 폭](../reviews/assets/467-s-variables/left.png) · [어두운 테마](../reviews/assets/467-s-variables/dark.png) · [4차 초안](../reviews/assets/467-s-variables/preview.png) · [함수 인자 오류](../reviews/assets/467-s-variables/error-dark.png) · [R1 값 오류](../reviews/assets/467-s-variables/scalar.png)
 
-[아날로그 벅](../../examples/buck-analog-pi.litzsim) 사본의 PI를 TF1으로 바꿔 [Windows Litzio HTTP Host](https://github.com/litzio/litzio/tree/0dc8ffdba7760bdd2aeb7d59a9fb2292f6f689e5)에서 열었다. LitzSim `58104f2` 편집기 사본에 공용 입력·단추·대화상자와 기존 KaTeX로 예시 상태를 표시했다. Edge 159 헤드리스, 100%, 1500×960 CSS px에서 위 검색 줄 40 px를 뺐다. 시안의 s-수식 변수 네 개와 진단은 설명용이다. 새 문법의 실행이나 벅의 제어 성능은 검증하지 않았다.
+[전달함수 대화상자](../reviews/assets/467-s-variables/dialog.png)는 원문과 평가된 숫자식을 함께 보여 전환을 더하지 않는다. 4차부터는 네 칸에 잘리지 않게 계수 배열이나 s-수식으로 연다.
+
+[벅](../../examples/buck-analog-pi.litzsim)의 PI를 TF1으로 바꾼 사본을 [Windows Host](https://github.com/litzio/litzio/tree/0dc8ffdba7760bdd2aeb7d59a9fb2292f6f689e5)에서 열었다. LitzSim `58104f2` 편집기 사본, Edge 159 헤드리스, 100%, 1500×960에서 위 40 px 제외. 식과 진단은 시안이며 벅을 해석하지 않았다.
 
 ## 식을 어디까지 받을까
 
@@ -116,14 +116,15 @@ Windows Ryzen 5 5600X 한 논리 CPU에 고정한 별도 Rust 1.100 GNU `-O` 시
   "Gc": {
     "kind":"transfer","source":"Kp + Ki/s",
     "numerator":[0.05,200],"denominator":[1,0],"order":1,
-    "uses":["/parts/TF1/parameters/expression","/variables/loop"]
+    "uses":["/parts/TF1/parameters/expression","/variables/Gol"]
   }
 }
 ```
 
 - s-수식은 `value`를 생략한다. 가짜 0은 숫자 대상 선택을 통과한다. 계수는 분모 최고차항을 1로 맞춘 내림차순, `order`는 분모 차수다. 블록별 결과는 기존 `transferFunctions.TF1`에 차수와 직접 전달 여부를 더한다. `resolvedParameters`의 실행용 숫자 배열을 화면 반올림 값으로 대체하지 않는다.
-- 미리보기에도 같은 판정과 조판용 구문 노드를 준다. 참조 이름과 전개 결과를 구분하고 반복 참조를 문자열로 재귀 치환하지 않는다. [초안 비교](../../plugin/rules.js)는 원본과 종류, 숫자 또는 계수까지 비교한다. `Ki`만 바뀌어도 `Gc`의 낡은 미리보기를 버린다. 최신 리비전과 초안이 일치할 때만 표시한다.
-- [직접 사용처](../../crates/litzsim-core/src/circuit/variables.rs)는 `tf`의 계수 안까지 읽고 정렬·중복 제거한다. `Kp → Gc → loop`를 따라갈 수 있다. 삭제 검사는 직접 참조를 보고, 영향을 받는 블록 갱신은 간접 참조까지 따른다.
+- 코어는 같은 범위의 s-수식마다 [기존 구문 노드](../../crates/litzsim-core/src/circuit/expression.rs)를 한 번만 보낸다. `tf`에는 분자·분모의 계수별 노드 인덱스 목록을 추가한다. 참조는 이름 노드라 반복해도 응답은 원식 크기에 비례한다. 화면은 문자열 치환 없이 종류를 따라 s-수식 노드만 방문한다. 연산 순서를 괄호로 보존하고 노드 수나 칸 너비 한도를 넘으면 조판을 멈추고 종류와 차수를 남긴다.
+- [초안](../../plugin/rules.js)은 원본·종류·값 또는 계수를 비교한다. 미리보기는 최신 리비전과 초안에 맞는 응답만 쓴다.
+- [직접 사용처](../../crates/litzsim-core/src/circuit/variables.rs)는 `tf`의 계수 안까지 읽고 정렬·중복 제거한다. `Kp → Gc → Gol`를 따라갈 수 있다. 삭제 검사는 직접 참조를 보고, 영향을 받는 블록 갱신은 간접 참조까지 따른다.
 
 ### 다른 편집과 실행
 
@@ -141,8 +142,8 @@ Windows Ryzen 5 5600X 한 논리 CPU에 고정한 별도 Rust 1.100 GNU `-O` 시
 | --- | --- | --- |
 | 1 · 식과 참조 평가 | 코어 `circuit/expression.rs`, `variables.rs`, `transfer.rs`, `tests/variables.rs` | 내부 평가부터 시험한다. 역순 선언과 별칭, 순환·단위 충돌, 기존 변수 `tf`, 음의 지수, 약분 전 차수, 8/9차 경계, 금지한 네 칸의 경로를 대조한다. 기존 문서 진입점에서는 새 문법을 아직 받지 않는다. |
 | 2 · 고차 상태 계산 | `solver/control.rs`, `circuit/transfer.rs`, `tests/transfer_function.rs` | 내부 계수 입력으로 위 세 식과 두 간격을 재현한다. 100 ns에서 1% 이내, 1 µs 실패 원인은 고정밀 이산해와 대조한다. 비영 초기 상태, 원점 극, 동차와 분자 차수가 더 낮은 경우, 루프 안팎, 사건 분할과 시험 복원을 확인한다. |
-| 3 · 파일과 명령에 연결 | `circuit/{mod,migration,subcircuit,edit}.rs`, `edit/{subcircuit,batch}.rs`, `layout/mod.rs`, CLI `commands.rs`, 예제·사용 안내 | 승인한 버전으로 한 번에 연다. 직전 버전 열기·저장·재열기와 구버전 거절, 조회 세 곳의 일치, 두 블록 동시 갱신·실패 원복, 가져오기와 인스턴스별 계수, 숫자 스윕과 순차·병렬 스냅샷 재실행을 확인한다. |
-| 4 · 승인된 시안 | `plugin/variable-table.jsx`, `transfer-function-panel.jsx`, `transfer-function.js`, `properties.jsx`, `rules.js`, `sweep.jsx`, `extract-variable.js` | 실제 Host에서 위 일곱 장면, 오래된 응답 폐기, 고차 배열 무손실 편집, 적용·취소·되돌리기·저장·재열기를 확인한다. CLI와 같은 원본과 계수여야 한다. |
+| 3 · 파일과 명령에 연결 | `circuit/{mod,migration,subcircuit,edit}.rs`, `edit/{subcircuit,batch}.rs`, `layout/mod.rs`, CLI `commands.rs`, 예제·사용 안내 | [#776](https://github.com/litzio/litzsim/issues/776) 병합 후 같은 이름 변경 연산이 s-수식과 `tf([…],[…])` 안의 참조도 바꾸는지 확인한다. 직전 버전 열기·저장·재열기와 구버전 거절, 조회 세 곳의 일치, 두 블록 동시 갱신·실패 원복, 가져오기와 인스턴스별 계수, 숫자 스윕과 순차·병렬 스냅샷 재실행을 확인한다. |
+| 4 · 나안 | `plugin/variable-table.jsx`, `transfer-function-panel.jsx`, `transfer-function.js`, `properties.jsx`, `rules.js`, `sweep.jsx`, `extract-variable.js` | Host에서 접기·이름순·빈 행 하나, 적용 뒤 초점 이동, 두 보기 일괄 전환·복원과 긴 식 축약을 확인한다. 낡은 응답 폐기, 고차 편집·취소·되돌리기·저장·재열기 후 CLI와 원본·계수를 대조한다. |
 
 **독립 리뷰**는 1·3의 이름 범위·호환성·실패 원복, 2의 수치·루프와 기존 회로 회귀에 둔다. 규격과 JSON을 연결할 때 `node --test "plugin/*.test.mjs"`도 실행한다. 화면은 소유자가 고른 안과 실제 캡처를 대조한다.
 
@@ -150,5 +151,4 @@ Windows Ryzen 5 5600X 한 논리 CPU에 고정한 별도 Rust 1.100 GNU `-O` 시
 
 ## 소유자 결정 요청
 
-1. **표는 가안을 권한다.** 이름순 한 표를 유지하고 좁을 때는 종류와 차수를 남길까?
-2. **다음 파일 버전에서 8차까지 여는 안을 권한다.** 버전 번호만 올려 읽고 기존 정준형과 초기 상태의 뜻을 유지할까? 저장한 뒤에는 구버전으로 열 수 없다.
+**다음 파일 버전에서 8차까지 지원할까?** 버전 번호만 올려 읽고 기존 정준형과 초기 상태를 유지하는 안을 권한다. 저장한 뒤에는 구버전으로 열 수 없다.
