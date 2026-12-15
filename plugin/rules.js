@@ -1614,6 +1614,9 @@ export function waveViewSettings(stored) {
     timeStep: value.timeStep > 0 && Number.isFinite(value.timeStep) ? value.timeStep : null,
     showEachTimeAxis: value.showEachTimeAxis === true,
     cursorsOn: value.cursorsOn === true && cursor !== null,
+    tableCollapsed: value.tableCollapsed === true,
+    pointerOnAllGraphs: value.pointerOnAllGraphs === true,
+    showCursorValues: value.showCursorValues === true,
     cursor,
   };
 }
