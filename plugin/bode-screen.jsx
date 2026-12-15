@@ -116,7 +116,7 @@ function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) 
       <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
       {!loop && <span>{settings.input} → {settings.output}</span>}
       <span>{acState(result)}{result.state !== "failed" && <> · {!result.done && counts.completed + " / "}{rows.length}점</>}</span>
-      {stale && !tuning.applied && <strong style={{ color: warning }}>이전 결과</strong>}
+      {stale && !(prediction && tuning.applied) && <strong style={{ color: warning }}>이전 결과</strong>}
       <span style={{ marginLeft: "auto" }}>교란 피크 <b>{result.peak == null ? "—" : Number(result.peak.toPrecision(6))}</b>
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
           " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>

@@ -35,6 +35,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
   const reveal = useRef();
+  const resetDraft = useRef();
   const { value, editor } = revision;
   const request = { file, expectedRevision: value, sweepId };
   const active = sweepId && session.revision === value && session.sweepId === sweepId && session.editor === editor;
@@ -71,6 +72,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
     let live = true;
     const timer = setTimeout(async () => {
       const input = tuningInput(candidate, draft);
+      if (!input && draft === resetDraft.current) return;
       try {
         const result = await adapter.call("tuningPreview", { ...request, draft: { ...draft, blockId }, input });
         if (live) setReply({ ...result, draft });
@@ -103,6 +105,17 @@ export function useCompensator(adapter, file, revision, sweepId) {
     else { reveal.current = null; setError(Error("회로 화면을 열 수 없습니다.")); }
   }
 
+  function reset() {
+    const next = { blockId, values: {} };
+    resetDraft.current = next;
+    setError(null);
+    setReply(null);
+    setDraft(next);
+    // The tab may close before the debounced preview runs.
+    adapter.call("tuningPreview", { ...request, draft: next, input: null }).catch(error =>
+      setReply({ revision: value, sweepId, draft: next, error }));
+  }
+
   async function command(type) {
     setBusy(true);
     setError(null);
@@ -112,7 +125,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
   }
   const applied = !!preview?.ops && preview.draftRevision === value &&
     candidate.targets.some(f => matchingTarget(candidate.measuredTargets, f)?.source !== f.source);
-  return { open, setOpen, editor, catalog, candidate, candidates, draft, preview, applied, busy, locate, command,
+  return { open, setOpen, editor, catalog, candidate, candidates, draft, preview, applied, busy, locate, command, reset,
     error: error ?? catalog.error ?? preview?.error,
     change: next => { setError(null); setReply(null); setDraft({ blockId, ...next }); } };
 }
@@ -197,7 +210,7 @@ export function CompensatorRow({ ui, tuning }) {
           </label>;
         })}
         <div style={{ ...row, marginLeft: "auto" }}>
-          <ui.Button size="sm" variant="ghost" disabled={busy} onClick={() => change(empty)}>원래대로</ui.Button>
+          <ui.Button size="sm" variant="ghost" disabled={busy} onClick={tuning.reset}>원래대로</ui.Button>
           {!editor && <span>적용하려면 회로 탭을 여세요.</span>}
           {applied ? <><b>적용됨 · 재측정 전</b><ui.Button size="sm" variant="default" disabled={busy || !editor}
             onClick={() => tuning.command("repeatTuning")}>재측정</ui.Button></>
