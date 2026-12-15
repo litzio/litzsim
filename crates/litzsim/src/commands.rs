@@ -307,6 +307,12 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, path, options @ ..] if cmd == "measure" => {
             return measure_file(Path::new(path), options);
         }
+        [cmd, file, flag] if cmd == "runs" && flag == "--sweeps" => {
+            return runs::sweeps::query(Path::new(file), None);
+        }
+        [cmd, file, flag, id] if cmd == "runs" && flag == "--sweep" => {
+            return runs::sweeps::query(Path::new(file), Some(text_arg(id)?));
+        }
         [cmd, path] if cmd == "runs" => {
             let path = Path::new(path);
             return if path.is_file() {

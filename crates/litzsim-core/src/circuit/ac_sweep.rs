@@ -1,8 +1,6 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
-use super::{
-    DIGITAL_PWM_KIND, Document, Error, Operation, PHASE_SHIFT_PWM_KIND, RecordQuantity, apply_in,
-};
+use super::{DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, part_catalog};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +12,11 @@ pub struct Limit {
 
 /// Enable the pass-through output for the operating point and the command
 /// channels used to detect saturation, including those inside definitions.
-pub fn recording(source: &Document, id: &str) -> Result<(Document, Vec<Limit>), Error> {
+pub fn recording(
+    source: &Document,
+    id: &str,
+    channels: &[String; 2],
+) -> Result<(Document, Vec<Limit>), Error> {
     let flat = source.flatten()?;
     let numeric = flat.numeric();
     let parts = &numeric.circuit().parts;
@@ -93,28 +95,50 @@ pub fn recording(source: &Document, id: &str) -> Result<(Document, Vec<Limit>), 
         }
     }
     let instances = source.instance_info();
-    let mut scopes = BTreeMap::<_, Vec<_>>::new();
-    for name in record {
-        if parts[name].record.output {
-            continue;
-        }
-        let (scope, local) = match name.rsplit_once('/') {
-            Some((instance, local)) => (Some(instances[instance].definition), local),
-            None => (None, name),
-        };
-        scopes
-            .entry(scope)
-            .or_default()
-            .push(Operation::SetRecording {
-                id: local.into(),
-                quantity: RecordQuantity::Output,
-                enabled: true,
-            });
-    }
     let mut doc = source.clone();
-    for (scope, ops) in scopes {
-        doc = apply_in(&doc, &doc.revision(), &ops, scope)?.document;
+    let circuit = &mut doc.0;
+    for part in circuit.parts.values_mut().chain(
+        circuit
+            .subcircuits
+            .values_mut()
+            .flat_map(|def| def.parts.values_mut()),
+    ) {
+        part.record = Default::default();
     }
+    // Several instances can share one definition. Enable their union here
+    // and select individual channels at the waveform writer.
+    let mut enable = |name: &str, quantity: &str| {
+        let part = match name.rsplit_once('/') {
+            Some((instance, local)) => circuit
+                .subcircuits
+                .get_mut(instances[instance].definition)
+                .unwrap()
+                .parts
+                .get_mut(local)
+                .unwrap(),
+            None => circuit.parts.get_mut(name).unwrap(),
+        };
+        match quantity {
+            "voltage" => part.record.voltage = true,
+            "current" => part.record.current = true,
+            "output" => part.record.output = true,
+            _ => unreachable!(),
+        }
+    };
+    for name in record {
+        enable(name, "output");
+    }
+    let measurements = part_catalog::recorded_measurements(numeric.circuit());
+    for channel in channels {
+        if let Some(m) = measurements.get(channel) {
+            let part = &parts[&m.part_path];
+            // Always-recorded meters and probes have no recording switch.
+            if !part.record.is_off() {
+                enable(&m.part_path, m.measurement.quantity);
+            }
+        }
+    }
+    doc.refresh_projection()?;
     Ok((doc, limits))
 }
 
@@ -130,4 +154,124 @@ pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> 
     simulation.validate()?;
     candidate.refresh_projection()?;
     Ok(candidate)
+}
+
+/// One completed point. A missing point separates independent phase traces.
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub hz: f64,
+    pub gain_db: f64,
+    pub phase_deg: f64,
+    pub warned: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct Crossing {
+    #[serde(rename = "frequency_Hz")]
+    pub hz: f64,
+    #[serde(rename = "gain_dB")]
+    pub gain_db: f64,
+    pub phase_deg: f64,
+    #[serde(rename = "bracket_Hz")]
+    pub bracket: [f64; 2],
+    pub warned: [bool; 2],
+}
+
+#[derive(serde::Serialize)]
+pub struct Margins {
+    #[serde(rename = "gainCrossover_Hz")]
+    pub gain_crossover: Option<f64>,
+    #[serde(rename = "phaseCrossover_Hz")]
+    pub phase_crossover: Option<f64>,
+    #[serde(rename = "phaseMargin_deg")]
+    pub phase_margin: Option<f64>,
+    #[serde(rename = "gainMargin_dB")]
+    pub gain_margin: Option<f64>,
+    #[serde(rename = "phaseMarginStatus")]
+    pub phase_status: &'static str,
+    #[serde(rename = "gainMarginStatus")]
+    pub gain_status: &'static str,
+}
+
+pub struct Response {
+    pub phases: Vec<Option<f64>>,
+    pub gain_crossings: Vec<Crossing>,
+    pub phase_crossings: Vec<Crossing>,
+    pub summary: Margins,
+}
+
+/// Interpolate in log frequency. Count an exact hit (or plateau) just once,
+/// at its first sample. A hit at the start of a trace needs no other sample.
+fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
+    let t = if y == 0. && (x != 0. || a.hz == b.hz) {
+        1.
+    } else if x * y < 0. {
+        x / (x - y)
+    } else {
+        return None;
+    };
+    let lerp = |left: f64, right: f64| left + t * (right - left);
+    Some(Crossing {
+        hz: if t == 1. {
+            b.hz
+        } else {
+            lerp(a.hz.ln(), b.hz.ln()).exp()
+        },
+        gain_db: lerp(a.gain_db, b.gain_db),
+        phase_deg: lerp(a.phase_deg, b.phase_deg),
+        bracket: [a.hz, b.hz],
+        warned: [a.warned, b.warned],
+    })
+}
+
+/// Each contiguous segment starts on the measured (-180, 180] branch.
+pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
+    let mut phases = Vec::new();
+    let mut gain_crossings = Vec::new();
+    let mut phase_crossings = Vec::new();
+    let mut previous = None;
+    for point in points {
+        let Some(mut b) = point else {
+            previous = None;
+            phases.push(None);
+            continue;
+        };
+        let a = previous.unwrap_or(b);
+        b.phase_deg += 360. * ((a.phase_deg - b.phase_deg) / 360.).round();
+        phases.push(Some(b.phase_deg));
+        if let Some(mut hit) = crossing(a, b, a.gain_db, b.gain_db) {
+            hit.gain_db = 0.;
+            gain_crossings.push(hit);
+        }
+        if loop_gain && let Some(mut hit) = crossing(a, b, a.phase_deg + 180., b.phase_deg + 180.) {
+            hit.phase_deg = -180.;
+            phase_crossings.push(hit);
+        }
+        previous = Some(b);
+    }
+    let gain = gain_crossings.first();
+    let phase = phase_crossings.first();
+    let status = |found| {
+        if !loop_gain {
+            "notApplicable"
+        } else if found {
+            "available"
+        } else {
+            "none"
+        }
+    };
+    let summary = Margins {
+        gain_crossover: gain.map(|c| c.hz),
+        phase_crossover: phase.map(|c| c.hz),
+        phase_margin: gain.filter(|_| loop_gain).map(|c| 180. + c.phase_deg),
+        gain_margin: phase.map(|c| -c.gain_db),
+        phase_status: status(gain.is_some()),
+        gain_status: status(phase.is_some()),
+    };
+    Response {
+        phases,
+        gain_crossings,
+        phase_crossings,
+        summary,
+    }
 }

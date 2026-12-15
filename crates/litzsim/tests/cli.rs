@@ -4700,6 +4700,8 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         assert_eq!(data["ok"], false);
         assert_eq!(data["peakSelection"]["method"], "operatingPoint");
         assert_eq!(data["peakSelection"]["fraction"], 0.02);
+        assert_eq!(data["state"], "failed");
+        assert!(table.contains("phaseMargin_deg") && table.contains("gainMargin_dB"));
         let rows = data["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 12);
         let first = &rows[0];
@@ -4713,6 +4715,7 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         }
         for r in &rows[10..] {
             assert_eq!(r["error"]["code"], "frequencyOutOfRange");
+            assert!(r["unwrappedPhase_deg"].is_null());
             assert!(r["gain_dB"].is_null() && r["phase_deg"].is_null());
             assert_eq!(r["warnings"], json!(["aboveRecommendedBand"]));
         }
@@ -4720,11 +4723,35 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
     };
     let serial = sweep("1");
     let parallel = sweep("3");
+    let ids = folder.run(&["runs", "buck.litzsim", "--sweeps"], true);
+    assert_eq!(
+        ids["sweeps"],
+        json!([parallel["sweepId"], serial["sweepId"]])
+    );
+    let saved = folder.run(
+        &[
+            "runs",
+            "buck.litzsim",
+            "--sweep",
+            serial["sweepId"].as_str().unwrap(),
+        ],
+        true,
+    );
+    let mut pruned = serial.clone();
+    for row in pruned["rows"].as_array_mut().unwrap() {
+        row["runDirectory"] = Value::Null;
+        row["runDirectoryReason"] = json!("pruned");
+    }
+    assert_eq!(saved["sweep"], pruned);
+    for key in ["gainCrossings", "phaseCrossings", "summary"] {
+        assert_eq!(serial[key], parallel[key]);
+    }
     for i in 0..12 {
         for key in [
             "frequency_Hz",
             "gain_dB",
             "phase_deg",
+            "unwrappedPhase_deg",
             "status",
             "warnings",
             "error",
@@ -4735,6 +4762,9 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
     }
     let point = &parallel["rows"][8];
     let path = Path::new(point["runDirectory"].as_str().unwrap());
+    let wave = litzsim_core::waves::read(&path.join("result.litzwave")).unwrap();
+    let names: Vec<_> = wave.channels().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["time", "INJ_out", "PI_out", "INJ_in"]);
     let record: Value = serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
     let inj = &record["injection"];
     assert_eq!(record["baseRevision"], parallel["baseRevision"]);
@@ -4767,6 +4797,10 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         true,
     );
     assert_eq!(again["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(again["summary"]["phaseMarginStatus"], "none");
+    assert_eq!(again["summary"]["gainMarginStatus"], "none");
+    assert_eq!(again["gainCrossings"], json!([]));
+    assert_eq!(again["phaseCrossings"], json!([]));
     for key in ["gain_dB", "phase_deg"] {
         assert_eq!(point[key], again["rows"][0][key]);
     }
@@ -4793,6 +4827,8 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         ],
         true,
     );
+    assert_eq!(transfer["summary"]["phaseMarginStatus"], "notApplicable");
+    assert_eq!(transfer["summary"]["gainMarginStatus"], "notApplicable");
     let ratio = &transfer["rows"][0];
     assert_eq!(point["gain_dB"], ratio["gain_dB"]);
     let delta = point["phase_deg"].as_f64().unwrap() - ratio["phase_deg"].as_f64().unwrap();
@@ -4801,6 +4837,42 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         fs::read_to_string(folder.0.join("buck.litzsim")).unwrap(),
         original
     );
+}
+
+#[test]
+fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points() {
+    let folder = TestDirectory::new("ac-interrupted");
+    let file = "buck.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let root = folder.0.join("runs/sweeps").join(file);
+    std::fs::create_dir_all(&root).unwrap();
+    let rows: Vec<_> = (1..=5)
+        .map(|f| json!({"frequency_Hz":f,"status":"notRun"}))
+        .collect();
+    let header = json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
+    let point = |hz, gain, phase| json!([hz-1, {"frequency_Hz":hz, "status":"completed", "gain_dB":gain, "phase_deg":phase}]);
+    let failed = json!([1, {"frequency_Hz":2, "status":"failed", "error":{"code":"noResponse"}}]);
+    // Termination cut off the last write, so the fourth point is unavailable.
+    let log = format!(
+        "{header}\n{}\n{failed}\n{}\n{}\n[3,",
+        point(3, -1, 158),
+        point(1, 1, -150),
+        point(5, 1, -150)
+    );
+    std::fs::write(root.join("42.jsonl"), log).unwrap();
+    let result = folder.run(&["runs", file, "--sweep", "42"], true);
+    let sweep = &result["sweep"];
+    assert_eq!(sweep["state"], "incomplete");
+    assert_eq!(sweep["rows"][1]["error"]["code"], "noResponse");
+    assert_eq!(sweep["rows"][2]["unwrappedPhase_deg"], 158.);
+    assert_eq!(sweep["rows"][3]["status"], "notRun");
+    assert_eq!(sweep["rows"][4]["unwrappedPhase_deg"], -150.);
+    assert_eq!(sweep["gainCrossings"], json!([]));
+    assert_eq!(sweep["phaseCrossings"], json!([]));
 }
 
 #[test]
