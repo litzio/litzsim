@@ -412,6 +412,46 @@ impl<K> Drop for Jobs<K> {
 }
 
 #[test]
+fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
+    use super::sweep;
+    use crate::runs::{self, State as RunState, sweeps};
+
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("buck.litzsim");
+    let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
+    std::fs::write(&file, source).unwrap();
+    let doc = Document::from_bytes(source).unwrap();
+    for (hz, expected) in [(1000, "canceled"), (100, "completed")] {
+        let settings = json!({"blockId":"INJ","from_Hz":hz,"to_Hz":hz,"jobs":1});
+        let mut plan = sweep::working_plan(&doc, &doc.revision(), &settings.to_string()).unwrap();
+        let group = RunGroup::acquire(&file).unwrap();
+        sweeps::Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
+        let progress = Progress {
+            report_rows: true,
+            on_attempt: Some(|progress, index, row| {
+                // Pause cancellation between the admission flag and stop_current.
+                assert_eq!(row["retryCount"], 0);
+                progress.stopping.store(true, Ordering::Release);
+                let status = read_status(&progress.lock().current[&index]).unwrap();
+                assert!(status.state == RunState::Running);
+            }),
+            ..Default::default()
+        };
+        let table = sweep::run(plan, group, &progress).unwrap();
+        let saved = sweeps::query(&file, table["sweepId"].as_str()).unwrap();
+        let row = &saved["sweep"]["rows"][0];
+        assert_eq!(row["status"], expected, "{row}");
+        assert_eq!(row["retryCount"], 0);
+        assert_eq!(row["gain_dB"].is_null(), expected == "canceled");
+        assert_eq!(row["phase_deg"].is_null(), expected == "canceled");
+        assert_eq!(table["ok"], expected == "completed");
+        assert_eq!(saved["sweep"], table);
+    }
+}
+
+#[test]
 fn common_stop_accounts_for_rejected_and_queued_cases() {
     use super::{Branches, admit_case, new_row};
     use crate::runs::{State as RunState, publish_result};

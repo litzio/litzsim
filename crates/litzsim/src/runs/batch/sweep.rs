@@ -495,9 +495,13 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                         runs::validated_run(&candidate)?;
                         let count = row["retryCount"].as_u64().unwrap() + 1;
                         let mut state = progress.lock();
-                        if progress.stopping()
-                            || !restart(&path, &candidate, next, delay, count, start, end)?
-                        {
+                        if progress.stopping() {
+                            // The flag can precede stop_current. Never publish
+                            // an attempt that still needs another measurement.
+                            runs::stop_request(&path)?;
+                            break;
+                        }
+                        if !restart(&path, &candidate, next, delay, count, start, end)? {
                             break;
                         }
                         row["settle_s"] = json!(delay);
