@@ -292,12 +292,13 @@ export function Schematic({
         box.y -= extra;
         box.height += extra;
       }
-      const color = "var(--id-color-accent-blue)";
+      // Keep the badge legible on white schematic paper in either theme.
+      const color = `color-mix(in srgb, var(--id-color-accent-blue) 68%, ${INK})`;
       return <g pointerEvents="none" key={tuningId} data-tuning={tuningId}>
         <rect {...box} rx={5} stroke={color} strokeWidth={3} fill="none" />
         <g transform={`translate(${box.x + box.width / 2} ${box.y + box.height + 1})`}>
-          <rect x={-32} width={64} height={21} rx={4} fill={color} />
-          <text y={15} textAnchor="middle" style={SANS} fontSize={13} fontWeight="bold" fill={PAPER}>튜닝 중</text>
+          <rect x={-28} width={56} height={18} rx={4} fill={color} />
+          <text y={13} textAnchor="middle" style={SANS} fontSize={12} fontWeight={500} fill={PAPER}>튜닝 중</text>
         </g>
       </g>;
     })}

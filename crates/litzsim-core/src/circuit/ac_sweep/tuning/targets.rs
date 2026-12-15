@@ -25,6 +25,15 @@ pub(in crate::circuit) fn collect(
     instances: &BTreeMap<String, InstanceInfo<'_>>,
     id: &str,
     numeric: &Part,
+) -> Result<(Vec<Target>, BTreeMap<String, Value>), Error> {
+    collect_values(doc, instances, id, numeric, false)
+}
+
+pub(super) fn collect_values(
+    doc: &Document,
+    instances: &BTreeMap<String, InstanceInfo<'_>>,
+    id: &str,
+    numeric: &Part,
     // A draft can introduce a reference into a previously literal slot.
     include_referenced_values: bool,
 ) -> Result<(Vec<Target>, BTreeMap<String, Value>), Error> {

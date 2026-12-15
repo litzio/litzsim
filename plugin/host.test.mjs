@@ -326,6 +326,11 @@ test("tuning keeps the instance path, coefficient sources and only the latest dr
   assert.deepEqual(tuningInput(candidate, draft), { blockId: "X/T", in: "Reg",
     ops: [{ op: "setParameter", id: "T", key: "numerator", value: ["1/2", "K", 0] }] });
   assert.deepEqual(candidate.source.numerator, [1, "K", 3]);
+  for (const frequency of ["", "0", "-1", "NaN"]) {
+    assert.equal(tuningInput(candidate, { goal: { frequency, margin: "" } }), null);
+  }
+  assert.deepEqual(tuningInput(candidate, { goal: { frequency: "120", margin: "" } }),
+    { blockId: "X/T", goal: { frequency_Hz: 120 } });
   const reply = { revision: "r", sweepId: "s", draft };
   assert.equal(currentPreview(reply, "r", "s", draft), reply);
   assert.equal(currentPreview(reply, "r", "s", { ...draft }), null);
@@ -381,6 +386,9 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const draft = { values: { [kp.identity]: "1/20" } };
   const preview = await call("tuningPreview", { ...base, draft, input: tuningInput(candidate, draft) });
   assert.equal(preview.draftTargets.find(t => t.path === kp.path).value, 0.05);
+  assert.deepEqual((await call("readTuningDraft", { file, expectedRevision: revision })).draft, draft);
+  assert.equal((await call("readTuningDraft", { file: other, expectedRevision: revision })).draft, null);
+  assert.equal((await call("readTuningDraft", { file, expectedRevision: preview.draftRevision })).draft, null);
   const plan = { file, sweepId, revision, token: preview.token };
   assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
   await assert.rejects(call("tuningPlan", { ...plan, file: other }));

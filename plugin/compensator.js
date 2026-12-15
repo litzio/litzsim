@@ -21,12 +21,18 @@ export function matchingTarget(list, field) {
   return list?.find(t => t.path === field.path && t.definition === field.definition);
 }
 
+export function goalProblem({ frequency, margin }) {
+  if (frequency.trim() && !(Number.isFinite(Number(frequency)) && Number(frequency) > 0)) {
+    return { key: "frequency", message: "교차 주파수에 0보다 큰 수를 입력하세요." };
+  }
+  if (margin.trim() && !Number.isFinite(Number(margin))) return { key: "margin", message: "위상 여유에 숫자를 입력하세요." };
+}
+
 export function tuningInput(candidate, draft) {
   const blockId = candidate.blockId;
   if (draft.goal) {
     const { frequency, margin } = draft.goal;
-    if (!frequency.trim() || !Number.isFinite(Number(frequency)) ||
-      (margin.trim() && !Number.isFinite(Number(margin)))) return null;
+    if (!frequency.trim() || goalProblem(draft.goal)) return null;
     const goal = { frequency_Hz: Number(frequency) };
     if (margin.trim()) goal.phaseMargin_deg = Number(margin);
     return { blockId, goal };

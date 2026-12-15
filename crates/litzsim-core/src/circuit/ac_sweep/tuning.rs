@@ -398,7 +398,7 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
             continue;
         }
         let block = Compensator::read(id, part, paths.periods.get(id.as_str()).copied())?;
-        let (targets, source) = targets::collect(measured, &instances, id, part, false)?;
+        let (targets, source) = targets::collect(measured, &instances, id, part)?;
         let adjacent = |graph: &Graph<'_>| {
             graph
                 .get(id.as_str())
