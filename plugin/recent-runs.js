@@ -73,7 +73,7 @@ export function monitorRecentRuns(root, call, publish, reportError, onVisibility
   let generation = 0;
   let visibleBefore = false;
   let timer;
-  let cached = new Map();
+  const cached = new Map();
   const isShown = () => live && !document.hidden && !root.closest("[hidden]");
 
   async function refresh() {
@@ -91,14 +91,15 @@ export function monitorRecentRuns(root, call, publish, reportError, onVisibility
       await new Promise(resolve => window.setTimeout(resolve, 0));
       if (!visible()) return;
       const folders = groupFolders(entries);
-      const updated = new Map();
+      for (const key of cached.keys()) if (!folders.has(key)) cached.delete(key);
       for (const [key, folder] of folders) {
+        const previous = cached.get(key);
+        const updated = await refreshFolder(call, folder, previous, visible);
         if (!visible()) return;
-        updated.set(key, await refreshFolder(call, folder, cached.get(key), visible));
+        if (updated === previous) continue;
+        cached.set(key, updated);
+        publish(withRuns(entries, cached));
       }
-      if (!visible()) return;
-      cached = updated;
-      publish(withRuns(entries, cached));
     } catch (failure) {
       if (visible()) reportError(failureText(failure));
     } finally {

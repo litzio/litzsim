@@ -461,7 +461,7 @@ test("a first wave or measurement can take over three seconds without restarting
     import { setTimeout as delay } from "node:timers/promises";
     for await (const line of createInterface({ input: process.stdin })) {
       const { op } = JSON.parse(line);
-      if (op === "runs") continue; // Simulate a hung directory read.
+      if (op === "runs") continue; // A single circuit's run list still has the short deadline.
       if (op === "wave" || op === "measure") await delay(3100);
       console.log(JSON.stringify({ ok: true, version: "fixture", op, pid: process.pid }));
     }
@@ -472,7 +472,7 @@ test("a first wave or measurement can take over three seconds without restarting
     const first = await host.operations.wave({});
     assert.ok(first.pendingId);
     const queued = host.operations.measure({});
-    const skipped = call("startQuery", { session: "hidden", operation: "runs", input: {} });
+    const skipped = call("startQuery", { session: "hidden", operation: "runs", input: { directory: path.resolve(".") } });
     await call("cancelStart", { session: "hidden" });
     assert.equal((await call("apply")).pid, children[0].child.pid);
     assert.equal((await call("inspect")).pid, children[2].child.pid);
@@ -490,7 +490,7 @@ test("a first wave or measurement can take over three seconds without restarting
       assert.equal(processAlive(children[0].child.pid), true);
     }
     await rejected;
-    await assert.rejects(call("startQuery", { session: "shown", operation: "runs", input: {} }), /did not respond/);
+    await assert.rejects(call("startQuery", { session: "shown", operation: "runs", input: { file: path.resolve("rc.litzsim") } }), /did not respond/);
     assert.equal(processAlive(children[1].child.pid), false);
     assert.equal((await call("apply")).pid, children[0].child.pid);
     assert.equal((await call("inspect")).pid, children[2].child.pid);

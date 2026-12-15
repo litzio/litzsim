@@ -149,9 +149,9 @@ function spawnCore(executable) {
       if (!available()) throw failure ?? new Error("LitzSim core is unavailable.");
       const line = await new Promise((resolve, reject) => {
         pending = { resolve, reject };
-        // These requests can load a whole file and scan original samples.
-        // Keep a finite limit because serve handles all requests in order.
-        const timeout = op === "wave" || op === "measure" ? 60_000 : 3000;
+        // Background folder scans can read many snapshots and waveform headers.
+        const folderRuns = op === "runs" && typeof payload?.directory === "string";
+        const timeout = op === "wave" || op === "measure" || folderRuns ? 60_000 : 3000;
         timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), timeout);
         child.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
       });

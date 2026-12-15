@@ -84,7 +84,6 @@ function useExampleDrawings(adapter, gallery, rows) {
   React.useEffect(() => {
     const root = gallery.current;
     if (!root || !adapter) return;
-    root.scrollTop = 0;
     const observer = new IntersectionObserver(async entries => {
       const files = [];
       for (const { target, isIntersecting } of entries) {
@@ -259,6 +258,9 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
   const matches = React.useCallback((...fields) => fields.join(" ").toLowerCase().includes(filter), [filter]);
   const categories = [...new Set(examples.map(example => example.category || "기타"))];
   const gallery = React.useRef(null);
+  React.useLayoutEffect(() => {
+    if (gallery.current) gallery.current.scrollTop = 0;
+  }, [filter, category]);
   const filtered = React.useMemo(() => examples.filter(entry =>
     (!category || (entry.category || "기타") === category) && matches(entry.title, entry.category, entry.description)),
     [examples, category, matches]);

@@ -125,6 +125,29 @@ test("a maintained Host tab stops polling while hidden and resumes without a ful
   assert.deepEqual(calls.map(([op]) => op).slice(-2), ["listRecentCircuits", "status"]);
 });
 
+test("a slow folder does not delay publishing earlier runs or clear later cached rows", async t => {
+  const view = tab();
+  const slow = Promise.withResolvers();
+  const entries = [entry("first"), { ...entry("second"), directory: "D:/Other", directoryKey: "d:/other" }];
+  let latest;
+  t.after(monitorRecentRuns(view.root, async (op, input) => {
+    if (op === "listRecentCircuits") return { entries };
+    if (op === "status") return { state: "running", simulatedTime: 1 };
+    if (input.directory !== directory) return slow.promise;
+    return { runs: [run("1", "first.litzsim", "running")] };
+  }, rows => { latest = rows; }, error => assert.equal(error, "")));
+  await settle();
+  await view.advance(0);
+  assert.equal(latest[0].runs[0].state, "running");
+  assert.equal(latest[1].runsLoading, true);
+  slow.resolve({ runs: [run("2", "second.litzsim")] });
+  await settle();
+  await view.advance(1500);
+  await view.advance(0);
+  assert.equal(latest[0].runs[0].simulatedTime, 1);
+  assert.equal(latest[1].runs[0].runId, "2");
+});
+
 test("hiding and reopening a tab drops the remaining folders and stale results", async t => {
   const view = tab();
   const stalled = Promise.withResolvers();
