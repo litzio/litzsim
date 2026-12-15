@@ -44,12 +44,20 @@ def circuit(kind):
 
 
 def components(path, channels, f, start, end):
+    return window_components(*read_wave(path), channels, f, start, end)
+
+
+def read_wave(path):
     with path.open("rb") as stream:
         tag, rows, size = struct.unpack("<8sQI", stream.read(20))
         if tag != b"LITZWV02":
             raise ValueError(tag)
         names = [c["name"] for c in json.loads(stream.read(size))]
         data = np.fromfile(stream, "<f8").reshape(rows, len(names))
+    return names, data
+
+
+def window_components(names, data, channels, f, start, end):
     times = data[:, 0]
     if times[0] > start or times[-1] < end:
         raise ValueError("incomplete window")
