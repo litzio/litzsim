@@ -1,5 +1,5 @@
 use super::Error;
-use super::expression::{Expression, Problem, ScalarProgram, ScalarSlot};
+use super::expression::{Expression, Problem, ScalarProgram, ScalarSlot, Term};
 use super::variables::parameter_path;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ pub(crate) fn runtime_error(id: &str, time: f64, mut problem: Problem) -> Error 
 pub(super) fn compile(
     id: &str,
     parameters: &BTreeMap<String, Value>,
-    variables: &BTreeMap<&str, f64>,
+    variables: &BTreeMap<&str, Term<'_>>,
 ) -> Result<ScalarProgram, Error> {
     let (count, source) = validate_parameters(id, parameters)?;
     let failure = |problem| expression_error(id, problem);
@@ -95,7 +95,9 @@ pub(super) fn compile(
                 )));
             }
             if let Some(&value) = variable {
-                return Ok(ScalarSlot::Constant(value));
+                return Ok(ScalarSlot::Constant(
+                    value.referenced(name)?.number("Math function block")?,
+                ));
             }
             match name {
                 "t" => Ok(ScalarSlot::Time),

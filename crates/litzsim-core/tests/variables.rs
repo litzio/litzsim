@@ -123,6 +123,7 @@ fn diagnoses_expression_failures_at_source_paths() {
         ("2 f_c", "syntax"),
         ("1e+", "syntax"),
         ("s", "syntax"),
+        ("tf([1],[1,0])", "syntax"),
         ("f_c", "undefined"),
         ("1/0", "nonFinite"),
         ("sqrt(-1)", "nonFinite"),
@@ -407,6 +408,11 @@ fn validates_transfer_polynomials_and_reports_original_fields() {
             "expression",
         ),
         (json!({"expression":"s+1"}), "syntax", "expression"),
+        (
+            json!({"expression":"tf([1],[1,0])"}),
+            "syntax",
+            "expression",
+        ),
         (
             json!({"expression":"1/(s+1)","numerator":[1]}),
             "domain",

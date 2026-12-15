@@ -3,8 +3,10 @@ use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// File and expression limit, independent of the solver storage sizes.
+/// v22 file limit, including the original polynomial grammar.
 pub(crate) const MAX_ORDER: usize = 3;
+/// Both intermediate polynomials in an s-expression must fit.
+pub(super) const MAX_EXPRESSION_ORDER: usize = 8;
 pub(super) const INITIAL_STATE: &str = "initialState";
 
 /// A continuous transfer function normalized to a monic denominator,
