@@ -468,6 +468,11 @@ test("a first wave or measurement can take over three seconds without restarting
   `, options));
   const host = await activate();
   try {
+    // Guard new operations too, without making every kind of write slow.
+    // pollResult already waits on the original task with its existing ID.
+    for (const [name, handler] of Object.entries(host.operations)) {
+      if (name !== "pollResult") assert.match(handler.toString(), /(?:=>|return)\s*respond\s*\(/, name);
+    }
     const call = coreCall((op, input) => host.operations[op](input));
     const first = await host.operations.wave({});
     assert.ok(first.pendingId);
