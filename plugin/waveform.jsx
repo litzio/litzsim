@@ -3,8 +3,8 @@ import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
   addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
-  plotChannelSelection, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
-  graphDoubleClickAction, showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
+  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
@@ -1462,10 +1462,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     saveView();
   }
 
-  function fullView(at, graphId) {
-    resetPlotRanges(live.autoRanges, live.graphs, graphId);
-    setGraphs(list => list.map(graph => (graphId !== undefined && graph.id !== graphId ? graph
-      : { ...graph, settings: { ...graph.settings, left: { ...graph.settings.left, auto: true }, right: { ...graph.settings.right, auto: true } } })));
+  function fullView(at) {
+    resetPlotRanges(live.autoRanges, live.graphs);
+    setGraphs(list => list.map(graph => ({
+      ...graph, settings: { ...graph.settings, left: { ...graph.settings.left, auto: true }, right: { ...graph.settings.right, auto: true } },
+    })));
     setView([...live.full], "full", at);
   }
 
@@ -1514,7 +1515,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const x = event.clientX - canvas.getBoundingClientRect().left;
       const near = live.cursorsOn ? live.cursor.map((t, index) => [Math.abs(xOf(box, live.view, t) - x), index])
         .filter(([distance]) => distance <= 6).sort((a, b) => a[0] - b[0])[0] : null;
-      live.drag = near ? { cursor: near[1] } : { x: event.clientX, view: [...live.view], width: box.x1 - box.x0 };
+      live.drag = { x: event.clientX, cursor: near?.[1], view: [...live.view], width: box.x1 - box.x0 };
       canvas.setPointerCapture(event.pointerId);
       event.preventDefault();
     },
@@ -1527,18 +1528,20 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         canvas.style.cursor = onCursor ? "ew-resize" : "crosshair";
         return;
       }
+      const delta = plotDragDelta(drag, event.clientX);
+      if (delta === null) return;
       if (drag.cursor !== undefined) {
         live.cursor[drag.cursor] = timeAt(box, live.view, x);
         drawAll();
         fetchMeasure();
         return;
       }
-      const shift = (-(event.clientX - drag.x) / drag.width) * (drag.view[1] - drag.view[0]);
+      const shift = (-delta / drag.width) * (drag.view[1] - drag.view[0]);
       const next = panRange(drag.view, shift, live.full);
       if (next[0] !== live.view[0]) setView(next, "drag", event.timeStamp);
     },
     pointerup(graphId, canvas, event) {
-      if (live.drag?.cursor !== undefined) saveView();
+      if (live.drag?.moved && live.drag.cursor !== undefined) saveView();
       releaseDrag();
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     },
@@ -1550,13 +1553,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     },
     dblclick(graphId, canvas, event) {
       event.preventDefault();
-      const graph = live.graphs.find(item => item.id === graphId);
-      if (!live.run || !graph) return;
-      if (graphDoubleClickAction(graph.signals) === "addSignal") {
-        canvas.closest("[data-graph]")?.querySelector("[data-add-signal]")?.click();
-      } else {
-        fullView(event.timeStamp, graphId);
-      }
+      if (!live.run) return;
+      canvas.closest("[data-graph]")?.querySelector("[data-add-signal]")?.click();
     },
     keydown(graphId, canvas, event) {
       if (!live.run) return;
@@ -2107,7 +2105,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           <li>휠로 모든 그래프의 시간축 확대·축소</li>
           <li>Shift+휠로 해당 그래프의 세로축 확대·축소</li>
           <li>그래프를 끌어서 시간축 이동</li>
-          <li>더블클릭으로 빈 그래프에 신호 추가, 신호가 있으면 전체 보기</li>
+          <li>그래프를 더블클릭해 신호 목록 열기</li>
           <li>커서 A·B는 선을 끌어서 이동</li>
           <li>그래프에 초점을 둔 뒤 Home으로 전체 보기, +·-로 시간축 확대·축소</li>
         </ul>
