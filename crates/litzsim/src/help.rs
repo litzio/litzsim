@@ -143,7 +143,7 @@ The destination keeps its simulation settings.",
         "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.
 Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
 Omit --peak to estimate it from the operating point. Use --loop for -INJ_in/INJ_out.
-Read the table on stderr and JSON on stdout. Any failed point exits nonzero.",
+Read crossings and margins with the table on stderr and JSON on stdout. Any failed point exits nonzero.",
     ),
     (
         "batch",
@@ -203,8 +203,9 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     ),
     (
         "runs",
-        "DIR|FILE",
-        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows.",
+        "DIR|FILE [--sweeps | --sweep ID]",
+        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows.
+For FILE, --sweeps lists saved AC sweep IDs newest first and --sweep ID reads a table.",
     ),
 ];
 

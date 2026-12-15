@@ -92,6 +92,22 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 실행 중이거나 측정이 끝나지 않은 조건의 폴더는 자동 정리하지 않습니다. 일시적으로 보관 한도를 넘으면 측정이 끝날 때 다시 정리합니다. 먼저 접수한 조건의 폴더가 정리돼도 결과 표에 `runId`와 측정값은 남고 `runDirectory: null`, `runDirectoryReason: "pruned"`가 표시됩니다. 표를 받은 뒤에도 다음 실행에서 폴더가 정리될 수 있습니다. 계속 보관할 실행은 `pin`으로 고정합니다.
 
+## AC 스윕 요약
+
+[AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/sweeps/<회로 파일 이름>/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.
+
+```powershell
+$file = "examples/buck-ac-sweep.litzsim"
+$ids = (& $cli runs $file --sweeps | ConvertFrom-Json).sweeps
+$saved = (& $cli runs $file --sweep $ids[0] | ConvertFrom-Json).sweep
+$saved.summary
+$saved.rows[0]
+```
+
+모든 점이 완료되면 `state`는 `completed`, 하나라도 실패하면 `failed`입니다. 조회 성공 여부는 바깥 `ok`, 스윕 성공 여부는 `sweep.ok`입니다. 피크가 정해진 뒤부터 각 행이 끝날 때마다 `.jsonl`에 추가하고, 종료할 때 최종 JSON으로 바꿉니다. Ctrl+C로 중단되면 같은 조회 명령으로 마지막까지 온전히 기록한 행을 읽습니다. 이때 `state`는 `incomplete`이고 결과가 없는 점은 `notRun`입니다. 피크를 정하기 전에 중단하면 요약이 없습니다.
+
+스윕을 시작하고 마칠 때 같은 회로 파일의 요약을 최근 10개까지 남깁니다. 중단된 요약도 개수에 포함합니다. 점별 실행의 보관 한도와 고정 여부는 요약에 영향을 주지 않습니다.
+
 ## 실행 보관과 정리
 
 회로 파일마다 고정하지 않은 실행을 최근 10개까지, 합계 2 GB(2,000,000,000바이트) 이하로 보관합니다. 크기에는 파형과 회로 스냅샷 등 실행 폴더 안의 파일이 모두 포함됩니다. 새 실행을 접수할 때와 종료되어 결과가 확정될 때 같은 회로 파일 이름(`circuit`)의 고정하지 않은 실행을 `startedAt` 순으로 비교해, 두 상한을 만족할 때까지 오래된 실행부터 지웁니다. 새 실행과 진행 중(`running`, `stopping`)인 실행은 개수와 크기에 포함하며 삭제 대상에서 제외합니다. 새 실행 하나가 2 GB를 넘으면 그 실행을 남깁니다. 고정한 실행, 다른 회로 파일의 실행, `circuit`이 없는 이전 형식 실행(`나노초-pid-순번` 형식 폴더, 예: `1764300000000000000-12345-0`)은 상한 계산과 자동 정리에서 제외합니다. 보관 개수와 용량 상한은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.

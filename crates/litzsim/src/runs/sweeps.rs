@@ -1,0 +1,166 @@
+//! Sweep tables outlive individual waveforms. The circuit lease serializes
+//! writers. A line per finished point avoids rewriting a growing table.
+use super::{KEEP, Response, RunGroup, circuit_file, error, io_error, replace_json, unix_ms};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(super) struct Journal {
+    root: PathBuf,
+    id: String,
+    file: Mutex<io::Result<File>>,
+}
+
+fn ids(root: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        result => result?,
+    };
+    let mut ids = vec![];
+    for entry in entries {
+        let path = entry?.path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("json" | "jsonl")
+        ) && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && id.parse::<u128>().is_ok()
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort_unstable_by_key(|id| std::cmp::Reverse(id.parse::<u128>().unwrap()));
+    ids.dedup();
+    Ok(ids)
+}
+
+impl Journal {
+    pub(super) fn start(group: &RunGroup, header: &mut Value) -> Result<Self, Value> {
+        let root = group.root.join("sweeps").join(&group.circuit);
+        fs::create_dir_all(&root).map_err(io_error)?;
+        let now = SystemTime::now();
+        let stamp = now.duration_since(UNIX_EPOCH).map_err(io_error)?.as_nanos();
+        // The circuit lease also covers a clock adjustment or a repeated tick.
+        let latest = ids(&root)
+            .map_err(io_error)?
+            .first()
+            .and_then(|s| s.parse::<u128>().ok())
+            .unwrap_or(0);
+        let id = stamp
+            .max(
+                latest
+                    .checked_add(1)
+                    .ok_or_else(|| error("ioError", "Sweep ID exhausted"))?,
+            )
+            .to_string();
+        header["sweepId"] = json!(id);
+        header["startedAt"] = json!(unix_ms(now));
+        header["circuit"] = json!(group.circuit);
+        header["state"] = json!("incomplete");
+        let mut file = File::create_new(root.join(format!("{id}.jsonl"))).map_err(io_error)?;
+        file.write_all(format!("{header}\n").as_bytes())
+            .map_err(io_error)?;
+        let journal = Self {
+            root,
+            id,
+            file: Mutex::new(Ok(file)),
+        };
+        journal.prune();
+        Ok(journal)
+    }
+
+    fn prune(&self) {
+        if let Ok(ids) = ids(&self.root) {
+            for id in ids.iter().filter(|id| **id != self.id).skip(KEEP - 1) {
+                for ext in ["json", "jsonl"] {
+                    let _ = fs::remove_file(self.root.join(format!("{id}.{ext}")));
+                }
+            }
+        }
+    }
+
+    pub(super) fn append(&self, index: usize, row: &Value) {
+        let mut file = self.file.lock().unwrap();
+        if let Ok(f) = file.as_mut()
+            && let Err(e) = f.write_all(format!("[{index},{row}]\n").as_bytes())
+        {
+            eprintln!("Could not save partial sweep: {e}");
+            *file = Err(e);
+        }
+    }
+
+    pub(super) fn finish(self, table: &Value) -> Result<(), Value> {
+        replace_json(&self.root, &format!("{}.json", self.id), table).map_err(io_error)?;
+        self.prune();
+        drop(self.file);
+        let _ = fs::remove_file(self.root.join(format!("{}.jsonl", self.id)));
+        Ok(())
+    }
+}
+
+pub fn query(file: &Path, id: Option<&str>) -> Response {
+    let (dir, circuit) = circuit_file(file)?;
+    let root = dir.join("runs/sweeps").join(circuit);
+    let Some(id) = id else {
+        return Ok(json!({"ok":true,"sweeps":ids(&root).map_err(io_error)?}));
+    };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(error("invalidRequest", "Invalid sweep ID"));
+    }
+    let path = root.join(format!("{id}.json"));
+    let mut table: Value = match super::read_json(&path) {
+        Ok(table) => table,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match fs::read(root.join(format!("{id}.jsonl"))) {
+                Ok(data) => partial(&data)?,
+                // Publication can replace the journal between the two reads.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    super::read_json(&path).map_err(io_error)?
+                }
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        Err(e) => return Err(io_error(e)),
+    };
+    if let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
+                let path = dir.join("runs").join(run);
+                if !path.is_dir() {
+                    row["runDirectory"] = Value::Null;
+                    row["runDirectoryReason"] = json!("pruned");
+                } else {
+                    row["runDirectory"] = json!(path);
+                }
+            }
+        }
+    }
+    Ok(json!({"ok":true,"sweep":table}))
+}
+
+fn partial(data: &[u8]) -> Response {
+    // A process may exit partway through writing the last line.
+    let mut lines = data.split_inclusive(|b| *b == b'\n');
+    let mut header: Value =
+        serde_json::from_slice(lines.next().unwrap_or_default()).map_err(io_error)?;
+    let rows = header
+        .get_mut("rows")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| error("ioError", "Missing sweep rows"))?;
+    for line in lines.filter(|s| s.ends_with(b"\n")) {
+        let (index, row): (usize, Value) = serde_json::from_slice(line).map_err(io_error)?;
+        *rows
+            .get_mut(index)
+            .ok_or_else(|| error("ioError", "Invalid sweep index"))? = row;
+    }
+    if rows.iter().any(|r| !r.is_object()) {
+        return Err(error("ioError", "Invalid sweep row"));
+    }
+    super::batch::sweep::summarize(&mut header);
+    Ok(header)
+}

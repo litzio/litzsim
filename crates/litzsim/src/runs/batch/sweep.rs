@@ -87,7 +87,8 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         return Err(invalid(&format!("Unknown option {key}")));
     }
     let frequencies = grid(from, to, density)?;
-    let (doc, limits) = ac_sweep::recording(&source.document, id).map_err(|e| json!(e))?;
+    let (doc, limits) =
+        ac_sweep::recording(&source.document, id, &channels).map_err(|e| json!(e))?;
     let group = RunGroup::acquire(&file)?;
     let (peak, method) = if explicit_peak {
         (requested, json!({"method":"explicit"}))
@@ -99,6 +100,8 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
         "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
     });
+    let mut recorded = channels.to_vec();
+    recorded.extend(limits.iter().map(|limit| limit.channel.clone()));
     let analysis = Analysis {
         channels: &channels,
         limits: &limits,
@@ -110,7 +113,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         .iter()
         .map(|&hz| {
             let mut row = json!({
-                "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "failed",
+                "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "notRun",
                 "warnings": [], "runId": null, "runDirectory": null
             });
             if hz > reference / 10. {
@@ -119,6 +122,17 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
             row
         })
         .collect();
+    let mut table = json!({
+        "ok": false, "baseRevision": source.revision,
+        "simulationRevision": source.document.simulation_revision(),
+        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings,
+        "rows": rows
+    });
+    table["settings"]["from_Hz"] = json!(from);
+    table["settings"]["to_Hz"] = json!(to);
+    table["settings"]["perDecade"] = json!(density);
+    table["settings"]["jobs"] = json!(jobs);
+    let journal = runs::sweeps::Journal::start(&group, &mut table)?;
     parallel_rows(
         &mut rows,
         jobs,
@@ -157,7 +171,9 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                     start_s: warm,
                 };
                 let result = runs::stage_simulation(&path, &Default::default(), |observe| {
-                    solver::simulate_with_injections(&candidate, &[tone], observe)
+                    litzsim_core::waves::record_only(&recorded, || {
+                        solver::simulate_with_injections(&candidate, &[tone], observe)
+                    })
                 });
                 let (status, control) =
                     runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { result })?;
@@ -174,16 +190,79 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
             });
             match result {
                 Ok(()) => row["status"] = json!("completed"),
-                Err(err) => row["error"] = err,
+                Err(err) => {
+                    row["status"] = json!("failed");
+                    row["error"] = err;
+                }
             }
+            journal.append(index, row);
             progress.finished(index, None, Some(&group));
         },
     );
     print_table(&mut rows);
-    Ok(json!({
-        "ok": rows.iter().all(|r|r["status"]=="completed"), "baseRevision": source.revision,
-        "peak": peak, "peakSelection": method, "reference_Hz": reference, "rows": rows
-    }))
+    let ok = rows.iter().all(|r| r["status"] == "completed");
+    table["state"] = json!(if ok { "completed" } else { "failed" });
+    table["ok"] = json!(ok);
+    table["rows"] = Value::Array(rows);
+    summarize(&mut table);
+    journal.finish(&table)?;
+    let summary = &table["summary"];
+    for (target, freq, margin, status, unit) in [
+        (
+            "0 dB",
+            "gainCrossover_Hz",
+            "phaseMargin_deg",
+            "phaseMarginStatus",
+            "deg",
+        ),
+        (
+            "-180 deg",
+            "phaseCrossover_Hz",
+            "gainMargin_dB",
+            "gainMarginStatus",
+            "dB",
+        ),
+    ] {
+        if !loop_gain && margin == "gainMargin_dB" {
+            break;
+        }
+        let frequency = summary[freq]
+            .as_f64()
+            .map_or("none".into(), |f| format!("{f:.2} Hz"));
+        let value = summary[margin].as_f64().map_or_else(
+            || summary[status].as_str().unwrap().to_string(),
+            |x| format!("{x:.2} {unit}"),
+        );
+        eprintln!("{target} {frequency}  {margin} {value}");
+    }
+    Ok(table)
+}
+
+pub(in crate::runs) fn summarize(table: &mut Value) {
+    let loop_gain = table["settings"]["mode"] == "loop";
+    let rows = table["rows"].as_array_mut().unwrap();
+    let result = ac_sweep::response(
+        rows.iter().map(|r| {
+            if r["status"] != "completed" {
+                return None;
+            }
+            Some(ac_sweep::Point {
+                hz: r["frequency_Hz"].as_f64()?,
+                gain_db: r["gain_dB"].as_f64()?,
+                phase_deg: r["phase_deg"].as_f64()?,
+                warned: ["warnings", "solverWarnings"]
+                    .iter()
+                    .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
+            })
+        }),
+        loop_gain,
+    );
+    for (row, phase) in rows.iter_mut().zip(result.phases) {
+        row["unwrappedPhase_deg"] = json!(phase);
+    }
+    table["gainCrossings"] = json!(result.gain_crossings);
+    table["phaseCrossings"] = json!(result.phase_crossings);
+    table["summary"] = json!(result.summary);
 }
 
 fn print_table(rows: &mut [Value]) {
@@ -247,8 +326,10 @@ fn automatic_peak(
         return Err(missing());
     }
     let candidate = ac_sweep::window(doc, start, warm).map_err(|e| json!(e))?;
-    let wave = solver::simulate(&candidate, || false).map_err(|e| json!(e))?;
-    let m = measure_waveform(&wave, &[format!("{id}_out")], start, warm, None)?;
+    let output = [format!("{id}_out")];
+    let wave = litzsim_core::waves::record_only(&output, || solver::simulate(&candidate, || false))
+        .map_err(|e| json!(e))?;
+    let m = measure_waveform(&wave, &output, start, warm, None)?;
     let stats = &m.channels[0];
     let avg = stats
         .average

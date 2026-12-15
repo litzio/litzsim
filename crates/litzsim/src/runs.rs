@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod batch;
+pub mod sweeps;
 
 type Response = Result<Value, Value>;
 

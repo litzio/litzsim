@@ -57,7 +57,21 @@ struct PendingStream {
 }
 
 thread_local! {
+    static SELECTED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     static PENDING_STREAM: RefCell<Option<PendingStream>> = const { RefCell::new(None) };
+}
+
+/// Restrict the next waveform on this thread, including always-on meters,
+/// injection probes and individual outputs of multi-output blocks.
+pub fn record_only<T>(names: &[String], body: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Vec<String>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SELECTED.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _reset = Reset(SELECTED.with(|slot| slot.borrow_mut().replace(names.to_vec())));
+    body()
 }
 
 /// Scope a streaming waveform target for the simulation created inside `body`.
@@ -141,6 +155,7 @@ impl std::error::Error for UnknownChannel {}
 
 #[derive(Debug)]
 pub struct Waveform {
+    selected: Option<Vec<bool>>,
     channels: Vec<Channel>,
     samples: Vec<f64>,
     stream: Option<Box<WaveStream>>,
@@ -167,8 +182,22 @@ impl Waveform {
                     failed: false,
                 })
             });
+        let mut channels = vec![time];
+        let names = SELECTED.with(|slot| slot.borrow_mut().take());
+        let mut selected = names.as_ref().map(|_| Vec::new());
+        for channel in signals {
+            if let (Some(names), Some(mask)) = (&names, &mut selected) {
+                let keep = names.contains(&channel.name);
+                mask.push(keep);
+                if !keep {
+                    continue;
+                }
+            }
+            channels.push(channel);
+        }
         Self {
-            channels: std::iter::once(time).chain(signals).collect(),
+            channels,
+            selected,
             samples: Vec::new(),
             stream,
             summaries: None,
@@ -206,12 +235,14 @@ impl Waveform {
         let start = self.samples.len();
         self.samples.reserve(width);
         self.samples.push(time);
-        for value in signals {
+        for (index, value) in signals.enumerate() {
             if !value.is_finite() {
                 self.samples.truncate(start);
                 return false;
             }
-            self.samples.push(value);
+            if self.selected.as_ref().is_none_or(|mask| mask[index]) {
+                self.samples.push(value);
+            }
         }
         debug_assert_eq!(self.samples.len() - start, width);
         // A grid sample and successive events can share one displayed time.
@@ -618,6 +649,7 @@ mod tests {
         let triple = Waveform {
             channels: step.channels().to_vec(),
             samples: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0],
+            selected: None,
             stream: None,
             summaries: None,
         };
@@ -1325,6 +1357,7 @@ pub fn read(path: &Path) -> io::Result<Waveform> {
     Ok(Waveform {
         channels,
         samples,
+        selected: None,
         stream: None,
         summaries: Some(Mutex::default()),
     })
@@ -1410,6 +1443,7 @@ fn read_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Wavefo
     Ok(Waveform {
         channels,
         samples,
+        selected: None,
         stream: None,
         summaries: Some(Mutex::default()),
     })
