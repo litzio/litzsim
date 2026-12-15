@@ -1615,6 +1615,8 @@ export function waveViewSettings(stored) {
     showEachTimeAxis: value.showEachTimeAxis === true,
     cursorsOn: value.cursorsOn === true && cursor !== null,
     tableCollapsed: value.tableCollapsed === true,
+    pointerOnAllGraphs: value.pointerOnAllGraphs === true,
+    showCursorValues: value.showCursorValues === true,
     cursor,
   };
 }

@@ -1046,12 +1046,14 @@ test("a waveform file is read by the same core view and measurement as the run i
 test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
   const axis = { auto: true, min: null, max: null, step: null };
   const blank = { signals: [], settings: { major: true, minor: false, left: axis, right: axis } };
-  const empty = { graphs: [blank], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, tableCollapsed: false, cursor: null };
+  const empty = { graphs: [blank], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false,
+    cursorsOn: false, tableCollapsed: false, pointerOnAllGraphs: false, showCursorValues: false, cursor: null };
   assert.deepEqual(waveViewSettings(undefined), empty);
   assert.deepEqual(waveViewSettings({ graphs: [] }), empty);
   assert.deepEqual(waveViewSettings({ graphs: [null, false] }), empty);
   assert.deepEqual(waveViewSettings("broken"), empty);
-  assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, showEachTimeAxis: "true", cursorsOn: true }), empty);
+  assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, showEachTimeAxis: "true",
+    cursorsOn: true, pointerOnAllGraphs: "true", showCursorValues: 1 }), empty);
   const stored = waveViewSettings({
     graphs: [
       { id: 9, signals: [{ name: "VC_V", unit: "V", axis: "right", color: "red" }, { name: "VC_V" }, { name: 3 }, null],
@@ -1060,6 +1062,7 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
       { signals: [{ name: "L1_A", unit: "A" }, { name: "VREF", unit: "V", color: TRACE_COLORS[0] }] },
     ],
     sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, tableCollapsed: true, cursor: [0.0012, 0.0018],
+    pointerOnAllGraphs: true, showCursorValues: true,
   });
   assert.deepEqual(stored, {
     graphs: [
@@ -1069,6 +1072,7 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
         { name: "VREF", unit: "V", axis: "left", color: TRACE_COLORS[0] }], settings: { major: true, minor: false, left: axis, right: axis } },
     ],
     sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, tableCollapsed: true, cursor: [0.0012, 0.0018],
+    pointerOnAllGraphs: true, showCursorValues: true,
   });
   assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
 
@@ -1115,6 +1119,14 @@ test("a remembered X range and cursor follow the circuit, across runs and screen
   await waveViewSession(storage).save({ sourceKey, full: short, view, cursor, cursorsOn: true, tableCollapsed: true });
   const remembered = await waveViewSession(storage).restore();
   assert.equal(remembered.tableCollapsed, true);
+  assert.equal(remembered.pointerOnAllGraphs, false);
+  assert.equal(remembered.showCursorValues, false);
+  for (const [pointerOnAllGraphs, showCursorValues] of [[true, false], [false, true], [true, true]]) {
+    await waveViewSession(storage).save({ ...remembered, cursorsOn: false, pointerOnAllGraphs, showCursorValues });
+    const restored = await waveViewSession(storage).restore();
+    assert.equal(restored.pointerOnAllGraphs, pointerOnAllGraphs);
+    assert.equal(restored.showCursorValues, showCursorValues);
+  }
   assert.deepEqual(waveTimeView(remembered, long, waveViewSourceKey({ file: "c:/circuits/a.litzsim", runId: "second" })), { view, cursor });
   const reset = { view: long, cursor: [long[1] / 3, (2 * long[1]) / 3] };
   assert.deepEqual(waveTimeView(remembered, long, waveViewSourceKey({ file: "c:/circuits/b.litzsim" })), reset);
