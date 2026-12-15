@@ -5625,8 +5625,10 @@ fn port_route_case(nested: bool) -> Value {
         "nets":{"a":["l.ref","r.ref"]},
         "routes":{"a":{"points":[[-6,2],[6,2]],"edges":[[0,1]],"pins":{"l.ref":0,"r.ref":1}}}
     });
+    // A legacy version would force a migration even when the routes are unchanged.
+    let current = json!(litzsim_core::circuit::Document::new());
     let mut source = json!({
-        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "version":current["version"],"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
         "parts":{},"layout":{},"nets":{},
         "subcircuits":{"A":{
             "parts":{"P":{"type":"port","parameters":{"side":"left"}}},
@@ -5752,7 +5754,7 @@ fn port_import_checks_nested_users_before_saving() {
     };
 
     let mut source = json!({
-        "version":21,"simulation":target["simulation"],"parts":{},"layout":{},"nets":{},
+        "version":target["version"],"simulation":target["simulation"],"parts":{},"layout":{},"nets":{},
         "subcircuits":{"A":target["subcircuits"]["A"]}
     });
     let replace = |source: &Value, name: &str| {
