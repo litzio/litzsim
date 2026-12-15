@@ -44,4 +44,6 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. 배포 전에는 Windows x64에서 `cargo xtask plugin --zip --tag v0.1.0`처럼 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙여 검사한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다. 태그를 주면 [변경 내역](../CHANGELOG.md)에서 그 버전의 절을 찾아 `litzsim-<버전>-notes.md`로 쓰고, 절이 없으면 실패한다. 버전을 올리는 PR에서 그 버전의 절을 함께 쓴다(`cargo test -p xtask`가 플러그인 버전의 절이 있는지 확인한다).
 
+태그를 푸시하기 전에 배포용 ZIP을 풀고 실행 중인 Litzio Host를 지정해 `litzio plugins validate <압축을 푼 폴더> --host <origin> --json`을 실행한다. 결과의 `valid`가 `true`인지 확인한다.
+
 소유자 승인 후 새 버전 태그를 푸시하면 [릴리스 작업](../.github/workflows/plugin-release.yml)이 두 파일을 GitHub Release에 올리고, 그 버전의 변경 내역 절을 Release 설명으로 쓴다. 기존 릴리스는 덮어쓰지 않는다. 공식 카탈로그 등록은 공개된 ZIP의 태그와 SHA-256을 고정하는 별도 PR로 진행한다.

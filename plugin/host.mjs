@@ -199,7 +199,7 @@ export async function exampleDrawings(invoke, directory, files) {
 
 // Keep the fast path to one round trip. The Host times out the entire RPC,
 // including time spent queued. Poll the same promise, never resubmit a write.
-function shortCalls(operations) {
+function shortCalls() {
   const jobs = new Map();
 
   async function respond(task, pendingId) {
@@ -222,11 +222,7 @@ function shortCalls(operations) {
     }
   }
 
-  const handlers = {};
-  for (const [name, handle] of Object.entries(operations)) {
-    handlers[name] = input => respond(handle(input));
-  }
-  handlers.pollResult = async ({ pendingId }) => {
+  async function pollResult({ pendingId }) {
     const task = jobs.get(pendingId);
     if (!task) throw new Error("LitzSim request expired.");
     let reply;
@@ -236,8 +232,9 @@ function shortCalls(operations) {
     } finally {
       if (!reply?.pendingId) jobs.delete(pendingId);
     }
-  };
-  return handlers;
+  }
+
+  return { respond, pollResult };
 }
 
 function coreConnection(executable) {
@@ -432,68 +429,72 @@ export async function activate({ storage } = {}) {
     // The next request can try a fresh connection.
   }
 
+  const { respond, pollResult } = shortCalls();
   return {
-    status: owner.status,
-    operations: shortCalls({
-      startQuery,
+    status: () => owner.status(),
+    // The SDK checks these literal functions at install time. Wrap each new
+    // operation in respond here, outside all queues and multi-step work.
+    operations: {
+      pollResult: payload => pollResult(payload),
+      startQuery: payload => respond(startQuery(payload)),
       cancelStart({ session }) {
         for (const token of queries) if (token.session === session) queries.delete(token);
-        return { ok: true };
+        return respond({ ok: true });
       },
-      reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
-      "list-open-circuits": () => circuits.listOpenCircuits(),
-      listRecentCircuits: () => recent.list(),
-      rememberRecentCircuit: ({ file, from }) => recent.remember(file, from),
-      prepareWaveformOpen: payload => waveOpens.prepare(payload),
-      readWaveformOpen: payload => waveOpens.read(payload),
-      clearWaveformOpen: payload => waveOpens.clear(payload),
-      moveWaveView: ({ from, to }) => enqueue(async () => {
+      reportOpenCircuit: payload => respond(circuits.reportOpenCircuit(payload)),
+      "list-open-circuits": () => respond(circuits.listOpenCircuits()),
+      listRecentCircuits: () => respond(recent.list()),
+      rememberRecentCircuit: ({ file, from }) => respond(recent.remember(file, from)),
+      prepareWaveformOpen: payload => respond(waveOpens.prepare(payload)),
+      readWaveformOpen: payload => respond(waveOpens.read(payload)),
+      clearWaveformOpen: payload => respond(waveOpens.clear(payload)),
+      moveWaveView: ({ from, to }) => respond(enqueue(async () => {
         if (![from, to].every(file => typeof file === "string" && path.isAbsolute(file))) {
           throw new Error("Expected absolute circuit paths.");
         }
         await moveWaveView(storage, from, to);
         return { ok: true };
-      }),
-      ping: () => invoke("ping"),
-      parts: () => interactive.invoke("parts"),
-      create: payload => invoke("create", payload),
-      listExamples: () => background.invoke("listExamples", { directory: examples }),
-      exampleDrawings: ({ files }) => exampleDrawings(background.invoke, examples, files),
-      createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),
-      inspect: payload => interactive.invoke("inspect", payload),
-      layout: payload => interactive.invoke("layout", payload),
-      librarySymbols: payload => interactive.invoke("librarySymbols", payload),
-      copy: payload => interactive.invoke("copy", payload),
-      prepareSubcircuitImport: payload => interactive.invoke("prepareSubcircuitImport", payload),
-      paste: payload => invoke("paste", payload),
-      sourcePreview: payload => interactive.invoke("sourcePreview", payload),
-      preview: payload => interactive.invoke("preview", payload),
-      labelRenameMerges: payload => interactive.invoke("labelRenameMerges", payload),
-      apply: payload => invoke("apply", payload),
-      undo: payload => invoke("undo", payload),
-      redo: payload => invoke("redo", payload),
-      save: payload => invoke("save", payload),
-      acSweepPreview: payload => interactive.invoke("acSweepPreview", payload),
-      acSweepStart: payload => startSweep(payload, true),
-      readAcSweep: payload => readAcSweep(payload),
-      acSweepStop: payload => invoke("acSweepStop", payload),
-      sweepChannels: payload => interactive.invoke("sweepChannels", payload),
-      sweepValues: payload => interactive.invoke("sweepValues", payload),
-      batchStart: payload => startSweep(payload),
-      readSweep: payload => readSweep(payload),
-      batchStatus: payload => batchStatus(payload),
-      batchStop: payload => invoke("batchStop", payload),
-      start: payload => invoke("start", payload),
-      status: payload => interactive.invoke("status", startRequest(payload)),
-      stop: payload => invoke("stop", startRequest(payload)),
-      runs: payload => background.invoke("runs", payload),
-      pin: payload => changePin("pin", payload),
-      unpin: payload => changePin("unpin", payload),
-      delete: payload => invoke("delete", startRequest(payload)),
-      waveInfo: payload => background.invoke("waveInfo", payload),
-      wave: payload => background.invoke("wave", startRequest(payload)),
-      measure: payload => background.invoke("measure", startRequest(payload)),
-    }),
+      })),
+      ping: () => respond(invoke("ping")),
+      parts: () => respond(interactive.invoke("parts")),
+      create: payload => respond(invoke("create", payload)),
+      listExamples: () => respond(background.invoke("listExamples", { directory: examples })),
+      exampleDrawings: ({ files }) => respond(exampleDrawings(background.invoke, examples, files)),
+      createExample: ({ file, example }) => respond(invoke("createExample", { directory: examples, file, example })),
+      inspect: payload => respond(interactive.invoke("inspect", payload)),
+      layout: payload => respond(interactive.invoke("layout", payload)),
+      librarySymbols: payload => respond(interactive.invoke("librarySymbols", payload)),
+      copy: payload => respond(interactive.invoke("copy", payload)),
+      prepareSubcircuitImport: payload => respond(interactive.invoke("prepareSubcircuitImport", payload)),
+      paste: payload => respond(invoke("paste", payload)),
+      sourcePreview: payload => respond(interactive.invoke("sourcePreview", payload)),
+      preview: payload => respond(interactive.invoke("preview", payload)),
+      labelRenameMerges: payload => respond(interactive.invoke("labelRenameMerges", payload)),
+      apply: payload => respond(invoke("apply", payload)),
+      undo: payload => respond(invoke("undo", payload)),
+      redo: payload => respond(invoke("redo", payload)),
+      save: payload => respond(invoke("save", payload)),
+      acSweepPreview: payload => respond(interactive.invoke("acSweepPreview", payload)),
+      acSweepStart: payload => respond(startSweep(payload, true)),
+      readAcSweep: payload => respond(readAcSweep(payload)),
+      acSweepStop: payload => respond(invoke("acSweepStop", payload)),
+      sweepChannels: payload => respond(interactive.invoke("sweepChannels", payload)),
+      sweepValues: payload => respond(interactive.invoke("sweepValues", payload)),
+      batchStart: payload => respond(startSweep(payload)),
+      readSweep: payload => respond(readSweep(payload)),
+      batchStatus: payload => respond(batchStatus(payload)),
+      batchStop: payload => respond(invoke("batchStop", payload)),
+      start: payload => respond(invoke("start", payload)),
+      status: payload => respond(interactive.invoke("status", startRequest(payload))),
+      stop: payload => respond(invoke("stop", startRequest(payload))),
+      runs: payload => respond(background.invoke("runs", payload)),
+      pin: payload => respond(changePin("pin", payload)),
+      unpin: payload => respond(changePin("unpin", payload)),
+      delete: payload => respond(invoke("delete", startRequest(payload))),
+      waveInfo: payload => respond(background.invoke("waveInfo", payload)),
+      wave: payload => respond(background.invoke("wave", startRequest(payload))),
+      measure: payload => respond(background.invoke("measure", startRequest(payload))),
+    },
     async dispose() {
       sweeps.clear();
       acSweeps.clear();
