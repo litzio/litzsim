@@ -1,6 +1,10 @@
 import React from "react";
+import katex from "./vendor/katex/katex.min.cjs";
+import katexCss from "./vendor/katex/katex.css";
+import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
+import { Icon } from "./properties.jsx";
 import { PARAMETER_LABELS, formatSI } from "./parts.js";
-import { duplicateVariableName, expressionProblem, variableEdit } from "./rules.js";
+import { duplicateVariableName, expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { variableRowKeys } from "./field-edits.js";
@@ -14,14 +18,92 @@ const cell = { padding: "var(--space-2)", borderBottom: border, verticalAlign: "
 const numberCell = { ...cell, textAlign: "end", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
 const actionCell = { ...cell, textAlign: "end", paddingInline: "var(--space-1)" };
 
-function VariableUses({ ui, paths, jumpToPart }) {
+const compactCell = { ...cell, paddingBlock: "var(--space-1)", verticalAlign: "middle" };
+const line = { display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 };
+const selected = { background: "var(--id-color-surface-selected)", color: "var(--id-color-text-selected)" };
+
+function VariableGroup({ ui, kind, count, panels, updatePanels }) {
+  const open = !panels.collapsedVariables.includes(kind);
+  const label = kind === "number" ? "숫자" : "s-수식";
+  const names = panels.showVariableNames;
+  return <tr style={{ background: "var(--id-color-surface-subtle)" }}>
+    <th colSpan={3} style={{ ...compactCell, textAlign: "start" }}>
+      <div style={{ ...line, justifyContent: "space-between" }}>
+        <ui.Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-label={label + (open ? " 접기" : " 펼치기")}
+          style={{ ...muted, ...line, background: "transparent", paddingInline: "var(--space-1)" }}
+          onClick={() => updatePanels(view => ({ collapsedVariables: toggleGroup(view.collapsedVariables, kind) }))}>
+          <Icon name={open ? "unfolded" : "folded"} size={14} />{label} <span>{count}</span>
+        </ui.Button>
+        {kind === "transfer" && <div role="group" aria-label="s-수식 보기" style={line}>
+          {[false, true].map(value => <ui.Button key={String(value)} type="button" variant="ghost" size="sm"
+            aria-pressed={names === value} style={{ ...muted, ...(names === value && selected) }}
+            onClick={() => updatePanels(() => ({ showVariableNames: value }))}>{value ? "변수명" : "숫자"}</ui.Button>)}
+        </div>}
+      </div>
+    </th>
+    <td colSpan={2} style={compactCell} />
+  </tr>;
+}
+
+// Observe the unscaled formula even while the summary is visible, including font and panel changes.
+function useVariableResult({ result, variables, names, preview, focused, error, compact }) {
+  const transfer = result?.kind === "transfer";
+  const html = React.useMemo(() => {
+    if (!transfer) return null;
+    const latex = names ? expandedExpressionLatex(result.syntax, variables)
+      : transferLatex(result, { compact: true, prefix: "" });
+    return latex && katex.renderToString("\\displaystyle " + latex);
+  }, [transfer, names, result, variables]);
+  const box = React.useRef(null);
+  const formula = React.useRef(null);
+  const [overflow, setOverflow] = React.useState(false);
+  React.useLayoutEffect(() => {
+    if (!html) return;
+    const measure = () => setOverflow(formula.current.getBoundingClientRect().width > box.current.getBoundingClientRect().width);
+    const observer = new ResizeObserver(measure);
+    observer.observe(box.current);
+    observer.observe(formula.current);
+    measure();
+    return () => observer.disconnect();
+  }, [html]);
+  const number = Number.isFinite(result?.value) ? formatSI(result.value, { space: true }) : "—";
+  const shortened = preview || overflow;
+  const detail = preview || (focused && overflow && html);
+  const equation = html && <span style={{ display: "inline-block", width: "max-content" }} dangerouslySetInnerHTML={{ __html: html }} />;
+  const resultStyle = compact ? { ...numberCell, ...compactCell } : numberCell;
+  const resultCell = <td style={resultStyle}>
+    {transfer ? <div style={{ ...line, gap: "var(--space-1)", justifyContent: "end", fontSize: "var(--font-size-sm)" }}>
+      <div ref={box} style={{ flex: 1, minWidth: 0, position: "relative", overflow: shortened ? "hidden" : "visible" }}>
+        {html && <span ref={formula} aria-hidden={shortened} style={{ display: "inline-block", width: "max-content",
+          ...(shortened && { position: "absolute", visibility: "hidden" }) }}>{equation}</span>}
+        {(!html || shortened) && <span style={muted}>s-수식</span>}
+      </div>
+      <span style={{ ...muted, color: "var(--id-color-text-selected)" }}>{result.order}차</span>
+    </div> : number}
+  </td>;
+  const detailRow = (detail || error) && <tr style={{ background: error ? "var(--id-color-surface-danger)" : selected.background }}>
+    <td colSpan={5} style={compactCell}>
+      {error || <div style={line}>
+        {preview && <span style={{ ...muted, flex: "none" }}>미리보기</span>}
+        <div style={{ overflowX: "auto", minWidth: 0, paddingBlock: "var(--space-1)" }}>
+          {transfer ? equation ?? "s-수식 " + result.order + "차" : number}
+        </div>
+        {preview && <span style={{ ...muted, flex: "none" }}>Enter 적용 · Esc 취소</span>}
+      </div>}
+    </td>
+  </tr>;
+  return { resultCell, detailRow };
+}
+
+function VariableUses({ ui, paths, jumpToPart, compact }) {
   if (!paths.length) return <span style={muted}>—</span>;
   const decode = text => text.replaceAll("~1", "/").replaceAll("~0", "~");
-  return <ul aria-label="직접 사용처" style={{ margin: 0, padding: 0, listStyle: "none" }}>
+  return <ul aria-label="직접 사용처" style={{ margin: 0, padding: 0, listStyle: "none",
+    ...(compact && { ...line, flexWrap: "wrap", rowGap: 0 }) }}>
     {paths.map(path => {
       const [, section, target, , key] = path.split("/").map(decode);
       const label = key ? [target, PARAMETER_LABELS[key] ?? key].join(" · ") : target;
-      return <li key={path} title={section === "parts" ? undefined : path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
+      return <li key={path} style={{ minWidth: 0 }} title={section === "parts" ? undefined : path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
         title={label} style={{ paddingInline: 0, maxWidth: "100%" }}
         onClick={() => jumpToPart(target)}><span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span></ui.Button>
         : <span style={muted}>{section === "variables" ? target : path}</span>}</li>;
@@ -40,7 +122,7 @@ function renameProblem(problem) {
   return expressionProblem(problem);
 }
 
-function VariableName({ ui, name, variable, disabled, commit, drafts, changeDraft }) {
+function VariableName({ ui, compact, name, variable, disabled, commit, drafts, changeDraft }) {
   const { rename = name, renameError } = drafts.get(name) ?? {};
   const errorId = React.useId();
   const { run, clear } = useFieldCommit();
@@ -78,7 +160,7 @@ function VariableName({ ui, name, variable, disabled, commit, drafts, changeDraf
   }
 
   return <>
-    <ui.Input aria-label={name + " 이름"} title="Enter로 적용, Esc로 취소" value={rename}
+    <ui.Input compact={compact} aria-label={name + " 이름"} title="Enter로 적용, Esc로 취소" value={rename}
       aria-invalid={!!renameError} aria-describedby={renameError ? errorId : undefined}
       data-variable-name={name} data-circuit-draft={changed || undefined}
       readOnly={disabled || pending} spellCheck={false} autoComplete="off"
@@ -93,7 +175,7 @@ function VariableName({ ui, name, variable, disabled, commit, drafts, changeDraf
   </>;
 }
 
-function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
+function VariableRow({ ui, compact, names, reveal, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
   const adding = name === undefined;
   const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
@@ -129,7 +211,14 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
   const nameError = nameRefused ? expressionProblem(problem) : (newName.trim() || attempted) && intent.nameError;
   const valueError = problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
   const deleteError = failure?.action === "delete" ? expressionProblem(failure.problem) : "";
-  const evaluated = ownEntry(preview?.response?.variables, intent.op?.name)?.value ?? (!changed ? variable?.value : undefined);
+  const [focused, setFocused] = React.useState(false);
+  const candidate = ownEntry(preview?.response?.variables, intent.op?.name);
+  const { resultCell, detailRow } = useVariableResult({
+    result: candidate ?? (!changed ? variable : null), variables: preview?.response?.variables ?? variables,
+    names, preview: !!candidate, focused, compact,
+    error: valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>,
+  });
+  const style = compact ? compactCell : cell;
 
   function updateInput(field, value) {
     clearCommit();
@@ -162,7 +251,10 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
         if (action === "edit" && previous.draft !== draft) return previous;
         if (!adding && previous.rename !== undefined) return { rename: previous.rename, renameError: previous.renameError };
       });
-      if (adding) addNameInput.current?.focus();
+      if (action === "edit") {
+        const kind = ownEntry(result.variables, op.name)?.kind;
+        if (kind && (adding || kind !== variable.kind)) reveal(op.name, kind);
+      }
       return true;
     } finally {
       pending.current = false;
@@ -177,10 +269,12 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
     else if (intent.nameError) addNameInput.current?.focus();
   }
 
-  return <tr>
-    <td style={cell}>
+  return <><tr onFocus={() => setFocused(true)}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
+    style={changed ? { background: valueError ? "var(--id-color-surface-danger)" : selected.background } : undefined}>
+    <td style={style}>
       <div style={field}>
-        {adding ? <ui.Input ref={addNameInput} aria-label="새 변수 이름" placeholder="새 변수 이름"
+        {adding ? <ui.Input compact={compact} ref={addNameInput} aria-label="새 변수 이름" placeholder={compact ? "새 이름" : "새 변수 이름"}
           aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
           value={newName} readOnly={disabled} spellCheck={false} autoComplete="off"
           data-circuit-draft={!!newName || undefined}
@@ -189,13 +283,13 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") { event.preventDefault(); valueInput.current?.focus(); }
             if (event.key === "Escape") cancel();
-          }} /> : <VariableName {...{ ui, name, variable, disabled, commit, drafts, changeDraft }} />}
+          }} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
     </td>
-    <td style={cell}>
+    <td style={style}>
       <div style={field}>
-        <ui.Input ref={valueInput} aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"}
+        <ui.Input compact={compact} ref={valueInput} aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"}
           data-variable-name={name}
           placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
           aria-describedby={valueError ? valueErrorId : undefined} value={draft}
@@ -213,25 +307,41 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
             if (event.key === "Enter") { event.preventDefault(); commitValue(); }
             if (event.key === "Escape") cancel();
           }} />
-        {valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>}
       </div>
     </td>
-    <td style={numberCell}>{Number.isFinite(evaluated) ? formatSI(evaluated, { space: true }) : "—"}</td>
-    <td style={cell}>{!adding && <>
-      <VariableUses ui={ui} paths={failure?.problem?.uses ?? variable.uses} jumpToPart={jumpToPart} />
+    {resultCell}
+    <td style={style}>{!adding && <>
+      <VariableUses ui={ui} paths={failure?.problem?.uses ?? variable.uses} jumpToPart={jumpToPart} compact={compact} />
       {deleteError && <span role="alert" id={deleteErrorId} style={errorStyle}>{deleteError}</span>}
     </>}</td>
-    <td style={actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
+    <td style={compact ? { ...actionCell, paddingBlock: "var(--space-1)" } : actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
       title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={disabled}
       onClick={() => apply({ op: "removeVariable", name }, "delete")}>×</ui.Button>}</td>
-  </tr>;
+  </tr>{detailRow}</>;
 }
 
-export function VariableTable({ ui, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
+export function VariableTable({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
   const variables = sheet.layout.variables;
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
-  const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft };
+  const table = React.useRef(null);
+  const [target, setTarget] = React.useState(null);
+  function reveal(name, kind) {
+    updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
+    setTarget(name);
+  }
+  React.useLayoutEffect(() => {
+    if (!target) return;
+    const input = table.current.querySelector('input[data-variable-name="' + CSS.escape(target) + '"]');
+    input?.focus();
+    input?.scrollIntoView({ block: "nearest" });
+    setTarget(null);
+  }, [target]);
+  const groups = { number: [], transfer: [] };
+  for (const name of Object.keys(variables).sort()) groups[variables[name].kind].push(name);
+  const compact = groups.transfer.length > 0;
+  const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft,
+    compact, names: panels.showVariableNames, reveal };
   const addNameInput = React.useRef(null);
   React.useLayoutEffect(() => { addNameInput.current?.focus({ preventScroll: true }); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
@@ -241,12 +351,13 @@ export function VariableTable({ ui, sheet, history, adapter, wide, togglePlaceme
       <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
         onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
     </div>
-    <table aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+    <style>{katexCss}</style>
+    <table ref={table} aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
       <colgroup>
-        <col style={{ width: nameWidth }} />
+        <col style={{ width: compact ? wide ? "15%" : "18%" : nameWidth }} />
         <col />
-        <col style={{ width: "var(--layout-document-settings-label-width-narrow)" }} />
-        <col />
+        <col style={{ width: compact ? "32%" : "var(--layout-document-settings-label-width-narrow)" }} />
+        <col style={{ width: compact ? "18%" : undefined }} />
         <col style={{ width: "calc(var(--size-control) + 2 * var(--space-1))" }} />
       </colgroup>
       <thead style={{ background: "var(--id-color-surface-subtle)" }}>
@@ -259,7 +370,11 @@ export function VariableTable({ ui, sheet, history, adapter, wide, togglePlaceme
         </tr>
       </thead>
       <tbody>
-        {Object.keys(variables).map(name => <VariableRow key={keys.get(name) ?? name} name={name} {...rowProps} />)}
+        {Object.entries(groups).flatMap(([kind, rows]) => [
+          compact && <VariableGroup key={"group-" + kind} {...{ ui, kind, panels, updatePanels }} count={rows.length} />,
+          ...(!compact || !panels.collapsedVariables.includes(kind) ? rows.map(name =>
+            <VariableRow key={keys.get(name) ?? name} name={name} {...rowProps} />) : []),
+        ])}
         <VariableRow key="add-variable" {...rowProps} addNameInput={addNameInput} />
       </tbody>
     </table>

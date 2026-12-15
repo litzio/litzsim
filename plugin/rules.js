@@ -755,6 +755,20 @@ export function subcircuitFailureText(failure) {
 }
 
 export function expressionProblem(failure) {
+  const match = /^(.+) cannot use s-expression (\w+)$/.exec(failure.message);
+  if (match) {
+    const [, context, name] = match;
+    if (context === "Numeric parameter") return `s-수식 ${name} 대신 숫자 또는 숫자 수식을 입력하세요.`;
+    if (context === "Math function block") return `수식 블록에서는 s-수식을 쓸 수 없습니다. 전달함수 블록에 ${name} 입력을 시도하세요.`;
+    const coefficient = /^(?:tf )?(numerator|denominator)(?: coefficient (\d+))?$/.exec(context);
+    if (coefficient) {
+      const row = coefficient[1] === "numerator" ? "분자" : "분모";
+      const offset = failure.path?.match(/\/(\d+)$/)?.[1];
+      const index = coefficient[2] ?? (offset && Number(offset) + 1);
+      return `${row} ${index ? index + "번째 " : ""}계수에 s-수식 ${name} 대신 숫자 계수를 입력하세요.`;
+    }
+    if (context !== "Exponent") return `${context}의 인자에는 s-수식(${name})을 쓸 수 없습니다.`;
+  }
   return [failure.message, failure.reason && `원인: ${failure.reason}`,
     failure.path && `위치: ${failure.path}`,
     failure.chain?.length && `참조: ${failure.chain.join(" → ")}`].filter(Boolean).join(" · ");
@@ -800,6 +814,7 @@ export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", va
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
   collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
+  collapsedVariables: Object.freeze([]), showVariableNames: false,
 });
 const MAX_COLLAPSED = 64;
 
@@ -824,6 +839,8 @@ export function viewSettings(stored) {
     propertiesOpen: typeof value.propertiesOpen === "boolean" ? value.propertiesOpen : DEFAULT_VIEW.propertiesOpen,
     collapsedGroups: collapsed(value.collapsedGroups),
     collapsedExamples: collapsed(value.collapsedExamples),
+    collapsedVariables: collapsed(value.collapsedVariables).filter(id => id === "number" || id === "transfer"),
+    showVariableNames: value.showVariableNames === true,
     leftWidth: width(value.leftWidth),
     variablesWidth: width(value.variablesWidth),
   };

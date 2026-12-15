@@ -85,7 +85,9 @@ function numericLatex(value, followedByPower = false) {
   return mantissa.slice(0, -1) + suffix + (followedByPower ? "\\cdot " : "");
 }
 
-function syntaxLatex(nodes, compact) {
+function syntaxLatex(nodes, compact, expansion) {
+  // A reference can double the size at every level. Charge each visit, including aliases.
+  if (expansion && (expansion.remaining -= nodes.length) < 0) throw expansion.limit;
   const terms = [];
   const wrap = (term, minimum) => term.precedence < minimum ? "\\left(" + term.tex + "\\right)" : term.tex;
   for (const node of nodes) {
@@ -111,12 +113,18 @@ function syntaxLatex(nodes, compact) {
           : numericLatex(formatted);
         break;
       }
-      case "name":
+      case "name": {
         if (typeof node.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(node.name)) {
           throw Error("Invalid transfer display name");
         }
+        const variable = expansion && Object.hasOwn(expansion.variables, node.name) && expansion.variables[node.name];
+        if (variable?.kind === "transfer") {
+          terms.push(syntaxLatex(variable.syntax, compact, expansion));
+          continue;
+        }
         tex = "\\mathrm{" + node.name.replaceAll("_", "\\_") + "}";
         break;
+      }
       case "pi": tex = "\\pi"; break;
       case "s": tex = "s"; break;
       case "tf": {
@@ -157,10 +165,21 @@ function syntaxLatex(nodes, compact) {
       }
       default: throw Error("Invalid transfer display node");
     }
+    if (expansion && tex.length > 4096) throw expansion.limit;
     terms.push({ tex, precedence });
   }
   if (!terms.length) throw Error("Empty transfer display");
   return terms.at(-1);
+}
+
+export function expandedExpressionLatex(nodes, variables) {
+  const expansion = { variables, remaining: 256, limit: Symbol() };
+  try {
+    return syntaxLatex(nodes, false, expansion).tex;
+  } catch (error) {
+    if (error === expansion.limit) return null;
+    throw error;
+  }
 }
 
 export function symbolicTransferLatex({ source, syntax }, { compact = false } = {}) {
@@ -193,8 +212,8 @@ function polynomialLatex(row, compact) {
   return terms.join("") || "0";
 }
 
-export function transferLatex({ numerator, denominator }, { compact = false } = {}) {
-  return `H(s) = \\frac{${polynomialLatex(numerator, compact)}}{${polynomialLatex(denominator, compact)}}`;
+export function transferLatex({ numerator, denominator }, { compact = false, prefix = "H(s) = " } = {}) {
+  return prefix + "\\frac{" + polynomialLatex(numerator, compact) + "}{" + polynomialLatex(denominator, compact) + "}";
 }
 
 export function transferParameterOps(id, current, next) {

@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
@@ -1152,6 +1153,18 @@ test("transfer function coefficients are typed as text and checked only by the c
   const accepted = await invoke("apply", { ...input, ops });
   assert.deepEqual(draft.transferFunctions, accepted.layout.transferFunctions);
   assert.deepEqual(draft.resolvedParameters.TF1, { numerator: [2000], denominator: [1, 2000] });
+
+  const composed = await invoke("preview", { ...input, ops: [
+    ...Object.entries({ Kp: 0.05, Ki: 200, wc: "2*pi*2k", Gc: "Kp + Ki/s", Gf: "wc/(s+wc)", Gol: "Gc*Gf" })
+      .map(([name, value]) => ({ op: "setVariable", name, value })),
+    { op: "setParameter", id: "TF1", key: "expression", value: "Gol" },
+  ] });
+  const { variables, transferFunctions: { TF1 } } = composed;
+  assert.equal(expandedExpressionLatex(TF1.syntax.expression, variables),
+    String.raw`\left(\mathrm{Kp} + \frac{\mathrm{Ki}}{s}\right)\cdot \frac{\mathrm{wc}}{s + \mathrm{wc}}`);
+  const fraction = transferLatex(variables.Gol, { compact: true, prefix: "" });
+  assert.equal(transferLatex(TF1, { compact: true }), "H(s) = " + fraction);
+  assert.match(fraction, /2\.51327\\,\\mathrm\{M\}/);
 
   const restore = { expectedBefore: sheet.revision, expectedAfter: accepted.layout.revision };
   const undone = await invoke("undo", { ...restore, document: accepted.document, previous: sheet.document });
@@ -2323,7 +2336,9 @@ test("the remembered view falls back field by field, and a storage failure leave
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.equal(await store.load(), null);
-  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"], leftWidth: 280, variablesWidth: 510 };
+  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
+    collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variablesWidth: 510 };
+  assert.deepEqual(viewSettings({ collapsedVariables: ["other"], showVariableNames: "yes" }), DEFAULT_VIEW);
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
   assert.deepEqual(await store.load(), view);
