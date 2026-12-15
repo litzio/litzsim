@@ -1,0 +1,245 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { coreCall, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
+import { acState, pointState, pointWarnings } from "./ac-sweep.js";
+import { RUN_POLL_MS } from "./run-progress.js";
+
+const border = "var(--border-width) solid var(--id-color-border)";
+const muted = "var(--id-color-text-muted)";
+const warning = "var(--id-color-warning)";
+const danger = "var(--id-color-danger)";
+const colors = ["var(--id-color-accent-blue)", "color-mix(in srgb, var(--id-color-danger) 65%, var(--id-color-warning))"];
+const surface = "var(--id-color-surface)";
+const rowStyle = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" };
+const number = (value, unit = "") => Number.isFinite(value) ? value.toFixed(2) + unit : "—";
+const missing = { none: "교차 없음", measuring: "측정 중", notApplicable: "해당 없음" };
+
+export default function BodeScreen({ ui, invoke, channel, openScreen, fileOpen }) {
+  const file = fileOpen?.path;
+  const adapter = useMemo(() => ({
+    call: coreCall(invoke), channel,
+    openCircuit: () => openScreen("main", { file }),
+    openScreen: file => openScreen(WAVEFORM_SCREEN, { beside: true, file }),
+  }), [invoke, channel, openScreen, file]);
+  return file ? <Bode key={file} {...{ ui, adapter, file }} request={fileOpen.request} />
+    : <ui.ScreenLayout>회로의 AC 스윕에서 보드선도를 여세요.</ui.ScreenLayout>;
+}
+
+function Bode({ ui, adapter, file, request }) {
+  const [revision, setRevision] = useState();
+  const [result, setResult] = useState();
+  const [error, setError] = useState();
+  const [runs, setRuns] = useState();
+  async function listRuns() {
+    const reply = await adapter.call("runs", { file });
+    return new Map(reply.runs.map(r => [r.runId, r]));
+  }
+  useEffect(() => {
+    let live = true;
+    const refresh = () => listRuns().then(list => { if (live) setRuns(list); },
+      e => { if (live) setError(e); });
+    if (result) refresh();
+    window.addEventListener("focus", refresh);
+    return () => { live = false; window.removeEventListener("focus", refresh); };
+  }, [adapter, file, result?.sweepId, result?.counts?.completed, result?.done]);
+  useEffect(() => watchCircuitRevision(adapter, file, setRevision), [file, adapter]);
+  useEffect(() => {
+    let timer, generation = 0;
+    async function read(published = false) {
+      const seq = ++generation;
+      clearTimeout(timer);
+      try {
+        const { sweep } = await adapter.call("readAcSweep", { file });
+        if (seq !== generation) return;
+        setResult(sweep);
+        setError(null);
+        if (sweep && !sweep.done) timer = setTimeout(read, published ? 2 * RUN_POLL_MS : RUN_POLL_MS);
+      } catch (e) { if (seq === generation) setError(e); }
+    }
+    const unsubscribe = adapter.channel?.subscribe(message => {
+      if (message?.type === "acUpdated" && sameFile(message.file, file)) read(true);
+    });
+    read();
+    return () => { ++generation; clearTimeout(timer); unsubscribe?.(); };
+  }, [adapter, file, request]);
+
+  async function showWave(point) {
+    try {
+      const current = await listRuns();
+      setRuns(current);
+      if (!readable(current.get(point.runId))) return;
+      if (!await openCircuitWaveform(adapter, file, point.runId)) throw Error("파형 탭을 열 수 없습니다.");
+    } catch (e) { setError(e); }
+  }
+  return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
+    {error && <span role="alert" style={{ color: danger }}>{failureText(error)}</span>}
+    {result === null && "아직 AC 스윕 결과가 없습니다."}
+    {result && <Result key={result.sweepId} ui={ui} result={result} runs={runs} showWave={showWave}
+      stale={revision && revision !== result.baseRevision} />}
+  </ui.ScreenLayout>;
+}
+
+const readable = run => run?.channels?.length && run.rows > 0;
+
+function Result({ ui, result, runs, showWave, stale }) {
+  const { settings, summary, peakSelection, rows, counts } = result;
+  const [cursor, setCursor] = useState(null);
+  const [folded, setFolded] = useState(false);
+  const table = useRef();
+  const selected = cursor?.index;
+  useLayoutEffect(() => {
+    const body = table.current;
+    const row = body?.querySelector("tr[data-selected]");
+    if (row) body.scrollTop = row.offsetTop - (body.clientHeight - row.offsetHeight) / 2;
+  }, [selected, folded]);
+  const loop = settings.mode === "loop";
+  const failed = rows.filter(r => r.status === "failed").length;
+  const warned = rows.filter(r => r.status === "completed" && pointWarnings(r)).length;
+  return <div style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1, overflow: "auto",
+    fontSize: "var(--font-size-xs)", fontVariantNumeric: "tabular-nums", color: muted }}>
+    <div style={{ ...rowStyle, paddingBottom: "var(--space-2)" }}>
+      <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
+      {!loop && <span>{settings.input} → {settings.output}</span>}
+      <span>{acState(result)} · {!result.done && counts.completed + " / "}{rows.length}점</span>
+      {stale && <strong style={{ color: warning }}>이전 결과</strong>}
+      <span style={{ marginLeft: "auto" }}>교란 피크 <b>{result.peak == null ? "—" : Number(result.peak.toPrecision(6))}</b>
+        {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
+          " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>
+    </div>
+    <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
+      0 dB 교차 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.gainCrossover_Hz, " Hz", result.gainCrossingStatus)}</b>
+      위상 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.phaseMargin_deg, "°", summary.phaseMarginStatus)}</b>
+      이득 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.gainMargin_dB, " dB", summary.gainMarginStatus)}</b>
+    </div>
+    {result.error && <div style={{ color: danger }}>{failureText(result.error)}</div>}
+    <Charts {...{ result, cursor, setCursor }} />
+    <div style={{ ...rowStyle, borderTop: border }}>
+      <ui.Button size="sm" variant="ghost" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
+        {folded ? "›" : "⌄"} 측정점 {rows.length}개</ui.Button>
+      {!!warned && <span style={{ color: warning }}>△ 경고 {warned}</span>}
+      {!!failed && <span style={{ color: danger }}>실패 {failed}</span>}
+      <span style={{ marginLeft: "auto" }}>위상 연속 표시</span>
+    </div>
+    {!folded && <div ref={table} style={{ overflow: "auto", position: "relative", flex: "0 0 23%", minHeight: 84 }}>
+      <style>{`
+        .ac-points td, .ac-points th { padding: var(--space-1) var(--space-2); border-bottom: ${border}; white-space: nowrap; }
+        .ac-points th { position: sticky; top: 0; background: ${surface}; z-index: 1; }
+        .ac-points tr[data-selected] { background: var(--id-color-surface-selected); }
+        .ac-points tr:hover { background: var(--id-color-surface-hover); }
+        .ac-points td:nth-child(n+4), .ac-points th:nth-child(n+4) { text-align: left; }
+      `}</style>
+      <table className="ac-points" style={{ width: "100%", borderSpacing: 0, textAlign: "right", color: "var(--id-color-text)" }}>
+        <thead><tr><th>주파수 (Hz)</th><th>이득 (dB)</th><th>위상 (°)</th><th>경고 / 상태</th><th>파형</th></tr></thead>
+        <tbody>{rows.map((r, i) => {
+          const warnings = pointWarnings(r);
+          const bad = r.status === "failed";
+          const run = runs?.get(r.runId);
+          const pruned = r.runDirectoryReason === "pruned" || result.done && runs && r.runId && !run;
+          return <tr key={i} data-selected={selected === i || undefined}>
+            <td>{number(r.frequency_Hz)}</td><td>{number(r.gain_dB)}</td><td>{number(r.unwrappedPhase_deg)}</td>
+            <td style={{ color: bad ? danger : warnings ? warning : muted }} title={r.error?.message}>
+              {[pointState(r), warnings && "△ " + warnings].filter(Boolean).join(" · ") || "—"}</td>
+            <td>{!pruned && readable(run) ? <ui.Button size="sm" variant="ghost" onClick={() => showWave(r)}>파형</ui.Button>
+              : pruned ? "실행 정리됨" : run ? "기록 없음" : "—"}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>}
+  </div>;
+}
+
+function numberOrStatus(value, unit, status) {
+  return value == null ? missing[status] ?? "교차 없음" : number(value, unit);
+}
+
+// Only axis coordinates and ticks are generated here. All markers use core rows or crossings.
+function Charts({ result, cursor, setCursor }) {
+  const area = useRef();
+  const [size, setSize] = useState({});
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setSize(entry.contentRect));
+    observer.observe(area.current);
+    return () => observer.disconnect();
+  }, []);
+  const { rows, gainCrossings, phaseCrossings } = result;
+  const { width = 0, height = 0 } = size;
+  const left = 50, right = width - 24, bottom = height - 40;
+  const panel = bottom / 2;
+  const from = rows[0].frequency_Hz, to = rows.at(-1).frequency_Hz;
+  const x = hz => left + (right - left) * (from === to ? 0.5 : Math.log(hz / from) / Math.log(to / from));
+  // The upper edge of the recommended band is one decade below the reference.
+  const band = from === to ? (rows[0].warnings.includes("aboveRecommendedBand") ? left : Infinity) : x(result.reference_Hz / 10);
+  const labels = [from];
+  for (let base = 10 ** Math.floor(Math.log10(from)); base <= to && base > 0; base *= 10) {
+    for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9]) {
+      const hz = base * m;
+      if (x(hz) - x(labels.at(-1)) > 56 && x(to) - x(hz) > 56) labels.push(hz);
+    }
+  }
+  if (to !== from) labels.push(to);
+  const selected = rows[cursor?.index];
+  const guide = selected && x(selected.frequency_Hz);
+  function move(event) {
+    const rect = area.current.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    let index, distance = Infinity;
+    rows.forEach((r, i) => {
+      const dx = Math.abs(x(r.frequency_Hz) - px);
+      if (r.status === "completed" && dx < distance) { distance = dx; index = i; }
+    });
+    if (index != null && index !== cursor?.index) setCursor({ index, y: event.clientY - rect.top });
+  }
+  function graph(key, title, reference, crossings, index) {
+    const color = colors[index];
+    const top = panel * index + 26, end = panel * (index + 1) - 8;
+    const [low, high] = autoRange(rows.map(r => [r[key], r[key]]));
+    const y = value => top + (high - value) / (high - low) * (end - top);
+    const step = niceStep(high - low, Math.max(2, (end - top) / 26));
+    const levels = ticks(low, high, step) ?? [];
+    const values = tickLabels(levels, step);
+    const path = rows.map((r, i) => r[key] == null ? "" :
+      (rows[i - 1]?.[key] == null ? "M" : "L") + x(r.frequency_Hz) + "," + y(r[key])).join("");
+    return <g>
+      <text x={left} y={top - 10} fill={color} fontWeight="bold">{title}</text>
+      {band < right && <rect x={Math.max(left, band)} y={top} width={right - Math.max(left, band)} height={end - top}
+        fill={warning} opacity=".08" />}
+      {band >= left && band < right && <line x1={band} x2={band} y1={top} y2={end} stroke={warning} strokeDasharray="3 4" />}
+      {labels.map(hz => <line key={hz} x1={x(hz)} x2={x(hz)} y1={top} y2={end} stroke="var(--id-color-border-subtle)" />)}
+      {levels.map((level, i) => <g key={i}>
+        <text textAnchor="end" x={left - 7} y={y(level) + 4}>{values[i]}</text>
+        <line x1={left} x2={right} y1={y(level)} y2={y(level)} stroke="var(--id-color-border-subtle)" />
+      </g>)}
+      <rect x={left} y={top} width={right - left} height={end - top} stroke="var(--id-color-border)" fill="none" />
+      {low <= reference && high >= reference && <line x1={left} x2={right} y1={y(reference)} y2={y(reference)}
+        stroke={muted} strokeDasharray="4 4" />}
+      <path d={path} stroke={color} strokeWidth="1.6" fill="none" />
+      {rows.map((r, i) => r[key] != null && <g key={i} transform={`translate(${x(r.frequency_Hz)} ${y(r[key])})`}>
+        {pointWarnings(r) ? <path d="M0 -5L5 4H-5Z" stroke={warning} fill={surface} strokeWidth="1.5" />
+          : <circle r={r === selected ? 4 : 2.7} stroke={color} strokeWidth="1.4" fill={r === selected ? color : surface} />}
+      </g>)}
+      {crossings.map((c, i) => <path key={i} d="M0 -5L5 0L0 5L-5 0Z" stroke={surface}
+        fill={c.warned.some(Boolean) ? warning : "var(--id-color-text)"} transform={`translate(${x(c.frequency_Hz)} ${y(reference)})`} />)}
+      {selected && <line x1={guide} x2={guide} y1={top} y2={end} stroke={muted} strokeDasharray="3 3" />}
+    </g>;
+  }
+  return <div ref={area} style={{ flex: 1, position: "relative", minHeight: 300 }}
+    onPointerMove={move} onPointerLeave={() => setCursor(null)}>
+    {width > 80 && <svg width={width} height={height} style={{ position: "absolute", inset: 0 }} fill={muted}>
+      {graph("gain_dB", "이득 (dB)", 0, gainCrossings, 0)}
+      {graph("unwrappedPhase_deg", "위상 (°)", -180, phaseCrossings, 1)}
+      {labels.map(hz => <text key={hz} x={x(hz)} y={bottom + 10} textAnchor="middle">{formatValue(hz, "", 4)}</text>)}
+      <text x={left} y={height - 8}>○ 측정점　◆ 교차</text>
+      {band < right && <text x={right} y={16} textAnchor="end" fill={warning}>△ 권장 대역 초과</text>}
+      <text x={right} y={height - 8} textAnchor="end">주파수 (Hz) · 로그</text>
+    </svg>}
+    {selected && <div role="tooltip" style={{ position: "absolute", pointerEvents: "none", width: 154,
+      left: Math.max(0, guide + 165 < width ? guide + 10 : guide - 164), top: Math.max(0, Math.min(cursor.y, height - 115)),
+      background: surface, border, borderRadius: "var(--id-radius-sm)", boxShadow: "var(--shadow-overlay)",
+      padding: "var(--space-2)", color: "var(--id-color-text)" }}>
+      <strong>{number(selected.frequency_Hz, " Hz")}</strong>
+      <div style={{ color: colors[0] }}>이득　{number(selected.gain_dB, " dB")}</div>
+      <div style={{ color: colors[1] }}>위상　{number(selected.unwrappedPhase_deg, "°")}</div>
+      {pointWarnings(selected) && <div style={{ color: warning }}>△ {pointWarnings(selected)}</div>}
+    </div>}
+  </div>;
+}

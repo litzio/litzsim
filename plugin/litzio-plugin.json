@@ -8,6 +8,7 @@
   "entry": "host.mjs",
   "screen": "screen.jsx",
   "screens": [
+    { "id": "bode", "title": "보드선도", "icon": "ChartColumn", "entry": "bode-screen.jsx" },
     { "id": "waveform", "title": "파형", "icon": "ChartColumn", "entry": "waveform-screen.jsx" }
   ],
   "fileActions": [

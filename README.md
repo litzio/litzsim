@@ -79,7 +79,7 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 [파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 `& $cli plot $result.waveFile rc-wave.svg --panel VC_V`를 실행합니다. 기존 `rc-wave.svg`는 덮어씁니다.
 
-폐루프 벅에서 주파수별 루프 이득·위상과 교차 주파수·여유를 보려면 [AC 스윕](docs/guide/cli.md#ac-스윕)의 예제와 `ac-sweep`을 사용합니다. 기본 실행은 측정 구간 앞뒤 절반의 이득이나 위상 차이가 큰 점만 정착 시간을 늘려 다시 측정합니다.
+폐루프 벅의 루프 이득·위상과 교차 주파수·여유는 왼쪽 [AC 스윕과 보드선도](docs/guide/editor.md#ac-스윕과-보드선도) 또는 [CLI의 `ac-sweep`](docs/guide/cli.md#ac-스윕)으로 확인합니다. 기본 실행은 측정 구간 앞뒤 절반의 이득이나 위상 차이가 큰 점만 정착 시간을 늘려 다시 측정합니다.
 
 원본 회로를 그대로 두고 여러 입력 전압에서 출력 평균과 기울기를 비교하려면 [운전점 일괄 실행](docs/guide/cli.md#운전점-일괄-실행)의 조건 목록과 `batch`를 사용합니다. 기본은 병렬 실행이며 `--jobs 1`을 붙이면 한 조건씩 실행합니다.
 

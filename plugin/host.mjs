@@ -241,27 +241,33 @@ export async function activate({ storage } = {}) {
   // The screen can disappear during any invoke. Serialize collection with
   // starts and reopens because serve returns the final table only once.
   const sweeps = new Map();
+  const acSweeps = new Map();
   const sweepKey = file => fileKey(path.normalize(file));
 
   async function readStatus(sweep) {
     if (sweep.result) return sweep.result;
-    const status = await request("batchStatus", { batchId: sweep.batchId });
+    const status = sweep.sweepId
+      ? await request("acSweepStatus", { sweepId: sweep.sweepId })
+      : await request("batchStatus", { batchId: sweep.batchId });
     if (status.done) sweep.result = status;
     return status;
   }
 
-  function startSweep({ snapshot, ...payload }) {
+  function startSweep({ snapshot, ...payload }, ac = false) {
     return enqueue(async () => {
       const key = sweepKey(payload.file);
-      const previous = sweeps.get(key);
+      const sessions = ac ? acSweeps : sweeps;
+      const previous = sessions.get(key);
       if (previous) {
         const status = await readStatus(previous);
         if (status.ok && !status.done) {
           return { ok: false, error: { code: "runInProgress", message: "이미 스윕이 실행 중입니다." } };
         }
       }
-      const reply = await request("batchStart", payload);
-      if (reply.ok) sweeps.set(key, { batchId: reply.batchId, snapshot });
+      const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
+      if (reply.ok) sessions.set(key, ac
+        ? { sweepId: reply.sweepId, snapshot, openPending: true }
+        : { batchId: reply.batchId, snapshot });
       return reply;
     });
   }
@@ -273,6 +279,35 @@ export async function activate({ storage } = {}) {
       const status = await readStatus(sweep);
       if (!status.ok) return status;
       return { ...status, batchId: sweep.batchId, snapshot: sweep.snapshot };
+    });
+  }
+
+  function readAcSweep({ file, editor }) {
+    return enqueue(async () => {
+      const key = sweepKey(file);
+      let session = acSweeps.get(key);
+      if (!session) {
+        const list = await request("runs", { file, sweeps: true });
+        if (!list.ok) return list;
+        const sweepId = list.sweeps[0];
+        if (!sweepId) return { ok: true, sweep: null };
+        const saved = await request("runs", { file, sweepId });
+        if (!saved.ok) return saved;
+        session = { sweepId, result: { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true } };
+        acSweeps.set(key, session);
+      }
+      // Both screens show the same sample. Without the editor, the plot polls on its own.
+      const recent = !editor && !session.result && session.published && Date.now() - session.publishedAt < RUN_POLL_MS;
+      const sweep = recent ? session.published : await readStatus(session);
+      if (!sweep.ok) return sweep;
+      if (editor) {
+        session.published = sweep.done ? null : sweep;
+        session.publishedAt = Date.now();
+      }
+      const open = Boolean(editor && session.openPending &&
+        (sweep.done || sweep.counts.completed || sweep.counts.failed));
+      if (open) session.openPending = false;
+      return { ok: true, sweep, snapshot: session.snapshot, open };
     });
   }
 
@@ -339,6 +374,10 @@ export async function activate({ storage } = {}) {
       undo: payload => invoke("undo", payload),
       redo: payload => invoke("redo", payload),
       save: payload => invoke("save", payload),
+      acSweepPreview: payload => invoke("acSweepPreview", payload),
+      acSweepStart: payload => startSweep(payload, true),
+      readAcSweep: payload => readAcSweep(payload),
+      acSweepStop: payload => invoke("acSweepStop", payload),
       sweepChannels: payload => invoke("sweepChannels", payload),
       sweepValues: payload => invoke("sweepValues", payload),
       batchStart: payload => startSweep(payload),
@@ -359,6 +398,7 @@ export async function activate({ storage } = {}) {
     async dispose() {
       disposed = true;
       sweeps.clear();
+      acSweeps.clear();
       await core?.dispose();
     },
   };
