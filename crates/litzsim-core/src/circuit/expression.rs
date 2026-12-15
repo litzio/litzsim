@@ -1,7 +1,9 @@
-use super::transfer::MAX_ORDER;
+use super::transfer::{MAX_EXPRESSION_ORDER, MAX_ORDER};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::ops::Range;
+
+mod rational;
+pub(super) use rational::Term;
 
 pub(super) fn is_literal_unit(unit: &str) -> bool {
     matches!(unit, "Ohm" | "ohm" | "H" | "F" | "V" | "A" | "Hz" | "W")
@@ -149,8 +151,16 @@ enum Node<'a> {
     Name(&'a str),
     S,
     Call(&'a str, &'static Math, Box<[usize]>),
+    Tf(Box<[usize]>, Box<[usize]>),
     Negate(usize),
     Binary(u8, usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Syntax {
+    Scalar,
+    Polynomial,
+    Rational,
 }
 
 /// Children precede parents so that evaluation and disposal need no recursion.
@@ -158,10 +168,21 @@ pub(super) struct Expression<'a>(Vec<Node<'a>>);
 
 impl<'a> Expression<'a> {
     pub fn parse(text: &'a str, allow_s: bool) -> Result<Self, Problem> {
+        Self::parse_with(
+            text,
+            if allow_s {
+                Syntax::Polynomial
+            } else {
+                Syntax::Scalar
+            },
+        )
+    }
+
+    pub fn parse_with(text: &'a str, syntax: Syntax) -> Result<Self, Problem> {
         let mut parser = Parser {
             text,
             position: 0,
-            allow_s,
+            syntax,
             in_function: None,
             nodes: Vec::new(),
         };
@@ -280,6 +301,9 @@ impl<'a> Expression<'a> {
                     Node::Call(name, _, ref arguments) => {
                         json!({"kind": "call", "name": name, "arguments": arguments})
                     }
+                    Node::Tf(ref numerator, ref denominator) => {
+                        json!({"kind": "tf", "numerator": numerator, "denominator": denominator})
+                    }
                     Node::Negate(operand) => json!({"kind": "negate", "operand": operand}),
                     Node::Binary(op, left, right) => json!({
                         "kind": "binary", "operator": char::from(op), "left": left, "right": right,
@@ -289,11 +313,21 @@ impl<'a> Expression<'a> {
         )
     }
 
-    pub fn scalar(&self, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
-        self.evaluate(self.0.len(), values)?
-            .last()
-            .expect("parsed expression")
-            .scalar("Expression")
+    pub fn scalar<'v>(
+        &self,
+        values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+    ) -> Result<f64, Problem> {
+        self.value(values)?.number("Numeric parameter")
+    }
+
+    pub fn value<'v>(
+        &self,
+        values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+    ) -> Result<Term<'a>, Problem> {
+        Ok(self
+            .evaluate(values, false)?
+            .pop()
+            .expect("parsed expression"))
     }
 
     pub(super) fn bind(
@@ -308,7 +342,9 @@ impl<'a> Expression<'a> {
                 Node::Number { value, .. } => (Instruction::read(ScalarSlot::Constant(value)), 0),
                 Node::Pi => (Instruction::Constant(std::f64::consts::PI), 0),
                 Node::Name(variable) => (Instruction::read(name(variable)?), 0),
-                Node::S => return Err(Problem::syntax("Expected a scalar expression")),
+                Node::S | Node::Tf(..) => {
+                    return Err(Problem::syntax("Expected a scalar expression"));
+                }
                 Node::Negate(_) => (Instruction::Negate, 1),
                 Node::Binary(op, _, _) => (Instruction::Binary(op), 2),
                 Node::Call(name, _, ref arguments) => {
@@ -355,64 +391,66 @@ impl<'a> Expression<'a> {
         })
     }
 
-    pub fn transfer(&self, values: &BTreeMap<&str, f64>) -> Result<(Vec<f64>, Vec<f64>), Problem> {
+    pub fn transfer(
+        &self,
+        values: &BTreeMap<&str, Term<'_>>,
+    ) -> Result<(Vec<f64>, Vec<f64>), Problem> {
+        // A transfer reference contributes both polynomials. v22 never has such names.
+        if self.0.iter().any(|node| match node {
+            Node::Name(name) => matches!(values.get(name), Some(Term::Transfer { .. })),
+            Node::Tf(..) => true,
+            _ => false,
+        }) {
+            return Ok(self.value(values)?.coefficients());
+        }
         let Some(&Node::Binary(b'/', numerator, denominator)) = self.0.last() else {
             return Err(Problem::syntax(
                 "Expected a top-level division in the transfer function",
             ));
         };
-        let terms = self.evaluate(self.0.len() - 1, values)?;
-        let numerator = &terms[numerator];
-        let denominator = &terms[denominator];
-        let coefficients = |polynomial: &Polynomial, powers: Range<usize>| {
-            polynomial.coefficients[powers]
-                .iter()
-                .rev()
-                .copied()
-                .collect()
-        };
-        let numerator_degree = (1..=numerator.degree)
-            .rev()
-            .find(|&power| numerator.coefficients[power] != 0.0)
-            .unwrap_or(0);
+        let terms = self.evaluate(values, true)?;
         Ok((
-            coefficients(numerator, 0..numerator_degree + 1),
-            coefficients(denominator, 0..denominator.degree + 1),
+            terms[numerator].numerator().descending(true),
+            terms[denominator].numerator().descending(false),
         ))
     }
 
-    fn evaluate(
+    fn evaluate<'v>(
         &self,
-        count: usize,
-        values: &BTreeMap<&str, f64>,
-    ) -> Result<Vec<Polynomial>, Problem> {
+        values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+        polynomial_sides: bool,
+    ) -> Result<Vec<Term<'a>>, Problem> {
         self.validate_units(|unit| values.contains_key(unit))?;
-        let mut terms: Vec<Polynomial> = Vec::with_capacity(count);
+        // v22 evaluates the two sides separately, including coefficient-wise scalar division.
+        let count = self.0.len() - usize::from(polynomial_sides);
+        let mut terms: Vec<Term> = Vec::with_capacity(count);
         let mut arguments = Vec::new();
         for node in &self.0[..count] {
             let term = match *node {
-                Node::Number { value, .. } => Polynomial::constant(finite(value)?),
-                Node::Pi => Polynomial::constant(std::f64::consts::PI),
+                Node::Number { value, .. } => Term::Number(finite(value)?),
+                Node::Pi => Term::Number(std::f64::consts::PI),
                 Node::Name(name) => {
-                    let value = *values.get(name).ok_or_else(|| Problem {
+                    let value = values.get(name).ok_or_else(|| Problem {
                         reason: "undefined",
                         message: format!("Undefined variable: {name}"),
                     })?;
-                    Polynomial::constant(finite(value)?)
+                    (*value).into().referenced(name)?
                 }
-                Node::S => Polynomial {
-                    coefficients: [0.0, 1.0, 0.0, 0.0],
-                    degree: 1,
-                },
+                Node::S => Term::s(),
+                Node::Tf(ref numerator, ref denominator) => {
+                    Term::tf(&terms, numerator, denominator)?
+                }
                 Node::Call(name, math, ref indices) => {
                     arguments.clear();
                     for &index in indices {
-                        arguments.push(terms[index].scalar("Function argument")?);
+                        arguments.push(terms[index].number(name)?);
                     }
-                    Polynomial::constant(math.evaluate(name, &arguments)?)
+                    Term::Number(math.evaluate(name, &arguments)?)
                 }
-                Node::Negate(index) => terms[index].scale(-1.0)?,
-                Node::Binary(op, lhs, rhs) => terms[lhs].binary(op, terms[rhs])?,
+                Node::Negate(index) => terms[index].negate()?,
+                Node::Binary(op, lhs, rhs) => {
+                    terms[lhs].binary(op, terms[rhs], polynomial_sides)?
+                }
             };
             terms.push(term);
         }
@@ -635,7 +673,7 @@ mod scalar_tests {
 struct Parser<'a> {
     text: &'a str,
     position: usize,
-    allow_s: bool,
+    syntax: Syntax,
     in_function: Option<&'a str>,
     nodes: Vec<Node<'a>>,
 }
@@ -688,7 +726,7 @@ impl<'a> Parser<'a> {
                 self.take_while(identifier_byte);
                 let node = match &self.text[start..self.position] {
                     "pi" => Node::Pi,
-                    "s" if self.allow_s => {
+                    "s" if self.syntax != Syntax::Scalar => {
                         if let Some(name) = self.in_function {
                             return Err(Problem::domain(format!(
                                 "{name} arguments cannot contain s"
@@ -697,6 +735,17 @@ impl<'a> Parser<'a> {
                         Node::S
                     }
                     "s" => return Err(self.syntax("s is only allowed in a transfer expression")),
+                    name if self.syntax == Syntax::Rational
+                        && name.eq_ignore_ascii_case("tf")
+                        && self.peek() == Some(b'(') =>
+                    {
+                        self.position += 1;
+                        let numerator = self.coefficients(depth)?;
+                        self.expect(b',', "Expected ',' between coefficient arrays")?;
+                        let denominator = self.coefficients(depth)?;
+                        self.expect(b')', "Expected ')'")?;
+                        Node::Tf(numerator, denominator)
+                    }
                     name => match function(name) {
                         Some(math) => self.call(name, math, depth)?,
                         None => Node::Name(name),
@@ -724,6 +773,28 @@ impl<'a> Parser<'a> {
             lhs = self.push(Node::Binary(op, lhs, rhs));
         }
         Ok(lhs)
+    }
+
+    fn expect(&mut self, byte: u8, message: &str) -> Result<(), Problem> {
+        if self.peek() != Some(byte) {
+            return Err(self.syntax(message));
+        }
+        self.position += 1;
+        Ok(())
+    }
+
+    fn coefficients(&mut self, depth: usize) -> Result<Box<[usize]>, Problem> {
+        self.expect(b'[', "Expected a coefficient array")?;
+        let mut indices = Vec::new();
+        loop {
+            Polynomial::check_order(indices.len(), MAX_EXPRESSION_ORDER)?;
+            indices.push(self.expression(0, depth + 1)?);
+            if self.peek() == Some(b']') {
+                self.position += 1;
+                return Ok(indices.into_boxed_slice());
+            }
+            self.expect(b',', "Expected ',' or ']'")?;
+        }
     }
 
     fn group(&mut self, depth: usize) -> Result<usize, Problem> {
@@ -846,29 +917,44 @@ impl<'a> Parser<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Polynomial {
-    coefficients: [f64; MAX_ORDER + 1],
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Polynomial {
+    coefficients: [f64; MAX_EXPRESSION_ORDER + 1],
     // Keep the degree of the expression even if a coefficient evaluates to zero.
     degree: usize,
 }
 
 impl Polynomial {
     fn constant(value: f64) -> Self {
+        let mut coefficients = [0.0; MAX_EXPRESSION_ORDER + 1];
+        coefficients[0] = value;
         Self {
-            coefficients: [value, 0.0, 0.0, 0.0],
+            coefficients,
             degree: 0,
         }
     }
 
-    fn zero(degree: usize) -> Result<Self, Problem> {
-        if degree > MAX_ORDER {
-            return Err(Problem::domain("Polynomial order exceeds 3"));
+    fn check_order(degree: usize, limit: usize) -> Result<(), Problem> {
+        if degree > limit {
+            return Err(Problem::domain(format!("Polynomial order exceeds {limit}")));
         }
+        Ok(())
+    }
+
+    fn zero(degree: usize, limit: usize) -> Result<Self, Problem> {
+        Self::check_order(degree, limit)?;
         Ok(Self {
-            coefficients: [0.0; MAX_ORDER + 1],
+            coefficients: [0.0; MAX_EXPRESSION_ORDER + 1],
             degree,
         })
+    }
+
+    pub(super) fn descending(&self, trim: bool) -> Vec<f64> {
+        let mut degree = self.degree;
+        while trim && degree > 0 && self.coefficients[degree] == 0.0 {
+            degree -= 1;
+        }
+        self.coefficients[..=degree].iter().rev().copied().collect()
     }
 
     fn scalar(self, context: &str) -> Result<f64, Problem> {
@@ -885,7 +971,7 @@ impl Polynomial {
         Ok(self)
     }
 
-    fn binary(self, op: u8, rhs: Self) -> Result<Self, Problem> {
+    fn binary(self, op: u8, rhs: Self, limit: usize) -> Result<Self, Problem> {
         if op == b'/' && rhs.degree == 0 && rhs.coefficients[0] == 0.0 {
             return Err(division_by_zero());
         }
@@ -898,7 +984,7 @@ impl Polynomial {
         }
         match op {
             b'+' | b'-' => {
-                let mut result = Self::zero(self.degree.max(rhs.degree))?;
+                let mut result = Self::zero(self.degree.max(rhs.degree), limit)?;
                 for i in 0..=result.degree {
                     let right = rhs.coefficients[i];
                     result.coefficients[i] = finite(if op == b'+' {
@@ -910,7 +996,7 @@ impl Polynomial {
                 Ok(result)
             }
             b'*' => {
-                let mut result = Self::zero(self.degree + rhs.degree)?;
+                let mut result = Self::zero(self.degree + rhs.degree, limit)?;
                 for i in 0..=self.degree {
                     for j in 0..=rhs.degree {
                         let product = finite(self.coefficients[i] * rhs.coefficients[j])?;
@@ -934,10 +1020,10 @@ impl Polynomial {
                         "Polynomial exponent must be a nonnegative integer",
                     ));
                 }
-                Self::zero(self.degree.saturating_mul(power as usize))?;
+                Self::check_order(self.degree.saturating_mul(power as usize), limit)?;
                 let mut result = Self::constant(1.0);
                 for _ in 0..power as usize {
-                    result = result.binary(b'*', self)?;
+                    result = result.binary(b'*', self, limit)?;
                 }
                 Ok(result)
             }

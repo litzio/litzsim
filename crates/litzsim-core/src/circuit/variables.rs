@@ -1,4 +1,4 @@
-use super::expression::{self, Expression, Problem};
+use super::expression::{self, Expression, Problem, Syntax, Term};
 use super::math_block;
 use super::part_catalog::parameter_unit;
 use super::subcircuit::{in_definition, instance_variables};
@@ -49,18 +49,18 @@ fn parameter_error(id: &str, path: String, problem: Problem) -> Error {
     Error::invalid(id, problem.message).at(problem.reason, path)
 }
 
-enum Scalar<'a> {
+enum Formula<'a> {
     Number(f64),
     Expression(Expression<'a>),
 }
 
-impl<'a> Scalar<'a> {
-    fn read(value: &'a Value) -> Result<Self, Problem> {
+impl<'a> Formula<'a> {
+    fn read(value: &'a Value, syntax: Syntax) -> Result<Self, Problem> {
         match value {
             Value::Number(number) => Ok(Self::Number(expression::finite(
                 number.as_f64().expect("JSON number"),
             )?)),
-            Value::String(text) => Ok(Self::Expression(Expression::parse(text, false)?)),
+            Value::String(text) => Ok(Self::Expression(Expression::parse_with(text, syntax)?)),
             _ => Err(Problem::syntax("Expected a number or an expression string")),
         }
     }
@@ -74,10 +74,13 @@ impl<'a> Scalar<'a> {
         .flatten()
     }
 
-    fn evaluate(&self, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
+    fn evaluate<'v>(
+        &self,
+        values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+    ) -> Result<Term<'a>, Problem> {
         match self {
-            Self::Number(number) => Ok(*number),
-            Self::Expression(expression) => expression.scalar(values),
+            Self::Number(number) => Ok(Term::Number(*number)),
+            Self::Expression(expression) => expression.value(values),
         }
     }
 }
@@ -95,18 +98,34 @@ fn validate_variable_name(name: &str) -> Result<(), Error> {
 pub(super) fn variable_values(
     source: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<&str, f64>, Error> {
+    resolve_variables(source, Syntax::Scalar)?
+        .into_iter()
+        .map(|(name, term)| {
+            let value = term
+                .number("Variable")
+                .map_err(|problem| variable_error(name, problem))?;
+            Ok((name, value))
+        })
+        .collect()
+}
+
+fn resolve_variables(
+    source: &BTreeMap<String, Value>,
+    syntax: Syntax,
+) -> Result<BTreeMap<&str, Term<'_>>, Error> {
     let definitions = source
         .iter()
         .map(|(name, value)| {
             validate_variable_name(name)?;
-            let source = Scalar::read(value).map_err(|problem| variable_error(name, problem))?;
+            let source =
+                Formula::read(value, syntax).map_err(|problem| variable_error(name, problem))?;
             Ok((name.as_str(), source))
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
 
     // Unit conflicts depend on all definitions, including those the DFS has not evaluated yet.
-    for (&name, scalar) in &definitions {
-        if let Scalar::Expression(expression) = scalar {
+    for (&name, formula) in &definitions {
+        if let Formula::Expression(expression) = formula {
             expression
                 .validate_units(|unit| definitions.contains_key(unit))
                 .map_err(|problem| variable_error(name, problem))?;
@@ -250,22 +269,36 @@ impl Circuit {
         if self.variables.is_empty() && !self.contains_formulas() {
             return Ok(None);
         }
-        let values = variable_values(&self.variables)?;
+        let values = resolve_variables(&self.variables, Syntax::Scalar)?;
+        let numeric = self.resolve_parts(&values)?;
+        let numbers = values
+            .into_iter()
+            .map(|(name, term)| {
+                let value = term
+                    .number("Variable")
+                    .map_err(|problem| variable_error(name, problem))?;
+                Ok((name.to_owned(), value))
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Some((numeric, numbers)))
+    }
+
+    fn resolve_parts(&self, values: &BTreeMap<&str, Term<'_>>) -> Result<Self, Error> {
         let mut numeric = self.clone();
         numeric.variables.clear();
         for (id, part) in &mut numeric.parts {
             if part.kind == math_block::KIND {
-                let program = math_block::compile(id, &part.parameters, &values)?;
+                let program = math_block::compile(id, &part.parameters, values)?;
                 numeric
                     .math_programs
                     .insert(id.clone(), std::sync::Arc::new(program));
             } else if part.kind == TRANSFER_FUNCTION_KIND {
-                resolve_transfer(id, &mut part.parameters, &values)?;
+                resolve_transfer(id, &mut part.parameters, values)?;
             } else if part.kind == SUBCIRCUIT_KIND {
                 // A block's parameters use the variables where the block is placed.
                 for (key, parameter) in &mut part.parameters {
                     if parameter.is_string() {
-                        *parameter = evaluate(parameter, &values)
+                        *parameter = evaluate(parameter, values)
                             .map_err(|problem| {
                                 parameter_error(id, parameter_path(id, key), problem)
                             })?
@@ -298,7 +331,7 @@ impl Circuit {
                         let failure =
                             |problem| parameter_error(id, parameter_path(id, key), problem);
                         let expression = Expression::parse(source, false).map_err(failure)?;
-                        let value = expression.scalar(&values).map_err(failure)?;
+                        let value = expression.scalar(values).map_err(failure)?;
                         if let Some(expected) = parameter_unit(&part.kind, key).filter(|unit| {
                             expression::is_literal_unit(unit) || matches!(*unit, "s" | "deg")
                         }) && let Some(unit) = expression.literal_unit(source)
@@ -315,24 +348,23 @@ impl Circuit {
                 }
             }
         }
-        Ok(Some((
-            numeric,
-            values
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value))
-                .collect(),
-        )))
+        Ok(numeric)
     }
 }
 
-pub(super) fn evaluate(value: &Value, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
-    Scalar::read(value)?.evaluate(values)
+pub(super) fn evaluate<'v>(
+    value: &Value,
+    values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+) -> Result<f64, Problem> {
+    Formula::read(value, Syntax::Scalar)?
+        .evaluate(values)?
+        .number("Numeric parameter")
 }
 
 fn resolve_transfer(
     id: &str,
     parameters: &mut BTreeMap<String, Value>,
-    values: &BTreeMap<&str, f64>,
+    values: &BTreeMap<&str, Term<'_>>,
 ) -> Result<(), Error> {
     if let Some(source) = parameters.remove(EXPRESSION) {
         let path = parameter_path(id, EXPRESSION);
@@ -375,7 +407,9 @@ fn resolve_transfer(
             if let Some(items) = parameters.get_mut(key).and_then(Value::as_array_mut) {
                 for (index, value) in items.iter_mut().enumerate() {
                     if !value.is_number() {
-                        *value = evaluate(value, values)
+                        *value = Formula::read(value, Syntax::Scalar)
+                            .and_then(|formula| formula.evaluate(values))
+                            .and_then(|term| term.number(key))
                             .map_err(|problem| {
                                 let path = format!("{}/{index}", parameter_path(id, key));
                                 parameter_error(id, path, problem)
@@ -703,6 +737,151 @@ impl Document {
             variables,
             resolved_parameters,
             transfer_functions,
+        }
+    }
+}
+
+#[cfg(test)]
+mod s_variables {
+    use super::*;
+
+    #[test]
+    fn resolves_rational_expressions_in_dependency_order() {
+        let source = serde_json::from_value(json!({
+            "Alias":"Gol", "Gol":"Gc*Gf", "Gc":"Kp + Ki/s", "Gf":"wc/(s + wc)",
+            "Kp":0.05, "Ki":200, "wc":"2*pi*2k",
+            "tf":"sqrt(4)", "FromArray":"tf([Kp, max(Ki, tf)], [1, 0])",
+            "Closed":"Gc/(1+Gc)", "Inverse":"-(s+1)**(-tf)",
+            "A":"Gc*Gc", "B":"A*A", "C":"B*B",
+            "Filter":"10000^2/(s+10000)^2", "Six":"Filter^3",
+            "Constant":"s^0", "Zero":"s-s", "Gain":"tf([1],[2])"
+        }))
+        .unwrap();
+        let values = resolve_variables(&source, Syntax::Rational).unwrap();
+        let wc = 2.0 * std::f64::consts::PI * 2000.0;
+        assert_eq!(values["wc"].number("").unwrap().to_bits(), wc.to_bits());
+        assert_eq!(values["tf"].number("").unwrap(), 2.0);
+        // PI = (Kp*s+Ki)/s. Feedback keeps the extra factor s on both sides.
+        // Six = 10^24/(s+10^4)^6, using the binomial coefficients directly.
+        for (name, n, d) in [
+            ("Gc", vec![0.05, 200.], vec![1., 0.]),
+            ("FromArray", vec![0.05, 200.], vec![1., 0.]),
+            ("Gf", vec![wc], vec![1., wc]),
+            ("Gol", vec![0.05 * wc, 200. * wc], vec![1., wc, 0.]),
+            ("Alias", vec![0.05 * wc, 200. * wc], vec![1., wc, 0.]),
+            ("Closed", vec![0.05, 200., 0.], vec![1.05, 200., 0.]),
+            ("Inverse", vec![-1.], vec![1., 2., 1.]),
+            (
+                "Six",
+                vec![1e24],
+                vec![1., 6e4, 15e8, 20e12, 15e16, 6e20, 1e24],
+            ),
+            ("Constant", vec![1.], vec![1.]),
+            ("Zero", vec![0.], vec![1.]),
+            ("Gain", vec![1.], vec![2.]),
+        ] {
+            assert!(matches!(values[name], Term::Transfer { .. }), "{name}");
+            let (numerator, denominator) = values[name].coefficients();
+            for (actual, expected) in [(numerator, n), (denominator, d)] {
+                assert_eq!(actual.len(), expected.len(), "{name}");
+                for (a, e) in actual.into_iter().zip(expected) {
+                    assert!((a - e).abs() <= 1e-12 * e.abs(), "{name}: {a} != {e}");
+                }
+            }
+        }
+        assert_eq!(
+            values["C"].coefficients().1,
+            [1., 0., 0., 0., 0., 0., 0., 0., 0.]
+        );
+        let expression = Expression::parse("Gc*Gf", true).unwrap();
+        assert_eq!(
+            expression.transfer(&values).unwrap(),
+            values["Alias"].coefficients()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_s_variables_at_the_original_definition() {
+        for (text, reason, message) in [
+            (
+                "sin(Alias+1)",
+                "domain",
+                "sin cannot use s-expression Alias",
+            ),
+            ("pow(Gc,2)", "domain", "pow cannot use s-expression Gc"),
+            ("sin(s)", "domain", "sin arguments cannot contain s"),
+            ("tf([1,Gc],[1,0])", "domain", "numerator coefficient 2"),
+            ("tf([1],[0,1])", "domain", "leading coefficient"),
+            ("tf([1,0],[1])", "domain", "numerator order"),
+            ("tf([],[1])", "syntax", "Expected"),
+            ("tf([missing],[1,0])", "undefined", "missing"),
+            ("2mH/s", "syntax", "Ambiguous unit"),
+            ("1/(s^2-s^2+s)", "domain", "leading coefficient"),
+            ("1/(s-s)", "nonFinite", "Division by zero"),
+            ("(s-s)^-1", "nonFinite", "Division by zero"),
+            ("s^0.5", "domain", "integer"),
+            ("s^Alias", "domain", "Alias"),
+            ("s*1e308*1e308", "nonFinite", "non-finite"),
+            // Either expansion would overflow first without the degree preflight.
+            ("(1e308*s)^9", "domain", "order exceeds 8"),
+            ("(1e308/s^8)*(1e308/s)", "domain", "order exceeds 8"),
+            ("Gc^8*Gc", "domain", "order exceeds 8"),
+            ("Gc^8+Gc", "domain", "order exceeds 8"),
+            ("tf([1],[1,0,0,0,0,0,0,0,0,0])", "domain", "order exceeds 8"),
+        ] {
+            let source = serde_json::from_value(json!({
+                "Alias":"Gc","Gc":"1+1/s","H":2,"Unused":text
+            }))
+            .unwrap();
+            let error = resolve_variables(&source, Syntax::Rational).unwrap_err();
+            assert_eq!(error.path.as_deref(), Some("/variables/Unused"), "{text}");
+            assert_eq!(error.reason, Some(reason), "{text}");
+            assert!(error.message.contains(message), "{text}: {error:?}");
+        }
+        let source = serde_json::from_value(json!({"A":"tf([B],[1,0])","B":"A*s"})).unwrap();
+        let error = resolve_variables(&source, Syntax::Rational).unwrap_err();
+        assert_eq!(error.path.as_deref(), Some("/variables/B"));
+        assert_eq!(error.reason, Some("cycle"));
+        assert_eq!(error.chain.unwrap(), ["A", "B", "A"]);
+    }
+
+    #[test]
+    fn rejects_transfer_names_in_scalar_slots() {
+        let mut circuit = Document::new().0;
+        circuit.variables = serde_json::from_value(json!({"Gc":"1+1/s"})).unwrap();
+        let values = resolve_variables(&circuit.variables, Syntax::Rational).unwrap();
+        for (kind, parameters, field, context) in [
+            (
+                "resistor",
+                json!({"resistance_ohm":"2*Gc"}),
+                "resistance_ohm",
+                "Numeric parameter",
+            ),
+            (
+                "mathFunction",
+                json!({"inputCount":1,"expression":"x*Gc"}),
+                "expression",
+                "Math function block",
+            ),
+            (
+                "transferFunction",
+                json!({"numerator":[1,"Gc"],"denominator":[1,0]}),
+                "numerator/1",
+                "numerator",
+            ),
+        ] {
+            circuit.parts.insert(
+                "P".into(),
+                serde_json::from_value(json!({"type":kind,"parameters":parameters})).unwrap(),
+            );
+            let error = circuit.resolve_parts(&values).unwrap_err();
+            assert_eq!(error.path.unwrap(), format!("/parts/P/parameters/{field}"));
+            assert_eq!(error.reason, Some("domain"));
+            assert!(
+                error.message.contains(context) && error.message.contains("Gc"),
+                "{}",
+                error.message
+            );
         }
     }
 }
