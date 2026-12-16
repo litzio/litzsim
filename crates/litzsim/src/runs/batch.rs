@@ -232,17 +232,24 @@ impl<'a> Branches<'a> {
             .point
             .get_or_init(|| {
                 let mut next = Instant::now() + super::FIRST_PROGRESS;
-                solver::BranchPoint::solve(&self.common.document, self.common.until, |time| {
-                    if self.progress.stopping() {
-                        return true;
-                    }
-                    if Instant::now() < next {
-                        return false;
-                    }
-                    next = Instant::now() + super::PROGRESS;
-                    self.progress.common_finished(time, self.count)
-                })
-                .map_err(|e| json!(e))
+                // The first run can be pruned while other branches still need the prefix.
+                let prefix = run.path.with_file_name("common");
+                let (point, error) = waves::stream_private(&prefix, |_| {
+                    solver::BranchPoint::solve(&self.common.document, self.common.until, |time| {
+                        if self.progress.stopping() {
+                            return true;
+                        }
+                        if Instant::now() < next {
+                            return false;
+                        }
+                        next = Instant::now() + super::PROGRESS;
+                        self.progress.common_finished(time, self.count)
+                    })
+                });
+                if let Some(error) = error {
+                    return Err(io_error(error));
+                }
+                point.map_err(|e| json!(e))
             })
             .as_ref()
             .map_err(Clone::clone)?;

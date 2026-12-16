@@ -778,19 +778,24 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     check_extension(out, "litzwave")?;
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
-    let (wave, warnings, integration_step) =
-        litzsim_core::solver::simulate_with_details(&opened.document, |_| false)
-            .map_err(core_error)?;
-    let solver_thread_cycles =
-        start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
-    waves::write(out, &wave)
-        .map_err(|error| json!({ "code": "ioError", "message": error.to_string() }))?;
+    let ((result, write_cycles), error) = waves::stream_private(out, |stream| {
+        let result = litzsim_core::solver::simulate_with_details(&opened.document, |_| false);
+        (result, stream.write_cycles())
+    });
+    let solver_thread_cycles = start_cycles
+        .and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start))
+        .map(|cycles| cycles.saturating_sub(write_cycles));
+    if let Some(error) = error {
+        return Err(runs::io_error(error));
+    }
+    let (mut wave, warnings, integration_step) = result.map_err(core_error)?;
+    waves::finish_staged(out, &mut wave).map_err(runs::io_error)?;
     let mut response = json!({
         "ok": true,
         "waveFile": out.to_str(),
-        "rows": wave.rows().len(),
+        "rows": wave.row_count(),
         "channels": runs::channels_with_part_paths(wave.channels(), Some(&opened.document)),
-        "stopTime_s": wave.rows().last().expect("initial sample")[0],
+        "stopTime_s": wave.last_time().expect("initial sample"),
         "warnings": warnings,
         "integrationStep": integration_step,
     });
