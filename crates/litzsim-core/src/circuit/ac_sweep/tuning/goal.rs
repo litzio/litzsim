@@ -2,6 +2,7 @@ use super::{Candidate, Compensator, Document, Point, Target, request::failure, r
 use crate::circuit::{
     Operation,
     expression::Expression,
+    facts::OriginIndex,
     variables::{parameter_path, variable_path},
 };
 use serde::{Deserialize, Serialize};
@@ -72,15 +73,14 @@ fn invalid() -> Value {
 // Resolve a scalar slot or an exact variable reference, following instance
 // overrides towards the root. Never replace an arbitrary subexpression.
 fn inspect_slot<'a>(
-    doc: &Document,
+    origins: &OriginIndex<'_>,
     c: &'a Candidate,
     key: &str,
     source: &Value,
     mut visit_override: impl FnMut(&str, &str),
 ) -> Option<&'a Target> {
-    let instances = doc.instance_info();
-    let mut id = c.id.as_str();
-    let local = id.rsplit('/').next()?;
+    let mut origin = origins.locate(&c.id);
+    let local = origin.local;
     let mut path = if key == "numerator" {
         format!("{}/0", parameter_path(local, key))
     } else {
@@ -88,8 +88,7 @@ fn inspect_slot<'a>(
     };
     let mut source = source;
     loop {
-        let (scope, _) = id.rsplit_once('/').unwrap_or(("", id));
-        let definition = instances.get(scope).map(|i| i.definition);
+        let definition = origin.instance.map(|i| i.definition);
         let find = |p: &str| {
             c.targets
                 .iter()
@@ -102,38 +101,36 @@ fn inspect_slot<'a>(
         if let Some(t) = find(&variable_path(name)) {
             return Some(t);
         }
-        if scope.is_empty() {
-            return None;
-        }
-        let (parent, block) = scope.rsplit_once('/').unwrap_or(("", scope));
-        let parts = match instances.get(parent) {
-            Some(i) => &doc.0.definitions()[i.definition].parts,
-            None => &doc.0.parts,
-        };
-        source = parts.get(block)?.parameters.get(name)?;
-        visit_override(definition?, name);
-        path = parameter_path(block, name);
-        id = scope;
+        let definition = definition?;
+        origin = origins.locate(origin.scope);
+        source = origins.part(&origin).parameters.get(name)?;
+        visit_override(definition, name);
+        path = parameter_path(origin.local, name);
     }
 }
 
 pub(in crate::circuit) fn pi_targets<'a>(
-    doc: &Document,
+    origins: &OriginIndex<'_>,
     c: &'a Candidate,
     mut visit_override: impl FnMut(&str, &str),
 ) -> Option<[&'a Target; 2]> {
-    let p = inspect_slot(doc, c, "kp", c.source.get("kp")?, &mut visit_override)?;
-    let i = inspect_slot(doc, c, "ki", c.source.get("ki")?, visit_override)?;
+    let p = inspect_slot(origins, c, "kp", c.source.get("kp")?, &mut visit_override)?;
+    let i = inspect_slot(origins, c, "ki", c.source.get("ki")?, visit_override)?;
     (p.definition == i.definition && p.path != i.path).then_some([p, i])
 }
 
-fn slot<'a>(doc: &Document, c: &'a Candidate, key: &str, source: &Value) -> Option<&'a Target> {
-    inspect_slot(doc, c, key, source, |_, _| {})
+fn slot<'a>(
+    origins: &OriginIndex<'_>,
+    c: &'a Candidate,
+    key: &str,
+    source: &Value,
+) -> Option<&'a Target> {
+    inspect_slot(origins, c, key, source, |_, _| {})
 }
 
-fn scale<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
+fn scale<'a>(origins: &OriginIndex<'_>, c: &'a Candidate) -> Option<&'a Target> {
     if let Some(gain) = c.source.get("gain") {
-        return slot(doc, c, "gain", gain);
+        return slot(origins, c, "gain", gain);
     }
     if let Some(num) = c
         .source
@@ -141,16 +138,15 @@ fn scale<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
         .as_array()
         .filter(|n| n.len() == 1)
     {
-        return slot(doc, c, "numerator", &num[0]);
+        return slot(origins, c, "numerator", &num[0]);
     }
     None
 }
 
-fn factor<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
-    let instances = doc.instance_info();
-    let variables = match c.id.rsplit_once('/') {
-        Some((scope, _)) => &doc.0.definitions()[instances[scope].definition].variables,
-        None => &doc.0.variables,
+fn factor<'a>(origins: &OriginIndex<'_>, c: &'a Candidate) -> Option<&'a Target> {
+    let variables = match origins.locate(&c.id).instance {
+        Some(i) => &origins.source.0.definitions()[i.definition].variables,
+        None => &origins.source.0.variables,
     };
     let mut pending = vec![c.source.get("expression")?.as_str()?];
     let mut visited = std::collections::BTreeSet::new();
@@ -165,7 +161,7 @@ fn factor<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
             if !visited.insert(name) {
                 return None;
             }
-            if let Some(t) = slot(doc, c, "expression", &json!(name)) {
+            if let Some(t) = slot(origins, c, "expression", &json!(name)) {
                 if found.replace(t).is_some() {
                     return None;
                 }
@@ -277,7 +273,7 @@ pub(super) fn solve(
         if kp < 0. || ki < 0. {
             return Err(invalid());
         }
-        let [p, i] = pi_targets(doc, c, |_, _| {}).ok_or_else(independent)?;
+        let [p, i] = pi_targets(&OriginIndex::new(doc), c, |_, _| {}).ok_or_else(independent)?;
         Ok(Some((
             vec![operation(p, kp)?, operation(i, ki)?],
             p.definition.clone(),
@@ -289,8 +285,9 @@ pub(super) fn solve(
                 "이득과 전달함수에는 교차 주파수만 입력하세요.",
             ));
         }
-        let t = scale(doc, c)
-            .or_else(|| factor(doc, c))
+        let origins = OriginIndex::new(doc);
+        let t = scale(&origins, c)
+            .or_else(|| factor(&origins, c))
             .ok_or_else(no_scale)?;
         let now = c.block.at(hz).ok_or_else(invalid)?;
         let ratio = required / now.re.hypot(now.im);

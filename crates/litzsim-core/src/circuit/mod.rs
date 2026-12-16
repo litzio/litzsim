@@ -2,6 +2,7 @@ pub mod ac_sweep;
 mod connections;
 mod edit;
 mod expression;
+mod facts;
 mod file;
 mod library;
 pub(crate) mod math_block;

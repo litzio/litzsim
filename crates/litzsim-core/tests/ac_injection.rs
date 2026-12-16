@@ -118,6 +118,15 @@ fn rejects_multiple_injections_power_connections_and_unsupported_clocks() {
         assert_eq!(err.target_id.as_deref(), Some("AC1"));
     };
     reject(&buck, &[AC, AC], "invalidInjection");
+    simulate_with_injections(
+        &read(&buck),
+        &[AcInjection {
+            frequency_hz: 5000_f64.next_down(),
+            ..AC
+        }],
+        |_| false,
+    )
+    .unwrap();
     for frequency_hz in [0., 5000., 5001.] {
         reject(
             &buck,
@@ -140,6 +149,37 @@ fn rejects_multiple_injections_power_connections_and_unsupported_clocks() {
     assert_eq!(err.target_id.as_deref(), Some("AC1"));
 }
 
+fn limits(doc: &Document, id: &str) -> Vec<(String, f64, f64)> {
+    litzsim_core::circuit::ac_sweep::recording(doc, id, &Default::default())
+        .unwrap()
+        .1
+        .into_iter()
+        .map(|l| (l.channel, l.min, l.max))
+        .collect()
+}
+
+#[test]
+fn recording_preserves_both_pi_and_duty_limits_and_stops_at_shared_inputs() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    assert_eq!(
+        limits(&read(&v), "INJ"),
+        [("PI_out".into(), 0., 1.), ("PI_out".into(), 0., 1.)]
+    );
+    // The other PWM shares the PI output, not the downstream path of INJ.
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["OTHER"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":7000}});
+    v["nets"]["duty"] = json!(["PI.out", "INJ.in", "OTHER.duty"]);
+    v["nets"]["injected"] = json!(["INJ.out", "PWM.duty"]);
+    v["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    let source = read(&v);
+    assert_eq!(injection_reference_hz(&source, "INJ").unwrap(), 10000.);
+    assert_eq!(
+        limits(&source, "INJ"),
+        [("PI_out".into(), 0., 1.), ("INJ_out".into(), 0., 1.)]
+    );
+}
+
 #[test]
 fn comparator_carrier_and_variable_pwm_lower_limit() {
     let plant = split(
@@ -150,13 +190,30 @@ fn comparator_carrier_and_variable_pwm_lower_limit() {
         injection_reference_hz(&read(&plant), "AC1").unwrap(),
         100000.
     );
-    let clllc = split(
+    assert_eq!(limits(&read(&plant), "AC1"), [("AC1_out".into(), 0., 1.)]);
+    let mut clllc = split(
         include_str!("../../../examples/clllc-current-loop.litzsim"),
         "freq",
     );
     assert_eq!(
         injection_reference_hz(&read(&clllc), "AC1").unwrap(),
         90000.
+    );
+    assert_eq!(
+        limits(&read(&clllc), "AC1"),
+        [
+            ("PI_out".into(), 90000., 150000.),
+            ("AC1_out".into(), 90000., 150000.)
+        ]
+    );
+    clllc["parts"]["PI"]["parameters"]["sampleClock"] =
+        json!({"mode":"fixed","frequency_Hz":90000,"phase_deg":0});
+    let error = injection_reference_hz(&read(&clllc), "AC1").unwrap_err();
+    assert_eq!(error.code, "unsupportedClock");
+    assert!(
+        error
+            .message
+            .contains("independent fixed and variable clocks")
     );
 }
 
@@ -686,6 +743,10 @@ fn tuning_uses_slowest_carrier_for_sampled_pi() {
         doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(car);
         doc["parts"]["OTHER"]["parameters"]["frequency_Hz"] = json!(other);
         assert_excluded(&doc, "PI", "fastPi");
+        assert_eq!(
+            limits(&read(&doc), "AC1"),
+            [("LIM_out".into(), 0., 1.), ("PI_out".into(), 0., 1.)]
+        );
     }
     doc["parts"]["CAR"]["parameters"]["frequency_Hz"] = json!(20000);
     doc["parts"]["OTHER"] = json!({"type":"constant","parameters":{"value":0}});
@@ -964,6 +1025,13 @@ fn tuning_shared_definition_and_instance_override_are_distinct_edits() {
     doc["nets"]["link"] = json!(["X.o", "Y.i"]);
     doc["nets"]["drive"] = json!(["Y.o", "PWM.duty"]);
     let base = read(&doc);
+    let error = check(&base, &target(json!({"pin":"X/G.out"}))).unwrap_err();
+    assert_eq!(error.reason, Some("sharedDefinition"));
+    assert_eq!(error.target_id.as_deref(), Some("X/G"));
+    assert_eq!(
+        error.message,
+        "Shared definition: detach the instance first"
+    );
     let list = candidates(&base, "AC1").unwrap();
     assert_eq!(
         list.eligible
@@ -1007,6 +1075,7 @@ fn tuning_shared_definition_and_instance_override_are_distinct_edits() {
         .iter()
         .find(|t| t.definition.is_none())
         .unwrap();
+    assert_eq!(t.uses, ["/parts/X/parameters/K"]);
     assert_eq!(t.path, "/variables/outer");
     assert_eq!(t.value, -4.);
     let result = predict(&base, &draft, "AC1", "X/G", [sample(100., 0., 30.)]).unwrap();

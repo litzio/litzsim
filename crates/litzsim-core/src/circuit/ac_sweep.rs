@@ -1,6 +1,7 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
 pub mod tuning;
+use super::facts::AnalysisView;
 use super::{DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, part_catalog};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +19,8 @@ pub fn recording(
     id: &str,
     channels: &[String; 2],
 ) -> Result<(Document, Vec<Limit>), Error> {
-    let flat = source.flatten()?;
-    let numeric = flat.numeric();
+    let view = AnalysisView::new(source)?;
+    let numeric = view.numeric();
     let parts = &numeric.circuit().parts;
     let inspect = numeric.inspect();
     let mut drivers = BTreeMap::new();
@@ -100,7 +101,6 @@ pub fn recording(
         additional.insert(Channel::part_name(id, "out"));
     }
     crate::solver::validate_sweep_channels(numeric, additional)?;
-    let instances = source.instance_info();
     let mut doc = source.clone();
     let circuit = &mut doc.0;
     for part in circuit.parts.values_mut().chain(
@@ -114,16 +114,7 @@ pub fn recording(
     // Several instances can share one definition. Enable their union here
     // and select individual channels at the waveform writer.
     let mut enable = |name: &str, quantity: &str| {
-        let part = match name.rsplit_once('/') {
-            Some((instance, local)) => circuit
-                .subcircuits
-                .get_mut(instances[instance].definition)
-                .unwrap()
-                .parts
-                .get_mut(local)
-                .unwrap(),
-            None => circuit.parts.get_mut(name).unwrap(),
-        };
+        let part = view.origins.part_mut(circuit, name);
         match quantity {
             "voltage" => part.record.voltage = true,
             "current" => part.record.current = true,

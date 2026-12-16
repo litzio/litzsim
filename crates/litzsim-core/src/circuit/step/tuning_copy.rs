@@ -1,10 +1,8 @@
 //! Pick a loop by expanded PI ID. The authored scopes survive in both copies
 //! so the same edits work in tuning::request, step::prepare and the original.
 use super::{
-    AC_INJECTION_KIND, Circuit, ControlLoop, Document, Error, Part, Path, Target, candidates_for,
-    first_signals, number,
-    prepare::{hold_step, part_at},
-    refusal, tuning,
+    AC_INJECTION_KIND, AnalysisView, Circuit, ControlLoop, Document, Error, Part, Path, Target,
+    candidates_for, first_signals, number, prepare::hold_step, refusal, tuning,
 };
 use crate::circuit::{SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND};
 use crate::{
@@ -72,9 +70,9 @@ impl Prepared {
         let Some(id) = &self.selection.sampler else {
             return Ok(None);
         };
+        let view = AnalysisView::new(&self.step)?;
         let scale = {
-            let flat = self.step.flatten()?;
-            let path = Path::new(&self.step, &flat.numeric().0)?;
+            let path = Path::new(&view)?;
             let input = path.input(id, "in", 1.)?;
             let (drive, _) = path.clock()?;
             let feedback = path.feedback(&self.control.sum, drive)?;
@@ -87,9 +85,7 @@ impl Prepared {
             output.per_reference / feedback.ratio / input.scale
         };
         let mut step = self.step.clone();
-        part_at(&mut step.0, id, &self.step.instance_info())
-            .record
-            .output = true;
+        view.origins.part_mut(&mut step.0, id).record.output = true;
         step.refresh_projection()?;
         self.step = step;
         Ok(Some((
@@ -254,14 +250,12 @@ impl<'a> Path<'a> {
             sheet.parts.insert(fresh.clone(), part);
             Ok(fresh)
         };
-        let result = if let Some((scope, local)) = id.rsplit_once('/') {
-            let name = self.instances[scope].definition;
-            let mut body = doc.0.body(name)?;
-            let fresh = insert(&mut body, local)?;
-            doc.0.store_body(name, body);
-            format!("{scope}/{fresh}")
+        let origin = self.origins.locate(id);
+        let fresh = origin.edit(&mut doc.0, insert)?;
+        let result = if origin.scope.is_empty() {
+            fresh
         } else {
-            insert(&mut doc.0, id)?
+            format!("{}/{fresh}", origin.scope)
         };
         doc.refresh_projection()?;
         doc.numeric().0.validate()?;
@@ -335,10 +329,10 @@ fn build_checked(
     pi: &str,
     stop: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<Prepared, Error> {
-    let flat = source.flatten()?;
-    let numeric = flat.numeric();
+    let view = AnalysisView::new(source)?;
+    let numeric = view.numeric();
     let circuit = &numeric.0;
-    let path = Path::new(source, circuit)?;
+    let path = Path::new(&view)?;
     let (drive, pwm) = path.clock()?;
     let Some((id, _)) = circuit
         .parts
@@ -396,7 +390,7 @@ fn build_checked(
     let mut operating_point = None;
     if let (Role::Inner, Some(outer)) = (role, outer) {
         let outer_sum = path.error_sum(outer)?;
-        let outer_loop = path.find_loop(source, outer_sum, drive, pwm, &mut vec![])?;
+        let outer_loop = path.find_loop(outer_sum, drive, pwm, &mut vec![])?;
         operating_point = InnerLoop {
             path: &path,
             numeric,
@@ -426,7 +420,7 @@ fn build_checked(
                 && number(&circuit.parts[id], "before") != number(&circuit.parts[id], "after")
             {
                 hold_step(
-                    part_at(&mut step.0, id, &path.instances),
+                    path.origins.part_mut(&mut step.0, id),
                     number(&circuit.parts[id], "after"),
                 );
                 changed = true;
@@ -465,13 +459,12 @@ fn build_checked(
         .as_ref()
         .is_some_and(|op| !op.held.is_empty())
     {
-        candidate.targets =
-            tuning::targets::collect(source, &path.instances, id, &circuit.parts[id])?.0;
+        candidate.targets = tuning::targets::collect(path.origins, id, &circuit.parts[id])?.0;
     }
     // A literal override has no uses in its parent. Its parameter can
     // still feed several blocks inside the child definition.
     let mut shared_override = false;
-    let [kp, ki] = tuning::pi_targets(source, &candidate, |definition, name| {
+    let [kp, ki] = tuning::pi_targets(path.origins, &candidate, |definition, name| {
         shared_override |= source
             .0
             .body(definition)
@@ -487,13 +480,9 @@ fn build_checked(
     for t in [kp, ki] {
         if shared_override
             || t.uses.len() > 1
-            || t.definition.as_ref().is_some_and(|name| {
-                path.instances
-                    .values()
-                    .filter(|i| i.definition == name)
-                    .count()
-                    > 1
-            })
+            || t.definition
+                .as_ref()
+                .is_some_and(|name| path.origins.shared(name))
         {
             return Err(refusal(
                 pi,
@@ -563,12 +552,11 @@ impl InnerLoop<'_, '_> {
         // the limiter can still feed the duty command or another actuator.
         let fixed = path.substitute(step, cmd, Some(1.))?;
         {
-            let opened = step.flatten()?;
-            let opened = opened.numeric();
-            let after = Path::new(step, &opened.0)?;
+            let view = AnalysisView::new(step)?;
+            let after = Path::new(&view)?;
             if after.signal(outer, drive)
-                || opened
-                    .0
+                || after
+                    .circuit
                     .parts
                     .iter()
                     .any(|(id, p)| power_input(p) && after.signal(outer, id))
@@ -579,7 +567,7 @@ impl InnerLoop<'_, '_> {
                     "Outer PI still drives the power stage after disconnection",
                 ));
             }
-            if pi_clock(opened, pi).map_err(&clock_error)? != clock {
+            if pi_clock(view.numeric(), pi).map_err(&clock_error)? != clock {
                 return Err(clock_error(refusal(
                     pi,
                     "sourceClock",
@@ -589,11 +577,12 @@ impl InnerLoop<'_, '_> {
         }
         if let Some(stop) = stop {
             let op = measure(&self, stop)?;
-            part_at(&mut step.0, &fixed, &path.instances)
+            path.origins
+                .part_mut(&mut step.0, &fixed)
                 .parameters
                 .insert("value".into(), op.value.into());
             for (id, value) in &op.held {
-                hold_step(part_at(&mut step.0, id, &path.instances), *value);
+                hold_step(path.origins.part_mut(&mut step.0, id), *value);
             }
             step.refresh_projection()?;
             return Ok((fixed, Some(op)));

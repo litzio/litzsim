@@ -12,6 +12,7 @@ pub use request::{Preview, request};
 
 use super::{Point, Response, response};
 use crate::circuit::connections::ElectricalNodes;
+use crate::circuit::facts::AnalysisView;
 use crate::circuit::transfer::stored_numbers;
 use crate::circuit::{
     Circuit, Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind,
@@ -455,14 +456,13 @@ pub(in crate::circuit) fn series_pi(
 
 /// Find series compensators for a loop-gain sweep at the given injection.
 pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Error> {
-    let flat = measured.flatten()?;
-    let numeric = flat.numeric();
+    let view = AnalysisView::new(measured)?;
+    let numeric = view.numeric();
     let paths = dependencies(numeric, injection)?;
     let mut result = Candidates {
         advisory: paths.advisory,
         ..Candidates::default()
     };
-    let instances = measured.instance_info();
     for (id, part) in &numeric.0.parts {
         if !matches!(part.kind.as_str(), "pi" | "gain" | TRANSFER_FUNCTION_KIND) {
             continue;
@@ -472,7 +472,7 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
             continue;
         }
         let block = Compensator::read(id, part, paths.periods.get(id.as_str()).copied())?;
-        let (targets, source) = targets::collect(measured, &instances, id, part)?;
+        let (targets, source) = targets::collect(&view.origins, id, part)?;
         let adjacent = |graph: &Graph<'_>| {
             graph
                 .get(id.as_str())

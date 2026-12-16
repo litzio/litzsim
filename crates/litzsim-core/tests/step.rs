@@ -273,6 +273,11 @@ fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
     assert_eq!(path.sum, "X1/ERR");
     let selection = tuning_copy::check(&source, "X1/PI_V").unwrap();
     assert_eq!(selection.sum, path.sum);
+    // ZERO SOC samples at t=0. The PI reads that held sample 100 ns later.
+    let mut copies = tuning_copy::preview(&source, "X1/PI_V").unwrap();
+    let (channel, sample) = copies.record_sampler("VC_V").unwrap().unwrap();
+    assert_eq!(channel, "X1/ZOH_V_out");
+    assert_eq!(sample.schedule, Some((1e-7, 4e-6)));
     assert_eq!(selection.kp.definition.as_deref(), Some("Regulator"));
     assert_eq!(selection.kp.path, "/variables/kp");
     assert_eq!(selection.ki.path, "/parts/PI_V/parameters/ki");

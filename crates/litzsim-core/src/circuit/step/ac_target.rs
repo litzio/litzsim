@@ -3,8 +3,8 @@
 mod signals;
 
 use super::{
-    AC_INJECTION_KIND, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Path, PinKind,
-    number, reaches, refusal, tuning,
+    AC_INJECTION_KIND, AnalysisView, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Path,
+    PinKind, number, reaches, refusal, tuning,
     tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
 };
 use crate::{solver, waves::Channel};
@@ -323,10 +323,10 @@ fn build(
     r: &Request,
     stop: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<Prepared, Error> {
-    let flat = source.flatten()?;
-    let doc = flat.numeric();
-    let path = Path::new(source, &doc.0)?;
-    let sites = sites(doc);
+    let view = AnalysisView::new(source)?;
+    let numeric = view.numeric();
+    let path = Path::new(&view)?;
+    let sites = sites(numeric);
     let mut sweep = source.clone();
     let mut held_command = None;
     let mut held_channel = None;
@@ -334,21 +334,21 @@ fn build(
     let mut chosen = None;
     let pin = match (&r.block_id, &r.pin, &r.net) {
         (Some(pi), None, None) => {
-            let (control, hold) = path.pick_pi(doc, pi)?;
+            let (control, hold) = path.pick_pi(numeric, pi)?;
             let pin = format!("{}.out", control.injection.unwrap_or(control.sensor));
             chosen = Some((control, hold));
             pin
         }
         (None, Some(pin), None) => pin.clone(),
         (None, None, Some(net)) => {
-            let pins = doc
+            let pins = numeric
                 .0
                 .nets
                 .get(net)
                 .ok_or_else(|| refusal(net, "unknownNet", "연결을 찾지 못했습니다."))?;
             if let Some(sender) = pins
                 .iter()
-                .find(|p| doc.0.require_pin(p).ok() == Some(PinKind::SignalOutput))
+                .find(|p| numeric.0.require_pin(p).ok() == Some(PinKind::SignalOutput))
             {
                 sender.clone()
             } else {
@@ -385,12 +385,12 @@ fn build(
     // Infer a loop only at an unambiguous sensor or command connection.
     // A branch or an unrecognized controller is still usable as a custom pair.
     if chosen.is_none() && site.to.len() == 1 {
-        let mut matches = doc
+        let mut matches = numeric
             .0
             .parts
             .iter()
             .filter(|(_, p)| p.kind == "pi")
-            .filter_map(|(pi, _)| path.pick_pi(doc, pi).ok())
+            .filter_map(|(pi, _)| path.pick_pi(numeric, pi).ok())
             .filter(|(c, _)| {
                 let from = part(&site.from);
                 (from == c.sensor && path.signal(part(&site.to[0]), c.pi))
@@ -405,11 +405,9 @@ fn build(
         if let Some(inner) = hold {
             let command = format!("{}.out", inner.feedback.reference);
             held_command = sites.get(&command).cloned();
-            let clock = pi_clock(doc, pi)?;
+            let clock = pi_clock(numeric, pi)?;
             let (fixed, op) = inner.open(&mut sweep, clock, |e| e, stop)?;
-            super::prepare::part_at(&mut sweep.0, &fixed, &path.instances)
-                .record
-                .output = true;
+            path.origins.part_mut(&mut sweep.0, &fixed).record.output = true;
             held_channel = Some(out(&fixed));
             operating_point = op;
         }
@@ -435,13 +433,12 @@ fn build(
                 .extend(site.to.iter().map(|pin| part(pin).to_owned()));
             e
         })? / 10.;
-    let flat_sweep = sweep.flatten()?;
-    let numeric = flat_sweep.numeric();
-    let injected = Path::new(&sweep, &numeric.0)?;
+    let sweep_view = AnalysisView::new(&sweep)?;
+    let injected = Path::new(&sweep_view)?;
     let mut signals = signals::catalog(&path, &sites, &site, &injection);
     let responses = signals::responses(
         &injected,
-        numeric,
+        sweep_view.numeric(),
         control.as_ref(),
         &site,
         &injection,
@@ -469,14 +466,15 @@ fn build(
         {
             continue;
         }
-        let p = super::prepare::part_at(&mut sweep.0, part(&signal.pin), &path.instances);
+        let p = path.origins.part_mut(&mut sweep.0, part(&signal.pin));
         match signal.kind {
             "voltage" => p.record.voltage = true,
             "current" => p.record.current = true,
             _ => p.record.output = true,
         }
     }
-    super::prepare::part_at(&mut sweep.0, &injection, &path.instances)
+    path.origins
+        .part_mut(&mut sweep.0, &injection)
         .record
         .output = true;
     sweep.refresh_projection()?;
