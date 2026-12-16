@@ -248,8 +248,8 @@ pub fn export(path: &Path, out: &Path, args: &[OsString]) -> Result<Value, Value
     let mut runs = Runs::default();
     let source = runs.waveform(path.into())?;
     let wave = source.wave;
-    let start = wave.rows().next().unwrap()[0];
-    let end = wave.last_time().unwrap();
+    let start = wave.first_time();
+    let end = wave.last_time();
     let from = opts.from.unwrap_or(start);
     let to = opts.to.unwrap_or(end);
     if !(from >= start && to <= end && (from < to || start == end && from == to)) {
@@ -265,7 +265,7 @@ pub fn export(path: &Path, out: &Path, args: &[OsString]) -> Result<Value, Value
     }
     let view = wave
         .view(&names, from, to, WIDTH * 2)
-        .map_err(|e| wave_request_error(wave, e))?;
+        .map_err(|e| wave_request_error(wave.channels(), e))?;
     if view.channels[0].points.is_empty() {
         return Err(request_error("No recorded rows in the selected interval"));
     }

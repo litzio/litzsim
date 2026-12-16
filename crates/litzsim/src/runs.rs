@@ -124,28 +124,13 @@ pub struct Runs {
     wave: Option<CachedWave>,
 }
 
-enum CachedWave {
-    Complete {
-        path: PathBuf,
-        stamp: Stamp,
-        wave: waves::Waveform,
-    },
-    Live {
-        path: PathBuf,
-        wave: waves::Waveform,
-    },
-}
-
-impl CachedWave {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Complete { path, .. } | Self::Live { path, .. } => path,
-        }
-    }
+struct CachedWave {
+    path: PathBuf,
+    wave: waves::WaveIndex,
 }
 
 pub struct WaveSource<'a> {
-    pub wave: &'a waves::Waveform,
+    pub wave: waves::Recording<'a>,
     pub complete: bool,
     pub run_id: Option<String>,
     pub circuit: Option<String>,
@@ -153,7 +138,7 @@ pub struct WaveSource<'a> {
 }
 
 impl<'a> WaveSource<'a> {
-    fn new(wave: &'a waves::Waveform, status: Option<Status>) -> Self {
+    fn new(wave: waves::Recording<'a>, status: Option<Status>) -> Self {
         Self {
             wave,
             complete: status.as_ref().is_none_or(|s| s.state == State::Completed),
@@ -180,24 +165,6 @@ pub struct WaveMeasurement<'a> {
     pub complete: bool,
     #[serde(flatten)]
     pub measurement: waves::Measurement<'a>,
-}
-
-/// Tells the result file a waveform was read from apart from one written to the same
-/// path afterwards.
-#[derive(PartialEq)]
-struct Stamp {
-    length: u64,
-    modified: Option<SystemTime>,
-}
-
-impl Stamp {
-    fn of(file: &Path) -> io::Result<Self> {
-        let metadata = fs::metadata(file)?;
-        Ok(Self {
-            length: metadata.len(),
-            modified: metadata.modified().ok(),
-        })
-    }
 }
 
 impl Runs {
@@ -247,11 +214,7 @@ impl Runs {
     /// Deletes a run folder. The cached waveform is held in memory, not as an open
     /// file, so a run shown in this session can be deleted.
     pub fn delete(&mut self, path: PathBuf) -> Response {
-        if self
-            .wave
-            .as_ref()
-            .is_some_and(|cached| cached.path() == path)
-        {
+        if self.wave.as_ref().is_some_and(|cached| cached.path == path) {
             self.wave = None;
         }
         let response = delete(&path)?;
@@ -268,10 +231,10 @@ impl Runs {
         pixels: u32,
     ) -> Result<WaveView<'_>, Value> {
         let WaveSource { wave, complete, .. } = self.waveform(path)?;
-        let written_time = wave.last_time().expect("non-empty waveform");
+        let written_time = wave.last_time();
         let view = wave
             .view(channels, from, to, pixels)
-            .map_err(|err| wave_request_error(wave, err))?;
+            .map_err(|err| wave_request_error(wave.channels(), err))?;
         Ok(WaveView {
             written_time,
             complete,
@@ -288,8 +251,8 @@ impl Runs {
         frequency_hz: Option<f64>,
     ) -> Result<WaveMeasurement<'_>, Value> {
         let WaveSource { wave, complete, .. } = self.waveform(path)?;
-        let written_time = wave.last_time().expect("non-empty waveform");
-        let measurement = measure_waveform(wave, channels, from, to, frequency_hz)?;
+        let written_time = wave.last_time();
+        let measurement = measure_waveform(&wave, channels, from, to, frequency_hz)?;
         Ok(WaveMeasurement {
             written_time,
             complete,
@@ -298,7 +261,7 @@ impl Runs {
     }
 
     /// The waveform of a run folder or a file, along with whether the run
-    /// reached the end of its simulation (or a file was given directly). Final rows
+    /// reached the end of its simulation (or a file was given directly). Final indexes
     /// stay in memory while the file stamp matches; in-progress runs append
     /// newly flushed rows incrementally.
     pub fn waveform(&mut self, path: PathBuf) -> Result<WaveSource<'_>, Value> {
@@ -313,11 +276,7 @@ impl Runs {
         match status.state {
             State::Running | State::Stopping => {
                 let Some(written_time) = status.written_time else {
-                    if self
-                        .wave
-                        .as_ref()
-                        .is_some_and(|cached| cached.path() == path)
-                    {
+                    if self.wave.as_ref().is_some_and(|cached| cached.path == path) {
                         self.wave = None;
                     }
                     return Err(error(
@@ -326,32 +285,19 @@ impl Runs {
                     ));
                 };
                 let staged = path.join(STAGED);
-                let live_result = match &mut self.wave {
-                    Some(CachedWave::Live {
-                        path: cached_path,
-                        wave,
-                    }) if *cached_path == path => {
-                        waves::extend_partial_until(wave, &staged, written_time)
-                    }
-                    _ => {
-                        self.wave = None;
-                        waves::read_partial_until(&staged, written_time).map(|wave| {
-                            self.wave = Some(CachedWave::Live {
-                                path: path.clone(),
-                                wave,
-                            });
-                        })
-                    }
-                };
-                match live_result {
-                    Ok(()) => {
-                        let Some(CachedWave::Live { wave, .. }) = self.wave.as_ref() else {
-                            unreachable!("live waveform loaded");
-                        };
-                        Ok(WaveSource::new(wave, Some(status)))
+                let index = self.wave.take().map(|cache| cache.wave).unwrap_or_default();
+                match index.open_partial(&staged, written_time) {
+                    Ok(published) => {
+                        let cache = self.wave.insert(CachedWave {
+                            path,
+                            wave: Default::default(),
+                        });
+                        Ok(WaveSource::new(
+                            published.cache_in(&mut cache.wave),
+                            Some(status),
+                        ))
                     }
                     Err(err) => {
-                        self.wave = None;
                         if matches!(
                             err.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
@@ -383,11 +329,7 @@ impl Runs {
                 }
             }
             State::Completed | State::Canceled | State::Failed => {
-                if self
-                    .wave
-                    .as_ref()
-                    .is_some_and(|cached| cached.path() == path)
-                {
+                if self.wave.as_ref().is_some_and(|cached| cached.path == path) {
                     self.wave = None;
                 }
                 Err(run_not_completed())
@@ -401,26 +343,15 @@ impl Runs {
         result: &Path,
         status: Option<Status>,
     ) -> Result<WaveSource<'_>, Value> {
-        let stamp = Stamp::of(result).map_err(io_error)?;
-        let reuse = matches!(
-            self.wave.as_ref(),
-            Some(CachedWave::Complete { path, stamp: cached_stamp, .. })
-                if *path == key && *cached_stamp == stamp
-        );
-        if !reuse {
-            // A file that cannot be read leaves nothing to answer from.
-            self.wave = None;
-            let waveform = waves::read(result).map_err(io_error)?;
-            self.wave = Some(CachedWave::Complete {
-                path: key,
-                stamp,
-                wave: waveform,
-            });
-        }
-        let Some(CachedWave::Complete { wave, .. }) = self.wave.as_ref() else {
-            unreachable!("completed waveform loaded");
-        };
-        Ok(WaveSource::new(wave, status))
+        let cache = self.wave.get_or_insert_with(|| CachedWave {
+            path: key.clone(),
+            wave: Default::default(),
+        });
+        cache.path = key;
+        Ok(WaveSource::new(
+            cache.wave.open(result).map_err(io_error)?,
+            status,
+        ))
     }
 }
 
@@ -435,17 +366,20 @@ pub fn wave_info(file: &Path) -> Response {
 }
 
 fn measure_waveform<'a>(
-    wave: &'a waves::Waveform,
+    wave: &waves::Recording<'a>,
     channels: &[String],
     from: f64,
     to: f64,
     frequency_hz: Option<f64>,
 ) -> Result<waves::Measurement<'a>, Value> {
     wave.measure_with_frequency(channels, from, to, frequency_hz)
-        .map_err(|err| wave_request_error(wave, err))
+        .map_err(|err| wave_request_error(wave.channels(), err))
 }
 
-pub fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
+pub fn wave_request_error(channels: &[waves::Channel], err: io::Error) -> Value {
+    if err.kind() != io::ErrorKind::InvalidData {
+        return io_error(err);
+    }
     let mut response = error("invalidWaveRequest", err.to_string());
     if let Some(channel) = err
         .get_ref()
@@ -453,7 +387,7 @@ pub fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
     {
         response["channel"] = json!(channel.0);
         response["availableChannels"] = json!(
-            wave.channels()
+            channels
                 .iter()
                 .map(|channel| &channel.name)
                 .collect::<Vec<_>>()

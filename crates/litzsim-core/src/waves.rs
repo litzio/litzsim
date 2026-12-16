@@ -10,6 +10,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+mod recording;
+use recording::Query;
+pub use recording::{Recording, WaveIndex};
 mod step;
 pub use step::{
     StepMetrics, StepResponse, StepSample, StepWindow, sampled_step_response, step_response,
@@ -1498,6 +1501,35 @@ fn read_header_partial(input: &mut impl Read, file_size: u64) -> io::Result<Part
     })
 }
 
+fn read_values(
+    added: &mut [f64],
+    read: impl FnOnce(&mut [u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: The destination is initialized and exclusively borrowed.
+        // u8 is less strictly aligned than f64, all bit patterns are valid
+        // f64, and on little-endian hosts the file has native byte order.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(
+                added.as_mut_ptr().cast::<u8>(),
+                std::mem::size_of_val(added),
+            )
+        };
+        read(bytes)?;
+    }
+    #[cfg(target_endian = "big")]
+    {
+        let mut buffer = vec![0u8; std::mem::size_of_val(added)];
+        let bytes = &mut buffer[..];
+        read(bytes)?;
+        for (value, cell) in added.iter_mut().zip(bytes.chunks_exact(8)) {
+            *value = f64::from_le_bytes(cell.try_into().unwrap());
+        }
+    }
+    Ok(())
+}
+
 fn read_rows_into(
     input: &mut impl Read,
     samples: &mut Vec<f64>,
@@ -1516,35 +1548,13 @@ fn read_rows_into(
         .map_err(|_| invalid("waveform too large to read into memory"))?;
     let row_bytes = width * 8;
     let chunk_rows = (FILE_BATCH_BYTES / row_bytes).max(1);
-    #[cfg(target_endian = "big")]
-    let mut buffer = vec![0u8; chunk_rows * row_bytes];
     let mut remaining = row_count as usize;
     while remaining > 0 {
         let batch = remaining.min(chunk_rows);
         let start = samples.len();
         samples.resize(start + batch * width, 0.0);
         let added = &mut samples[start..];
-        #[cfg(target_endian = "little")]
-        {
-            // SAFETY: The destination is initialized and exclusively borrowed.
-            // u8 is less strictly aligned than f64, all bit patterns are valid
-            // f64, and on little-endian hosts the file has native byte order.
-            let bytes = unsafe {
-                std::slice::from_raw_parts_mut(
-                    added.as_mut_ptr().cast::<u8>(),
-                    std::mem::size_of_val(added),
-                )
-            };
-            input.read_exact(bytes)?;
-        }
-        #[cfg(target_endian = "big")]
-        {
-            let bytes = &mut buffer[..batch * row_bytes];
-            input.read_exact(bytes)?;
-            for (value, cell) in added.iter_mut().zip(bytes.chunks_exact(8)) {
-                *value = f64::from_le_bytes(cell.try_into().unwrap());
-            }
-        }
+        read_values(added, |bytes| input.read_exact(bytes))?;
         for row in added.chunks_exact(width) {
             let time = row[0];
             if !time.is_finite() {
@@ -2031,6 +2041,7 @@ fn interpolate(a: (f64, f64), b: (f64, f64), time: f64) -> f64 {
     a.1 + (b.1 - a.1) * (time - a.0) / (b.0 - a.0)
 }
 
+#[derive(Clone)]
 struct Interval {
     previous: f64,
     area: f64,
@@ -2133,22 +2144,64 @@ impl Waveform {
         pixels: u32,
     ) -> io::Result<View<'_>> {
         self.require_resident_prefix()?;
+        Query::resident(self).view(channels, from, to, pixels)
+    }
+
+    /// Values at two cursor times, in either order, their differences and
+    /// statistics of the interval between them.
+    ///
+    /// Each cursor reports the original row nearest to its time (the earlier
+    /// row on a tie). The statistics treat the signal as the straight lines
+    /// joining original rows, as the plot draws it, over the part of
+    /// `from..=to` covered by the result: the time average, RMS, minimum and
+    /// maximum, with interpolated values at both ends of the interval.
+    pub fn measure(&self, channels: &[String], from: f64, to: f64) -> io::Result<Measurement<'_>> {
+        self.measure_with_frequency(channels, from, to, None)
+    }
+
+    /// Optionally integrate 2/T * x(t) * exp(-i 2π f t) over the full window.
+    /// The caller chooses a whole number of cycles to reject DC.
+    pub fn measure_with_frequency(
+        &self,
+        channels: &[String],
+        from: f64,
+        to: f64,
+        frequency_hz: Option<f64>,
+    ) -> io::Result<Measurement<'_>> {
+        self.require_resident_prefix()?;
+        Query::resident(self).measure_with_frequency(channels, from, to, frequency_hz)
+    }
+
+    fn row(&self, row: usize) -> &[f64] {
+        let width = self.channels.len();
+        &self.samples[row * width..][..width]
+    }
+}
+
+impl<'a> Query<'a, '_> {
+    fn view(
+        mut self,
+        channels: &[String],
+        from: f64,
+        to: f64,
+        pixels: u32,
+    ) -> io::Result<View<'a>> {
         let width = to - from;
         if !width.is_finite() || width < 0.0 || pixels == 0 || channels.is_empty() {
             return Err(invalid(
                 "Expected a finite time range, positive pixels and channels",
             ));
         }
-        let start = self.time_bound(|t| t < from);
-        let end = self.time_bound(|t| t <= to);
+        let start = self.time_bound(|t| t < from)?;
+        let end = self.time_bound(|t| t <= to)?;
         let columns = self.columns(channels)?;
-        let mut cached = self
-            .summaries
-            .as_ref()
-            .filter(|_| start < end && self.rows().len() >= SUMMARY_MIN_ROWS)
+        let memory = self.memory();
+        let mut cached = memory
+            .and_then(|wave| wave.summaries.as_ref())
+            .filter(|_| start < end && self.count >= SUMMARY_MIN_ROWS)
             .map(|cache| cache.lock().unwrap());
         let summaries = cached.as_mut().map(|cache| {
-            self.extend_summaries(cache, &columns);
+            memory.unwrap().extend_summaries(cache, &columns);
             cache.as_slice()
         });
         let mut series: Vec<_> = columns
@@ -2178,33 +2231,51 @@ impl Waveform {
             }
             first
         };
+        self.view_window(end - start, pixels);
         let mut begin = start;
         let mut next_edge = f64::NEG_INFINITY;
         let mut extremes = vec![Extremes::at(start, 0.0); columns.len()];
         let mut row = start;
         while row < end {
-            let values = self.row(row);
-            if values[0] >= next_edge {
+            let block = self.block(row, end);
+            let time = match block {
+                Some(block) => block[0].low.1,
+                None => self.row(row)?[0],
+            };
+            if time >= next_edge {
                 if row > begin {
-                    self.emit(start..end, &columns, &extremes, &mut series);
+                    self.emit(start..end, &columns, &extremes, &mut series)?;
                 }
                 begin = row;
-                for (&column, extremes) in columns.iter().zip(&mut extremes) {
-                    *extremes = Extremes::at(row, values[column]);
-                }
-                let next = bucket(values[0]) + 1;
+                let next = bucket(time) + 1;
                 next_edge = if next < pixels {
                     edge(next)
                 } else {
                     f64::INFINITY
                 };
+                for (&column, extremes) in columns.iter().zip(&mut extremes) {
+                    *extremes = match block {
+                        Some(b) if b[0].high.1 < next_edge => b[column],
+                        _ => Extremes::at(row, self.row(row)?[column]),
+                    };
+                }
+            }
+            if let Some(block) = block
+                && block[0].high.1 < next_edge
+            {
+                for (&column, extremes) in columns.iter().zip(&mut extremes) {
+                    extremes.merge(block[column]);
+                }
+                row += self.block_rows();
+                continue;
             }
             // Timestamps are nondecreasing. The last row suffices to check
             // that the entire aligned block stays in this pixel bucket.
             if let Some(summaries) = summaries
                 && row.is_multiple_of(BLOCK_ROWS)
             {
-                let fits = |size| end - row >= size && self.row(row + size - 1)[0] < next_edge;
+                let fits =
+                    |size| end - row >= size && memory.unwrap().row(row + size - 1)[0] < next_edge;
                 let size = if row.is_multiple_of(GROUP_ROWS) && fits(GROUP_ROWS) {
                     GROUP_ROWS
                 } else if fits(BLOCK_ROWS) {
@@ -2226,15 +2297,16 @@ impl Waveform {
                     continue;
                 }
             }
+            let values = self.row(row)?;
             for (&column, extremes) in columns.iter().zip(&mut extremes) {
                 extremes.merge(Extremes::at(row, values[column]));
             }
             row += 1;
         }
         if begin < end {
-            self.emit(start..end, &columns, &extremes, &mut series);
+            self.emit(start..end, &columns, &extremes, &mut series)?;
             for (&column, series) in columns.iter().zip(&mut series) {
-                self.push_point(series, end - 1, column);
+                self.push_point(series, end - 1, column)?;
             }
         }
         Ok(View {
@@ -2243,59 +2315,50 @@ impl Waveform {
         })
     }
 
-    /// Values at two cursor times, in either order, their differences and
-    /// statistics of the interval between them.
-    ///
-    /// Each cursor reports the original row nearest to its time (the earlier
-    /// row on a tie). The statistics treat the signal as the straight lines
-    /// joining original rows, as the plot draws it, over the part of
-    /// `from..=to` covered by the result: the time average, RMS, minimum and
-    /// maximum, with interpolated values at both ends of the interval.
-    pub fn measure(&self, channels: &[String], from: f64, to: f64) -> io::Result<Measurement<'_>> {
-        self.measure_with_frequency(channels, from, to, None)
-    }
-
-    /// Optionally integrate 2/T * x(t) * exp(-i 2π f t) over the full window.
-    /// The caller chooses a whole number of cycles to reject DC.
-    pub fn measure_with_frequency(
-        &self,
+    fn measure_with_frequency(
+        mut self,
         channels: &[String],
         from: f64,
         to: f64,
         frequency_hz: Option<f64>,
-    ) -> io::Result<Measurement<'_>> {
-        self.require_resident_prefix()?;
+    ) -> io::Result<Measurement<'a>> {
         if !from.is_finite() || !to.is_finite() || channels.is_empty() {
             return Err(invalid("Expected finite cursor times and channels"));
         }
         if frequency_hz.is_some_and(|hz| hz <= 0.0 || !hz.is_finite()) {
             return Err(invalid("Expected a positive finite frequency in Hz"));
         }
-        let last = self.rows().len() - 1;
+        let last = self.count - 1;
         let (low, high) = (
-            from.min(to).max(self.row(0)[0]),
-            from.max(to).min(self.row(last)[0]),
+            from.min(to).max(self.row(0)?[0]),
+            from.max(to).min(self.row(last)?[0]),
         );
-        let (from_row, to_row) = (self.nearest(from), self.nearest(to));
+        let (from_row, to_row) = (self.nearest(from)?, self.nearest(to)?);
         let columns = self.columns(channels)?;
         let full = low < high && low == from.min(to) && high == from.max(to);
         let hz = frequency_hz.filter(|_| full);
         let width = high - low;
-        let intervals = (low <= high).then(|| self.intervals(&columns, low, high, hz));
+        let intervals = (low <= high)
+            .then(|| self.intervals(&columns, low, high, hz))
+            .transpose()?;
+        let channels_ref = self.channels;
+        let a = self.row(from_row)?.to_vec();
+        let b = self.row(to_row)?;
+
         let channels: Vec<_> = columns
             .into_iter()
             .enumerate()
             .map(|(slot, column)| {
-                let point = |row| Point {
+                let point = |row, values: &[f64]| Point {
                     row,
-                    t_s: self.row(row)[0],
-                    value: self.row(row)[column],
+                    t_s: values[0],
+                    value: values[column],
                 };
                 let interval = intervals.as_ref().map(|stats| &stats[slot]);
-                let (from, to) = (point(from_row), point(to_row));
+                let (from, to) = (point(from_row, &a), point(to_row, b));
                 Statistics {
-                    name: &self.channels[column].name,
-                    unit: &self.channels[column].unit,
+                    name: &channels_ref[column].name,
+                    unit: &channels_ref[column].unit,
                     delta: to.value - from.value,
                     from,
                     to,
@@ -2367,58 +2430,74 @@ impl Waveform {
         Ok(columns)
     }
 
-    fn nearest(&self, time: f64) -> usize {
-        let after = self.time_bound(|t| t < time);
+    fn nearest(&mut self, time: f64) -> io::Result<usize> {
+        let after = self.time_bound(|t| t < time)?;
         if after == 0 {
-            return 0;
+            return Ok(0);
         }
-        if after == self.rows().len() {
-            return after - 1;
+        if after == self.count {
+            return Ok(after - 1);
         }
         let before = after - 1;
-        if time - self.row(before)[0] <= self.row(after)[0] - time {
-            before
-        } else {
-            after
-        }
+        Ok(
+            if time - self.row(before)?[0] <= self.row(after)?[0] - time {
+                before
+            } else {
+                after
+            },
+        )
     }
 
     /// The value on the line between the original rows around `time`, inside
     /// the result. At a discontinuity (two rows at `time`) `after` picks the
     /// right limit and otherwise the left limit.
-    fn value_at(&self, column: usize, time: f64, after: bool) -> f64 {
+    fn value_at(&mut self, column: usize, time: f64, after: bool) -> io::Result<f64> {
         let next = if after {
-            self.time_bound(|t| t <= time)
+            self.time_bound(|t| t <= time)?
         } else {
-            self.time_bound(|t| t < time)
+            self.time_bound(|t| t < time)?
         };
-        if next == self.rows().len() {
-            return self.row(next - 1)[column];
+        if next == self.count {
+            return Ok(self.row(next - 1)?[column]);
         }
-        if next == 0 || self.row(next)[0] == time {
-            return self.row(next)[column];
+        if next == 0 || self.row(next)?[0] == time {
+            return Ok(self.row(next)?[column]);
         }
-        let (a, b) = (self.row(next - 1), self.row(next));
-        interpolate((a[0], a[column]), (b[0], b[column]), time)
+        let a = self.row(next - 1)?;
+        let a = (a[0], a[column]);
+        let b = self.row(next)?;
+        Ok(interpolate(a, (b[0], b[column]), time))
     }
 
     /// Average, RMS, minimum and maximum of the joined rows over `low..=high`.
     /// The interval starts with the right limit and ends with the left limit
     /// of a discontinuity; its two rows add no area. A zero-width interval at
     /// a discontinuity takes the left limit, as the cursor rows do.
-    fn intervals(&self, columns: &[usize], low: f64, high: f64, hz: Option<f64>) -> Vec<Interval> {
+    fn intervals(
+        &mut self,
+        columns: &[usize],
+        low: f64,
+        high: f64,
+        hz: Option<f64>,
+    ) -> io::Result<Vec<Interval>> {
+        if hz.is_none()
+            && let Some(full) = self.full(low, high)
+        {
+            return Ok(columns.iter().map(|&c| full[c].clone()).collect());
+        }
         let mut intervals: Vec<_> = columns
             .iter()
-            .map(|&column| Interval::new(self.value_at(column, low, low < high)))
-            .collect();
+            .map(|&column| self.value_at(column, low, low < high).map(Interval::new))
+            .collect::<io::Result<_>>()?;
         if low == high {
-            return intervals;
+            return Ok(intervals);
         }
-        let stride = self.channels.len();
-        let start = self.time_bound(|t| t <= low);
-        let end = self.time_bound(|t| t < high);
+        let start = self.time_bound(|t| t <= low)?;
+        let end = self.time_bound(|t| t < high)?;
         let mut previous = low;
-        for row in self.samples[start * stride..end * stride].chunks_exact(stride) {
+        self.window(FILE_BATCH_BYTES);
+        for index in start..end {
+            let row = self.row(index)?;
             let h = row[0] - previous;
             let weights = hz.map(|f| FourierWeights::new(f, previous, h));
             for (interval, &column) in intervals.iter_mut().zip(columns) {
@@ -2426,39 +2505,35 @@ impl Waveform {
             }
             previous = row[0];
         }
+        self.window(0);
         let h = high - previous;
         let weights = hz.map(|f| FourierWeights::new(f, previous, h));
         for (interval, &column) in intervals.iter_mut().zip(columns) {
-            interval.add(h, self.value_at(column, high, false), weights.as_ref());
+            interval.add(h, self.value_at(column, high, false)?, weights.as_ref());
         }
-        intervals
+        Ok(intervals)
     }
 
-    fn row(&self, row: usize) -> &[f64] {
-        let width = self.channels.len();
-        &self.samples[row * width..][..width]
-    }
-
-    fn time_bound(&self, before: impl Fn(f64) -> bool) -> usize {
-        let (mut low, mut high) = (0, self.rows().len());
+    fn time_bound(&mut self, before: impl Fn(f64) -> bool) -> io::Result<usize> {
+        let (mut low, mut high) = self.search_range(&before);
         while low < high {
             let mid = low + (high - low) / 2;
-            if before(self.row(mid)[0]) {
+            if before(self.row(mid)?[0]) {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
-        low
+        Ok(low)
     }
 
     fn emit(
-        &self,
+        &mut self,
         visible: Range<usize>,
         columns: &[usize],
         extremes: &[Extremes],
         series: &mut [Series<'_>],
-    ) {
+    ) -> io::Result<()> {
         for ((&column, extremes), series) in columns.iter().zip(extremes).zip(series) {
             let Extremes {
                 low: (low, minimum),
@@ -2467,66 +2542,70 @@ impl Waveform {
             series.minimum = Some(series.minimum.map_or(minimum, |old| old.min(minimum)));
             series.maximum = Some(series.maximum.map_or(maximum, |old| old.max(maximum)));
             if series.points.is_empty() {
-                self.push_point(series, visible.start, column);
+                self.push_point(series, visible.start, column)?;
             }
             for row in [low.min(high), low.max(high)] {
                 // Include the immediate neighbors of a sharp peak, even when
                 // one of the neighbors belongs to a different pixel bucket.
                 // Two rows at one time are both sides of a discontinuity; a
                 // peak there is judged against the rows around the pair.
-                let rows = self.rows().len();
-                let twin = |a: usize, b: usize| self.row(a)[0] == self.row(b)[0];
-                let start = if row > 0 && twin(row - 1, row) {
+                let rows = self.count;
+                let time = self.row(row)?[0];
+                let start = if row > 0 && self.row(row - 1)?[0] == time {
                     row - 1
                 } else {
                     row
                 };
-                let end = if row + 1 < rows && twin(row, row + 1) {
+                let end = if row + 1 < rows && self.row(row + 1)?[0] == time {
                     row + 1
                 } else {
                     row
                 };
                 if start > 0 && end + 1 < rows {
-                    let before = self.row(start - 1)[column];
-                    let value = self.row(row)[column];
-                    let after = self.row(end + 1)[column];
-                    let level = self.row(start)[column] == self.row(end)[column];
+                    let before = self.row(start - 1)?[column];
+                    let value = self.row(row)?[column];
+                    let after = self.row(end + 1)?[column];
+                    let level = self.row(start)?[column] == self.row(end)?[column];
                     if level
                         && ((value > before && value > after) || (value < before && value < after))
                     {
                         let first = (start - 1).max(visible.start);
                         let last = (end + 1).min(visible.end - 1);
                         for sample in first..=last {
-                            self.push_point(series, sample, column);
+                            self.push_point(series, sample, column)?;
                         }
                         continue;
                     }
                 }
-                self.push_point(series, row, column);
+                self.push_point(series, row, column)?;
             }
         }
+        Ok(())
     }
 
-    fn push_point(&self, series: &mut Series<'_>, row: usize, column: usize) {
+    fn push_point(&mut self, series: &mut Series<'_>, row: usize, column: usize) -> io::Result<()> {
         // Keep the other side of a selected step, even if it tied an earlier
         // extremum. Equal timestamps always belong to the same visible bucket.
-        let values = self.row(row);
-        let other_limit = |i| {
-            let other = self.row(i);
-            values[0] == other[0] && values[column] != other[column]
+        let values = self.row(row)?;
+        let (time, value) = (values[0], values[column]);
+        let count = self.count;
+        let mut other_limit = |i| -> io::Result<bool> {
+            let other = self.row(i)?;
+            Ok(time == other[0] && value != other[column])
         };
-        let first = row - usize::from(row > 0 && other_limit(row - 1));
-        let last = row + usize::from(row + 1 < self.rows().len() && other_limit(row + 1));
+        let first = row - usize::from(row > 0 && other_limit(row - 1)?);
+        let last = row + usize::from(row + 1 < count && other_limit(row + 1)?);
         for row in first..=last {
             if series.points.last().is_some_and(|point| point.row >= row) {
                 continue;
             }
-            let values = self.row(row);
+            let values = self.row(row)?;
             series.points.push(Point {
                 row,
                 t_s: values[0],
                 value: values[column],
             });
         }
+        Ok(())
     }
 }
