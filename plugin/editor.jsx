@@ -21,7 +21,7 @@ import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
-import { AcPanel, useAcSweep } from "./ac-sweep.jsx";
+import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
@@ -1247,6 +1247,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
   const ac = useAcSweep(adapter, file);
+  const acDrawing = useAcDrawing(adapter, file, sheet, ac, leftView === "ac", () => {
+    if (leftView !== "ac") toggleView("ac");
+    if (selected.wires.length) setSelected(EMPTY_SELECTION);
+    setHoverSegment(null);
+    fitPending.current = true;
+    clearWire();
+  });
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = runTuningCommand;
@@ -1270,7 +1277,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
       }
       if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
-      if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings), comparison: { token, sweepId } })) {
+      if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings, ac.result.target), comparison: { token, sweepId } })) {
         updateRun(null);
         return true;
       }
@@ -1914,6 +1921,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     symbolClick.current.down = null;
     const active = drawing.current;
     if (event.button !== 0 || space.current) return;
+    if (acDrawing.hit(event)) return;
     if (active?.mode !== "click") return;
     const at = sceneFromClient(event.clientX, event.clientY);
     const target = at && wireTarget(sheet.layout, at, active.source, zoom);
@@ -2562,6 +2570,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       run: () => edit([{ op: "expandSubcircuit", id: selectedId }], { review: confirmShortedSources }) },
   ] : [];
   const menu = [
+    ...acDrawing.actions,
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
     ...recordingActions(sheet, selectedId, busy, edit),
@@ -2685,7 +2694,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>
             <AcPanel key={file} {...{ ui, adapter, sheet, file, ac }} start={startAcSweep}
               disabled={running || sweep.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
-              find={() => { toggleView("library"); setQuery("AC 주입"); }} />
+              drawing={acDrawing} />
           </section>}
           {sweepPanel && <section ref={leftPanelRef} id={leftPanelId} aria-label="스윕" data-left-view="sweep"
             style={{ ...leftPanelStyle, minWidth: 392, fontSize: "var(--font-size-sm)",
@@ -2705,6 +2714,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
+                acDrawing.menuTarget(wire ? { net: wire.netId } : event.target.dataset);
                 loadWaveMenu(extractAnchor.current ?? selectedId);
                 setMenuWire(wire);
               }}
@@ -2717,7 +2727,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                <Schematic acMarkers={acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}

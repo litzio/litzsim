@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { failureText, postSignal, sameFile } from "./rules.js";
+import { postSignal, sameFile } from "./rules.js";
 import { observeRun, RUN_POLL_MS } from "./run-progress.js";
-import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
+import { drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 const row = { display: "flex", alignItems: "center", gap: "var(--space-2)" };
@@ -74,79 +74,195 @@ export function useAcSweep(adapter, file) {
     hint: point ? `${point.frequency_Hz.toFixed(2)} Hz · ${pointState(point)}` : result && acState(result) };
 }
 
-export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find }) {
+const roles = { output: "출력", reference: "기준" };
+const inks = { output: "var(--id-color-accent-blue)", reference: "var(--id-color-success)" };
+const purple = "var(--id-color-accent)";
+const border = "var(--border-width) solid var(--id-color-border)";
+
+function usePlan(adapter, document, op, input) {
+  const [plan, setPlan] = useState({});
+  const key = input && JSON.stringify(input);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const update = reply => { if (live) setPlan({ document, key, ...reply }); };
+    adapter.call(op, { document, ...JSON.parse(key) }).then(update, error => update({ error }));
+    return () => { live = false; };
+  }, [adapter, document, op, key]);
+  return key && plan.document === document && plan.key === key ? plan : {};
+}
+
+export function useAcDrawing(adapter, file, sheet, ac, visible, open) {
+  const { result, active, change, form } = ac;
+  useEffect(() => {
+    if (result?.sweepId) postSignal(adapter.channel, { type: "acQuery", file, sweepId: result.sweepId });
+  }, [file, result?.sweepId, adapter.channel]);
+  const document = sheet?.rootDocument;
+  const [context, setContext] = useState({});
+  const [display, setDisplay] = useState({});
+  const [pick, setPick] = useState();
+  const [editing, setEditing] = useState(false);
+  const matches = result && sheet && matchesAcCircuit(result, sheet.revision, sheet.layout.simulationRevision);
+  const viewing = result?.done && !editing && (result.state !== "canceled" || display.selected) && !result.error;
+  const setup = visible && !viewing && !active;
+  const catalog = usePlan(adapter, document, "acSweepPreview", setup && !form.target && document && {});
+  const injection = acBlock(catalog.candidates ?? {});
+  const target = form.target ?? (injection ? { pin: injection + ".out" } : null);
+  const base = usePlan(adapter, document, "acSweepPreview", setup && target && { settings: { target } });
+  const settings = acSettings(form, { ...target, ...form.pair });
+  const plan = usePlan(adapter, document, "acSweepPreview", setup && target && settings && { settings });
+  const current = display.sweepId && display.sweepId === result?.sweepId ? display : null;
+  const measured = matches && result.selection && (current?.selected
+    ? { ...result.selection, selected: current.selected } : result.selection);
+  const selection = setup ? plan.selection ?? base.selection : (visible || current) && measured;
+  const marked = setup && selection && form.pair && !plan.selection
+    ? { ...selection, selected: form.pair } : selection;
+  const latest = useRef();
+  const send = payload => postSignal(adapter.channel, { file, sweepId: result?.sweepId, ...payload });
+  function begin(target) {
+    setEditing(true);
+    setPick(null);
+    if (target) {
+      const { output, reference, ...site } = target;
+      change({ target: site, pair: output && reference ? { output, reference } : undefined, custom: false });
+    } else change({ target, pair: undefined, custom: false });
+    open();
+  }
+  function choose(pair, custom = true) {
+    setPick(null);
+    change({ pair, custom });
+  }
+  useEffect(() => { setEditing(false); setPick(null); setDisplay({}); }, [file, result?.sweepId]);
+  useEffect(() => { setPick(null); }, [visible, sheet?.revision]);
+  latest.current = message => {
+    if (!result || result.sweepId !== message.sweepId || !sameFile(file, message.file)) return;
+    if (message.type === "acDisplay") {
+      setDisplay(message.selected ? message : {});
+      if (message.focus) { setEditing(false); setPick(null); }
+    }
+    if (message.type === "acSetup" && matches && !active) {
+      // A different injection uses the core's own starting pair and automatic peak.
+      begin(message.target);
+      change({ manualPeak: false });
+    }
+  };
+  useEffect(() => adapter.channel?.subscribe(m => { if (m) latest.current(m); }), [adapter.channel]);
+  function menuTarget(data) {
+    const target = drawingTarget(sheet, data);
+    setContext({ target, sheet });
+    if (!target) return;
+    adapter.call("acTarget", { document, target }).then(
+      () => finish({ ready: true }), e => finish({ reason: e.message }));
+    function finish(state) {
+      setContext(prev => prev.target === target ? { ...prev, ...state } : prev);
+    }
+  }
+  const reason = active ? "AC 스윕을 먼저 중지하세요." : context.reason ?? (!context.ready && "위치 확인 중");
+  const actions = context.target && context.sheet === sheet ? [{
+    id: "ac-sweep", group: "ac", label: "AC 스윕" + (reason ? " · " + reason : ""),
+    disabled: !!reason, run: () => begin(context.target),
+  }] : [];
+  const role = setup ? pick?.role : current?.role;
+  function startPick(role) {
+    if (setup) setPick(role && { role });
+    else send({ type: "acPick", role });
+  }
+  function hit(event) {
+    if (!role || !selection) return false;
+    if (event.target.closest("[data-ac-marker]")) return false;
+    const options = drawingChannels(sheet, selection, event.target.dataset);
+    if (setup) {
+      if (options.length === 1) choose({ ...pairOf(selection.selected), ...form.pair, [role]: options[0] });
+      else setPick({ role, options });
+    } else send({ type: "acPicked", role, options });
+    event.stopPropagation();
+    return true;
+  }
+  return { actions, menuTarget, hit, setup, viewing, matches, target, plan, settings, selection, choose,
+    begin, defaults: plan.defaults ?? base.defaults ?? {}, error: catalog.error, pick, startPick,
+    markers: marked && { trail: sheet.trail, selection: marked,
+      targetPin: setup ? target.injectAt ?? target.pin : result.target?.injectAt ?? result.target?.pin,
+      pick: setup || current?.enabled ? startPick : null } };
+}
+
+export function Location({ selection, operatingPoint }) {
+  return <>
+    <span style={{ color: purple, overflowWrap: "anywhere" }}><b>+∿ 교란</b>　{siteName(selection.site)}</span>
+    {selection.heldCommand && <span style={{ color: "var(--id-color-warning)" }}>
+      지령 고정　{siteName(selection.heldCommand)}{operatingPoint && " · " + heldValue(selection, operatingPoint)}
+    </span>}
+  </>;
+}
+
+export function Signals({ ui, selection, draft, choose, pick, startPick, canPick = true }) {
+  const values = { ...pairOf(selection.selected), ...draft };
+  const options = Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }));
+  return <>
+    {Object.entries(roles).map(([key, label]) => <div key={key} style={row}>
+      <b style={{ color: inks[key] }}>{label}</b>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <ui.Select compact hideLabel label={label + " 신호"} value={values[key]} options={options}
+          onValueChange={value => choose({ ...values, [key]: value })} />
+      </div>
+      {canPick && <ui.Button variant="ghost" size="sm" aria-pressed={pick?.role === key} onClick={() => startPick(key)}>
+        도면에서</ui.Button>}
+    </div>)}
+    {pick?.role && <div style={{ ...row, flexWrap: "wrap" }}>
+      {pick.options?.length ? pick.options.map(value =>
+        <ui.Button key={value} size="sm" onClick={() => choose({ ...values, [pick.role]: value })}>{signalName(selection, value)}</ui.Button>)
+        : <span>{pick.options ? "고를 수 없는 위치입니다. " : ""}도면에서 {roles[pick.role]} 신호를 누르세요.</span>}
+      <ui.Button variant="ghost" size="sm" onClick={() => startPick(null)}>취소</ui.Button>
+    </div>}
+  </>;
+}
+
+export function PairError({ ui, error, pair, choose }) {
+  return <div style={{ ...danger, ...row, flexWrap: "wrap" }} role="alert">
+    <span>{error.message}</span>
+    {error.reason === "injectionBetween" && error.expected && <ui.Button size="sm"
+      onClick={() => choose({ ...pair, reference: error.expected })}>교란 직후를 기준으로</ui.Button>}
+  </div>;
+}
+
+export function AcPanel({ ui, adapter, sheet, file, ac, drawing, disabled, start }) {
   const { form, change, active, result } = ac;
-  const document = sheet.rootDocument;
-  const [catalog, setCatalog] = useState({});
-  const [preview, setPreview] = useState({});
+  const { setup, viewing, target, selection, settings, plan, matches, choose } = drawing;
   const [details, setDetails] = useState(false);
   const peakField = useRef();
-  useEffect(() => {
-    let live = true;
-    adapter.call("acSweepPreview", { document }).then(
-      reply => { if (live) setCatalog({ document, ...reply }); },
-      error => { if (live) setCatalog({ document, error }); });
-    return () => { live = false; };
-  }, [adapter, document]);
-  const current = catalog.document === document ? catalog : {};
-  const candidates = current.candidates ?? {};
-  const blockId = acBlock(candidates, form.blockId);
-  const settings = acSettings(form, blockId);
-  const request = settings && blockId && JSON.stringify(settings);
-  useEffect(() => {
-    if (!request) return;
-    let live = true;
-    adapter.call("acSweepPreview", { document, settings: JSON.parse(request) }).then(
-      reply => { if (live) setPreview({ document, request, ...reply }); },
-      error => { if (live) setPreview({ document, request, error }); });
-    return () => { live = false; };
-  }, [adapter, document, request]);
-
-  const plan = request && preview.document === document && preview.request === request ? preview : {};
-  const defaults = plan.defaults ?? {};
-  const channels = Object.entries(plan.channels ?? current.channels ?? {}).map(([value, unit]) =>
-    ({ value, label: unit === "1" ? value : value + " (" + unit + ")" }));
-  const blocks = Object.keys(candidates);
-  const empty = current.candidates && !blocks.length;
-  const matches = result && matchesAcCircuit(result, sheet.revision, sheet.layout.simulationRevision);
-  const failed = ac.error ?? current.error ?? plan.error ??
+  const defaults = drawing.defaults;
+  const failed = ac.error ?? plan.error ?? drawing.error ??
     (matches && result.error?.code === "peakRequired" && !form.manualPeak && result.error);
   const field = (key, label, placeholder) => <ui.Input compact aria-label={label} value={form[key] ?? ""}
     placeholder={String(placeholder ?? "")} disabled={active} onChange={e => change({ [key]: e.target.value })} />;
-  const select = (key, label, options, value = form[key] ?? "") => <ui.Select compact hideLabel label={label}
-    value={value} placeholder={key === "input" ? undefined : "선택…"} disabled={active} options={options} onValueChange={value => change({ [key]: value })} />;
+
   const auto = (key, label) => <ui.Select compact hideLabel label={label + " 방식"} disabled={active}
     value={form[key] ? "manual" : "auto"} onValueChange={v => change({ [key]: v === "manual" })}
     options={[{ value: "auto", label: "자동" }, { value: "manual", label: "직접" }]} />;
   const grid = { ...pair, gridTemplateColumns: "94px minmax(0, 1fr)", alignItems: "center", gap: "var(--space-2)" };
   return <>
     <h3 style={{ margin: 0 }}>AC 스윕</h3>
-    {empty ? <>
-      <strong>AC 주입 블록이 없습니다</strong>
-      <span>부품 → 제어 → 지령·신호원에서 AC 주입을 꺼내 센서 출력과 샘플러 입력 사이에 놓으세요.</span>
-      <ui.Button onClick={find}>부품에서 찾기</ui.Button>
-    </> : current.candidates && <>
-      <div style={grid}>
-        주입 블록
-        {select("blockId", "주입 블록", blocks.filter(id => !candidates[id]).map(value => ({ value, label: value })), blockId)}
-        {blocks.filter(id => candidates[id]).map(id => <span key={id} style={{ ...muted, gridColumn: "1/-1" }}>
-          {id} · 블록 또는 상위 사용처 비활성</span>)}
-        측정
-        {select("mode", "측정", [{ value: "loop", label: "루프 이득" }, { value: "transfer", label: "전송비" }])}
-        {form.mode === "transfer" && <>
-          출력 신호{select("output", "출력 신호", channels)}
-          입력 신호{select("input", "입력 신호", [{ value: "", label: "주입 직후" }, ...channels])}
-        </>}
-      </div>
-      <div style={{ ...grid, borderTop: "var(--border-width) solid var(--id-color-border)", paddingTop: "var(--space-2)" }}>
+    {setup && !target && <span>도면에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요.</span>}
+    {setup && target && <>
+      {selection && <>
+        <strong>교란 위치</strong>
+        <Location selection={selection} />
+        <ui.Select compact hideLabel label="응답 종류" value={form.custom ? "custom" : selection.selected.kind}
+          options={[...new Set([...selection.responses.map(r => r.kind), "custom"])].map(value => ({ value, label: responseNames[value] }))}
+          onValueChange={kind => choose(pairOf(kind === "custom" ? selection.selected : selection.responses.find(r => r.kind === kind)), kind === "custom")} />
+        <Signals {...{ ui, selection, choose }} draft={form.pair} pick={drawing.pick} startPick={drawing.startPick} />
+        {plan.selection && <span style={muted}>{selection.selected.sign < 0 && "−"}{signalName(selection, selection.selected.output)}
+          {" ÷ "}{signalName(selection, selection.selected.reference)}</span>}
+      </>}
+      <div style={{ ...grid, borderTop: border, paddingTop: "var(--space-2)" }}>
         주파수 (Hz)<div style={{ ...pair, gridTemplateColumns: "1fr auto 1fr", alignItems: "center" }}>
           {field("from_Hz", "시작 주파수", defaults.from_Hz)}–{field("to_Hz", "끝 주파수", defaults.to_Hz)}
         </div>
-        10배당 점 수{field("perDecade", "10배당 점 수")}
+        {selection && <span style={{ ...muted, gridColumn: "1/-1" }}>권장 상한 {selection.recommendedMax_Hz.toLocaleString()} Hz · 로그 간격</span>}
+        측정점 수{field("points", "측정점 수")}
       </div>
       <div style={{ ...row, justifyContent: "space-between" }}>
         <ui.Button size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>
-          {details ? "⌄" : "›"} 상세 설정</ui.Button>
+          {details ? "⌄" : "›"} 고급 설정</ui.Button>
         <span style={muted}>피크 {form.manualPeak ? "직접" : "자동"} · 정착 {form.manualSettle ? "직접" : "자동"}</span>
       </div>
       {details && <div style={grid}>
@@ -155,14 +271,17 @@ export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find })
         최소 정착 (ms)<div style={pair}>{auto("manualSettle", "최소 정착")}{form.manualSettle && field("minSettle_s", "최소 정착")}</div>
         정착 주기 수{field("settleCycles", "정착 주기 수", defaults.settleCycles)}
         측정 주기 수{field("cycles", "측정 주기 수", defaults.cycles)}
+        동시 실행 수{field("jobs", "동시 실행 수", defaults.jobs)}
       </div>}
       {!settings && <span style={danger}>점 수와 직접 지정한 칸에 숫자를 입력하세요.</span>}
       {!!plan.aboveRecommendedBand?.length && <span style={{ color: "var(--id-color-warning)" }}>
         △ 권장 대역 초과 {plan.aboveRecommendedBand.length}점 · 측정 불가 {plan.frequencyOutOfRange.length}점</span>}
-      {!active && <ui.Button disabled={disabled || !plan.count || !!plan.error}
+      {!active && <ui.Button variant="default" disabled={disabled || !plan.count || !!plan.error || !plan.selection}
         onClick={() => start({ settings, revision: plan.revision })}>AC 스윕 실행{plan.count ? " · " + plan.count + "점" : ""}</ui.Button>}
     </>}
-    {failed && <div style={danger} role="alert">{failed.code === "peakRequired" ? <>
+    {viewing && <ui.Button onClick={() => drawing.begin(matches ? result.target : undefined)}>새 스윕 설정</ui.Button>}
+    {failed?.reason === "injectionBetween" ? <PairError {...{ ui, choose }} error={failed} pair={form.pair} />
+      : failed && <div style={danger} role="alert">{failed.code === "peakRequired" ? <>
       {peakRequiredText}
       <ui.Button size="sm" onClick={() => {
         setDetails(true); change({ manualPeak: true });
@@ -170,8 +289,8 @@ export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find })
       }}>피크 입력</ui.Button>
     </> : failed.code === "revisionConflict" ? "회로가 바뀌었습니다. 미리보기를 확인하고 다시 실행하세요."
       : failed.code === "runInProgress" ? "이 회로에서 실행 중인 작업을 먼저 마치거나 중지하세요."
-      : failed === plan.error && form.mode === "transfer" && !form.output ? "전송비를 측정할 출력 신호를 선택하세요."
-      : failureText(failed)}</div>}
+      : failed === plan.error && /^[a-z]/i.test(failed.message) ? "주파수 범위와 측정점 수, 고급 설정을 확인하세요."
+      : failed.message}</div>}
     {active && <>
       <strong>{ac.label}</strong>
       <span>{ac.hint}</span>

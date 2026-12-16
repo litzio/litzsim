@@ -183,11 +183,13 @@ export function CompensatorRow({ ui, tuning }) {
   const problem = goal && goalProblem(goal);
   const range = preview?.phaseMarginRange_deg ?? error?.phaseMarginRange_deg;
   const fields = candidate ? tuningFields(candidate) : [];
+  const unavailable = !tuning.stepLoop && tuning.active && !candidates.length;
   const scope = fields.find(f => Object.hasOwn(draft.values, f.identity));
   const messages = [tuning.stepLoop && error ? stepMessage(error) : error?.message, ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
     ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
     catalog.advisoryMessage,
     ...(catalog.excluded ?? []).map(e => e.blockId + " · " + e.message)].filter(Boolean);
+  if (unavailable && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");
   const solved = f => matchingTarget(preview?.draftTargets, f);
   const source = f => draft.values[f.identity] ?? String(goal && solved(f) ? solved(f).source : f.source);
   function direct() {
@@ -211,11 +213,11 @@ export function CompensatorRow({ ui, tuning }) {
       .compensator details[open] summary { white-space: normal; overflow-wrap: anywhere; }
     `}</style>
     <div style={row}>
-      <ui.Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <ui.Button size="sm" variant="ghost" disabled={unavailable} aria-expanded={open} onClick={() => setOpen(!open)}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} />
-        </svg>보상기
+        </svg>{tuning.stepLoop ? "보상기" : "보상기 조정"}
       </ui.Button>
       {open && tuning.active && draft.blockId && !candidate && <ui.Button variant="ghost" size="sm" onClick={() => change({ blockId: undefined, values: {} })}>
         {draft.blockId} 사용 불가 · 원래대로</ui.Button>}
@@ -268,7 +270,7 @@ export function CompensatorRow({ ui, tuning }) {
         </div>
       </div>
     </>}
-    {open && !!messages.length && <details style={{ color: error ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>
+    {(open || unavailable) && !!messages.length && <details style={{ color: error ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>
       <summary title={messages.join("\n")}>{messages.join(" · ")}</summary>
     </details>}
   </div>;

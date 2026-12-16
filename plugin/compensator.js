@@ -64,9 +64,10 @@ export function tuningInput(candidate, draft) {
   return { blockId, ops, in: scope ?? undefined };
 }
 
-export function repeatSettings(s) {
+export function repeatSettings(s, target) {
   const { blockId, mode, from_Hz, to_Hz, perDecade, settleCycles, cycles, jobs } = s;
-  return { blockId, mode, from_Hz, to_Hz, perDecade, settleCycles, cycles, jobs, warmup_s: s.start_s,
+  return { ...(target ? { target } : { blockId, mode }), from_Hz, to_Hz,
+    ...(s.points ? { points: s.points } : { perDecade }), settleCycles, cycles, jobs, warmup_s: s.start_s,
     peak: s.peakSelection?.method === "explicit" ? s.peak : undefined,
     minSettle_s: s.settleSelection?.method === "explicit" ? s.minSettle_s : undefined };
 }

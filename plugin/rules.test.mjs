@@ -1324,7 +1324,7 @@ function wireEditor(sheet) {
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const functions = ["onPointerStart", "onSegmentDown", "onPinDown", "onPointerMove", "onPointerUp",
     "clearWire", "beginWire", "aimWire", "showWire", "finishWire"].map(name => sourceFunction(editor, name)).join("\n");
-  const rules = { EMPTY_SELECTION, GRID, handleAt, handleOp, startsWireDrag, wireSelectionAt, wireSource, wireTarget, connectOp };
+  const rules = { acDrawing: { hit: () => false }, EMPTY_SELECTION, GRID, handleAt, handleOp, startsWireDrag, wireSelectionAt, wireSource, wireTarget, connectOp };
   return new Function("sheet", ...Object.keys(rules), `
     const ref = current => ({ current }), noop = () => {};
     const zoom = 1.25, busy = false, contextNet = null, additive = () => false, sceneFromClient = (x, y) => [x, y];
