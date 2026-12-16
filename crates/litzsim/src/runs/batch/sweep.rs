@@ -437,6 +437,7 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
         cycles,
     };
     parallel_rows(
+        progress,
         &mut rows,
         jobs,
         |index, row| {
@@ -855,6 +856,10 @@ fn automatic_peak(
     reference: f64,
     progress: &Progress,
 ) -> Result<(f64, Value), Value> {
+    let _slot = progress.slot();
+    if progress.stopping() {
+        return Err(error("canceled", "Simulation stopped"));
+    }
     let start = peak_window(warm, reference)?;
     let candidate = ac_sweep::window(doc, start, warm).map_err(|e| json!(e))?;
     let output = [format!("{id}_out")];

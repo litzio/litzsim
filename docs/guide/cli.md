@@ -289,6 +289,8 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 동시에 실행할 조건 수는 기본적으로 논리 코어 수에서 1을 뺀 값이며 최소 1개입니다. `--jobs`에 양의 정수를 지정해 동시 실행 수를 제한할 수 있습니다. 예를 들어 `litzsim batch FILE --cases points.json --jobs 1`은 한 조건씩 실행합니다. 완료 순서와 관계없이 결과 표와 JSON 행은 입력 순서대로 나옵니다.
 
+`--jobs`는 해당 명령에만 적용합니다. 화면이나 같은 `serve` 연결에서 시작한 작업은 여러 회로가 [동시 계산 한도](runs.md#여러-회로의-동시-계산)를 공유합니다. 상주 요청에서 `jobs`를 크게 지정해도 이 한도를 넘지 않습니다.
+
 [RC 회로](../../examples/rc.litzsim)의 입력 전압을 4, 5, 6 V로 바꿔 0–5 ms의 커패시터 전압 평균을 비교해 봅니다. 다음 내용을 UTF-8 파일 `points.json`으로 저장합니다.
 
 ```json

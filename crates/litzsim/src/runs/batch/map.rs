@@ -152,6 +152,7 @@ impl Experiment<'_> {
             channels.push(id.clone());
         }
         parallel_rows(
+            self.progress,
             rows,
             jobs,
             |index, row| {
@@ -388,17 +389,26 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         sweep,
     } = match ready {
         Some(prepared) => prepared,
-        None => match tuning_copy::prepare(&source, &block, || progress.stopping()) {
-            Ok(copies) => setup(copies, &settings, saved.as_ref())?,
-            Err(_) if progress.stopping() => {
-                return finish(
+        None => {
+            // Only the inner loop measures an operating point. Release its
+            // place before starting the baseline, sweep or cell workers.
+            let _slot = progress.slot();
+            let canceled = || {
+                finish(
                     json!({"baseRevision":revision,"rows":[]}),
                     "canceled",
                     &group,
-                );
+                )
+            };
+            if progress.stopping() {
+                return canceled();
             }
-            Err(e) => return Err(json!(e)),
-        },
+            match tuning_copy::prepare(&source, &block, || progress.stopping()) {
+                Ok(copies) => setup(copies, &settings, saved.as_ref())?,
+                Err(_) if progress.stopping() => return canceled(),
+                Err(e) => return Err(json!(e)),
+            }
+        }
     };
     let group = group.temporary()?;
     let mut table = baseline.table;

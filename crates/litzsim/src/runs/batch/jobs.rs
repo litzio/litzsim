@@ -3,7 +3,7 @@ use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except,
 };
-use crate::runs::{Response, read_status, stop_request};
+use crate::runs::{Response, compute, read_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,11 +133,33 @@ pub(super) struct Progress {
     state: Mutex<State>,
     stopping: AtomicBool,
     pub report_rows: bool,
+    pub(super) budget: Option<&'static compute::Budget>,
     #[cfg(test)]
     pub on_attempt: Option<fn(&Progress, usize, &Value)>,
+    #[cfg(test)]
+    pub on_common: Option<Box<dyn Fn(&Progress) + Send + Sync>>,
 }
 
 impl Progress {
+    fn resident() -> Self {
+        Self {
+            budget: Some(&compute::OWNER),
+            ..Self::reporting()
+        }
+    }
+
+    pub(super) fn slot(&self) -> Option<compute::Slot<'_>> {
+        self.budget?.acquire(&self.stopping)
+    }
+
+    fn cancel(&self) {
+        if let Some(budget) = self.budget {
+            budget.cancel(&self.stopping);
+        } else {
+            self.stopping.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn reporting() -> Self {
         Self {
             report_rows: true,
@@ -192,11 +214,9 @@ impl Progress {
 
     // During the shared solve, stopping a single row must not cancel the
     // prefix needed by the remaining rows (including those still queued).
-    pub fn common_finished(&self, time: f64, count: usize) -> bool {
+    pub fn common_finished(&self, time: f64, has_pending: impl FnOnce(usize) -> bool) -> bool {
         let state = self.lock();
-        // Rejected cases finish without ever entering current. Only serve
-        // retains their rows, so count finished cases in both modes.
-        let mut needed = state.current.len() + state.finished < count;
+        let mut needed = false;
         for path in state.current.values() {
             let update = || -> Result<bool, Value> {
                 use crate::runs::{STATUS, State, Status, control, read_json, write_status};
@@ -212,11 +232,15 @@ impl Progress {
             // Leave an I/O error to the individual row's publication.
             needed |= update().unwrap_or(true);
         }
-        !needed
+        // Rejected cases finish without entering current. Release the
+        // progress lock before checking candidates so status/stop can run.
+        let seen = state.current.len() + state.finished;
+        drop(state);
+        !needed && !has_pending(seen)
     }
 
     pub(super) fn stop(&self) -> Response {
-        self.stopping.store(true, Ordering::Release);
+        self.cancel();
         self.stop_current()
     }
 
@@ -260,7 +284,7 @@ impl Jobs {
             .chain(steps.0.values())
             .chain(maps.0.values());
         for job in jobs.clone() {
-            job.progress.stopping.store(true, Ordering::Release);
+            job.progress.cancel();
         }
         for job in jobs {
             let _ = job.progress.stop_current();
@@ -283,13 +307,11 @@ impl Jobs {
         while self.0.contains_key(&id) {
             id += 1;
         }
-        let progress = Arc::new(Progress {
-            report_rows: true,
-            ..Default::default()
-        });
+        let progress = Arc::new(Progress::resident());
         let observer = progress.clone();
         let source_file = file.clone();
         let worker = thread::Builder::new().spawn(move || {
+            compute::lower_priority();
             let table = execute_with_progress(&file, &source, &expected, &batch, default_jobs(), &observer)?;
             Ok(json!({"ok":true, "done":true, "rows":table.rows, "baseRevision":table.base_revision}))
         }).map_err(io_error)?;
@@ -461,10 +483,7 @@ impl Jobs<String> {
         table: Value,
         run: impl FnOnce(&Progress) -> Response + Send + 'static,
     ) -> Result<(), Value> {
-        let progress = Arc::new(Progress {
-            report_rows: true,
-            ..Default::default()
-        });
+        let progress = Arc::new(Progress::resident());
         progress.lock().sweep = table;
         let observer = progress.clone();
         let worker = thread::Builder::new()
@@ -480,6 +499,7 @@ impl Jobs<String> {
                     // Only resets this fresh thread, before any calculations.
                     _fpreset();
                 }
+                compute::lower_priority();
                 run(&observer)
             })
             .map_err(io_error)?;
@@ -641,10 +661,14 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
                     progress.finished(i, Some(&row), group.as_ref().ok());
                 } else {
                     let run = result.unwrap().unwrap();
-                    assert!(!progress.common_finished(0.0005, 2));
+                    assert!(!progress.common_finished(0.0005, |seen| seen < 2));
                     stop_request(&run.path).unwrap();
                 }
-                assert_eq!(progress.common_finished(0.001, 2), i == 1, "{values:?}");
+                assert_eq!(
+                    progress.common_finished(0.001, |seen| seen < 2),
+                    i == 1,
+                    "{values:?}"
+                );
             }
             for path in progress.lock().current.values() {
                 let (status, _) = publish_result(path, |_| Ok(())).unwrap();
@@ -655,4 +679,100 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn resident_common_stop_checks_candidates_before_their_admission() {
+    use crate::runs::{SaveMode, State as RunState, circuit, save_test};
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("rc.litzsim");
+    let doc = Document::from_bytes(include_bytes!("../../../../../examples/rc.litzsim")).unwrap();
+    circuit::save(&file, &doc, SaveMode::New).unwrap();
+    for valid_tail in [false, true] {
+        let mut cases = vec![
+            json!({"caseId":"a","values":{"r":500}}),
+            json!({"caseId":"b","values":{"r":0}}),
+        ];
+        if valid_tail {
+            cases.push(json!({"caseId":"c","values":{"r":1000}}));
+        }
+        let batch = serde_json::from_value(json!({
+            "version":1, "commonUntil_s":0.002,
+            "targets":{"r":{"op":"setParameter","id":"R1","key":"resistance_ohm"}},
+            "cases":cases,
+            "measures":[{"id":"v","channel":"VC_V","stat":"average","from_s":0.002,"to_s":0.005}]
+        }))
+        .unwrap();
+        // Check every solver tick instead of racing the progress timer.
+        let progress = Progress {
+            on_common: Some(Box::new(move |progress| {
+                let state = progress.lock();
+                assert_eq!(state.current.len(), 1);
+                assert!(state.rows.is_empty());
+                let path = &state.current[&0];
+                let status = read_status(path).unwrap();
+                if status.state == RunState::Stopping {
+                    assert!(valid_tail, "unneeded common solve advanced after stop");
+                } else if status.simulated_time > 0.0 {
+                    stop_request(path).unwrap();
+                }
+            })),
+            ..Progress::resident()
+        };
+        let revision = doc.revision();
+        let table = execute_with_progress(&file, &doc, &revision, &batch, 3, &progress).unwrap();
+        assert_eq!(table.rows[0].status, "canceled");
+        assert_eq!(table.rows[1].status, "failed");
+        assert_eq!(table.rows[1].stage, Some("candidate"));
+        assert!(table.rows[1].run_id.is_none());
+        if valid_tail {
+            assert_eq!(table.rows[2].status, "completed");
+        }
+    }
+}
+
+#[test]
+fn owner_limits_sweeps_and_singles_and_stops_before_admission() {
+    use crate::runs::{SaveMode, circuit, save_test};
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
+    let budget = &*compute::OWNER;
+    let busy = Progress::resident();
+    let _rows: Vec<_> = (0..default_jobs()).map(|_| busy.slot().unwrap()).collect();
+    let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
+    let doc = Document::from_bytes(source).unwrap();
+    let mut sweeps = Jobs::<String>::default();
+    let mut ids = vec![];
+    // The first waits before row admission, the second before automatic peak.
+    for (i, settings) in [r#"{"blockId":"INJ","peak":0.05}"#, r#"{"blockId":"INJ"}"#]
+        .iter()
+        .enumerate()
+    {
+        let file = std::env::temp_dir().join(format!("buck-{i}.litzsim"));
+        circuit::save(&file, &doc, SaveMode::New).unwrap();
+        let started = sweeps
+            .start_ac(file, doc.clone(), &doc.revision(), settings)
+            .unwrap();
+        ids.push(started["sweepId"].as_str().unwrap().to_string());
+        budget.wait_for_queue(ids.len());
+    }
+    // A single can still start, but a second would exceed the combined cap.
+    let _single = budget.try_single().unwrap();
+    assert!(budget.try_single().is_none());
+    for id in ids.into_iter().rev() {
+        sweeps.stop_ac(&id).unwrap();
+        let job = sweeps.0.remove(&id).unwrap();
+        let table = job.worker.join().unwrap().unwrap();
+        assert_eq!(table["state"], "canceled");
+        assert!(
+            table["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["runId"].is_null() && r["status"] == "notRun")
+        );
+    }
 }
