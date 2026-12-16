@@ -107,10 +107,11 @@ fn execute_with_progress<'a>(
     let group = RunGroup::acquire(file);
     let mut rows: Vec<_> = batch.cases.iter().map(new_row).collect();
     parallel_rows(
+        progress,
         &mut rows,
         jobs,
         |index, row| {
-            admit_case(
+            let admitted = admit_case(
                 &group,
                 source,
                 batch,
@@ -119,11 +120,33 @@ fn execute_with_progress<'a>(
                 index,
                 progress,
                 branches.as_ref(),
-            )
+            );
+            // Don't occupy the whole owner budget with workers waiting
+            // inside OnceLock. Only this job's admission queue is held.
+            if progress.budget.is_some()
+                && let Ok(Some(run)) = &admitted
+                && let Some(branches) = &branches
+            {
+                // The queue is fixed during this solve. Only check the tail
+                // if the first admitted row stops, and at most once.
+                let pending = std::cell::LazyCell::new(|| {
+                    batch.cases[index + 1..]
+                        .iter()
+                        .any(|case| !progress.stopping() && batch.candidate(source, case).is_ok())
+                });
+                let _ = branches.common_point(&run.path, |_| *pending);
+            }
+            admitted
         },
         |index, row, admitted| {
             match admitted {
-                Ok(Some(run)) => match run_case(run, batch, row, branches.as_ref()) {
+                Ok(Some(run)) => match run_case(
+                    run,
+                    batch,
+                    row,
+                    branches.as_ref(),
+                    progress.budget.is_some(),
+                ) {
                     Ok(()) => {
                         row.status = "completed";
                         row.stage = None;
@@ -166,6 +189,7 @@ fn execute_with_progress<'a>(
 }
 
 fn parallel_rows<R: Send, A>(
+    progress: &Progress,
     rows: &mut [R],
     jobs: usize,
     admit: impl Fn(usize, &mut R) -> A + Sync,
@@ -174,19 +198,35 @@ fn parallel_rows<R: Send, A>(
     // Assign each worker its own output slot. Admit in input order so that
     // retention and run IDs are independent of the order of solver exits.
     let count = jobs.min(rows.len());
+    let count = if progress.budget.is_some() {
+        count.min(default_jobs())
+    } else {
+        count
+    };
     let queue = Mutex::new(rows.iter_mut().enumerate());
     let work = || loop {
         let mut queue = queue.lock().unwrap();
         let Some((index, row)) = queue.next() else {
             break;
         };
+        // Wait before creating a run. On stop the admission callbacks still
+        // mark remaining rows skipped/notRun without allocating any history.
+        let _slot = progress.slot();
         let admitted = admit(index, row);
         drop(queue);
         finish(index, row, admitted);
     };
     thread::scope(|scope| {
         for _ in 1..count {
-            if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+            if thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    if progress.budget.is_some() {
+                        super::compute::lower_priority();
+                    }
+                    work();
+                })
+                .is_err()
+            {
                 break; // Already started workers and the caller drain the queue.
             }
         }
@@ -225,25 +265,31 @@ impl<'a> Branches<'a> {
         })
     }
 
-    fn solve(&self, run: &Admitted) -> Result<(), Value> {
-        // Only the first admitted worker solves the common interval. Others
-        // share either its immutable left limit or its failure.
-        let point = self
-            .point
+    fn common_point(
+        &self,
+        run_path: &Path,
+        has_pending: impl Fn(usize) -> bool,
+    ) -> Result<&solver::BranchPoint<'a>, Value> {
+        self.point
             .get_or_init(|| {
                 let mut next = Instant::now() + super::FIRST_PROGRESS;
                 // The first run can be pruned while other branches still need the prefix.
-                let prefix = run.path.with_file_name("common");
+                let prefix = run_path.with_file_name("common");
                 let (point, error) = waves::stream_private(&prefix, |_| {
                     solver::BranchPoint::solve(&self.common.document, self.common.until, |time| {
                         if self.progress.stopping() {
                             return true;
                         }
+                        #[cfg(test)]
+                        if let Some(check) = &self.progress.on_common {
+                            check(self.progress);
+                            next = Instant::now();
+                        }
                         if Instant::now() < next {
                             return false;
                         }
                         next = Instant::now() + super::PROGRESS;
-                        self.progress.common_finished(time, self.count)
+                        self.progress.common_finished(time, &has_pending)
                     })
                 });
                 if let Some(error) = error {
@@ -252,7 +298,11 @@ impl<'a> Branches<'a> {
                 point.map_err(|e| json!(e))
             })
             .as_ref()
-            .map_err(Clone::clone)?;
+            .map_err(Clone::clone)
+    }
+
+    fn solve(&self, run: &Admitted) -> Result<(), Value> {
+        let point = self.common_point(&run.path, |seen| seen < self.count)?;
         if super::read_status(&run.path)?.state == State::Stopping {
             return Ok(());
         }
@@ -337,6 +387,7 @@ fn run_case<'a>(
     batch: &'a Batch,
     row: &mut Row<'a>,
     branches: Option<&Branches<'_>>,
+    background: bool,
 ) -> Result<(), Value> {
     row.stage = Some("simulation");
     let path = &run.path;
@@ -348,7 +399,10 @@ fn run_case<'a>(
         }
         super::publish_result(path, |stopping| if stopping { Ok(()) } else { result })?
     } else {
-        publish_run(path, supervise_solver(path, &Default::default()))?
+        publish_run(
+            path,
+            supervise_solver(path, &Default::default(), background),
+        )?
     };
     drop(control);
     row.warnings = status.warnings;
