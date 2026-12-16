@@ -214,7 +214,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
           " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>
     </div>
-    {canTune && <CompensatorRow ui={ui} tuning={tuning} />}
+    {canTune && <CompensatorRow ui={ui} tuning={tuning} target={result.target} />}
     {loop && <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
       {metrics.map(([label, key, unit, status], i) => <div key={key} style={{ flex: "1 0 auto" }}>
         {label}{!i && shown.gainCrossings.length > 1 && " · " + shown.gainCrossings.length + "곳"}

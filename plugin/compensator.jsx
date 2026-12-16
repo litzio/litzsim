@@ -177,7 +177,7 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, initi
     change, version, active, measurement, stepLoop };
 }
 
-export function CompensatorRow({ ui, tuning }) {
+export function CompensatorRow({ ui, tuning, target }) {
   const { open, setOpen, catalog, candidates, candidate, draft, preview, error, applied, change, busy, editor } = tuning;
   const goal = tuning.measurement && draft.goal;
   const problem = goal && goalProblem(goal);
@@ -188,7 +188,8 @@ export function CompensatorRow({ ui, tuning }) {
   const messages = [tuning.stepLoop && error ? stepMessage(error) : error?.message, ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
     ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
     catalog.advisoryMessage,
-    ...(catalog.excluded ?? []).map(e => e.blockId + " · " + e.message)].filter(Boolean);
+    ...(catalog.excluded ?? []).filter(e => !target?.blockId || target.blockId === e.blockId)
+      .map(e => e.blockId + " · " + (["feedback", "outsideLoop"].includes(e.reason) ? stepMessage(e) : e.message))].filter(Boolean);
   if (unavailable && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");
   const solved = f => matchingTarget(preview?.draftTargets, f);
   const source = f => draft.values[f.identity] ?? String(goal && solved(f) ? solved(f).source : f.source);

@@ -1,4 +1,5 @@
 import React from "react";
+import { useMapMenu } from "./tuning-map.jsx";
 import { repeatSettings, tuningPart } from "./compensator.js";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
@@ -1254,6 +1255,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     fitPending.current = true;
     clearWire();
   });
+  const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs);
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = runTuningCommand;
@@ -1271,7 +1273,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!sameFile(storage.file, message.file) || current.revision !== revision) return;
       const needsSweep = message.type !== "applyTuning" || sweepId != null;
       if (needsSweep && (!ac.result?.done || sweepId !== ac.result.sweepId)) return;
-      const plan = await adapter.call("tuningPlan", { file, token, sweepId, revision });
+      const plan = message.mapId
+        ? await adapter.call("mapPlan", { file, revision, mapId: message.mapId, caseId: message.caseId })
+        : await adapter.call("tuningPlan", { file, token, sweepId, revision });
       if (hasDraft()) return;
       if (message.type === "applyTuning") {
         return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
@@ -2571,6 +2575,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   ] : [];
   const menu = [
     ...acDrawing.actions,
+    ...mapMenu.actions,
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
     ...recordingActions(sheet, selectedId, busy, edit),
@@ -2714,6 +2719,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
+                mapMenu.check(extractAnchor.current);
                 acDrawing.menuTarget(wire ? { net: wire.netId } : event.target.dataset);
                 loadWaveMenu(extractAnchor.current ?? selectedId);
                 setMenuWire(wire);
@@ -2727,7 +2733,9 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic acMarkers={acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                <Schematic acMarkers={tuning?.site && tuning.revision === sheet.revision && !acDrawing.setup && !acDrawing.pick
+                  ? { trail: sheet.trail, selection: { site: tuning.site, signals: {}, selected: {} } }
+                  : acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}

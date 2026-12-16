@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -484,6 +485,32 @@ test("map operations share the working document and cancel through the owning co
   assert.equal(result.state, "canceled");
   assert.equal(result.mapOk, false);
   assert.equal(result.cells.completed, 0);
+
+  // A tab can disappear while serve is returning the last frame.
+  const started = await call("startMap", { ...base,
+    settings: { frequencies_Hz: [100], phaseMargins_deg: [90], sweep: { to_Hz: 100 } } });
+  const read = () => call("readMap", { file });
+  const map = await waitFor(async () => {
+    const { map } = await read();
+    return map.result.done && map;
+  });
+  assert.deepEqual((await read()).map, map);
+  assert.equal(map.mapId, started.mapId);
+  const measured = map.result;
+  const cell = measured.rows[0];
+  assert.equal(cell.status, "completed");
+  assert.deepEqual(mapTrace(cell, "sample").averages, cell.samples);
+  assert.deepEqual(mapTrace(cell, "average").averages, cell.averages);
+  assert.notDeepEqual(cell.samples, cell.averages);
+  const plan = { file, mapId: map.mapId, revision, caseId: cell.caseId };
+  assert.deepEqual((await call("mapPlan", plan)).ops, cell.applyOps);
+  await assert.rejects(call("mapPlan", { ...plan, revision: "stale" }));
+  const grid = { sweepId: measured.sweepId, frequencies_Hz: [100, 200, 400], phaseMargins_deg: [90, 105, 120] };
+  assert.deepEqual(nearby(grid, cell), { sweepId: measured.sweepId, frequencies_Hz: [50, 100, 150], phaseMargins_deg: [82.5, 90, 97.5] });
+  assert.deepEqual(longerStep({ ...measured, error: { code: "unsettledBaseline" },
+    before: { status: "completed", preStepInBand: true, settled_s: null } }), { duration_s: 0.08 });
+  await call("leaveMap", plan);
+  assert.equal((await read()).map, undefined);
 });
 
 test("step tab keeps one-shot results by file and validates unmeasured drafts", async t => {
