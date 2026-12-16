@@ -1326,3 +1326,99 @@ fn ac_target_distinguishes_a_branch_from_the_whole_net_and_rejects_isr() {
             .contains_key("X1/PI_V_out")
     );
 }
+
+#[test]
+fn ac_target_keeps_loop_gain_but_does_not_name_a_mixed_command() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-analog-pi.litzsim")).unwrap();
+    v["routes"].as_object_mut().unwrap().remove("output");
+    v["parts"]["CS"] = json!({"type":"currentSensor","parameters":{"gain":0.04}});
+    v["parts"]["MIX"] = json!({"type":"sum","parameters":{"inputs":"|+-","iconShape":"round"}});
+    v["nets"]["output"][0] = json!("CS.n");
+    v["nets"]["coil"] = json!(["L1.n", "CS.p"]);
+    v["nets"]["sense"] = json!(["CS.out", "MIX.in2"]);
+    v["nets"]["duty"] = json!(["PI.out", "MIX.in1"]);
+    v["nets"]["mixed"] = json!(["MIX.out", "CMP1.plus"]);
+    let doc = read(&v);
+    let s = check(&doc, &target(json!({"blockId":"PI"}))).unwrap();
+    assert!(s.selected.loop_gain);
+    assert_eq!(s.responses.len(), 1);
+    assert_eq!(serde_json::to_value(s).unwrap()["feedbackMerge"], "MIX");
+    let req = target(json!({"blockId":"PI","output":"MIX_out","reference":"ERR_out"}));
+    let plan = prepare(&doc, &req, || panic!()).unwrap();
+    assert_eq!(plan.selection.selected.kind, "custom");
+    assert!(
+        plan.sweep
+            .recorded_channel_units()
+            .unwrap()
+            .contains_key("MIX_out")
+    );
+}
+
+#[test]
+fn ac_target_splits_only_the_selected_consumer_of_an_existing_injection() {
+    let mut v = split(
+        include_str!("../../../examples/interleaved-buck.litzsim"),
+        "cmd",
+    );
+    v["nets"]["cmd"] = json!(["CMD.out", "AC1.in"]);
+    v["nets"]["added"] = json!(["AC1.out", "K0.plus", "K1.plus"]);
+    let req = target(json!({"pin":"K0.plus","output":"C_V"}));
+    let plan = prepare(&read(&v), &req, || panic!()).unwrap();
+    let s = plan.selection;
+    assert_eq!(s.sites["AC1.out"].reused.as_deref(), Some("AC1"));
+    assert!(s.site.reused.is_none());
+    assert_eq!(s.site.from, "AC1.out");
+    assert_eq!(s.site.to, ["K0.plus"]);
+    let inspection = plan.sweep.inspect();
+    let flows = inspection.signal_flow();
+    let receivers = |id: &str| {
+        &flows
+            .iter()
+            .find(|f| f.from == format!("{id}.out"))
+            .unwrap()
+            .to
+    };
+    assert_eq!(receivers(&s.injection), &["K0.plus"]);
+    assert!(receivers("AC1").contains(&"K1.plus"));
+}
+
+#[test]
+fn ac_target_resolves_signal_probes_on_both_sides_of_the_cut() {
+    let mut v = split(
+        include_str!("../../../examples/buck-analog-pi.litzsim"),
+        "duty",
+    );
+    for (id, net) in [("PRE", "duty"), ("POST", "added")] {
+        v["parts"][id] = json!({"type":"voltageProbe","parameters":{}});
+        v["nets"][net]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("{id}.p")));
+    }
+    let doc = read(&v);
+    for (y, u) in [("VC_V", "PRE"), ("POST", "PI_out")] {
+        let req = target(json!({"pin":"CMP1.plus","output":y,"reference":u}));
+        let err = check(&doc, &req).unwrap_err();
+        assert_eq!(err.reason, Some("injectionBetween"));
+        assert_eq!(err.expected, Some(json!("AC1_out")));
+    }
+    let req = target(json!({"pin":"CMP1.plus","output":"VC_V","reference":"POST"}));
+    assert_eq!(check(&doc, &req).unwrap().injection, "AC1");
+}
+
+#[test]
+fn ac_target_reuses_feedback_injection_without_moving_probe() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    v["parts"]["PROBE"] = json!({"type":"voltageProbe","parameters":{}});
+    v["nets"]["voltage_sense"] = json!(["VS.out", "INJ.in", "PROBE.p"]);
+    let req = target(json!({"blockId":"PI","output":"PROBE"}));
+    let plan = prepare(&read(&v), &req, || panic!()).unwrap();
+    assert_eq!(plan.selection.site.reused.as_deref(), Some("INJ"));
+    assert_eq!(plan.selection.selected.reference, "INJ_out");
+    assert_eq!(
+        serde_json::to_value(plan.sweep).unwrap()["nets"]["voltage_sense"],
+        v["nets"]["voltage_sense"]
+    );
+}

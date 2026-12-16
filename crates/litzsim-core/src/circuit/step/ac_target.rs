@@ -44,6 +44,9 @@ pub struct Selection {
     #[serde(rename = "recommendedMax_Hz")]
     pub recommended_max_hz: f64,
     pub signals: BTreeMap<String, Signal>,
+    /// Power-stage feedback joins the PI output here, preventing a plant/controller split.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedback_merge: Option<String>,
     pub responses: Vec<Response>,
     pub default_response: &'static str,
     pub selected: Response,
@@ -100,27 +103,31 @@ fn out(id: &str) -> String {
 
 fn sites(doc: &Document) -> BTreeMap<String, Site> {
     let inspect = doc.inspect();
-    let flows = inspect.signal_flow();
+    let mut flows = inspect.signal_flow();
+    // Probes observe their original net. Only driven inputs define the cut.
+    for flow in &mut flows {
+        flow.to
+            .retain(|pin| doc.0.require_pin(pin).ok() == Some(PinKind::SignalInput));
+    }
     let mut sites = BTreeMap::new();
     for flow in &flows {
         if flow.to.is_empty() {
             continue;
         }
         let source = part(flow.from);
-        // Selecting either side of an existing block reuses that exact cut.
+        // A single branch can reuse an upstream injection only if it is the whole cut.
         let site = |to: Vec<&str>| {
             let mut site = Site {
                 from: flow.from.into(),
                 to: to.iter().map(|s| s.to_string()).collect(),
                 reused: None,
             };
-            if doc.0.parts[source].kind == AC_INJECTION_KIND {
+            if doc.0.parts[source].kind == AC_INJECTION_KIND && to == flow.to {
                 if let Some(input) = flows
                     .iter()
                     .find(|f| f.to.contains(&format!("{source}.in").as_str()))
                 {
                     site.from = input.from.into();
-                    site.to = flow.to.iter().map(|s| s.to_string()).collect();
                     site.reused = Some(source.into());
                 }
             } else if let [pin] = to.as_slice() {
@@ -147,6 +154,8 @@ struct Loop<'a> {
     pi: &'a str,
     role: Role,
     sensor: &'a str,
+    injection: Option<&'a str>,
+    feedback_merge: Option<&'a str>,
     sum: &'a str,
     command: String,
     command_kind: Option<(&'static str, &'static str)>,
@@ -248,6 +257,17 @@ impl<'a> Path<'a> {
                 "조작량이 여러 개입니다. 신호선을 선택하세요.",
             ));
         }
+        // Stop at the selected command, before the comparator or inner error sum.
+        // A second input reachable from the stage without this PI is feedback.
+        let feedback_merge = self.links.upstream.iter().find_map(|(&id, inputs)| {
+            (inputs.len() > 1
+                && (id == cmd || self.signal(id, cmd))
+                && self.signal(pi, id)
+                && inputs.iter().any(|&input| {
+                    !self.signal(pi, input) && reaches(&self.links.edges, drive, input, Some(pi))
+                }))
+            .then_some(id)
+        });
         let command_kind = if role == Role::Outer {
             let sense = self.trace_feedback(sink, drive, true)?.sense;
             match parts[sense].kind.as_str() {
@@ -263,6 +283,8 @@ impl<'a> Path<'a> {
                 pi,
                 role,
                 sensor: feedback.sense,
+                injection: feedback.injection,
+                feedback_merge,
                 sum,
                 command: cmd.into(),
                 command_kind,
@@ -313,7 +335,7 @@ fn build(
     let pin = match (&r.block_id, &r.pin, &r.net) {
         (Some(pi), None, None) => {
             let (control, hold) = path.pick_pi(doc, pi)?;
-            let pin = format!("{}.out", control.sensor);
+            let pin = format!("{}.out", control.injection.unwrap_or(control.sensor));
             chosen = Some((control, hold));
             pin
         }
@@ -464,6 +486,10 @@ fn build(
     )?;
     let selection = Selection {
         block_id: control.as_ref().map(|c| c.pi.into()),
+        feedback_merge: control
+            .as_ref()
+            .and_then(|c| c.feedback_merge)
+            .map(str::to_owned),
         role: control.map(|c| c.role),
         injection,
         site,

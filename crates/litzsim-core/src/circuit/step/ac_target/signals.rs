@@ -185,6 +185,7 @@ pub(super) fn responses(
         }
         if (feedback && reason.is_none())
             || (direct
+                && c.feedback_merge.is_none()
                 && !reaches(&path.links.edges, c.pi, c.pi, Some(injection))
                 && !reaches(&path.links.edges, injection, injection, Some(c.pi)))
         {
@@ -226,7 +227,10 @@ pub(super) fn responses(
             }
             let mut responses = vec![];
             if feedback {
-                responses.push(Response::new("loopGain", &before, &after))
+                responses.push(Response::new("loopGain", &before, &after));
+                if c.feedback_merge.is_some() {
+                    return Ok(responses);
+                }
             }
             responses.push(Response::new("plant", &y, if direct { &after } else { &u }));
             responses.push(Response::new("compensator", &u, &err));
@@ -272,14 +276,21 @@ pub(super) fn validate(
 ) -> Result<(), Error> {
     let after = out(id);
     let before = Channel::part_name(id, "in");
-    let signal = |name: &str| {
-        signals
+    let driver = |name: &str| {
+        let signal = signals
             .get(name)
-            .ok_or_else(|| refusal(name, "unknownChannel", "기록할 수 있는 신호를 선택하세요."))
+            .ok_or_else(|| refusal(name, "unknownChannel", "기록할 수 있는 신호를 선택하세요."))?;
+        let (owner, pin) = signal.pin.rsplit_once('.').unwrap();
+        // The probe stays on its drawing pin, but its source can change after splicing.
+        if signal.kind == "output" && path.circuit.parts[owner].kind == "voltageProbe" {
+            path.driver(owner, pin)
+        } else {
+            Ok(owner)
+        }
     };
-    let y = part(&signal(&response.output)?.pin);
-    let u = part(&signal(&response.reference)?.pin);
-    if response.reference == after || response.output == before {
+    let y = driver(&response.output)?;
+    let u = driver(&response.reference)?;
+    if response.reference == after || u == id || response.output == before {
         return Ok(());
     }
     // Cut the actual block in the execution graph. Starting from a sensor OUTPUT
@@ -305,6 +316,7 @@ pub(super) fn validate(
     };
     if from_reference(id, None)
         && (response.output == after
+            || y == id
             || (reaches(graph, id, y, None) && !from_reference(y, Some(id))))
     {
         let mut e = refusal(

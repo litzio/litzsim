@@ -392,10 +392,11 @@ litzsim ac-target examples/clllc-current-loop.litzsim --block PI
 ```
 
 - `--block`에는 PI 사용처 경로를 줍니다. 예를 들어 `cllc-stage.litzsim`에서는 `X1/PI`입니다. `--net`은 연결 이름, `--pin`은 `부품.단자`입니다. 보내는 단자는 분기 전체에, 받는 단자는 해당 가지에 교란을 넣습니다. `--inject-at`으로 단자를 바꿀 수 있습니다.
-- `selection.site`의 `from`과 `to`는 라벨 양끝을 포함한 원래 단자입니다. `reused`는 재사용한 주입 블록 ID이며 새로 넣으면 `null`입니다. `sites`에서 다른 위치를 고릅니다. `recommendedMax_Hz`는 경로에서 가장 느린 표본·갱신·스위칭 주파수의 1/10입니다.
-- `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −교란 직전 ÷ 직후)입니다. 같은 귀환 쪽 교란으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. 개루프 벅의 지령선은 출력 전압 ÷ 교란 직후 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다(`custom`).
+- `selection.site`의 `from`과 `to`는 라벨 양끝을 포함한 원래 단자입니다. `reused`는 재사용한 주입 블록 ID이며 새로 넣으면 `null`입니다. 기존 주입 뒤에 여러 입력이 있으면 선택한 입력 앞에만 새로 넣습니다. 관측용 프로브는 입력 수에 포함하지 않습니다. PI를 고르면 귀환 센서 바로 뒤의 기존 주입을 재사용하고 프로브는 원래 연결에 둡니다.
+- `sites`에서 다른 위치를 고릅니다. `recommendedMax_Hz`는 경로에서 가장 느린 표본·갱신·스위칭 주파수의 1/10입니다.
+- `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −교란 직전 ÷ 직후)입니다. 같은 귀환 쪽 교란으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. PI 출력과 비교기 사이에 전력단 귀환이 합류하면 `selection.feedbackMerge`에 합류 블록 ID가 나오고 루프 이득만 제시합니다. 출력과 기준은 직접 고를 수 있습니다(`custom`). 개루프 벅의 지령선은 출력 전압 ÷ 교란 직후 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다.
 - `signals`의 키가 `--output`과 `--reference`에 쓸 채널입니다. 각 항목은 원본의 표시 단자(`pin`, `returnPin`), 종류, 단위와 원래 기록 여부를 담습니다. 듀티는 0–1, CLLLC 주파수 지령은 Hz입니다. 기록이 꺼져 있어도 고를 수 있습니다.
-- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요. `sampleAt`이 있으면 그 단자에서 값을 읽을 때의 지령이 필요합니다. 현재 `ac-sweep`으로 주입 직후의 연속 신호를 그대로 나누면 위상이 어긋날 수 있습니다.
+- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요. `sampleAt`이 있으면 그 단자에서 값을 읽을 때의 지령이 필요합니다. 현재 `ac-sweep`으로 주입 직후의 연속 신호를 그대로 나누면 위상이 어긋날 수 있습니다.
 
 ```powershell
 $plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
