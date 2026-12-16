@@ -4,6 +4,8 @@ import { stepMessage } from "./step-response.js";
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
   if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
+  // Keep AC-specific guidance when the core already supplies it in Korean.
+  if (/^[가-힣]/.test(error.message)) return error.message;
   const message = stepMessage(error);
   return /[가-힣]/.test(message) ? message : fallback;
 }

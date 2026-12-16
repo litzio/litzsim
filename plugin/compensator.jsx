@@ -190,7 +190,7 @@ export function CompensatorRow({ ui, tuning, target }) {
     ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
     catalog.advisoryMessage,
     ...(catalog.excluded ?? []).filter(e => !target?.blockId || target.blockId === e.blockId)
-      .map(e => e.blockId + " · " + acMessage(e))].filter(Boolean);
+      .map(e => e.blockId + " · " + (["feedback", "outsideLoop"].includes(e.reason) ? stepMessage(e) : acMessage(e)))].filter(Boolean);
   if (unavailable && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");
   const solved = f => matchingTarget(preview?.draftTargets, f);
   const source = f => draft.values[f.identity] ?? String(goal && solved(f) ? solved(f).source : f.source);

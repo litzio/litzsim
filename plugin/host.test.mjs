@@ -326,6 +326,8 @@ test("AC settings omit automatic overrides and only select an enabled injection"
   assert.equal(pointState({ status: "failed", error: { code: "noReference" } }), "실패 · 기준의 기본파가 없음");
   assert.equal(acMessage({ reason: "ambiguousLoop", message: "Expected a unique error sum and feedback branch" }),
     "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
+  const multi = { reason: "feedbackPwm", message: "여러 변조기로 이어집니다. 신호선을 선택하세요." };
+  assert.equal(acMessage(multi), multi.message);
   assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
   assert.equal(pointState({ status: "failed", error: { message: "Unknown diagnostic" } }),
     "실패 · AC 스윕 위치와 설정을 확인하세요.");
