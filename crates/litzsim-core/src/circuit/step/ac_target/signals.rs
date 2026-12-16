@@ -268,6 +268,37 @@ pub(super) fn responses(
     )])
 }
 
+// Use the final command classification, including any sampling point assigned
+// by responses. Splicing can leave observers on either side of the cut.
+pub(super) fn command_probes(path: &Network<'_>, signals: &mut Signals) {
+    let mut probes = Vec::new();
+    for source in signals.values() {
+        if (source.sample_at.is_some()
+            || matches!(
+                source.kind,
+                "frequency" | "phase" | "duty" | "commandVoltage"
+            ))
+            && let Some(flow) = path.nets.flow(&source.pin)
+        {
+            for &pin in &flow.probes {
+                probes.push((
+                    part(pin),
+                    source.kind,
+                    source.unit,
+                    source.sample_at.clone(),
+                ));
+            }
+        }
+    }
+    for (name, kind, unit, sample_at) in probes {
+        if let Some(signal) = signals.get_mut(name) {
+            signal.kind = kind;
+            signal.unit = unit;
+            signal.sample_at = sample_at;
+        }
+    }
+}
+
 pub(super) fn validate(
     path: &Network<'_>,
     signals: &Signals,
@@ -276,17 +307,11 @@ pub(super) fn validate(
 ) -> Result<(), Error> {
     let after = out(id);
     let before = Channel::part_name(id, "in");
-    let driver = |name: &str| {
+    let driver = |name: &str| -> Result<_, Error> {
         let signal = signals
             .get(name)
             .ok_or_else(|| refusal(name, "unknownChannel", "기록할 수 있는 신호를 선택하세요."))?;
-        let (owner, pin) = signal.pin.rsplit_once('.').unwrap();
-        // The probe stays on its drawing pin, but its source can change after splicing.
-        if signal.kind == "output" && path.numeric.0.parts[owner].kind == "voltageProbe" {
-            path.driver(owner, pin)
-        } else {
-            Ok(owner)
-        }
+        Ok(part(path.nets.driver(&signal.pin).unwrap_or(&signal.pin)))
     };
     let y = driver(&response.output)?;
     let u = driver(&response.reference)?;

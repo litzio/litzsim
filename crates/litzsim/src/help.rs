@@ -169,9 +169,15 @@ For a gain or independent transfer scale give only frequency. Use --only summary
 Apply returned ops with the same revision and scope, then repeat the sweep to verify.",
     ),
     (
+        "ac-response",
+        "FILE --sweep ID --output CHANNEL --reference CHANNEL [--sign 1|-1]",
+        "Read a saved target sweep without simulation. Use the target sign by default. Only negative loop gain has stability margins.",
+    ),
+    (
         "ac-sweep",
-        "FILE --inject ID (--loop | --output CHANNEL [--input CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
+        "FILE (--inject ID (--loop | --output CHANNEL [--input CHANNEL]) | (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N | --points N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
         "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.
+Choose an ac-target location to retain all signals for ac-response. --points counts both endpoints.
 Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
 Omit --min-settle-s to retry unsettled points at 9, 27 and 81 periods. Specify 0 to disable retries.
 Omit --peak to estimate it from the operating point. Use --loop for -INJ_in/INJ_out.

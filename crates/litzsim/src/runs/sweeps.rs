@@ -1,6 +1,7 @@
 //! Sweep tables outlive individual waveforms. The circuit lease serializes
 //! writers. A line per finished point avoids rewriting a growing table.
 use super::{KEEP, Response, RunGroup, circuit_file, error, io_error, replace_json, unix_ms};
+use litzsim_core::circuit::ac_sweep::measurement::{self, Pair};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -172,6 +173,15 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
     Ok(json!({"ok":true,"sweep":table}))
 }
 
+pub fn response(file: &Path, id: &str, pair: Pair) -> Response {
+    let (dir, circuit) = circuit_file(file)?;
+    let mut table = load(&dir.join("runs/sweeps").join(circuit), id)?;
+    measurement::select(&mut table, pair)?;
+    table.as_object_mut().unwrap().remove("measuredDocument");
+    refresh_directories(&dir, &mut table);
+    Ok(json!({"ok":true,"sweep":table}))
+}
+
 pub(crate) fn for_tuning(file: &Path, id: &str) -> Response {
     let (dir, circuit) = circuit_file(file)?;
     load(&dir.join("runs/sweeps").join(circuit), id)
@@ -237,6 +247,6 @@ fn partial(data: &[u8]) -> Response {
     if rows.iter().any(|r| !r.is_object()) {
         return Err(error("ioError", "Invalid sweep row"));
     }
-    super::batch::sweep::summarize(&mut header);
+    measurement::summarize(&mut header);
     Ok(header)
 }

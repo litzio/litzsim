@@ -4976,6 +4976,20 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     assert_eq!(low["error"]["code"], "invalidRequest");
     preview["settings"]["from_Hz"] = json!(50);
     assert_eq!(request(preview)["count"], 1);
+    let target =
+        json!({"target":{"blockId":"PI"},"from_Hz":100,"to_Hz":400,"points":3,"minSettle_s":0});
+    let grid = request(json!({"op":"acSweepPreview","document":buck,"settings":target}));
+    assert_eq!(grid["count"], 3);
+    assert_eq!(grid["frequencies_Hz"][0], 100.);
+    assert!((grid["frequencies_Hz"][1].as_f64().unwrap() - 200.).abs() < 1e-9);
+    assert_eq!(grid["frequencies_Hz"][2], 400.);
+    assert_eq!(grid["selection"]["selected"]["kind"], "loopGain");
+    let mut conflict = target.clone();
+    conflict["perDecade"] = json!(10);
+    assert_eq!(
+        request(json!({"op":"acSweepPreview","document":buck,"settings":conflict}))["error"]["code"],
+        "invalidRequest"
+    );
     let partial = json!({"blockId":"INJ","from_Hz":4000,"to_Hz":5000,"minSettle_s":0});
     let band = request(json!({"op":"acSweepPreview","settings":partial,"document":buck}));
     assert_eq!(band["aboveRecommendedBand"], json!([4000., 5000.]));
@@ -4992,6 +5006,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
             json!({"blockId":"INJ","peak":0.05,"warmup_s":100,"jobs":1}),
         ),
         ("partial", partial),
+        ("target", target),
         ("complete", json!({"blockId":"INJ","to_Hz":126})),
     ] {
         start["settings"] = settings;
@@ -4999,7 +5014,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         assert_eq!(accepted["ok"], true, "{accepted}");
         let id = &accepted["sweepId"];
         let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
-        if stage == "complete" {
+        if matches!(stage, "complete" | "target") {
             // Remove a waveform after publication but before the final poll.
             let summary = folder
                 .0
@@ -5055,6 +5070,20 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
                 assert_eq!(result["rows"][0]["settleMethod"], "explicit");
                 assert_eq!(result["rows"][1]["error"]["code"], "frequencyOutOfRange");
             }
+            "target" => {
+                // The file on disk is still the RC circuit. Only the measured
+                // working document can resolve the saved PI and its cut.
+                let projected = request(json!({"op":"acResponse","file":file,"sweepId":id,
+                    "pair":{"output":"L1_A","reference":"PI_out"}}));
+                let sweep = &projected["sweep"];
+                assert_eq!(sweep["baseRevision"], info["revision"], "{projected}");
+                assert_eq!(sweep["rows"][0]["runDirectoryReason"], "pruned");
+                assert!(sweep["rows"][0]["gain_dB"].is_number());
+                assert_eq!(sweep["summary"]["phaseMarginStatus"], "notApplicable");
+                assert_eq!(sweep["selection"]["selected"]["kind"], "custom");
+                assert!(sweep.get("measuredDocument").is_none());
+                assert_eq!(std::fs::read(&file).unwrap(), disk);
+            }
             "complete" => {
                 assert_eq!(result["state"], "completed");
                 assert!(result["rows"][0]["runDirectory"].is_null());
@@ -5075,6 +5104,11 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
                     true,
                 );
                 assert_eq!(result["summary"], cli["summary"]);
+                assert_eq!(
+                    request(json!({"op":"acResponse","file":file,"sweepId":id,
+                    "pair":{"output":"VC_V","reference":"PI_out"}}))["error"]["code"],
+                    "responseUnavailable"
+                );
             }
             _ => {
                 assert!(stopped);
@@ -5110,6 +5144,138 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         true,
     );
     assert_eq!(after_close["sweep"]["state"], "canceled");
+}
+
+#[test]
+fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
+    let folder = TestDirectory::new("multi-response");
+    let file = "inner.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/buck-dual-loop.litzsim"),
+    )
+    .unwrap();
+    let sweep = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--block",
+            "PI_I",
+            "--from-hz",
+            "6300",
+            "--to-hz",
+            "6300",
+            "--points",
+            "1",
+        ],
+        true,
+    );
+    assert_eq!(sweep["rows"][0]["retryCount"], 3);
+    assert_eq!(sweep["rows"][0]["warnings"], json!([]));
+    assert!(sweep["operatingPoint"]["value"].is_number());
+    let response = |file: &str, sweep: &Value, output: &str, reference: &str| {
+        folder.run(
+            &[
+                "ac-response",
+                file,
+                "--sweep",
+                sweep["sweepId"].as_str().unwrap(),
+                "--output",
+                output,
+                "--reference",
+                reference,
+            ],
+            true,
+        )["sweep"]
+            .take()
+    };
+    let plant = response(file, &sweep, "CS_out", "PI_I_out");
+    assert_eq!(plant["rows"][0]["warnings"], json!(["unsettled"]));
+    assert_eq!(plant["rows"][0]["runId"], sweep["rows"][0]["runId"]);
+
+    let file = "variable.litzsim";
+    let mut variable: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    variable["parts"]["FREQ_MON"] = json!({"type":"voltageProbe","parameters":{}});
+    variable["nets"]["freq"] = json!(["PI.out", "PWM.frequency", "FREQ_MON.p"]);
+    std::fs::write(folder.0.join(file), variable.to_string()).unwrap();
+    let plant = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--block",
+            "PI",
+            "--output",
+            "CS_out",
+            "--reference",
+            "PI_out",
+            "--from-hz",
+            "4000",
+            "--to-hz",
+            "4000",
+            "--settle-cycles",
+            "27",
+            "--min-settle-s",
+            "0",
+        ],
+        true,
+    );
+    assert_eq!(plant["rows"][0]["warnings"], json!(["weakCommand"]));
+    assert!(
+        plant["rows"][0]["commandSnr_dB"]["PI_out"]
+            .as_f64()
+            .unwrap()
+            < 13.
+    );
+    for (output, reference) in [("CS_out", "FREQ_MON"), ("FREQ_MON", "ERR_out")] {
+        let probe = response(file, &plant, output, reference);
+        assert_eq!(
+            probe["selection"]["signals"]["FREQ_MON"]["pin"],
+            "FREQ_MON.p"
+        );
+        assert_eq!(probe["rows"][0]["warnings"], plant["rows"][0]["warnings"]);
+        assert_eq!(
+            probe["rows"][0]["commandSnr_dB"]["FREQ_MON"],
+            plant["rows"][0]["commandSnr_dB"]["PI_out"]
+        );
+    }
+
+    let file = "direct.litzsim";
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck["parts"]["AD"] = json!({"type":"acInjection","parameters":{}});
+    buck["parts"]["POST"] = json!({"type":"voltageProbe","parameters":{}});
+    buck["nets"]["duty"] = json!(["PI.out", "AD.in"]);
+    buck["nets"]["post"] = json!(["AD.out", "PWM.duty", "POST.p"]);
+    std::fs::write(folder.0.join(file), buck.to_string()).unwrap();
+    let direct = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--pin",
+            "PWM.duty",
+            "--from-hz",
+            "500",
+            "--to-hz",
+            "500",
+            "--min-settle-s",
+            "0",
+            "--cycles",
+            "4",
+        ],
+        true,
+    );
+    let probe = response(file, &direct, "VC_V", "POST");
+    assert_eq!(probe["selection"]["signals"]["POST"]["pin"], "POST.p");
+    assert_eq!(probe["rows"][0]["sampleAt"], "PWM.duty");
+    assert_eq!(probe["rows"][0]["warnings"], direct["rows"][0]["warnings"]);
+    assert!(
+        probe["rows"][0]["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("continuousCommand"))
+    );
+    assert!(probe["rows"][0].get("commandSnr_dB").is_none());
 }
 
 #[test]

@@ -147,6 +147,8 @@ $saved.summary
 $saved.rows[0]
 ```
 
+[대상을 골라 실행한 스윕](cli.md#한-번-측정하고-응답-바꾸기)은 `target`과 `selection.site`에 요청과 교란 위치를, 안쪽 PI는 `selection.heldCommand`, `heldChannel`과 `operatingPoint.value`에 고정 위치와 채널, 값을 남깁니다. 측정한 행의 `spectrum.signals`에는 채널마다 전체 기본파 `full`과 짝수 주기의 앞뒤 기본파 `halves`가 복소 성분(`re`, `im`)으로 남습니다. `residualRms`는 잔차 실효값입니다. `spectrum.clipped`는 한계에 닿은 경로 채널 목록, `sparse`는 반주기 이상 기록 공백 여부입니다. 예전 요약과 `--inject`로 측정한 한 쌍은 그대로 열립니다. 신호별 기본파가 없는 요약에서 응답 전환을 요청하면 `responseUnavailable`을 반환합니다.
+
 스윕 저장 파일의 `measuredDocument`에는 측정 창에 맞춰 바꾸기 전의 원본 회로를 보관합니다. 상주 모드에서는 측정을 시작한 작업본입니다. `ac-sweep` 출력, `acSweepStatus`와 `runs` 조회 응답에는 이 필드가 없습니다. 보상기 요청은 저장 파일에서 원본을 직접 읽습니다. 파형이 정리되거나 프로그램을 다시 연 뒤에도 이 원본과 측정점에서 [보상기 조정](cli.md#보상기-조정)을 이어갈 수 있습니다. 선택한 보상기 값만 달라졌거나 도면만 편집한 경우에 가능합니다. 부하 등 다른 실행 입력이 바뀌면 `circuitChanged`의 `paths`를 확인하고 다시 측정하세요. 원본이 없는 이전 요약도 열 수 있으며 현재 `simulationRevision`이 같을 때만 조정할 수 있습니다.
 
 모든 점이 완료되면 `state`는 `completed`, 하나라도 실패하면 `failed`입니다. 조회 성공 여부는 바깥 `ok`, 스윕 성공 여부는 `sweep.ok`입니다. 피크가 정해진 뒤부터 각 행이 끝날 때마다 `.jsonl`에 추가하고, 종료할 때 최종 JSON으로 바꿉니다. Ctrl+C로 중단되면 같은 조회 명령으로 마지막까지 온전히 기록한 행을 읽습니다. 이때 `state`는 `incomplete`이고 결과가 없는 점은 `notRun`입니다. 피크를 정하기 전에 중단하면 요약이 없습니다.
@@ -165,6 +167,14 @@ $saved.rows[0]
 | `acSweepStop` | `sweepId`를 보냅니다. `ok: true`는 중지 요청을 접수했다는 뜻입니다. 종료까지 `acSweepStatus`로 확인합니다. 입력 연결을 닫아도 기동과 진행 중인 점을 중지하고 다음 점을 시작하지 않습니다. |
 
 `settings` 예시는 `{"blockId":"INJ","mode":"loop","perDecade":20}`입니다. `mode`는 기본 `loop` 또는 `transfer`입니다. 전송비는 `output`을 지정하고 필요하면 `input`도 지정합니다. 입력의 기본값은 주입 직후 신호입니다. `from_Hz`, `to_Hz`, `perDecade`, `peak`, `warmup_s`, `minSettle_s`, `settleCycles`, `cycles`, `jobs`는 [명령행 선택지](cli.md#ac-스윕)와 단위와 기본값이 같습니다. `minSettle_s`를 생략하면 자동 재측정하며 0을 주면 한 번만 측정합니다.
+
+`acSweepPreview`와 `acSweepStart`에서 자리를 고르려면 `settings.blockId`와 `mode` 대신 `settings.target`에 [acTarget의 대상](cli.md#ac-스윕-대상과-실행-사본)을 넣습니다. 예를 들어 `{"target":{"blockId":"PI"},"from_Hz":100,"to_Hz":400,"points":3}`입니다. `points`는 양 끝을 포함한 총점 수이며 `perDecade`와 함께 쓸 수 없습니다. 미리보기의 `selection`에서 위치와 식을 확인하세요. 고정 지령의 운전점 측정은 시작 요청 후 진행합니다.
+
+```jsonl
+{"op":"acResponse","file":"buck.litzsim","sweepId":"…","pair":{"output":"L1_A","reference":"PI_out","sign":1}}
+```
+
+`acResponse`는 저장된 ID로 조회합니다. `pair.sign`은 생략할 수 있습니다. `ok`는 조회 성공, `sweep.ok`는 해당 쌍의 측정 성공입니다. `sweep.selection.selected`에 적용한 식, `rows`에 이득·위상·경고, `gainCrossings`, `phaseCrossings`, `summary`에 교차와 여유가 나옵니다. 원파형을 정리해도 조회할 수 있습니다. 조회 결과에는 신호별 `spectrum`을 다시 싣지 않습니다.
 
 미리보기에 `settings.blockId`를 지정하면 주입 직전·직후 채널, `reference_Hz`, `defaults`, 끝점을 포함한 `frequencies_Hz`와 `count`를 받습니다. `aboveRecommendedBand`는 기준의 1/10 초과, `frequencyOutOfRange`는 절반 이상인 주파수 목록(Hz)입니다. 후자는 실행하면 그 점만 실패합니다. 설정 오류는 미리보기 응답의 `error`에 있습니다. `defaults.validRange`가 거짓이면 기본 끝값이 100 Hz보다 작으므로 `from_Hz` 또는 `to_Hz`를 바꿉니다.
 

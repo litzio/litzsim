@@ -11,7 +11,7 @@ use crate::{solver, waves::Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, Debug, Deserialize)]
+#[derive(Default, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub block_id: Option<String>,
@@ -89,6 +89,7 @@ impl Response {
 
 #[derive(Debug)]
 pub struct Prepared {
+    pub reference_hz: f64,
     pub selection: Selection,
     pub operating_point: Option<OperatingPoint>,
     pub sweep: Document,
@@ -287,6 +288,12 @@ pub fn check(source: &Document, request: &Request) -> Result<Selection, Error> {
     Ok(resolve(source, request, None)?.selection)
 }
 
+/// Resolve a runnable topology without integrating the inner-loop operating
+/// point. Its placeholder must be replaced by prepare before simulation.
+pub fn preview(source: &Document, request: &Request) -> Result<Prepared, Error> {
+    resolve(source, request, None)
+}
+
 pub fn prepare(
     source: &Document,
     request: &Request,
@@ -433,7 +440,7 @@ fn build(
     } else {
         (&path, compile(path.numeric, &path.nets)?)
     };
-    let recommended_max_hz = clock.reference_hz / 10.;
+    let reference_hz = clock.reference_hz;
     let mut signals = signals::catalog(&path, &sites, &site, &injection);
     let responses = signals::responses(
         injected,
@@ -444,6 +451,7 @@ fn build(
         &mut signals,
         r.block_id.is_some() && r.inject_at.is_none(),
     )?;
+    signals::command_probes(injected, &mut signals);
     let default = &responses[0];
     let output = r.output.as_ref().unwrap_or(&default.output);
     let reference = r.reference.as_ref().unwrap_or(&default.reference);
@@ -496,13 +504,14 @@ fn build(
         sites,
         held_command,
         held_channel,
-        recommended_max_hz,
+        recommended_max_hz: reference_hz / 10.,
         signals,
         default_response: default.kind,
         responses,
         selected,
     };
     Ok(Prepared {
+        reference_hz,
         selection,
         operating_point,
         sweep,

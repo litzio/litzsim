@@ -89,6 +89,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 [CLI의 `ac-target`](docs/guide/cli.md#ac-스윕-대상과-실행-사본)으로 PI나 신호선을 고르면 해석 전에 교란 위치와 출력·기준 채널을 확인하고 원본을 유지한 채 주입과 기록을 켠 실행 사본을 만들 수 있습니다.
 
+CLI에서 `ac-sweep examples/buck-ac-sweep.litzsim --block PI --points 21`로 한 번 실행하면 [저장된 응답 전환](docs/guide/cli.md#한-번-측정하고-응답-바꾸기)으로 루프 이득, 전력단, 보상기를 다시 계산해 볼 수 있습니다.
+
 폐루프 벅의 루프 이득·위상과 교차 주파수·여유는 왼쪽 [AC 스윕과 보드선도](docs/guide/editor.md#ac-스윕과-보드선도) 또는 [CLI의 `ac-sweep`](docs/guide/cli.md#ac-스윕)으로 확인합니다. 기본 실행은 측정 구간 앞뒤 절반의 이득이나 위상 차이가 큰 점만 정착 시간을 늘려 다시 측정합니다. 보드선도의 [보상기](docs/guide/editor.md#보상기-조정) 줄이나 [CLI](docs/guide/cli.md#보상기-조정)에서 값을 고쳐 예상 여유를 보고, 회로에 적용한 뒤 다시 측정할 수 있습니다.
 
 원본 회로를 그대로 두고 여러 입력 전압에서 출력 평균과 기울기를 비교하려면 [운전점 일괄 실행](docs/guide/cli.md#운전점-일괄-실행)의 조건 목록과 `batch`를 사용합니다. 기본은 병렬 실행이며 `--jobs 1`을 붙이면 한 조건씩 실행합니다. 화면에서 여러 회로를 함께 실행하면 [동시 계산 한도](docs/guide/runs.md#여러-회로의-동시-계산)를 공유합니다.

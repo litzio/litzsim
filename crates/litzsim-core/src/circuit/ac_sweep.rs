@@ -1,5 +1,6 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
+pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
 use super::{DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, part_catalog};
@@ -18,6 +19,15 @@ pub fn recording(
     source: &Document,
     id: &str,
     channels: &[String; 2],
+) -> Result<(Document, Vec<Limit>), Error> {
+    recording_for(source, id, channels, None)
+}
+
+pub fn recording_for(
+    source: &Document,
+    id: &str,
+    channels: &[String; 2],
+    selection: Option<&super::step::ac_target::Selection>,
 ) -> Result<(Document, Vec<Limit>), Error> {
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
@@ -112,7 +122,10 @@ pub fn recording(
         enable(name, "output");
     }
     let measurements = part_catalog::recorded_measurements(numeric.circuit());
-    for channel in channels {
+    for channel in channels
+        .iter()
+        .chain(selection.into_iter().flat_map(|s| s.signals.keys()))
+    {
         if let Some(m) = measurements.get(channel) {
             let part = &parts[&m.part_path];
             // Always-recorded meters and probes have no recording switch.
@@ -121,7 +134,29 @@ pub fn recording(
             }
         }
     }
+    if let Some(selection) = selection {
+        // Catalog pins are original terminals, including the virtual before/after
+        // pair. The injection block itself supplies those two channels.
+        for signal in selection.signals.values() {
+            let quantity = match signal.kind {
+                "before" | "after" => continue,
+                "voltage" => "voltage",
+                "current" => "current",
+                _ => "output",
+            };
+            if !signal.recorded {
+                enable(signal.pin.rsplit_once('.').unwrap().0, quantity);
+            }
+        }
+    }
     doc.refresh_projection()?;
+    if selection.is_some() {
+        crate::solver::validate_sweep_channels(
+            doc.flatten()?.numeric(),
+            &nets,
+            [Channel::part_name(id, "in")].into(),
+        )?;
+    }
     Ok((doc, limits))
 }
 
