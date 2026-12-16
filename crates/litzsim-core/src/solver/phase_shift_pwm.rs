@@ -79,13 +79,13 @@ impl PhaseShiftPwm {
         id: &str,
         time: f64,
         command: Option<[f64; 2]>,
+        observed: Option<&mut super::CommandTrace<'_>>,
     ) -> Result<[bool; 4], Error> {
         let mut requests = [None; 2];
         if let Some([frequency, phase]) = command {
             let start = self.cycle;
-            let period = frequency
-                .clamp(self.min_frequency, self.max_frequency)
-                .recip();
+            let frequency = frequency.clamp(self.min_frequency, self.max_frequency);
+            let period = frequency.recip();
             self.cycle = start + period;
             if due(self.cycle, time) {
                 return Err(Error::invalid(
@@ -93,7 +93,15 @@ impl PhaseShiftPwm {
                     format!("PWM period is below clock resolution at {time} s"),
                 ));
             }
-            let phase = phase.clamp(-180.0, 180.0) / 360.0;
+            let phase = phase.clamp(-180.0, 180.0);
+            if let Some(trace) = observed {
+                match trace.pin.rsplit_once('.') {
+                    Some((pwm, "frequency")) if pwm == id => trace.record(time, frequency),
+                    Some((pwm, "phase")) if pwm == id => trace.record(time, phase),
+                    _ => {}
+                }
+            }
+            let phase = phase / 360.0;
             // Lay out each leg's square wave on [start, start + period).
             // A negative phase starts in C-high and puts C's next rising
             // edge near the end of this same cycle.

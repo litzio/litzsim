@@ -44,6 +44,9 @@ pub struct Selection {
     #[serde(rename = "recommendedMax_Hz")]
     pub recommended_max_hz: f64,
     pub signals: BTreeMap<String, Signal>,
+    // The command terminal is on the error sum, but the inner PI owns the clock.
+    #[serde(skip)]
+    pub(crate) inner_pi: Option<String>,
     /// Power-stage feedback joins the PI output here, preventing a plant/controller split.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedback_merge: Option<String>,
@@ -154,6 +157,7 @@ struct Loop<'a> {
     command: String,
     command_kind: Option<(&'static str, &'static str)>,
     consumer: String,
+    inner_pi: Option<&'a str>,
 }
 
 impl<'a> Network<'a> {
@@ -217,14 +221,21 @@ impl<'a> Network<'a> {
                 outer_sensor: f.sense,
             });
         }
-        let sink = if role == Role::Outer {
+        let (sink, inner_pi) = if role == Role::Outer {
             let inner = parts
                 .iter()
                 .find(|(id, p)| p.kind == "pi" && self.signal(pi, id) && self.signal(id, drive))
                 .unwrap();
-            self.error_sum(inner.0)?
+            let sum = self.error_sum(inner.0)?;
+            // Reachability identifies the sum, but the PI tick only tells us
+            // when the command was read through an instantaneous error path.
+            let reader = self
+                .input(inner.0, "in", 1.)
+                .is_ok_and(|input| input.source == sum && input.sampler.is_none())
+                .then_some(inner.0.as_str());
+            (sum, reader)
         } else {
-            drive
+            (drive.as_str(), None)
         };
         let pins: &[&str] = match parts[sink].kind.as_str() {
             "sum" => &["in1", "in2"],
@@ -277,6 +288,7 @@ impl<'a> Network<'a> {
                 sum,
                 command: cmd.into(),
                 command_kind,
+                inner_pi,
                 consumer: format!("{sink}.{pin}"),
             },
             hold,
@@ -497,6 +509,11 @@ fn build(
         feedback_merge: control
             .as_ref()
             .and_then(|c| c.feedback_merge)
+            .map(str::to_owned),
+        inner_pi: control
+            .as_ref()
+            .filter(|c| signals[&out(&injection)].sample_at.as_ref() == Some(&c.consumer))
+            .and_then(|c| c.inner_pi)
             .map(str::to_owned),
         role: control.map(|c| c.role),
         injection,

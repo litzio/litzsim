@@ -1255,6 +1255,14 @@ fn comparator_edges<'a>(
     Ok(first)
 }
 
+fn observe_duty(trace: Option<&mut CommandTrace<'_>>, id: &str, time: f64, duty: f64) {
+    if let Some(trace) = trace
+        && trace.pin.strip_suffix(".duty") == Some(id)
+    {
+        trace.record(time, duty);
+    }
+}
+
 /// Evaluate observation events in `(time, end]` from the accepted storage at
 /// `time`. Each event solves the electrical trial and the cloned controller at
 /// its own instant, then keeps only what that event changed. Observer
@@ -1281,6 +1289,7 @@ fn observe_interval<'a>(
     endpoint_edges: &mut Vec<ComparatorEdge>,
     probes: &[(usize, RecordQuantity)],
     record_from: Option<f64>,
+    mut command: Option<&mut CommandTrace<'_>>,
     wave: &mut Waveform,
 ) -> Result<(), Error> {
     let monitor = control.has_monitor();
@@ -1398,6 +1407,7 @@ fn observe_interval<'a>(
             let (_, cycle) = clock.advance(next, duty);
             if let Some(cycle) = cycle {
                 trial.latch_pwm(clock.id, cycle, clock.pulse.frequency, duty);
+                observe_duty(command.as_deref_mut(), clock.id, next, duty);
                 latched = true;
             }
         }
@@ -1515,7 +1525,7 @@ impl<'a> BranchPoint<'a> {
     ) -> Result<Self, Error> {
         let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
-        let (state, wave) = advance(state, None, Some(tick), stop)?;
+        let (state, wave) = advance(state, None, Some(tick), None, stop)?;
         let before = source_paths(&state.devices, state.integration.applied_s);
         Ok(Self {
             state: std::sync::Mutex::new(state),
@@ -1530,8 +1540,13 @@ impl<'a> BranchPoint<'a> {
         stop: impl FnMut(f64) -> bool,
     ) -> Result<ResultWave, Error> {
         let state = self.state.lock().unwrap().clone();
-        let (wave, mut warnings, integration) =
-            finish(advance(state, Some((&self.wave, &changes.0)), None, stop)?);
+        let (wave, mut warnings, integration) = finish(advance(
+            state,
+            Some((&self.wave, &changes.0)),
+            None,
+            None,
+            stop,
+        )?);
         for warning in self.before.iter().rev() {
             if !warnings.contains(warning) {
                 warnings.insert(0, warning.clone());
@@ -1576,9 +1591,16 @@ pub(crate) fn branch_tick(
 pub(super) fn simulate(
     document: &Document,
     injection: Option<AcInjection<'_>>,
+    command: Option<&mut CommandTrace<'_>>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
-    advance(initial(document, injection)?, None, None, should_stop).map(finish)
+    let mut state = initial(document, injection)?;
+    if let Some(reader) = command.as_ref().and_then(|t| t.inner_pi)
+        && let (Some(c), Some(tone)) = (&mut state.control, injection)
+    {
+        c.watch_command(reader, tone.block_id);
+    }
+    advance(state, None, None, command, should_stop).map(finish)
 }
 
 fn initial<'a>(
@@ -1647,6 +1669,7 @@ fn advance<'a>(
     state: State<'a>,
     resume: Option<(&Waveform, &BTreeMap<String, f64>)>,
     until: Option<u64>,
+    mut command: Option<&mut CommandTrace<'_>>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
     let State {
@@ -1792,6 +1815,7 @@ fn advance<'a>(
                 if c.initially_known(output) {
                     let duty = c.duty(output);
                     clocks[index].latch_initial(duty);
+                    observe_duty(command.as_deref_mut(), id, 0., duty);
                     c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
                     c.set_pwm_output(output, clocks[index].is_high(0.));
                 } else {
@@ -1885,6 +1909,7 @@ fn advance<'a>(
                 for &(id, index, output) in &pending {
                     let duty = c.duty(output);
                     clocks[index].latch_initial(duty);
+                    observe_duty(command.as_deref_mut(), id, 0., duty);
                     c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
                     c.set_pwm_output(output, clocks[index].is_high(0.));
                 }
@@ -1914,6 +1939,7 @@ fn advance<'a>(
                     let duty = c.duty(output);
                     if let Some(cycle) = clock.advance(time, duty).1 {
                         c.latch_pwm(id, cycle, clock.pulse.frequency, duty);
+                        observe_duty(command.as_deref_mut(), id, time, duty);
                         latched = true;
                     }
                 }
@@ -1924,14 +1950,19 @@ fn advance<'a>(
             for (id, output, timer) in &mut phase_shift {
                 let at = timer.next_edge();
                 if at <= time || same_clock_time(at, time) {
-                    let command = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
-                    let gates = timer.advance(id, time, command)?;
+                    let inputs = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
+                    let gates = timer.advance(id, time, inputs, command.as_deref_mut())?;
                     control_changed |= c.set_phase_shift_outputs(*output, gates, time == stop);
                 }
             }
             if latched {
                 control_changed |=
                     c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
+            }
+            if let Some(trace) = &mut command
+                && let Some(value) = c.take_command_read()
+            {
+                trace.record(time, value);
             }
             update_comparator_gates(&mut devices, c, time)?;
             update_resistances(&mut devices, &resistors, c, time, false, |i| {
@@ -2233,6 +2264,7 @@ fn advance<'a>(
                 &mut crossings,
                 &probes,
                 stride.is_none().then_some(output_start),
+                command.as_deref_mut(),
                 &mut wave,
             )?;
         }
@@ -2426,7 +2458,7 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) = simulate(&circuit, None, |_| false).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, None, None, |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

@@ -5,7 +5,8 @@ use crate::circuit::{
     Document,
     step::ac_target::{self, Response, Selection},
 };
-use crate::waves::{FrequencyRatio, Fundamental, Measurement, Recording};
+use crate::solver::CommandTrace;
+use crate::waves::{FrequencyRatio, Fundamental, Measurement, Recording, held_tone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,7 +15,7 @@ pub const RETRY_DB: f64 = 0.2;
 pub const RETRY_DEG: f64 = 2.;
 pub const RETRY_CYCLES: [usize; 3] = [9, 27, 81];
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Component {
     full: Fundamental,
@@ -84,11 +85,26 @@ impl<'a> Analysis<'a> {
         }
     }
 
+    pub fn command_trace(&self, start: f64) -> Option<CommandTrace<'_>> {
+        let selection = self.selection?;
+        let pin = selection
+            .signals
+            .values()
+            .find_map(|s| s.sample_at.as_deref())?;
+        Some(CommandTrace {
+            pin,
+            inner_pi: selection.inner_pi.as_deref(),
+            start,
+            samples: Vec::new(),
+        })
+    }
+
     pub fn measure(
         &self,
         wave: &Recording,
         tone: crate::solver::AcInjection<'_>,
         window: [f64; 2],
+        command: Option<&CommandTrace<'_>>,
         row: &mut Value,
         wave_error: impl Fn(std::io::Error) -> Value,
     ) -> (bool, Result<(), Value>) {
@@ -110,12 +126,25 @@ impl<'a> Analysis<'a> {
                 .map_err(&wave_error)?;
             Spectrum::capture(&full, halves, self.limits, sparse)
         };
-        let spectrum = match capture() {
+        let mut spectrum = match capture() {
             Ok(s) => s,
             Err(e) => return (false, Err(e)),
         };
         let pair = self.selection.map_or(&self.pair, |s| &s.selected);
-        let result = spectrum.project(pair, self.selection, tone.peak, row);
+        // Keep the acquisition site even if the first pair doesn't use the
+        // sampled channel. Later projections must distinguish legacy data.
+        let sampled = command.and_then(|trace| {
+            let s = self.selection?;
+            let component = Component::held(trace, tone.frequency_hz, start, end, self.cycles)?;
+            for (name, signal) in &s.signals {
+                if signal.sample_at.as_deref() == Some(trace.pin) {
+                    spectrum.signals.insert(name.clone(), component.clone());
+                }
+            }
+            row["sampleAt"] = json!(trace.pin);
+            Some(trace.pin)
+        });
+        let result = spectrum.project(pair, self.selection, sampled, tone.peak, row);
         let Some(selection) = self.selection else {
             return (matches!(result, Ok(true)), result.map(|_| ()));
         };
@@ -148,6 +177,35 @@ fn ratio(input: Fundamental, mut output: Fundamental, sign: i8) -> FrequencyRati
     FrequencyRatio::new(input, output)
 }
 
+impl Component {
+    fn held(
+        trace: &CommandTrace<'_>,
+        hz: f64,
+        start: f64,
+        end: f64,
+        cycles: usize,
+    ) -> Option<Self> {
+        let read = |a, b| held_tone(&trace.samples, hz, a, b);
+        let (full, ac_power) = read(start, end)?;
+        let halves = if cycles.is_multiple_of(2) {
+            let mid = start + (end - start) / 2.;
+            Some([read(start, mid)?.0, read(mid, end)?.0])
+        } else {
+            None
+        };
+        Some(Self::new(full, halves, ac_power))
+    }
+
+    fn new(full: Fundamental, halves: Option<[Fundamental; 2]>, ac_power: f64) -> Self {
+        let power = (full.re.powi(2) + full.im.powi(2)) / 2.;
+        Self {
+            full,
+            halves,
+            residual_rms: (ac_power - power).max(0.).sqrt(),
+        }
+    }
+}
+
 impl Spectrum {
     fn capture(
         full: &Measurement,
@@ -173,15 +231,9 @@ impl Spectrum {
             };
             // Whole cycles make DC, sine and cosine orthogonal.
             let ac_power = stats.rms.unwrap().powi(2) - stats.average.unwrap().powi(2);
-            let power = (component.re.powi(2) + component.im.powi(2)) / 2.;
-            let residual_rms = (ac_power - power).max(0.).sqrt();
             signals.insert(
                 stats.name.to_owned(),
-                Component {
-                    full: component,
-                    halves,
-                    residual_rms,
-                },
+                Component::new(component, halves, ac_power),
             );
             // A shared PI output and PWM command may have different bounds.
             if limits.iter().any(|limit| {
@@ -214,6 +266,7 @@ impl Spectrum {
         &self,
         pair: &Response,
         selection: Option<&Selection>,
+        sampled: Option<&str>,
         peak: f64,
         row: &mut Value,
     ) -> Result<bool, Value> {
@@ -246,7 +299,9 @@ impl Spectrum {
                 let info = &s.signals[name];
                 if let Some(pin) = &info.sample_at {
                     row["sampleAt"] = json!(pin);
-                    warn(row, "continuousCommand");
+                    if sampled != Some(pin.as_str()) {
+                        warn(row, "continuousCommand");
+                    }
                 }
                 if matches!(info.kind, "frequency" | "phase")
                     || info
@@ -357,6 +412,15 @@ pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
         }
         let spectrum: Spectrum =
             serde_json::from_value(row["spectrum"].take()).map_err(|_| unavailable())?;
+        // Legacy rows only set sampleAt together with continuousCommand.
+        let sampled = row["sampleAt"]
+            .as_str()
+            .filter(|_| {
+                !row["warnings"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|v| v == "continuousCommand"))
+            })
+            .map(str::to_owned);
         let fields = row.as_object_mut().ok_or_else(unavailable)?;
         for key in [
             "spectrum",
@@ -376,6 +440,7 @@ pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
         match spectrum.project(
             &selection.selected,
             Some(&selection),
+            sampled.as_deref(),
             peak.ok_or_else(unavailable)?,
             row,
         ) {

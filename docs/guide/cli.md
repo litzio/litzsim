@@ -398,7 +398,8 @@ litzsim ac-target examples/clllc-current-loop.litzsim --block PI
 - `sites`에서 다른 위치를 고릅니다. `recommendedMax_Hz`는 경로에서 가장 느린 표본·갱신·스위칭 주파수의 1/10입니다.
 - `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −교란 직전 ÷ 직후)입니다. 같은 귀환 쪽 교란으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. PI 출력과 비교기 사이에 전력단 귀환이 합류하면 `selection.feedbackMerge`에 합류 블록 ID가 나오고 루프 이득만 제시합니다. 출력과 기준은 직접 고를 수 있습니다(`custom`). 개루프 벅의 지령선은 출력 전압 ÷ 교란 직후 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다.
 - `signals`의 키가 `--output`과 `--reference`에 쓸 채널입니다. 각 항목은 원본의 표시 단자(`pin`, `returnPin`), 종류, 단위와 원래 기록 여부를 담습니다. 듀티는 0–1, CLLLC 주파수 지령은 Hz입니다. 기록이 꺼져 있어도 고를 수 있습니다.
-- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요. `sampleAt`이 있으면 그 단자에서 값을 읽을 때의 지령이 필요합니다. 현재 `ac-sweep`으로 주입 직후의 연속 신호를 그대로 나누면 위상이 어긋날 수 있습니다.
+- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요.
+- `sampleAt`은 지령을 읽는 대상 단자를 가리킵니다. 해당 채널을 기준이나 출력으로 고른 쌍은 [측정 결과](#한-번-측정하고-응답-바꾸기)의 `warnings`에 `continuousCommand`가 있으면 연속값으로, 없으면 유지값으로 계산한 것입니다.
 
 ```powershell
 $plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
@@ -430,7 +431,10 @@ $comp.summary
 - 자동 정착은 `selection.responses` 중 하나라도 앞뒤 절반의 차이가 0.2 dB 또는 2°를 넘으면 해당 주파수를 함께 다시 잽니다. 마지막 창에서 기준을 넘은 응답에만 `unsettled`를 표시합니다. 직접 고른 쌍도 같은 창으로 판정합니다. 조회하면 대기 시간과 실행 ID가 그대로 유지됩니다.
 - 앞뒤 차이가 1 dB 또는 5°를 넘으면 `weakResponse`, 반주기 이상의 기록 공백에는 `sparseSamples`, 주입 경로 한계에 닿으면 `clipped`를 표시합니다. 기준 기본파가 전체 또는 한쪽 절반에서 사라지거나 교란 직전·직후를 기준으로 쓸 때 그 진폭이 주입 피크의 0.1% 미만이면 `weakReference`가 나옵니다.
 - 가변 PWM 주파수·위상 지령을 쓰는 쌍은 기본파 실효값을 직류와 기본파를 뺀 잔차 실효값과 비교합니다. `commandSnr_dB`가 13 dB 미만이면 `weakCommand`가 나옵니다. 피크를 바꿔 재확인하세요. [검증 범위](../spikes/2026-12-16-plant-response-from-feedback.md)에 따라 벅 듀티에는 이 기준을 적용하지 않습니다.
-- `continuousCommand`는 직접 교란한 연속 지령을 그대로 사용했다는 뜻입니다. `sampleAt` 단자에서 실제로 읽고 유지한 지령과 위상이 다를 수 있습니다.
+- `--pin PWM.duty`처럼 PWM 지령을 직접 교란하면 PWM이 주기마다 적용한 듀티·주파수·위상을 다음 주기까지 유지해 기본파를 구합니다. 예를 들어 `litzsim ac-sweep examples/buck-ac-sweep.litzsim --pin PWM.duty --from-hz 1000 --to-hz 1000 --min-settle-s 0.027`로 전력단 응답을 잽니다.
+- 이중 루프에서 바깥 지령의 유지값을 지원하는 경로는 오차 합산기와 안쪽 PI가 직접 연결되거나 그 사이에 이득 블록만 있는 경우입니다. 안쪽 PI가 갱신될 때 읽은 지령을 다음 갱신까지 유지합니다. 교란에 쓰지 않는 `acInjection`은 이득 1로 동작합니다. 리미터·샘플러 등 다른 블록이 사이에 있으면 `sampleAt`이 있어도 연속 지령으로 계산하고 `continuousCommand`로 알립니다.
+- `sampleAt`이 있는 채널을 기준이나 출력으로 고르면 각 측정 행의 `warnings`에서 계산 기준을 확인하세요. `continuousCommand`가 있으면 연속값, 없으면 유지값입니다. 정착 판정과 잔차에도 같은 값을 씁니다. 이전에 연속 지령으로 측정한 쌍에도 이 경고가 표시됩니다.
+- 디지털 PWM의 ISR 내부 듀티 직접 주입은 `unsupportedClock`으로 거절됩니다. 기존 `--inject` 단일 쌍 측정과 원파형은 그대로 주입 직후의 연속 신호를 사용합니다.
 - PWM 지령선에 붙인 신호 프로브를 기준이나 출력으로 선택해도 같은 선의 지령 채널과 같은 경고가 나옵니다. `selection.signals`에는 프로브 이름과 단자가 유지되고, `commandSnr_dB`가 있으면 프로브 이름으로 값을 찾을 수 있습니다.
 
 ### AC 스윕
