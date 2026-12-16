@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{
@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod batch;
+mod compute;
 pub mod sweeps;
 
 type Response = Result<Value, Value>;
@@ -118,7 +119,8 @@ pub struct Runs {
     pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     directories: HashMap<String, PathBuf>,
-    supervisors: Vec<Child>,
+    supervisors: Vec<thread::JoinHandle<()>>,
+    closed: Arc<AtomicBool>,
     wave: Option<CachedWave>,
 }
 
@@ -205,17 +207,19 @@ impl Runs {
         document: Document,
         expected_revision: &str,
     ) -> Response {
-        self.supervisors
-            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let (response, child) = admit(&file, &document, expected_revision, true)?;
+        self.supervisors.retain(|child| !child.is_finished());
+        let slot = compute::OWNER.try_single();
+        let (response, child) = admit(&file, &document, expected_revision, true, slot.is_none())?;
+        let path = PathBuf::from(response["runDirectory"].as_str().expect("run directory"));
         self.directories.insert(
             response["runId"].as_str().expect("run ID").into(),
-            response["runDirectory"]
-                .as_str()
-                .expect("run directory")
-                .into(),
+            path.clone(),
         );
-        self.supervisors.push(child);
+        let closed = self.closed.clone();
+        let watcher = thread::Builder::new()
+            .spawn(move || watch_supervisor(child, &path, &closed, slot))
+            .map_err(io_error)?;
+        self.supervisors.push(watcher);
         Ok(response)
     }
 
@@ -460,20 +464,51 @@ pub fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        for child in &mut self.supervisors {
-            drop(child.stdin.take());
-        }
+        self.closed.store(true, Ordering::Release);
         batch::Jobs::stop_all(&self.batches, &self.ac_sweeps, &self.steps, &self.maps);
-        for child in &mut self.supervisors {
-            let _ = child.wait();
+        for watcher in self.supervisors.drain(..) {
+            let _ = watcher.join();
         }
     }
+}
+
+// The existing owner pipe gates the supervisor before _solve, then carries
+// EOF as before. Never block serve on a slot or on child termination.
+fn watch_supervisor(
+    mut child: Child,
+    path: &Path,
+    closed: &AtomicBool,
+    mut slot: Option<compute::Slot<'_>>,
+) {
+    let mut sent = false;
+    while !closed.load(Ordering::Acquire) {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if !sent {
+            if slot.is_none() {
+                if !matches!(read_status(path), Ok(s) if s.state == State::Running) {
+                    break;
+                }
+                slot = compute::OWNER.try_single();
+            }
+            if slot.is_some() {
+                if child.stdin.as_mut().unwrap().write_all(&[1]).is_err() {
+                    break;
+                }
+                sent = true;
+            }
+        }
+        thread::sleep(POLL);
+    }
+    drop(child.stdin.take());
+    let _ = child.wait();
 }
 
 pub fn start_file(path: &OsStr) -> Response {
     let path = Path::new(path).canonicalize().map_err(io_error)?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
-    let (response, _) = admit(&path, &opened.document, &opened.revision, false)?;
+    let (response, _) = admit(&path, &opened.document, &opened.revision, false, false)?;
     Ok(response)
 }
 
@@ -532,6 +567,7 @@ fn admit(
     document: &Document,
     expected_revision: &str,
     owned: bool,
+    defer_prune: bool,
 ) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
@@ -572,7 +608,13 @@ fn admit(
             return Err(cause);
         }
     };
-    let pruned = prune(root, circuit, &status.run_id, KEEP_BYTES);
+    // A queued start needs its ID and snapshot for status/stop. It must
+    // not evict a previous result before a solver actually runs.
+    let pruned = if defer_prune {
+        Vec::new()
+    } else {
+        prune(root, circuit, &status.run_id, KEEP_BYTES)
+    };
     let response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
         "simulationRevision": status.simulation_revision,
@@ -1045,11 +1087,16 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     drop(admission);
 
     let owner_closed = if owned {
+        if io::stdin().read_exact(&mut [0]).is_err() {
+            stop_request(path)?;
+            publish_run(path, Ok(None))?;
+            return Ok(());
+        }
         watch_eof(io::stdin())
     } else {
         Arc::default()
     };
-    let exit = supervise_solver(path, &owner_closed);
+    let exit = supervise_solver(path, &owner_closed, owned);
     finish_run(path, root, active, exit, KEEP_BYTES)
 }
 
@@ -1106,7 +1153,11 @@ fn publish_result(
     Ok((status, _control))
 }
 
-fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<ExitStatus>, Value> {
+fn supervise_solver(
+    path: &Path,
+    owner_closed: &AtomicBool,
+    background: bool,
+) -> Result<Option<ExitStatus>, Value> {
     if owner_closed.load(Ordering::Acquire) {
         stop_request(path)?;
         return Ok(None);
@@ -1115,6 +1166,9 @@ fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<Exi
         return Ok(None);
     }
     let mut command = child_command("_solve")?;
+    if background {
+        command.env("LITZSIM_BACKGROUND_SOLVE", "1");
+    }
     command.arg(path).stdin(Stdio::piped());
     let mut worker = Worker(command.spawn().map_err(io_error)?);
     {
@@ -1430,6 +1484,9 @@ pub fn solve(path: &Path) -> bool {
 
 fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
+    if std::env::var_os("LITZSIM_BACKGROUND_SOLVE").is_some() {
+        compute::lower_priority();
+    }
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
     stage_simulation(path, &owner_closed, |observe| {
@@ -1993,7 +2050,7 @@ mod tests {
 
         // In a unit test current_exe is the test runner. The private supervisor
         // arguments make it exit without initializing a solver or replying.
-        let (first, mut child) = admit(&file, &document, &revision, false).unwrap();
+        let (first, mut child) = admit(&file, &document, &revision, false, false).unwrap();
         let path = Path::new(first["runDirectory"].as_str().unwrap());
         assert_eq!(first["state"], "running");
         assert_eq!(
@@ -2006,7 +2063,7 @@ mod tests {
         let failed = status(path).unwrap();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["error"]["code"], "supervisorExited");
-        let (next, mut child) = admit(&file, &document, &revision, false).unwrap();
+        let (next, mut child) = admit(&file, &document, &revision, false, false).unwrap();
         assert_ne!(first["runId"], next["runId"]);
         child.wait().unwrap();
         fs::remove_dir_all(directory).unwrap();

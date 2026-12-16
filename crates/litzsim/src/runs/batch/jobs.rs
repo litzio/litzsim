@@ -3,7 +3,7 @@ use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except,
 };
-use crate::runs::{Response, read_status, stop_request};
+use crate::runs::{Response, compute, read_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,11 +133,31 @@ pub(super) struct Progress {
     state: Mutex<State>,
     stopping: AtomicBool,
     pub report_rows: bool,
+    pub(super) budget: Option<&'static compute::Budget>,
     #[cfg(test)]
     pub on_attempt: Option<fn(&Progress, usize, &Value)>,
 }
 
 impl Progress {
+    fn resident() -> Self {
+        Self {
+            budget: Some(&compute::OWNER),
+            ..Self::reporting()
+        }
+    }
+
+    pub(super) fn slot(&self) -> Option<compute::Slot<'_>> {
+        self.budget?.acquire(&self.stopping)
+    }
+
+    fn cancel(&self) {
+        if let Some(budget) = self.budget {
+            budget.cancel(&self.stopping);
+        } else {
+            self.stopping.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn reporting() -> Self {
         Self {
             report_rows: true,
@@ -216,7 +236,7 @@ impl Progress {
     }
 
     pub(super) fn stop(&self) -> Response {
-        self.stopping.store(true, Ordering::Release);
+        self.cancel();
         self.stop_current()
     }
 
@@ -260,7 +280,7 @@ impl Jobs {
             .chain(steps.0.values())
             .chain(maps.0.values());
         for job in jobs.clone() {
-            job.progress.stopping.store(true, Ordering::Release);
+            job.progress.cancel();
         }
         for job in jobs {
             let _ = job.progress.stop_current();
@@ -283,13 +303,11 @@ impl Jobs {
         while self.0.contains_key(&id) {
             id += 1;
         }
-        let progress = Arc::new(Progress {
-            report_rows: true,
-            ..Default::default()
-        });
+        let progress = Arc::new(Progress::resident());
         let observer = progress.clone();
         let source_file = file.clone();
         let worker = thread::Builder::new().spawn(move || {
+            compute::lower_priority();
             let table = execute_with_progress(&file, &source, &expected, &batch, default_jobs(), &observer)?;
             Ok(json!({"ok":true, "done":true, "rows":table.rows, "baseRevision":table.base_revision}))
         }).map_err(io_error)?;
@@ -461,10 +479,7 @@ impl Jobs<String> {
         table: Value,
         run: impl FnOnce(&Progress) -> Response + Send + 'static,
     ) -> Result<(), Value> {
-        let progress = Arc::new(Progress {
-            report_rows: true,
-            ..Default::default()
-        });
+        let progress = Arc::new(Progress::resident());
         progress.lock().sweep = table;
         let observer = progress.clone();
         let worker = thread::Builder::new()
@@ -480,6 +495,7 @@ impl Jobs<String> {
                     // Only resets this fresh thread, before any calculations.
                     _fpreset();
                 }
+                compute::lower_priority();
                 run(&observer)
             })
             .map_err(io_error)?;
@@ -655,4 +671,48 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn owner_limits_sweeps_and_singles_and_stops_before_admission() {
+    use crate::runs::{SaveMode, circuit, save_test};
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
+    let budget = &*compute::OWNER;
+    let busy = Progress::resident();
+    let _rows: Vec<_> = (0..default_jobs()).map(|_| busy.slot().unwrap()).collect();
+    let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
+    let doc = Document::from_bytes(source).unwrap();
+    let mut sweeps = Jobs::<String>::default();
+    let mut ids = vec![];
+    // The first waits before row admission, the second before automatic peak.
+    for (i, settings) in [r#"{"blockId":"INJ","peak":0.05}"#, r#"{"blockId":"INJ"}"#]
+        .iter()
+        .enumerate()
+    {
+        let file = std::env::temp_dir().join(format!("buck-{i}.litzsim"));
+        circuit::save(&file, &doc, SaveMode::New).unwrap();
+        let started = sweeps
+            .start_ac(file, doc.clone(), &doc.revision(), settings)
+            .unwrap();
+        ids.push(started["sweepId"].as_str().unwrap().to_string());
+        budget.wait_for_queue(ids.len());
+    }
+    // A single can still start, but a second would exceed the combined cap.
+    let _single = budget.try_single().unwrap();
+    assert!(budget.try_single().is_none());
+    for id in ids.into_iter().rev() {
+        sweeps.stop_ac(&id).unwrap();
+        let job = sweeps.0.remove(&id).unwrap();
+        let table = job.worker.join().unwrap().unwrap();
+        assert_eq!(table["state"], "canceled");
+        assert!(
+            table["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["runId"].is_null() && r["status"] == "notRun")
+        );
+    }
 }
