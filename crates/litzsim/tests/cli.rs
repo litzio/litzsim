@@ -5240,6 +5240,40 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         );
     }
 
+    // A pure phase sine has negligible residual before the variable
+    // PWM latch. Its staircase at 30 kHz must trigger the 13 dB check.
+    let phase = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--pin",
+            "PWM.phase",
+            "--peak",
+            "2",
+            "--output",
+            "CS_out",
+            "--from-hz",
+            "30000",
+            "--to-hz",
+            "30000",
+            "--min-settle-s",
+            "0",
+        ],
+        true,
+    );
+    let channel = phase["selection"]["selected"]["reference"]
+        .as_str()
+        .unwrap();
+    let phase_output = response(file, &phase, channel, "CS_out");
+    for result in [&phase, &phase_output] {
+        let row = &result["rows"][0];
+        assert_eq!(row["sampleAt"], "PWM.phase");
+        assert!(row["commandSnr_dB"][channel].as_f64().unwrap() < 13.);
+        let warnings = row["warnings"].as_array().unwrap();
+        assert!(warnings.contains(&json!("weakCommand")));
+        assert!(!warnings.contains(&json!("continuousCommand")));
+    }
+
     let file = "direct.litzsim";
     let mut buck: Value =
         serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
@@ -5248,34 +5282,65 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     buck["nets"]["duty"] = json!(["PI.out", "AD.in"]);
     buck["nets"]["post"] = json!(["AD.out", "PWM.duty", "POST.p"]);
     std::fs::write(folder.0.join(file), buck.to_string()).unwrap();
-    let direct = folder.run(
-        &[
-            "ac-sweep",
-            file,
-            "--pin",
-            "PWM.duty",
-            "--from-hz",
-            "500",
-            "--to-hz",
-            "500",
-            "--min-settle-s",
-            "0",
-            "--cycles",
-            "4",
-        ],
-        true,
-    );
+    // #834: same startup and 27-cycle wait, then eight cycles at 1 kHz.
+    let plant_at = |pin: &str, output: &str, reference: &str| {
+        folder.run(
+            &[
+                "ac-sweep",
+                file,
+                "--pin",
+                pin,
+                "--output",
+                output,
+                "--reference",
+                reference,
+                "--from-hz",
+                "1000",
+                "--to-hz",
+                "1000",
+                "--min-settle-s",
+                "0.027",
+            ],
+            true,
+        )
+    };
+    let feedback = plant_at("ZOH_V.in", "INJ_in", "PI_out");
+    let direct = plant_at("PWM.duty", "VC_V", "AD_out");
     let probe = response(file, &direct, "VC_V", "POST");
     assert_eq!(probe["selection"]["signals"]["POST"]["pin"], "POST.p");
-    assert_eq!(probe["rows"][0]["sampleAt"], "PWM.duty");
-    assert_eq!(probe["rows"][0]["warnings"], direct["rows"][0]["warnings"]);
-    assert!(
-        probe["rows"][0]["warnings"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("continuousCommand"))
+    let row = &probe["rows"][0];
+    assert_eq!(row["sampleAt"], "PWM.duty");
+    assert_eq!(row["warnings"], json!([]));
+    assert_eq!(row["warnings"], direct["rows"][0]["warnings"]);
+    let diff = |key: &str| {
+        assert_eq!(row[key], direct["rows"][0][key]);
+        row[key].as_f64().unwrap() - feedback["rows"][0][key].as_f64().unwrap()
+    };
+    assert!(diff("gain_dB").abs() <= 0.2);
+    assert!(((diff("phase_deg") + 180.).rem_euclid(360.) - 180.).abs() <= 0.5);
+    assert_eq!(
+        row["halfWindowDifference"],
+        direct["rows"][0]["halfWindowDifference"]
     );
-    assert!(probe["rows"][0].get("commandSnr_dB").is_none());
+    let output = response(file, &direct, "POST", "AD_out");
+    assert_eq!(
+        output["rows"][0]["responseAmplitude"],
+        row["referenceAmplitude"]
+    );
+
+    assert!(row.get("commandSnr_dB").is_none());
+
+    // Older spectra carried sampleAt and the warning together.
+    let saved = folder
+        .0
+        .join("runs/sweeps")
+        .join(file)
+        .join(format!("{}.json", direct["sweepId"].as_str().unwrap()));
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    legacy["rows"][0]["warnings"] = json!(["continuousCommand"]);
+    std::fs::write(saved, legacy.to_string()).unwrap();
+    let old = response(file, &direct, "VC_V", "POST");
+    assert_eq!(old["rows"][0]["warnings"], json!(["continuousCommand"]));
 }
 
 #[test]
