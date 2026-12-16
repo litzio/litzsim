@@ -109,11 +109,11 @@ pub fn preview(source: &Document) -> Response {
 
 pub(super) struct Plan {
     pub table: Value,
-    prepared: step::Prepared,
+    pub(super) prepared: step::Prepared,
     averages: bool,
 }
 
-fn check(source: &Document, expected: &str) -> Result<(), Value> {
+pub(super) fn check(source: &Document, expected: &str) -> Result<(), Value> {
     let actual = source.revision();
     if actual != expected {
         return Err(
@@ -437,6 +437,18 @@ fn solve(
     let (status, control) =
         runs::publish_run(path, runs::supervise_solver(path, &Default::default()))?;
     drop(control);
+    measure(path, row, status, channel, w, averages, None)
+}
+
+pub(super) fn measure(
+    path: &Path,
+    row: &mut Value,
+    status: runs::Status,
+    channel: &str,
+    w: StepWindow,
+    averages: bool,
+    sampler: Option<&(String, waves::StepSample)>,
+) -> Result<(), Value> {
     row["solverWarnings"] = json!(status.warnings);
     // Stopping also finalizes the wave file. Only publication decides completion.
     if status.state == State::Canceled {
@@ -449,25 +461,57 @@ fn solve(
             .unwrap_or_else(|| error("runNotCompleted", "Simulation did not complete")));
     }
     row["stage"] = json!("measurement");
-    let m = match waves::step_response(&path.join(runs::RESULT), channel, w).map_err(io_error)? {
-        StepResponse::Measured(m) => m,
-        StepResponse::IncompleteRecord => {
-            return Err(error(
-                "incompleteRecord",
-                "파형이 관찰 끝까지 기록되지 않았습니다. 다시 실행하세요.",
-            ));
-        }
-        StepResponse::InsufficientWindow => {
-            return Err(error(
-                "insufficientWindow",
-                "계단 전 20주기와 이후 한 주기 이상이 필요합니다. 시작을 늦추거나 관찰을 늘리세요.",
-            ));
-        }
+    let file = path.join(runs::RESULT);
+    let measured = |response| match response {
+        StepResponse::Measured(m) => Ok(m),
+        StepResponse::IncompleteRecord => Err(error(
+            "incompleteRecord",
+            "파형이 관찰 끝까지 기록되지 않았습니다. 다시 실행하세요.",
+        )),
+        StepResponse::InsufficientWindow => Err(error(
+            "insufficientWindow",
+            "계단 전 20주기와 이후 한 주기 이상이 필요합니다. 시작을 늦추거나 관찰을 늘리세요.",
+        )),
     };
+    let mean = measured(waves::step_response(&file, channel, w).map_err(io_error)?)?;
+    let Some((id, scale)) = sampler else {
+        fill(row, w, &mean, averages, true);
+        return Ok(());
+    };
+    let sample = measured(waves::sampled_step_response(&file, id, w, *scale).map_err(io_error)?)?;
+    let mut means = json!({"warnings":[]});
+    fill(&mut means, w, &mean, false, true);
+    row["preAverages"] = json!(mean.pre_step_averages);
+    row["averages"] = json!(mean.averages);
+    row["meanMetrics"] = means;
+    row["preSamples"] = json!(sample.pre_step_averages);
+    row["samples"] = json!(sample.averages);
+    fill(row, w, &sample, false, false);
+    for key in ["rawRange", "ripplePp", "rippleExceedsBand"] {
+        row[key] = row["meanMetrics"][key].clone();
+    }
+    for note in row["meanMetrics"]["warnings"].as_array().unwrap().clone() {
+        if note["code"] == "rippleExceedsBand" {
+            row["warnings"].as_array_mut().unwrap().push(note);
+        }
+    }
+    if !mean.pre_step_in_band && sample.pre_step_in_band
+        || mean.settled_s.is_none() && sample.settled_s.is_some()
+    {
+        row["warnings"].as_array_mut().unwrap().push(error(
+            "meanOutsideBand",
+            "표본과 주기 평균의 판정이 다릅니다. 실제 평균과 리플을 확인하세요.",
+        ));
+    }
+    Ok(())
+}
+
+fn fill(row: &mut Value, w: StepWindow, m: &waves::StepMetrics, averages: bool, is_mean: bool) {
     let warnings = row["warnings"].as_array_mut().unwrap();
     let n = m.pre_step_averages.len();
-    let initial_offset = steady_offset(&m.pre_step_averages, w.before, w.band);
-    let final_offset = m.averages.len() >= n
+    let initial_offset = is_mean && steady_offset(&m.pre_step_averages, w.before, w.band);
+    let final_offset = is_mean
+        && m.averages.len() >= n
         && steady_offset(&m.averages[m.averages.len() - n..], w.after, w.band);
     for (condition, code, message) in [
         (
@@ -519,7 +563,6 @@ fn solve(
         row["preAverages"] = json!(m.pre_step_averages);
         row["averages"] = json!(m.averages);
     }
-    Ok(())
 }
 
 pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {

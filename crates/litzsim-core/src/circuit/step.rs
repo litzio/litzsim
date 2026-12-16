@@ -207,7 +207,10 @@ impl<'a> Path<'a> {
             let part = &self.circuit.parts[id];
             match part.kind.as_str() {
                 "gain" => scale *= number(part, "gain"),
-                "sampler" => sampler = Some(id),
+                // Walking upstream, keep the hold closest to the error sum.
+                "sampler" => {
+                    sampler.get_or_insert(id);
+                }
                 AC_INJECTION_KIND => (),
                 _ => {
                     return Ok(Input {

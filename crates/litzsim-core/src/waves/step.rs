@@ -63,6 +63,33 @@ pub struct StepMetrics {
 /// The caller supplies a completed run and an end on a PWM boundary.
 /// Memory is one file batch plus one mean per observed period.
 pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Result<StepResponse> {
+    read_step(path, channel, window, None)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StepSample {
+    pub scale: f64,
+    /// First PI tick and period in seconds. For an inherited centre SOC,
+    /// the PI updates with the sampler, once per PWM cycle.
+    pub schedule: Option<(f64, f64)>,
+}
+
+/// Record the last feedback value actually read by the PI before each PWM boundary.
+pub fn sampled_step_response(
+    path: &Path,
+    channel: &str,
+    window: StepWindow,
+    sample: StepSample,
+) -> io::Result<StepResponse> {
+    read_step(path, channel, window, Some(sample))
+}
+
+fn read_step(
+    path: &Path,
+    channel: &str,
+    window: StepWindow,
+    sample: Option<StepSample>,
+) -> io::Result<StepResponse> {
     let file = open_shared_read(path)?;
     let size = file.metadata()?.len();
     let mut input = BufReader::new(file);
@@ -89,7 +116,7 @@ pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Resu
     let mut samples = Vec::new();
     let mut offset = 0;
     let mut last = (f64::NEG_INFINITY, false);
-    let result = cycles(window, || {
+    let result = cycles(window, sample, || {
         if offset == samples.len() {
             if rows == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -112,6 +139,7 @@ pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Resu
 
 fn cycles(
     w: StepWindow,
+    sample: Option<StepSample>,
     mut next: impl FnMut() -> io::Result<(f64, f64)>,
 ) -> io::Result<StepResponse> {
     let StepWindow {
@@ -155,6 +183,36 @@ fn cycles(
     let mut raw_range = [0.0; 2];
     for i in -STARTUP_CYCLES..count as i32 {
         let end = edge(i + 1);
+        if let Some(sample) = sample {
+            // The right limit at a PI tick includes simultaneous conversions.
+            // A slower PI keeps its previous input across PWM cycles.
+            let at = sample.schedule.map(|(first, period)| {
+                let tick = ((end - eps - first) / period).floor();
+                first + tick * period
+            });
+            while right.0 < end - eps
+                && at.is_none_or(|t| right.0 <= t || crate::solver::same_clock_time(right.0, t))
+            {
+                left = right;
+                right = next()?;
+            }
+            let value = left.1 * sample.scale;
+            if !value.is_finite() {
+                return Err(invalid("Invalid sampled feedback"));
+            }
+            if i < 0 {
+                pre_step_averages.push(value);
+            } else {
+                averages.push(value);
+                raw_range = [value, value];
+            }
+            if i + 1 == count as i32 {
+                while right.0 < end - eps {
+                    right = next()?;
+                }
+            }
+            continue;
+        }
         // Consume both rows at the start, but stop on the first at the end.
         // Keep the bracketing pair when a segment spans multiple boundaries.
         while right.0 <= start + eps {
@@ -270,7 +328,7 @@ mod tests {
 
     fn measured(window: StepWindow, points: &[(f64, f64)]) -> StepMetrics {
         let mut rows = points.iter().copied();
-        let result = cycles(window, || Ok(rows.next().unwrap())).unwrap();
+        let result = cycles(window, None, || Ok(rows.next().unwrap())).unwrap();
         let StepResponse::Measured(m) = result else {
             panic!("{result:?}")
         };
@@ -362,6 +420,65 @@ mod tests {
         assert_eq!(m.averages, [1., 3., 1.]);
         assert_eq!(m.raw_range, [0., 4.]);
         assert_eq!(m.settled_s, None);
+    }
+
+    #[test]
+    fn sampler_uses_held_output_after_center_soc_and_catches_late_exit() {
+        let mut data = [
+            (0., 0.),
+            (20.25, 0.),
+            (20.25, 1.),
+            (30.1, 1.),
+            (30.1, 1.5),
+            (31., 1.5),
+            (31., 1.),
+            (32., 1.),
+            (32., 9.),
+        ]
+        .into_iter();
+        let StepResponse::Measured(m) = cycles(
+            WINDOW,
+            Some(StepSample {
+                scale: 2.,
+                schedule: None,
+            }),
+            || Ok(data.next().unwrap()),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(m.pre_step_averages, [0.; 20]);
+        assert_eq!(&m.averages[..10], &[2.; 10]);
+        assert_eq!(&m.averages[10..], &[3., 2.]);
+        assert_eq!(m.overshoot_ratio, Some(0.5));
+        assert!(m.left_band_again);
+        assert_eq!(m.settled_s, None);
+    }
+
+    #[test]
+    fn pi_reads_the_latest_conversion_at_its_own_tick() {
+        // Two conversions per period. The right side of each conversion
+        // is held until the next one. Include a slower independent PI.
+        for (first, period, expected) in [
+            (0., 1., [40., 42., 44.]),
+            (0.5, 1., [41., 43., 45.]),
+            (0.75, 2., [41., 41., 45.]),
+        ] {
+            let mut data = (0..=64).flat_map(|i| {
+                let t = i as f64 * 0.5;
+                [(t, i as f64 - 1.), (t, i as f64)]
+            });
+            let feedback = StepSample {
+                scale: 1.,
+                schedule: Some((first, period)),
+            };
+            let StepResponse::Measured(m) =
+                cycles(WINDOW, Some(feedback), || Ok(data.next().unwrap())).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(m.averages[..3], expected);
+        }
     }
 
     #[test]

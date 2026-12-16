@@ -297,6 +297,31 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             }
             return Ok(reply);
         }
+        [cmd, file, flag, id, options @ ..] if cmd == "tuning-map" && flag == "--block" => {
+            let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
+            let opened = circuit::open(&file).map_err(core_error)?;
+            let mut expected = None;
+            let mut raw = None;
+            for pair in options.chunks(2) {
+                let [flag, arg] = pair else {
+                    return Err(usage());
+                };
+                match flag.to_str() {
+                    Some("--request") if raw.is_none() => {
+                        raw = Some(std::fs::read_to_string(arg).map_err(runs::io_error)?)
+                    }
+                    Some("--expect") if expected.is_none() => expected = Some(text_arg(arg)?),
+                    _ => return Err(usage()),
+                }
+            }
+            return runs::batch::map::execute(
+                &file,
+                opened.document,
+                expected.unwrap_or(&opened.revision),
+                text_arg(id)?,
+                raw.as_deref().unwrap_or("{}"),
+            );
+        }
         [cmd, file, options @ ..] if cmd == "step-response" => {
             let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
             let opened = circuit::open(&file).map_err(core_error)?;
@@ -857,6 +882,7 @@ struct Request<'a> {
     run_id: Option<&'a str>,
     batch_id: Option<u64>,
     step_id: Option<&'a str>,
+    map_id: Option<&'a str>,
     sweep_id: Option<&'a str>,
     block_id: Option<&'a str>,
     goal: Option<circuit::ac_sweep::tuning::Goal>,
@@ -1181,6 +1207,22 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let disk_revision = circuit::save(&file, &document, mode).map_err(core_error)?;
             Ok(json!({ "ok": true, "diskRevision": disk_revision }))
         }
+        "tuningMapCheck" => {
+            let doc = document(required(request.document, "document")?)?;
+            let selection =
+                circuit::step::tuning_copy::check(&doc, required(request.block_id, "blockId")?)
+                    .map_err(core_error)?;
+            Ok(json!({"ok":true,"revision":doc.revision(),"selection":selection}))
+        }
+        "tuningMapStart" => runs.maps.start_map(
+            required(request.file, "file")?,
+            document(required(request.document, "document")?)?,
+            required(request.expected_revision, "expectedRevision")?,
+            required(request.block_id, "blockId")?,
+            request.settings.map_or("{}", RawValue::get),
+        ),
+        "tuningMapStatus" => runs.maps.status_map(required(request.map_id, "mapId")?),
+        "tuningMapStop" => runs.maps.stop_map(required(request.map_id, "mapId")?),
         "stepResponsePreview" => {
             runs::batch::step::preview(&document(required(request.document, "document")?)?)
         }

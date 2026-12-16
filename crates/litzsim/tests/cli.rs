@@ -7074,3 +7074,369 @@ fn tuning_map_preview_returns_reusable_copies_without_touching_the_input() {
     }
     assert_eq!(std::fs::read(file).unwrap(), bytes);
 }
+
+#[test]
+fn tuning_map_reuses_only_the_same_revision_and_matches_independent_steps_in_any_order() {
+    let dir = TestDirectory::new("map-grid");
+    let file = dir.0.join("buck.litzsim");
+    let bytes = include_bytes!("../../../examples/buck-ac-sweep.litzsim");
+    std::fs::write(&file, bytes).unwrap();
+    let map = |settings: Value, ok| {
+        std::fs::write(dir.0.join("map.json"), settings.to_string()).unwrap();
+        dir.run(
+            &[
+                "tuning-map",
+                "buck.litzsim",
+                "--block",
+                "PI",
+                "--request",
+                "map.json",
+            ],
+            ok,
+        )
+    };
+    let failed = map(json!({"step":{"duration_s":0.0005}}), false);
+    assert_eq!(failed["error"]["code"], "unsettledBaseline");
+    assert!(failed.get("sweepId").is_none());
+    assert_eq!(failed["rows"], json!([]));
+    let first = map(
+        json!({"jobs":2,"sweep":{"from_Hz":100,"to_Hz":150},
+        "frequencies_Hz":[100,120,150,180],"phaseMargins_deg":[94]}),
+        true,
+    );
+    assert_eq!(first["basis"], "sample");
+    assert_eq!(first["rows"][3]["error"]["reason"], "unmeasuredGoal");
+    assert!(first["rows"][3]["runId"].is_null());
+    let zoom = json!({"sweepId":first["sweepId"],"jobs":1,
+        "frequencies_Hz":[150,120,110,100],"phaseMargins_deg":[94]});
+    let second = map(zoom.clone(), true);
+    assert_eq!(second["sweep_s"], 0.);
+    assert_eq!(second["before"]["reused"], true);
+    assert_eq!(second["sweepId"], first["sweepId"]);
+    assert_eq!(second["rows"][2]["status"], "completed");
+    let separate = dir.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--loop",
+            "--to-hz",
+            "150",
+        ],
+        true,
+    );
+    assert_eq!(first["measured"], separate["summary"]);
+    for (i, j) in [(0, 3), (1, 1), (2, 0)] {
+        let mut row = first["rows"][i].clone();
+        let mut again = second["rows"][j].clone();
+        for r in [&mut row, &mut again] {
+            for key in ["caseId", "runId", "runDirectory", "runDirectoryReason"] {
+                r.as_object_mut().unwrap().remove(key);
+            }
+        }
+        assert_eq!(row, again);
+        let preview = dir.run(
+            &[
+                "tuning-preview",
+                "buck.litzsim",
+                "--sweep",
+                separate["sweepId"].as_str().unwrap(),
+                "--expect",
+                first["baseRevision"].as_str().unwrap(),
+                "--block",
+                "PI",
+                "--frequency-hz",
+                &row["goal"]["frequency_Hz"].to_string(),
+                "--phase-margin-deg",
+                "94",
+            ],
+            true,
+        );
+        assert_eq!(row["applyOps"], preview["ops"]);
+        assert_eq!(row["summary"], preview["summary"]);
+        std::fs::write(
+            dir.0.join("step.json"),
+            json!({"compareOps":preview["ops"],"averages":true}).to_string(),
+        )
+        .unwrap();
+        let pair = dir.run(
+            &["step-response", "buck.litzsim", "--request", "step.json"],
+            true,
+        );
+        let after = &pair["rows"][1];
+        for key in ["preAverages", "averages"] {
+            assert_eq!(row[key], after[key]);
+        }
+        for key in [
+            "preStepInBand",
+            "peak",
+            "settled_s",
+            "over",
+            "under",
+            "warnings",
+        ] {
+            assert_eq!(row["meanMetrics"][key], after[key]);
+        }
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    let mut changed: Value = serde_json::from_slice(bytes).unwrap();
+    changed["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(12);
+    std::fs::write(file, changed.to_string()).unwrap();
+    assert_eq!(map(zoom, false)["error"]["code"], "revisionConflict");
+}
+
+#[test]
+fn tuning_map_compares_period_start_current_despite_mean_offset() {
+    let dir = TestDirectory::new("map-soc");
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    doc["parts"]["ZOH_I"]["parameters"]["soc"] = json!({"mode":"pwm","position":0,"pwm":"PWM"});
+    std::fs::write(dir.0.join("buck.litzsim"), doc.to_string()).unwrap();
+    let settings = json!({"sweep":{"from_Hz":5000,"to_Hz":5000},
+        "frequencies_Hz":[5000],"phaseMargins_deg":[50,60],
+        "step":{"start_s":0.012,"duration_s":0.006}});
+    std::fs::write(dir.0.join("settings.json"), settings.to_string()).unwrap();
+    let measure = || {
+        dir.run(
+            &[
+                "tuning-map",
+                "buck.litzsim",
+                "--block",
+                "PI_I",
+                "--request",
+                "settings.json",
+            ],
+            true,
+        )
+    };
+    let table = measure();
+    doc["parts"]["ZOH_I"]["parameters"]["soc"] =
+        json!({"mode":"fixed","frequency_Hz":200000,"phase_deg":0});
+    std::fs::write(dir.0.join("buck.litzsim"), doc.to_string()).unwrap();
+    let twice = measure();
+    assert_eq!(twice["before"], table["before"]);
+    assert_eq!(twice["rows"], table["rows"]);
+    doc["parts"]["ZOH_I"]["parameters"]["soc"]["frequency_Hz"] = json!(50000);
+    std::fs::write(dir.0.join("buck.litzsim"), doc.to_string()).unwrap();
+    let rejected = dir.run(
+        &["tuning-map", "buck.litzsim", "--block", "PI_I", "--check"],
+        false,
+    );
+    assert_eq!(rejected["error"]["reason"], "fastPi");
+    assert_eq!(rejected["error"]["targetId"], "PI_I");
+    assert_eq!(rejected["error"]["relatedIds"], json!(["ZOH_I"]));
+    assert_eq!(table["basis"], "sample");
+    assert_eq!(table["rows"].as_array().unwrap().len(), 2);
+    for row in [&table["before"], &table["rows"][0], &table["rows"][1]] {
+        assert_eq!(row["preStepInBand"], true);
+        assert!(row["settled_s"].is_number());
+        assert_eq!(row["meanMetrics"]["preStepInBand"], false);
+        assert!(row["meanMetrics"]["settled_s"].is_null());
+        assert!(
+            row["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "meanOutsideBand")
+        );
+        let peak = row["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_f64().unwrap())
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(row["peak"], peak);
+    }
+    assert_ne!(table["rows"][0]["overRatio"], table["rows"][1]["overRatio"]);
+    assert_ne!(table["rows"][0]["settled_s"], table["rows"][1]["settled_s"]);
+}
+
+#[test]
+fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let dir = TestDirectory::new("map-retention");
+    let file = dir.0.join("buck.litzsim");
+    let bytes = include_bytes!("../../../examples/buck-voltage-loop.litzsim");
+    fs::write(&file, bytes).unwrap();
+    let root = dir.0.join("runs");
+    for _ in 0..10 {
+        dir.run(&["step-response", "buck.litzsim"], true);
+    }
+    let listed = dir.run(&["runs", "buck.litzsim"], true);
+    let user = listed["runs"].as_array().unwrap();
+    assert_eq!(user.len(), 10);
+    let hashes = || {
+        user.iter()
+            .map(|r| {
+                let path = root
+                    .join(r["runId"].as_str().unwrap())
+                    .join("result.litzwave");
+                Sha256::digest(fs::read(path).unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = hashes();
+    let sequence = fs::read(root.join("run-sequence.json")).unwrap();
+    let preserved = || {
+        assert_eq!(dir.run(&["runs", "."], true), listed);
+        assert_eq!(hashes(), original);
+        assert_eq!(fs::read(root.join("run-sequence.json")).unwrap(), sequence);
+        for entry in fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+        {
+            let name = entry.file_name().into_string().unwrap();
+            assert!(
+                name == "map-sweeps" || user.iter().any(|r| r["runId"] == name),
+                "{name}"
+            );
+        }
+    };
+    let map = |settings: Value, ok| {
+        fs::write(dir.0.join("q.json"), settings.to_string()).unwrap();
+        dir.run(
+            &[
+                "tuning-map",
+                "buck.litzsim",
+                "--block",
+                "PI",
+                "--request",
+                "q.json",
+            ],
+            ok,
+        )
+    };
+    let invalid = json!({"sweep":{"from_Hz":500,"to_Hz":100}});
+    assert_eq!(
+        map(invalid.clone(), false)["error"]["code"],
+        "invalidRequest"
+    );
+    preserved();
+    let failed = map(json!({"step":{"duration_s":0.0005}}), false);
+    assert_eq!(failed["error"]["code"], "unsettledBaseline");
+    assert!(failed["before"]["runId"].is_null());
+    preserved();
+    let narrow = map(json!({"sweep":{"from_Hz":380,"to_Hz":680},"jobs":4}), true);
+    assert_eq!(narrow["pointsCompleted"], 4);
+    assert_eq!(narrow["phaseMargins_deg"], json!([45., 60., 75.]));
+    let hz = narrow["frequencies_Hz"].as_array().unwrap();
+    assert_eq!(hz.len(), 3);
+    assert!(
+        hz.windows(2)
+            .all(|w| w[0].as_f64().unwrap() < w[1].as_f64().unwrap())
+    );
+    let rows = narrow["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    for row in rows {
+        assert_eq!(row["status"], "completed");
+        assert!(row["runId"].is_null() && row["runDirectory"].is_null());
+        assert!(row["averages"].is_array() && row["samples"].is_array());
+    }
+    preserved();
+    let manual = map(
+        json!({"sweepId":narrow["sweepId"],"frequencies_Hz":[420,460,500],"phaseMargins_deg":[45,60,75]}),
+        true,
+    );
+    assert_eq!(manual["frequencies_Hz"], json!([420., 460., 500.]));
+    assert!(
+        manual["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "completed")
+    );
+    assert_eq!(manual["before"]["reused"], true);
+    preserved();
+
+    let doc: Value = serde_json::from_slice(bytes).unwrap();
+    let mut serve = dir
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |v: Value| -> Value {
+        writeln!(input, "{v}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let mut start = json!({"op":"tuningMapStart","file":file,"document":doc,
+        "expectedRevision":narrow["baseRevision"],"blockId":"PI"});
+    for bad in [
+        invalid,
+        json!({"sweep":{"cycles":0}}),
+        json!({"sweep":{"to_Hz":5000}}),
+        json!({"sweep":{"peak":0}}),
+        json!({"sweep":{"perDecade":0}}),
+        json!({"step":{"channel":"unknown"}}),
+        json!({"step":{"tolerance":0}}),
+        json!({"step":{"start_s":0.0001}}),
+        json!({"step":{"stimulus":{"id":"unknown"}}}),
+    ] {
+        start["settings"] = bad;
+        let err = request(start.clone());
+        assert_eq!(err["ok"], false, "{err}");
+        assert!(err.get("mapId").is_none());
+    }
+    preserved();
+    // Keep a sweep point running until stop, and a baseline until EOF.
+    for stage in ["sweep", "baseline"] {
+        start["settings"] = if stage == "sweep" {
+            json!({"sweep":{"peak":0.05,"warmup_s":1.},"jobs":1})
+        } else {
+            json!({"step":{"duration_s":1.}})
+        };
+        let job = request(start.clone());
+        assert_eq!(job["ok"], true, "{job}");
+        let status = json!({"op":"tuningMapStatus","mapId":job["mapId"]});
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let state = request(status.clone());
+            assert_eq!(state["done"], false);
+            assert!(std::time::Instant::now() < deadline);
+            if state["stage"] == stage
+                && fs::read_dir(&root)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(".map-"))
+                    .any(|e| {
+                        fs::read_dir(e.path()).unwrap().flatten().any(|run| {
+                            run.path()
+                                .join("result.pending")
+                                .metadata()
+                                .is_ok_and(|m| m.len() > 1024)
+                        })
+                    })
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if stage == "sweep" {
+            assert_eq!(
+                request(json!({"op":"tuningMapStop","mapId":job["mapId"]}))["ok"],
+                true
+            );
+            loop {
+                let state = request(status.clone());
+                if state["done"] == true {
+                    assert_eq!(state["state"], "canceled");
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            preserved();
+        }
+    }
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+    preserved();
+}

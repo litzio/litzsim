@@ -178,6 +178,25 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    // Ordinary AC sweeps keep their per-point error reporting. Maps can
+    // reject an invalid grid before starting any step or reserving a journal.
+    pub(super) fn validate_map(&self, automatic: bool) -> Result<(), Value> {
+        let low = self.frequencies[0];
+        let high = *self.frequencies.last().unwrap();
+        if high >= self.reference / 2. || (automatic && low > self.reference / 10.) {
+            return Err(invalid("Sweep outside the available map frequency range"));
+        }
+        for hz in [low, high] {
+            let start = self.warm + self.wait.max(self.settle as f64 / hz);
+            let end = start + self.cycles as f64 / hz;
+            if !end.is_finite() || end <= start {
+                return Err(invalid("Invalid sweep measurement window"));
+            }
+            ac_sweep::window(&self.doc, start, end).map_err(|e| json!(e))?;
+        }
+        Ok(())
+    }
+
     fn with_rows(mut self) -> Self {
         let mut rows = Vec::with_capacity(self.frequencies.len());
         let method = &self.table["settleSelection"]["method"];
@@ -348,6 +367,10 @@ fn prepare(
 }
 
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
+    run_in(plan, &group, progress)
+}
+
+pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Response {
     let Plan {
         mut table,
         measured_document,
@@ -379,7 +402,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 peak
             }
             Err(err) if resident => {
-                let journal = Journal::start(&group, &table, measured_document)?;
+                let journal = Journal::start(group, &table, measured_document)?;
                 if progress.stopping() {
                     table["state"] = json!("canceled");
                 } else {
@@ -396,9 +419,9 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
     if resident {
         progress.lock().sweep = table.clone();
     } else {
-        Journal::reserve(&group, &mut table, |_| false)?;
+        Journal::reserve(group, &mut table, |_| false)?;
     }
-    let journal = Journal::start(&group, &table, measured_document)?;
+    let journal = Journal::start(group, &table, measured_document)?;
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     // Only the summary records grid and scheduling options.
     let mut settings = table["settings"].clone();
@@ -439,7 +462,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 "injection": injection, "window": {"from_s": start, "to_s": end}
             });
             let Some((path, run_id)) = admit_record(
-                &group,
+                group,
                 index,
                 progress,
                 &candidate,
@@ -450,8 +473,10 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
             else {
                 return Ok(None);
             };
-            row["runId"] = json!(run_id);
-            row["runDirectory"] = json!(path);
+            if group.scratch.is_none() {
+                row["runId"] = json!(run_id);
+                row["runDirectory"] = json!(path);
+            }
             Ok(Some((path, candidate, start, end)))
         },
         |index, row, admitted: Result<_, Value>| {
@@ -529,7 +554,9 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                         .unwrap_or_else(|| error("runNotCompleted", "Simulation stopped")));
                 }
                 *row = attempt;
-                row["sizeBytes"] = json!(runs::directory_size(&path).ok());
+                if group.scratch.is_none() {
+                    row["sizeBytes"] = json!(runs::directory_size(&path).ok());
+                }
                 row["solverWarnings"] = json!(status.warnings);
                 measured
             });
@@ -542,7 +569,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 }
             }
             journal.append(index, row);
-            progress.finished(index, Some(row), Some(&group));
+            progress.finished(index, Some(row), Some(group));
         },
     );
     for row in &mut rows {

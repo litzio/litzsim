@@ -138,6 +138,21 @@ pub(super) struct Progress {
 }
 
 impl Progress {
+    pub(super) fn reporting() -> Self {
+        Self {
+            report_rows: true,
+            ..Default::default()
+        }
+    }
+    pub(super) fn begin_stage(&self, table: &Value) {
+        let mut state = self.lock();
+        debug_assert!(state.current.is_empty());
+        *state = State {
+            sweep: table.clone(),
+            ..Default::default()
+        };
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -161,11 +176,17 @@ impl Progress {
             }
             state.rows.insert(index, row);
         }
-        if state.current.remove(&index).is_some()
+        if let Some(path) = state.current.remove(&index)
             && let Some(group) = group
-            && let Ok(_admission) = admission_lock(&group.root)
         {
-            state.prune(group);
+            if group.scratch.is_some() {
+                // Readers hold this state lock until they finish reading status.
+                drop(state);
+                // The workspace guard also cleans up if a file is still busy.
+                let _ = std::fs::remove_dir_all(path);
+            } else if let Ok(_admission) = admission_lock(&group.root) {
+                state.prune(group);
+            }
         }
     }
 
@@ -225,13 +246,19 @@ fn unknown() -> Value {
 }
 
 impl Jobs {
-    pub fn stop_all(batches: &Self, ac_sweeps: &Jobs<String>, steps: &Jobs<String>) {
+    pub fn stop_all(
+        batches: &Self,
+        ac_sweeps: &Jobs<String>,
+        steps: &Jobs<String>,
+        maps: &Jobs<String>,
+    ) {
         // Block all admissions before a single run's status lock can delay EOF.
         let jobs = batches
             .0
             .values()
             .chain(ac_sweeps.0.values())
-            .chain(steps.0.values());
+            .chain(steps.0.values())
+            .chain(maps.0.values());
         for job in jobs.clone() {
             job.progress.stopping.store(true, Ordering::Release);
         }
@@ -327,11 +354,50 @@ fn unknown_ac() -> Value {
     error("unknownSweep", "AC 스윕 실행을 찾을 수 없습니다.")
 }
 
+fn unknown_map() -> Value {
+    error("unknownMap", "응답 지도 실행을 찾을 수 없습니다.")
+}
+
 fn unknown_step() -> Value {
     error("unknownStep", "계단 응답 실행을 찾을 수 없습니다.")
 }
 
 impl Jobs<String> {
+    pub fn start_map(
+        &mut self,
+        file: PathBuf,
+        source: Document,
+        expected: &str,
+        block: &str,
+        raw: &str,
+    ) -> Response {
+        let file = file.canonicalize().map_err(io_error)?;
+        let plan = super::map::plan(&file, &source, expected, block, raw)?;
+        let group = RunGroup::acquire(&file)?;
+        let mut stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        while self.0.contains_key(&stamp.to_string()) {
+            stamp += 1
+        }
+        let id = stamp.to_string();
+        let table = json!({"rows":[],"stage":"preparing","baseRevision":expected});
+        self.start_table(id.clone(), file, table, move |p| {
+            super::map::run(source, plan, group, p)
+        })?;
+        Ok(json!({"ok":true,"mapId":id}))
+    }
+
+    pub fn status_map(&mut self, id: &str) -> Response {
+        self.status_table(id, unknown_map, super::map::status, || {
+            error("mapFailed", "응답 지도 실행이 예기치 않게 종료되었습니다.")
+        })
+    }
+    pub fn stop_map(&self, id: &str) -> Response {
+        self.0.get(id).ok_or_else(unknown_map)?.progress.stop()
+    }
+
     pub fn start_step(
         &mut self,
         file: PathBuf,
@@ -443,7 +509,7 @@ impl Jobs<String> {
         }
         let mut table = job.progress.sweep_snapshot()?;
         // A reused baseline can already have lost its waveform in a prior job.
-        if table.get("stepId").is_some() {
+        if table.get("stepId").is_some() || table.get("before").is_some() {
             crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
         }
         Ok(status(table, false, job.progress.stopping()))
@@ -465,7 +531,9 @@ impl Progress {
             let s = read_status(path)?;
             let row = &mut table["rows"][index];
             row["status"] = json!("running");
-            row["runId"] = json!(s.run_id);
+            if !state.latest.is_empty() {
+                row["runId"] = json!(s.run_id);
+            }
             row["simulatedTime"] = json!(s.simulated_time);
             row["stopTime"] = json!(s.stop_time);
         }

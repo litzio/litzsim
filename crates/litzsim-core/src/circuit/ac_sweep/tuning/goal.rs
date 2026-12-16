@@ -16,7 +16,14 @@ pub struct Goal {
     pub margin: Option<f64>,
 }
 
-fn interpolate(points: &[Option<Point>], hz: f64) -> Result<(f64, f64), Value> {
+/// Between adjacent clean samples, using the unwrapped phase of the full sweep.
+pub(super) fn between(a: (Point, f64), b: (Point, f64), hz: f64) -> (f64, f64) {
+    let ((a, p), (b, q)) = (a, b);
+    let t = (hz / a.hz).ln() / (b.hz / a.hz).ln();
+    (a.gain_db + t * (b.gain_db - a.gain_db), p + t * (q - p))
+}
+
+pub(super) fn interpolate(points: &[Option<Point>], hz: f64) -> Result<(f64, f64), Value> {
     let phases = response(points.iter().copied(), true).phases;
     let mut previous: Option<(Point, f64)> = None;
     for (&point, phase) in points.iter().zip(phases) {
@@ -31,8 +38,7 @@ fn interpolate(points: &[Option<Point>], hz: f64) -> Result<(f64, f64), Value> {
             && a.hz < hz
             && hz < b.hz
         {
-            let t = (hz / a.hz).ln() / (b.hz / a.hz).ln();
-            return Ok((a.gain_db + t * (b.gain_db - a.gain_db), p + t * (q - p)));
+            return Ok(between((a, p), (b, q), hz));
         }
         previous = Some((b, q));
     }
@@ -198,6 +204,32 @@ fn operation(t: &Target, value: f64) -> Result<Operation, Value> {
 
 type Batch = (Vec<Operation>, Option<String>);
 
+/// Feasible PI interval on the same phase branch used by goal solving.
+pub(super) fn pi_range(
+    base: &Candidate,
+    hz: f64,
+    phase: f64,
+) -> Result<(f64, f64, crate::waves::Fundamental), Value> {
+    let Compensator::Pi { period_s, .. } = base.block else {
+        return Err(invalid());
+    };
+    let old = base.block.at(hz).ok_or_else(invalid)?;
+    let b = Compensator::Pi {
+        kp: 0.,
+        ki: 1.,
+        period_s,
+    }
+    .at(hz)
+    .ok_or_else(invalid)?;
+    if b.im >= 0. || period_s.is_some_and(|h| hz * h >= 0.5) || old.re.hypot(old.im) <= f64::EPSILON
+    {
+        return Err(invalid());
+    }
+    let high = 180. + phase - old.im.atan2(old.re).to_degrees();
+    let low = high + b.im.atan2(b.re).to_degrees();
+    Ok((low, high, b))
+}
+
 pub(super) fn solve(
     doc: &Document,
     base: &Candidate,
@@ -214,19 +246,8 @@ pub(super) fn solve(
     if magnitude <= f64::EPSILON || !required.is_finite() || required <= 0. {
         return Err(invalid());
     }
-    if let Compensator::Pi { period_s, .. } = base.block {
-        let b = Compensator::Pi {
-            kp: 0.,
-            ki: 1.,
-            period_s,
-        }
-        .at(hz)
-        .ok_or_else(invalid)?;
-        if b.im >= 0. || period_s.is_some_and(|h| hz * h >= 0.5) {
-            return Err(invalid());
-        }
-        let high = 180. + phase - old.im.atan2(old.re).to_degrees();
-        let low = high + b.im.atan2(b.re).to_degrees();
+    if let Compensator::Pi { .. } = base.block {
+        let (low, high, b) = pi_range(base, hz, phase)?;
         let range = json!({"min":low,"max":high});
         reply["phaseMarginRange_deg"] = range.clone();
         let Some(m) = g.margin else {

@@ -49,13 +49,31 @@ fn ids(root: &Path) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
+// A map sweep measures an injected copy. Never make that copy the
+// latest Bode sweep of the original circuit.
+fn journal_root(group: &RunGroup, header: &Value) -> PathBuf {
+    group
+        .root
+        .join(if header.get("mapRevision").is_some() {
+            "map-sweeps"
+        } else {
+            "sweeps"
+        })
+        .join(&group.circuit)
+}
+
+pub(super) fn map_sweep(file: &Path, id: &str) -> Response {
+    let (dir, circuit) = circuit_file(file)?;
+    load(&dir.join("runs/map-sweeps").join(circuit), id)
+}
+
 impl Journal {
     pub(super) fn reserve(
         group: &RunGroup,
         header: &mut Value,
         occupied: impl Fn(&str) -> bool,
     ) -> Result<(), Value> {
-        let root = group.root.join("sweeps").join(&group.circuit);
+        let root = journal_root(group, header);
         fs::create_dir_all(&root).map_err(io_error)?;
         let now = SystemTime::now();
         let stamp = now.duration_since(UNIX_EPOCH).map_err(io_error)?.as_nanos();
@@ -87,7 +105,7 @@ impl Journal {
         header: &Value,
         measured_document: Value,
     ) -> Result<Self, Value> {
-        let root = group.root.join("sweeps").join(&group.circuit);
+        let root = journal_root(group, header);
         let id = header["sweepId"].as_str().unwrap().to_owned();
         let mut file = File::create_new(root.join(format!("{id}.jsonl"))).map_err(io_error)?;
         let mut bytes = serde_json::to_vec(&StoredSweep {
@@ -182,18 +200,22 @@ fn load(root: &Path, id: &str) -> Response {
 }
 
 pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {
-    if let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) {
-        for row in rows {
-            if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
-                let path = dir.join("runs").join(run);
-                if !path.is_dir() {
-                    row["runDirectory"] = Value::Null;
-                    row["runDirectoryReason"] = json!("pruned");
-                } else {
-                    row["runDirectory"] = json!(path);
-                }
+    let refresh = |row: &mut Value| {
+        if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
+            let path = dir.join("runs").join(run);
+            if !path.is_dir() {
+                row["runDirectory"] = Value::Null;
+                row["runDirectoryReason"] = json!("pruned");
+            } else {
+                row["runDirectory"] = json!(path);
             }
         }
+    };
+    if let Some(before) = table.get_mut("before") {
+        refresh(before);
+    }
+    if let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) {
+        rows.iter_mut().for_each(refresh);
     }
 }
 

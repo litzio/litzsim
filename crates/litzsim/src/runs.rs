@@ -115,6 +115,7 @@ pub struct Runs {
     pub batches: batch::Jobs,
     pub ac_sweeps: batch::Jobs<String>,
     pub steps: batch::Jobs<String>,
+    pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
@@ -462,7 +463,7 @@ impl Drop for Runs {
         for child in &mut self.supervisors {
             drop(child.stdin.take());
         }
-        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps, &self.steps);
+        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps, &self.steps, &self.maps);
         for child in &mut self.supervisors {
             let _ = child.wait();
         }
@@ -591,11 +592,42 @@ fn validated_run(document: &Document) -> Result<std::borrow::Cow<'_, Document>, 
 /// Standalone runs transfer ownership to their supervisor via the reservation.
 struct RunGroup {
     root: PathBuf,
+    scratch: Option<MapScratch>,
     circuit: String,
     _active: File,
 }
 
+// A private run namespace keeps the usual solver, stop and retry protocol
+// without allocating IDs or consuming retention slots in the user's runs.
+struct MapScratch(PathBuf);
+
+impl Drop for MapScratch {
+    fn drop(&mut self) {
+        // Also covers partial admissions, errors and a disconnected client.
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("Could not clean up map workspace: {e}");
+        }
+    }
+}
+
 impl RunGroup {
+    fn temporary(mut self) -> Result<Self, Value> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = self
+            .root
+            .join(format!(".map-{}-{stamp}", std::process::id()));
+        fs::create_dir(&path).map_err(io_error)?;
+        self.scratch = Some(MapScratch(path));
+        Ok(self)
+    }
+
+    fn run_root(&self) -> &Path {
+        self.scratch.as_ref().map_or(&self.root, |s| &s.0)
+    }
+
     fn acquire(file: &Path) -> Result<Self, Value> {
         let (directory, circuit) = circuit_file(file)?;
         let root = directory.join("runs");
@@ -614,6 +646,7 @@ impl RunGroup {
         Ok(Self {
             root,
             circuit,
+            scratch: None,
             _active,
         })
     }
@@ -626,7 +659,7 @@ impl RunGroup {
         revision: String,
         case: Option<(Value, Option<&Document>)>,
     ) -> Result<(PathBuf, Status), Value> {
-        let root = &self.root;
+        let root = self.run_root();
         let circuit = self.circuit.as_str();
         let started = SystemTime::now();
         let (path, run_id) = create_run(root, started).map_err(io_error)?;

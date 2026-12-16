@@ -58,6 +58,48 @@ pub struct Prepared {
     pub sweep: Document,
     pub step: Document,
     pub control: ControlLoop,
+    // None for a PI that inherits a duty-dependent centre conversion.
+    sample_schedule: Option<(f64, f64)>,
+}
+
+impl Prepared {
+    /// Enable only on the step copy. Convert held feedback to the selected
+    /// plot units, including polarity and gains before the sampler.
+    pub fn record_sampler(
+        &mut self,
+        channel: &str,
+    ) -> Result<Option<(String, waves::StepSample)>, Error> {
+        let Some(id) = &self.selection.sampler else {
+            return Ok(None);
+        };
+        let scale = {
+            let flat = self.step.flatten()?;
+            let path = Path::new(&self.step, &flat.numeric().0)?;
+            let input = path.input(id, "in", 1.)?;
+            let (drive, _) = path.clock()?;
+            let feedback = path.feedback(&self.control.sum, drive)?;
+            let output = self
+                .control
+                .outputs
+                .iter()
+                .find(|o| o.channel == channel)
+                .ok_or_else(|| refusal(channel, "unknownChannel", "Unknown feedback channel"))?;
+            output.per_reference / feedback.ratio / input.scale
+        };
+        let mut step = self.step.clone();
+        part_at(&mut step.0, id, &self.step.instance_info())
+            .record
+            .output = true;
+        step.refresh_projection()?;
+        self.step = step;
+        Ok(Some((
+            Channel::part_name(id, "out"),
+            waves::StepSample {
+                scale,
+                schedule: self.sample_schedule,
+            },
+        )))
+    }
 }
 
 fn ambiguous(id: &str) -> Error {
@@ -231,7 +273,13 @@ fn selected(doc: &Document, sum: &str) -> Result<ControlLoop, Error> {
 
 /// Structural eligibility for the context menu. Never integrates the circuit.
 pub fn check(source: &Document, pi: &str) -> Result<Selection, Error> {
-    build(source, pi, None).map(|p| p.selection)
+    preview(source, pi).map(|p| p.selection)
+}
+
+/// Structural copies for request validation. The inner command is a
+/// placeholder until prepare measures the original operating point.
+pub fn preview(source: &Document, pi: &str) -> Result<Prepared, Error> {
+    build(source, pi, None)
 }
 
 /// Only an inner selection needs a run. Check cancellation during that run.
@@ -282,7 +330,37 @@ fn build_checked(
     path.check_site(&feedback, drive)?;
     let existing = feedback.injection.map(str::to_owned);
     let sampler = feedback.sampler.map(str::to_owned);
-    let clock = pi_clock(numeric, pi)?;
+    let clock_error = |mut e: Error| {
+        if let Some(s) = &sampler {
+            e.related_ids.push(s.clone());
+            e.message = format!("{pi} / {s}: {}", e.message);
+        }
+        e
+    };
+    let clock = pi_clock(numeric, pi).map_err(&clock_error)?;
+    let sample_schedule = if sampler.is_some() {
+        let timing = clock.as_ref().ok_or_else(|| {
+            clock_error(refusal(
+                pi,
+                "sampleClock",
+                "PI 갱신 시계를 확인할 수 없습니다.",
+            ))
+        })?;
+        if let Some((other, _)) = circuit.parts.iter().find(|(other, part)| {
+            part.kind == "sampler" && path.signal(sum, other) && path.signal(other, pi)
+        }) {
+            return Err(clock_error(refusal(
+                pi,
+                "sampleClock",
+                format!(
+                    "합산 뒤의 {other}가 오차를 다시 표본화해 PI가 읽은 피드백을 분리할 수 없습니다."
+                ),
+            )));
+        }
+        solver::sample_schedule(numeric, timing).map_err(&clock_error)?
+    } else {
+        None
+    };
     let sampling = sampler
         .as_ref()
         .map(|s| circuit.parts[s].parameters["soc"].clone())
@@ -314,12 +392,12 @@ fn build_checked(
                     "Outer PI still drives the power stage after disconnection",
                 ));
             }
-            if pi_clock(opened, pi)? != clock {
-                return Err(refusal(
+            if pi_clock(opened, pi).map_err(&clock_error)? != clock {
+                return Err(clock_error(refusal(
                     pi,
                     "sourceClock",
                     "Opening the outer loop changes the PI clock",
-                ));
+                )));
             }
         }
         if let Some(stop) = stop {
@@ -364,17 +442,22 @@ fn build_checked(
         Some(id) => id,
         None => path.substitute(&mut sweep, feedback.sense, None)?,
     };
-    let list = tuning::candidates(&sweep, &injection)?;
+    let list = tuning::candidates(&sweep, &injection).map_err(&clock_error)?;
     let mut candidate = list
         .eligible
         .into_iter()
         .find(|c| c.id == pi)
         .ok_or_else(|| {
-            refusal(
-                pi,
-                list.excluded.get(pi).copied().unwrap_or("outsideLoop"),
-                "Not a series PI",
-            )
+            let reason = list.excluded.get(pi).copied().unwrap_or("outsideLoop");
+            if reason == "fastPi" {
+                clock_error(refusal(
+                    pi,
+                    reason,
+                    "PI 갱신이 입력 표본 또는 출력 갱신보다 빠릅니다.",
+                ))
+            } else {
+                refusal(pi, reason, "Not a series PI")
+            }
         })?;
     // Holding a future step can erase a shared variable use in the copy.
     // Editing must still be safe on the original document.
@@ -440,6 +523,7 @@ fn build_checked(
         sweep,
         step,
         control,
+        sample_schedule,
     })
 }
 
