@@ -1,16 +1,111 @@
+import { runFailureText } from "./rules.js";
+
+const stepReasons = {
+  missingDriver: "입력 신호가 없습니다. 연결되지 않은 입력에 신호 출력을 연결하세요.",
+  variablePwm: "가변 주파수 PWM은 지원하지 않습니다. 고정 주파수 PWM을 사용하세요.",
+  sinusoidalSource: "교류 전원이 있는 회로는 지원하지 않습니다. 직류 전원 회로에서 실행하세요.",
+  feedbackPwm: "전력단을 구동하는 고정 주파수 PWM이 하나여야 합니다. 게이트 연결을 확인하세요.",
+  comparatorCarrier: "비교기의 캐리어를 하나로 정할 수 없습니다. 캐리어 하나만 연결하세요.",
+  carrierPhase: "캐리어 위상이 0이 아닙니다. 위상을 0°로 설정하세요.",
+  cyclicInput: "오차 입력 경로가 순환합니다. 합산 입력 쪽의 순환 연결을 끊으세요.",
+  sharedDefinition: "여러 블록이 같은 정의를 씁니다. 해당 블록의 링크를 끊고 펼치세요.",
+  sharedSource: "신호가 여러 곳에 연결되어 있습니다. 계단 대상 전용 신호를 따로 연결하세요.",
+  sourceClock: "신호의 계산 시점이 PWM 시작과 다릅니다. PWM 주기 시작에 맞추세요.",
+  digitalSoc: "디지털 지령은 같은 회로 안의 PWM과 연결하고 SOC 시점을 ZERO로 설정하세요.",
+  errorInputs: "오차 합산 입력이 두 개여야 합니다. 지령과 센서를 하나씩 연결하세요.",
+  feedbackSensor: "전력단의 피드백을 찾지 못했습니다. 전압 또는 전류 센서를 오차 합산에 연결하세요.",
+  unsupportedReference: "이 신호는 지령으로 쓸 수 없습니다. 오차 합산에 상수 지령이나 계단 지령을 연결하세요.",
+  feedbackScale: "출력 목표를 계산할 수 없습니다. 센서와 입력 경로의 이득을 0이 아닌 값으로 설정하세요.",
+  startupRamp: "기동 램프는 유지됩니다. 지령을 바꾸려면 상수 지령이나 계단 지령을 연결하세요.",
+  rampTarget: "램프가 최종값에 도달하지 못합니다. 기울기와 최종값의 부호를 확인하세요.",
+  sensorTerminals: "전압 센서가 단락되었거나 연결되지 않았습니다. 두 단자를 서로 다른 노드에 연결하세요.",
+  zeroTarget: "유지할 지령이 0이라 부하 시험의 허용대를 정할 수 없습니다. 회로에서 지령의 최종값을 0이 아닌 값으로 설정하세요.",
+  missingLoad: "부하 시험에는 전압 센서 양단에 연결된 저항이 필요합니다.",
+  loadSource: "가변저항 입력에 상수 지령이나 계단 지령 하나를 연결하세요.",
+  resistance: "부하 저항이 양수가 아닙니다. 저항을 0보다 크게 설정하세요.",
+  stepWindow: "PWM 주기로 계산할 수 없는 시간입니다. 시작과 관찰 시간을 양수로 설정하고 범위를 확인하세요.",
+  pwmGrid: "PWM 주기가 해석 간격과 맞지 않습니다. 한 주기를 정수로 나눌 수 있는 간격을 설정하세요.",
+  missingSum: "오차 합산이 없습니다. 지령과 피드백의 차이를 구하는 합산 블록을 PWM 제어 경로에 연결하세요.",
+  unknownLoop: "선택한 루프가 없습니다. 루프를 다시 선택하세요.",
+  unsupportedStimulus: "선택한 루프에서 바꿀 수 없는 대상입니다. 계단 대상을 다시 선택하세요.",
+  unknownChannel: "선택한 출력을 찾을 수 없습니다. 볼 출력을 다시 선택하세요.",
+  beforeOverride: "변경 전 값은 계단 지령에서만 지정할 수 있습니다. 계단 대상을 다시 선택하세요.",
+  sameLevels: "변경 전후 값이 같습니다. 서로 다른 값을 입력하세요.",
+  invalidChange: "변경 전후에 서로 다른 값을 입력하고 저항과 허용대는 0보다 크게 설정하세요.",
+  unknownCompensator: "이 루프의 보상기를 다시 선택하세요.",
+  compensatorEdit: "보상기의 값만 바꿔 비교하세요.",
+  compensatorValue: "편집할 수 없는 값입니다. 보상기 줄에서 조정할 값을 다시 선택하세요.",
+  comparisonPart: "다른 소자 값도 바뀝니다. 보상기 전용 변수를 사용하세요.",
+  comparisonState: "계산 시계, 제한값 또는 초기값이 달라집니다. 보상기 계수만 바꾸세요.",
+  comparisonTarget: "보상기 조정으로 출력 목표가 달라집니다. 지령과 피드백의 이득을 유지하세요.",
+  rampTime: "기동 램프가 끝나기 전입니다. 시작 시각을 램프가 끝난 뒤로 옮기세요.",
+};
+
+export function stepMessage(error, showTarget = false) {
+  const state = runFailureText(error, null);
+  if (state) {
+    return error.reason === "disabledSignalDriver" ? `${state} 회로에서 ${error.targetId} 소자를 활성으로 되돌리세요.` : state;
+  }
+  if (error.reason === "unconnectedSignalInput") {
+    return `${error.relatedIds[0]}에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.`;
+  }
+  const prefix = showTarget && error.targetId ? error.targetId + " · " : "";
+  return prefix + (stepReasons[error.reason] ?? error.message);
+}
+
+export function stepLoadNotice(catalog, loop) {
+  if (loop?.heldReference !== 0) return;
+  const exclusion = catalog.excluded.find(e => e.reason === "zeroTarget");
+  if (exclusion) return stepMessage(exclusion);
+}
+
+export function stepSelection(loop, stimulus) {
+  const editable = loop?.heldReference != null && stimulus?.kind === "reference";
+  return { kind: stimulus?.kind, id: stimulus?.id, after: String(stimulus?.after ?? ""),
+    before: editable ? String(stimulus.before) : undefined,
+    defaultBefore: editable ? stimulus.before : undefined, defaultAfter: editable ? stimulus.after : undefined };
+}
+
+export function restoreStep(catalog, saved) {
+  const loop = catalog.loops.find(l => l.sum === saved?.sum);
+  const stimulus = loop?.stimuli.find(s => s.id === saved.id && s.kind === saved.kind);
+  if (!stimulus || !loop.outputs.some(o => o.channel === saved.channel)) return initialStep(catalog);
+  // Keep user edits across unrelated revisions, but refresh a changed step block or variable.
+  const defaults = stepSelection(loop, stimulus);
+  return saved.defaultBefore === defaults.defaultBefore && saved.defaultAfter === defaults.defaultAfter
+    ? saved : { ...saved, ...defaults };
+}
+
+const valid = v => v.trim() && Number.isFinite(+v);
+
+export function stepProblem(catalog, form) {
+  const loop = catalog.loops.find(l => l.sum === form.sum);
+  if (!loop && catalog.loops.some(l => l.stimuli.length)) return "실행할 루프를 선택하세요.";
+  if (!loop?.stimuli.length) return "실행할 수 있는 계단 대상이 없습니다.";
+  const stimulus = loop.stimuli.find(s => s.kind === form.kind && s.id === form.id);
+  if (!stimulus) return "계단 대상을 선택하세요.";
+  if (!form.channel) return "볼 출력을 선택하세요.";
+  if (!valid(form.after) || form.before != null && !valid(form.before)) return "변경 전후 값을 숫자로 입력하세요.";
+  if (+(form.before ?? stimulus.before) === +form.after) return stepReasons.sameLevels;
+  if (form.kind === "resistance" && +form.after <= 0) return stepReasons.resistance;
+  if (![form.start, form.duration, form.percent].every(v => valid(v) && +v > 0))
+    return "시작, 관찰, 허용대에 0보다 큰 숫자를 입력하세요.";
+}
+
 export function initialStep(catalog, sum = catalog.defaults.sum) {
   const { start_s, duration_s, tolerance } = catalog.defaults;
   const loop = catalog.loops.find(l => l.sum === sum);
   const stimulus = loop?.defaultStimulus;
-  return { sum, kind: stimulus?.kind, id: stimulus?.id, after: String(stimulus?.after ?? ""),
+  return { sum, ...stepSelection(loop, stimulus),
     channel: loop?.defaultChannel, start: String(start_s * 1000), duration: String(duration_s * 1000),
     percent: String(tolerance * 100) };
 }
 
 export function stepSettings(form) {
-  const { sum, kind, id, channel, after, start, duration, percent } = form;
-  if (!sum || !kind || !id || !channel || ![after, start, duration, percent].every(v => v.trim() && Number.isFinite(+v))) return;
-  return { sum, stimulus: { kind, id, after: +after }, channel,
+  const { sum, kind, id, channel, before, after, start, duration, percent } = form;
+  if (!sum || !kind || !id || !channel || ![after, start, duration, percent].every(valid)) return;
+  if (before != null && !valid(before)) return;
+  return { sum, stimulus: { kind, id, ...(before != null && { before: +before }), after: +after }, channel,
     start_s: start / 1000, duration_s: duration / 1000, tolerance: percent / 100 };
 }
 

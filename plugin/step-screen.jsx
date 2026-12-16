@@ -4,7 +4,7 @@ import { CompensatorRow, editorRequest, useCompensator } from "./compensator.jsx
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { autoRange, niceStep, ticks } from "./plot.js";
-import { initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const text = "var(--id-color-text)";
@@ -119,12 +119,7 @@ function Step({ ui, adapter, file, request }) {
   const current = catalog?.source === revision ? catalog : null;
   useEffect(() => {
     if (!current?.defaults || !session) return;
-    setForm(old => {
-      const saved = old ?? session.snapshot?.form;
-      const path = current.loops.find(l => l.sum === saved?.sum);
-      return path?.stimuli.some(s => s.id === saved.id && s.kind === saved.kind) &&
-        path.outputs.some(o => o.channel === saved.channel) ? saved : initialStep(current);
-    });
+    setForm(old => restoreStep(current, old ?? session.snapshot?.form));
   }, [current, !!session]);
 
   const loop = current?.loops?.find(l => l.sum === form?.sum);
@@ -140,14 +135,17 @@ function Step({ ui, adapter, file, request }) {
     r.stopTime ? r.simulatedTime / r.stopTime : 0), 0) / step.rows.length;
   const display = useRunDisplay(step && { runId: session.id, state: step.state, progress,
     timing: { revealAt: session.startedAt + RUN_REVEAL_MS } }, run.pending);
+  const problem = !running && current?.defaults && form && (stepProblem(current, form) ||
+    (compare && !tuning.preview?.ops?.length && "비교할 보상기 값을 확인하거나 원래대로 되돌리세요."));
   const disabled = run.pending || !session || (running ? !display.visible || display.stopping :
-    !loop || !settings || !tuning.active || tuning.version == null || !!compare && !tuning.preview?.ops?.length);
+    !!problem || !loop || !settings || !tuning.active || tuning.version == null);
   function execute() {
     if (running) return run.command("stepResponseStop", { id: session.id });
     run.command("stepResponseStart", { settings, expectedRevision: revision.value, version: tuning.version,
       snapshot: { form }, comparison: compare ? { sweepId: tuning.measurement, token: tuning.preview.token } : null });
   }
   const error = current?.error ?? run.error;
+  const loadNotice = stepLoadNotice(current, loop);
   const preview = tuning.open && tuning.preview;
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<div style={row}>
     {sweep && <ui.Button onClick={adapter.openBode}>보드선도</ui.Button>}
@@ -156,14 +154,20 @@ function Step({ ui, adapter, file, request }) {
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "auto",
       fontSize: "var(--font-size-xs)", fontVariantNumeric: "tabular-nums", color: muted }}>
       {error && <strong role="alert" style={{ color: "var(--id-color-danger)" }}>
-        {error.targetId && error.targetId + " · "}{error.message}</strong>}
-      {current?.excluded?.length > 0 && !loop && current.excluded.map((e, i) =>
-        <div key={i}>{e.targetId} · {e.message}</div>)}
+        {stepMessage(error, true)}</strong>}
+      {problem && <strong role="status" style={{ color: warning }}>{problem}</strong>}
+      {loadNotice && <div>{loadNotice}</div>}
+      {loop?.heldReference != null && form.kind === "resistance" &&
+        <div>부하 시험에서는 {loop.reference} 지령을 처음부터 {loop.heldReference}로 유지합니다.</div>}
+      {current?.excluded?.length > 0 && !loop?.stimuli.length && current.excluded.map((e, i) =>
+        <div key={i}>{e.targetId} · {stepMessage(e)}</div>)}
       {loop && (loop.compensators.length > 0 || draft) && <CompensatorRow ui={ui} tuning={tuning} />}
       {(current?.defaults && form || running) && <div style={{ ...row, borderBlock: border, paddingBlock: "var(--space-2)" }}>
         {current?.defaults && form && <Conditions {...{ ui, form, setForm, loop, current }} />}
-        <div style={{ marginLeft: "auto" }}><RunButton ui={ui} disabled={disabled} onClick={execute}
-          display={running ? display : { ...display, button: compare ? "비교 실행" : "실행" }} /></div>
+        <div style={{ marginLeft: "auto", opacity: problem ? .5 : 1 }} title={problem || undefined}>
+          <RunButton ui={ui} disabled={disabled} onClick={execute}
+            display={running ? display : { ...display, button: compare ? "비교 실행" : "실행" }} />
+        </div>
       </div>}
       <div style={{ ...row, paddingBlock: "var(--space-1)" }}>
         {stale && <strong style={{ color: warning }}>이전 결과</strong>}
@@ -189,7 +193,7 @@ function Conditions({ ui, current, loop, form, setForm }) {
   const select = (label, value, choices, onValueChange) => <div style={{ width: 116 }}><ui.Select compact hideLabel
     label={label} value={value ?? ""} options={choices} placeholder="선택…" onValueChange={onValueChange} /></div>;
   const stimulus = loop?.stimuli.find(s => s.kind === form.kind && s.id === form.id);
-  function choose(s) { change({ kind: s.kind, id: s.id, after: String(s.after ?? "") }); }
+  function choose(s) { change(stepSelection(loop, s)); }
   return <>
     {current.loops.length > 1 && select("루프", form.sum, options(current.loops.map(l => l.sum)),
       sum => setForm(initialStep(current, sum)))}
@@ -202,7 +206,7 @@ function Conditions({ ui, current, loop, form, setForm }) {
       <div style={pair}>
         {select("계단 대상", form.id, options(loop.stimuli.filter(s => s.kind === form.kind).map(s => s.id)),
           id => choose(loop.stimuli.find(s => s.id === id && s.kind === form.kind)))}
-        {stimulus?.before} → {field("after", "변경 후 값", 74)}{form.kind === "resistance" ? "Ω" : ""}
+        {form.before != null ? field("before", "변경 전 값", 74) : stimulus?.before} → {field("after", "변경 후 값", 74)}{form.kind === "resistance" ? "Ω" : ""}
       </div>
       {select("볼 출력", form.channel, loop.outputs.map(o => ({ value: o.channel, label: o.channel + " · " + o.unit })),
         channel => change({ channel }))}
@@ -248,7 +252,7 @@ function Results({ step, ui, adapter, file, request }) {
   return <>
     {error && <span role="alert">{failureText(error)}</span>}
     {rows.map(r => r.error && <strong key={r.caseId} style={{ color: "var(--id-color-danger)" }}>
-      {name(r, step)} · {r.error.targetId} {r.error.message}</strong>)}
+      {name(r, step)} · {r.error.targetId} {stepMessage(r.error)}</strong>)}
     {completed.length > 0 && <>
       <Charts step={step} rows={completed} />
       <div style={{ ...row, background: surface, borderBlock: border, padding: "var(--space-2)" }}>

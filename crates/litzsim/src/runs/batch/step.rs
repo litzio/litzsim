@@ -21,6 +21,7 @@ use std::{
 struct Selection {
     kind: Option<String>,
     id: Option<String>,
+    before: Option<f64>,
     after: Option<f64>,
 }
 
@@ -91,7 +92,7 @@ pub fn preview(source: &Document) -> Response {
                 .collect();
             json!({
                 "sum":path.sum,"sensor":path.sensor,"reference":path.reference,
-                "injections":path.injections,"outputs":outputs,
+                "injections":path.injections,"outputs":outputs,"heldReference":path.held_reference,
                 "compensators":path.compensators.iter().map(compensator).collect::<Vec<_>>(),
                 "defaultBlockId":default_block(path),
                 "stimuli":path.stimuli.iter().map(stimulus).collect::<Vec<_>>(),
@@ -192,6 +193,7 @@ pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan,
         sum: &path.sum,
         kind: s.kind,
         id: &s.id,
+        before: select.before,
         after: select
             .after
             .or(s.after)
@@ -240,6 +242,7 @@ pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan,
     };
     let w = prepared.window;
     let mut change = stimulus(s);
+    change["before"] = json!(request.before.unwrap_or(s.before));
     change["after"] = json!(request.after);
     let mut table = json!({
         "baseRevision":expected, "simulationRevision":source.simulation_revision(),

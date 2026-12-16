@@ -30,6 +30,8 @@ pub struct ControlLoop {
     pub sum: String,
     pub sensor: String,
     pub reference: String,
+    /// A step command is held at its final value throughout a load experiment.
+    pub held_reference: Option<f64>,
     pub injections: Vec<String>,
     pub stimuli: Vec<Stimulus>,
     pub outputs: Vec<Output>,
@@ -102,30 +104,36 @@ impl<'a> Path<'a> {
     }
 
     fn driver(&self, id: &str, pin: &str) -> Result<&'a str, Error> {
+        let terminal = format!("{id}.{pin}");
         self.nets
-            .net_of(&format!("{id}.{pin}"))
+            .net_of(&terminal)
             .and_then(|net| {
                 self.nets.nets[net].terminals.iter().find_map(|&p| {
                     (self.circuit.require_pin(p).ok()? == PinKind::SignalOutput)
                         .then(|| p.rsplit_once('.').unwrap().0)
                 })
             })
-            .ok_or_else(|| Error::invalid(id, format!("Missing driver for {pin}")))
+            .ok_or_else(|| Error::unconnected_signal_input(id, &terminal, "a signal output"))
     }
 
     // Identify the switching clock at the gate, not unrelated PWM signal
     // sources such as the periodic load command in digital-pwm-buck.
     fn clock(&self) -> Result<(&'a str, &'a str), Error> {
         let parts = &self.circuit.parts;
-        for (kind, reason) in [
-            (PHASE_SHIFT_PWM_KIND, "Variable frequency PWM"),
+        for (kind, reason, message) in [
+            (
+                PHASE_SHIFT_PWM_KIND,
+                "variablePwm",
+                "Variable frequency PWM",
+            ),
             (
                 "sine",
+                "sinusoidalSource",
                 "Sinusoidal source: line-cycle ripple needs a separate window",
             ),
         ] {
             if let Some((id, _)) = parts.iter().find(|(_, p)| p.kind == kind) {
-                return Err(Error::invalid(id, reason));
+                return Err(refusal(id, reason, message));
             }
         }
         let mut drives: Vec<_> = parts
@@ -143,8 +151,9 @@ impl<'a> Path<'a> {
         drives.sort_unstable();
         drives.dedup();
         let &[drive] = drives.as_slice() else {
-            return Err(Error::invalid(
+            return Err(refusal(
                 drives.first().unwrap_or(&"PWM"),
+                "feedbackPwm",
                 "Expected one fixed feedback PWM driving the power stage",
             ));
         };
@@ -155,10 +164,18 @@ impl<'a> Path<'a> {
             parts[id].kind == "carrier"
         });
         let &[clock] = carriers.as_slice() else {
-            return Err(Error::invalid(drive, "Expected one comparator carrier"));
+            return Err(refusal(
+                drive,
+                "comparatorCarrier",
+                "Expected one comparator carrier",
+            ));
         };
         if parts[clock].parameters["phase_deg"].as_f64() != Some(0.) {
-            return Err(Error::invalid(clock, "Expected zero carrier phase"));
+            return Err(refusal(
+                clock,
+                "carrierPhase",
+                "Expected zero carrier phase",
+            ));
         }
         Ok((drive, clock))
     }
@@ -177,7 +194,7 @@ impl<'a> Path<'a> {
             }
             id = self.driver(id, "in")?;
         }
-        Err(Error::invalid(id, "Cyclic error input"))
+        Err(refusal(id, "cyclicInput", "Cyclic error input"))
     }
 
     fn check_instance(&self, id: &str) -> Result<(), Error> {
@@ -190,8 +207,9 @@ impl<'a> Path<'a> {
                 .count()
                 != 1
             {
-                return Err(Error::invalid(
+                return Err(refusal(
                     id,
+                    "sharedDefinition",
                     "Shared definition: detach the instance first",
                 ));
             }
@@ -206,8 +224,9 @@ impl<'a> Path<'a> {
         let mut current = id;
         while current != sink {
             let Some([next]) = self.links.downstream.get(current).map(Vec::as_slice) else {
-                return Err(Error::invalid(
+                return Err(refusal(
                     current,
+                    "sharedSource",
                     "Shared source: cannot replace every branch",
                 ));
             };
@@ -220,15 +239,22 @@ impl<'a> Path<'a> {
                 pwm: clock,
                 position: 0.,
             }) if clock == pwm => (),
-            _ => return Err(Error::invalid(id, "Source clock does not match PWM start")),
+            _ => {
+                return Err(refusal(
+                    id,
+                    "sourceClock",
+                    "Source clock does not match PWM start",
+                ));
+            }
         }
         let soc = if digital {
             fn split(name: &str) -> &str {
                 name.rsplit_once('/').map_or("", |pair| pair.0)
             }
             if split(id) != split(pwm) || self.circuit.parts[pwm].parameters["socEvent"] != "zero" {
-                return Err(Error::invalid(
+                return Err(refusal(
                     id,
+                    "digitalSoc",
                     "Digital reference requires local ZERO SOC",
                 ));
             }
@@ -253,7 +279,7 @@ impl<'a> Path<'a> {
         let parts = &self.circuit.parts;
         let signs: Vec<_> = parts[sum].sum().unwrap().signs().collect();
         let &[a, b] = signs.as_slice() else {
-            return Err(Error::invalid(sum, "Expected two error inputs"));
+            return Err(refusal(sum, "errorInputs", "Expected two error inputs"));
         };
         let mut r = self.input(sum, "in1", a)?;
         let mut f = self.input(sum, "in2", b)?;
@@ -264,40 +290,54 @@ impl<'a> Path<'a> {
         }
         let ((reference, kr), (sense, kf)) = (r, f);
         if !sensor(sense) || !reaches(&self.links.edges, drive, sense, None) {
-            return Err(Error::invalid(
+            return Err(refusal(
                 sum,
+                "feedbackSensor",
                 "No feedback sensor on the switched stage",
             ));
         }
         let source = &parts[reference];
+        let held_reference = (source.kind == "step").then(|| number(source, "after"));
         let value = match source.kind.as_str() {
+            "step" => number(source, "before"),
             "constant" => number(source, "value"),
             "ramp" => number(source, "finalValue"),
             _ => {
-                return Err(Error::invalid(
+                return Err(refusal(
                     reference,
-                    "Expected a DC reference, not an inner or varying command",
+                    "unsupportedReference",
+                    "Expected a constant, step or startup ramp reference",
                 ));
             }
         };
         let ratio = -kr / kf;
         let gain = number(&parts[sense], "gain");
-        if !(value * ratio).is_finite()
-            || !(value * (ratio / gain)).is_finite()
+        if [value, held_reference.unwrap_or(value)]
+            .iter()
+            .any(|v| !(v * ratio).is_finite() || !(v * (ratio / gain)).is_finite())
             || [gain, ratio, ratio / gain]
                 .iter()
                 .any(|v| !v.is_finite() || *v == 0.)
         {
-            return Err(Error::invalid(sum, "Unknown or zero feedback scale"));
+            return Err(refusal(
+                sum,
+                "feedbackScale",
+                "Unknown or zero feedback scale",
+            ));
         }
         let mut stimuli = Vec::new();
         if source.kind == "ramp" {
-            excluded.push(Error::invalid(
+            excluded.push(refusal(
                 reference,
+                "startupRamp",
                 "Startup ramp preserved; no reference step",
             ));
             if number(source, "slope_per_s") * value <= 0. {
-                return Err(Error::invalid(reference, "Ramp cannot reach DC target"));
+                return Err(refusal(
+                    reference,
+                    "rampTarget",
+                    "Ramp cannot reach DC target",
+                ));
             }
         } else {
             match self.replace(reference, sum, clock, parts[clock].kind == DIGITAL_PWM_KIND) {
@@ -305,9 +345,13 @@ impl<'a> Path<'a> {
                     kind: Kind::Reference,
                     id: reference.into(),
                     before: value,
-                    after: (value != 0. && (value * 1.1).is_finite()).then_some(value * 1.1),
+                    after: held_reference.or_else(|| {
+                        (value != 0. && (value * 1.1).is_finite()).then_some(value * 1.1)
+                    }),
                     change,
                 }),
+                // A load experiment also needs to replace a step source.
+                Err(e) if held_reference.is_some() => return Err(e),
                 Err(e) => excluded.push(e),
             }
         }
@@ -315,6 +359,7 @@ impl<'a> Path<'a> {
             sum: sum.into(),
             sensor: sense.into(),
             reference: reference.into(),
+            held_reference,
             injections: Vec::new(),
             stimuli,
             outputs: Vec::new(),
@@ -364,6 +409,7 @@ impl<'a> Path<'a> {
         let outputs = &mut path.outputs;
         let stimuli = &mut path.stimuli;
         let mut preferred = Vec::new();
+        let mut has_load = false;
         if parts[sense].kind == "voltageSensor" {
             let node = |id: &str, pin: &str| {
                 self.nets
@@ -371,7 +417,11 @@ impl<'a> Path<'a> {
                     .map(|n| self.nodes.of_resolved_net(n))
             };
             let [p, n] = self.nodes.terminals(&self.nets, sense).ok_or_else(|| {
-                Error::invalid(sense, "Missing or shorted voltage sensor terminals")
+                refusal(
+                    sense,
+                    "sensorTerminals",
+                    "Missing or shorted voltage sensor terminals",
+                )
             })?;
             for (channel, m) in part_catalog::recorded_measurements(self.circuit) {
                 let measure = m.measurement;
@@ -411,9 +461,11 @@ impl<'a> Path<'a> {
                 if pair != Some([p, n]) && pair != Some([n, p]) {
                     continue;
                 }
-                if value == 0. {
-                    excluded.push(Error::invalid(
+                has_load = true;
+                if path.held_reference.unwrap_or(value) == 0. {
+                    excluded.push(refusal(
                         id,
+                        "zeroTarget",
                         "Zero maintained target has no relative tolerance band",
                     ));
                     continue;
@@ -424,9 +476,10 @@ impl<'a> Path<'a> {
                 }
             }
         }
-        if !stimuli.iter().any(|s| s.kind == Kind::Resistance) {
-            excluded.push(Error::invalid(
+        if !has_load {
+            excluded.push(refusal(
                 sense,
+                "missingLoad",
                 "No supported resistor across feedback terminals",
             ));
         }
@@ -470,8 +523,9 @@ impl<'a> Path<'a> {
                 "step" => number(input, "before"),
                 "constant" => number(input, "value"),
                 _ => {
-                    return Err(Error::invalid(
+                    return Err(refusal(
                         id,
+                        "loadSource",
                         "Variable load requires a constant or single step",
                     ));
                 }
@@ -479,7 +533,7 @@ impl<'a> Path<'a> {
             (value, self.replace(source, id, pwm, false)?)
         };
         if before <= 0. {
-            return Err(Error::invalid(id, "Expected positive resistance"));
+            return Err(refusal(id, "resistance", "Expected positive resistance"));
         }
         Ok(Stimulus {
             kind: Kind::Resistance,
@@ -491,6 +545,12 @@ impl<'a> Path<'a> {
     }
 }
 
+fn refusal(target: &str, reason: &'static str, message: impl Into<String>) -> Error {
+    let mut error = Error::invalid(target, message);
+    error.reason = Some(reason);
+    error
+}
+
 fn number(part: &Part, key: &str) -> f64 {
     part.parameters[key]
         .as_f64()
@@ -500,8 +560,9 @@ fn number(part: &Part, key: &str) -> f64 {
 fn align(time: f64, period: f64) -> Result<f64, Error> {
     let count = time / period;
     if !time.is_finite() || time <= 0. || count > i32::MAX as f64 {
-        return Err(Error::invalid(
+        return Err(refusal(
             "time",
+            "stepWindow",
             "Expected positive, resolvable PWM window",
         ));
     }
@@ -531,8 +592,9 @@ pub fn candidates(source: &Document) -> Result<Candidates, Error> {
     let period_s = 1. / number(&circuit.parts[pwm], "frequency_Hz");
     let step = integration_step(&flat)?.applied_s;
     if period_s <= 0. || !same_clock_time(period_s, (period_s / step).round() * step) {
-        return Err(Error::invalid(
+        return Err(refusal(
             pwm,
+            "pwmGrid",
             "PWM period must align with the applied integration grid",
         ));
     }
@@ -548,7 +610,7 @@ pub fn candidates(source: &Document) -> Result<Candidates, Error> {
         }
     }
     if loops.is_empty() && excluded.is_empty() {
-        excluded.push(Error::invalid(drive, "No DC error sum"));
+        excluded.push(refusal(drive, "missingSum", "No DC error sum"));
     }
     loops.sort_by_key(|l| l.injections.is_empty());
     let mut usable = loops.iter().filter(|l| !l.stimuli.is_empty());

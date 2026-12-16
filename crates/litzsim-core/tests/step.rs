@@ -17,6 +17,7 @@ fn request(kind: Kind) -> Request<'static> {
         sum: "ERR",
         kind,
         id,
+        before: None,
         after,
         channel: "VC_V",
         start_s: 0.04,
@@ -385,5 +386,96 @@ fn unaligned_pwm_or_invalid_load_never_produces_a_run_copy() {
     ] {
         let error = candidates(&Document::from_bytes(bytes).unwrap()).unwrap_err();
         assert!(error.target_id.is_some() && error.message.contains(reason));
+    }
+}
+
+#[test]
+fn step_reference_uses_resolved_levels_and_only_the_experiment_edge() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["variables"]["lo"] = json!(2.5);
+    v["variables"]["hi"] = json!(3.0);
+    v["variables"]["edge"] = json!(0.055);
+    v["parts"]["REF"] = json!({"type":"step","parameters":{
+        "stepTime_s":"edge", "before":"lo", "after":"hi"
+    }});
+    let source = read(&v);
+    let list = candidates(&source).unwrap();
+    let s = list.loops[0].default_stimulus().unwrap();
+    assert_eq!((s.before, s.after), (2.5, Some(3.)));
+    let mut req = request(Kind::Reference);
+    req.before = Some(2.25);
+    let plan = prepare(&source, &req, None).unwrap();
+    assert_eq!((plan.window.before, plan.window.after), (2.25, 2.75));
+    let params = json!({"stepTime_s":0.04,"before":2.25,"after":2.75});
+    assert_eq!(
+        plan.original.flat_json().unwrap()["parts"]["REF"]["parameters"],
+        params
+    );
+    let load = prepare(&source, &request(Kind::Resistance), None).unwrap();
+    assert_eq!(
+        (load.window.before, load.window.after, load.window.band),
+        (3., 3., 0.06)
+    );
+    let flat = load.original.flat_json().unwrap();
+    assert_eq!(flat["parts"]["REF"]["type"], "step");
+    assert_eq!(
+        flat["parts"]["REF"]["parameters"],
+        json!({"stepTime_s":0., "before":3., "after":3.})
+    );
+    assert_eq!(source, read(&v));
+
+    v["variables"]["hi"] = json!(2.5);
+    let equal = read(&v);
+    let mut req = request(Kind::Reference);
+    req.after = 2.5;
+    assert_eq!(
+        prepare(&equal, &req, None).unwrap_err().reason,
+        Some("sameLevels")
+    );
+    req.after = 2.75;
+    assert!(prepare(&equal, &req, None).is_ok());
+
+    // Freezing a shared step during a load test would also change the other branch.
+    v["parts"]["AUX"] = json!({"type":"gain","parameters":{"gain":1}});
+    v["nets"]["reference"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("AUX.in"));
+    let shared = candidates(&read(&v)).unwrap();
+    assert!(shared.loops.is_empty());
+    assert_eq!(shared.excluded[0].reason, Some("sharedSource"));
+}
+
+#[test]
+fn load_holds_the_step_value_without_losing_the_inherited_pwm_clock() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let clock = json!({"mode":"pwm", "pwm":"PWM", "position":0.});
+    v["parts"]["REF"] = json!({"type":"step", "record":{"output":true}, "parameters":{
+        "stepTime_s":0.055, "before":2.5, "after":3., "sampleClock":clock
+    }});
+    let source = read(&v);
+    let load = prepare(&source, &request(Kind::Resistance), None).unwrap();
+    assert_eq!(
+        (load.window.before, load.window.after, load.window.band),
+        (3., 3., 0.06)
+    );
+    let wave = solver::simulate(&load.original, || false).unwrap();
+    let column = wave
+        .channels()
+        .iter()
+        .position(|c| c.name == "REF_out")
+        .unwrap();
+    assert_eq!(wave.rows().next().unwrap()[0], 0.);
+    assert_eq!(wave.rows().next_back().unwrap()[0], load.window.end_s);
+    assert!(wave.rows().all(|row| row[column] == 3.));
+
+    // With no feedback sampler, REF is the only clock that PI can inherit.
+    v["parts"]["ZOH_V"] = json!({"type":"gain", "parameters":{"gain":1}});
+    let source = read(&v);
+    let load = prepare(&source, &request(Kind::Resistance), None).unwrap();
+    for doc in [&source, &load.original] {
+        let drawing = serde_json::to_value(litzsim_core::layout::layout(doc).unwrap()).unwrap();
+        assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "sampled");
+        assert_eq!(drawing["inheritedClocks"]["PI"]["clock"], clock);
     }
 }

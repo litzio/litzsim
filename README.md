@@ -83,7 +83,7 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 [파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 `& $cli plot $result.waveFile rc-wave.svg --panel VC_V`를 실행합니다. 기존 `rc-wave.svg`는 덮어씁니다.
 
-회로 위 [계단 응답](docs/guide/editor.md#계단-응답)에서 지령이나 저항 부하를 바꿔 보세요. AC 스윕 없이도 보상기 조정 전후의 출력 파형과 오버슈트·정착 시간을 비교하고 선택한 값을 회로에 적용할 수 있습니다.
+회로 위 [계단 응답](docs/guide/editor.md#계단-응답)에서 상수·계단 지령이나 저항 부하를 바꿔 보세요. AC 스윕 없이도 보상기 조정 전후의 출력 파형과 오버슈트·정착 시간을 비교하고 선택한 값을 회로에 적용할 수 있습니다.
 
 폐루프 벅의 루프 이득·위상과 교차 주파수·여유는 왼쪽 [AC 스윕과 보드선도](docs/guide/editor.md#ac-스윕과-보드선도) 또는 [CLI의 `ac-sweep`](docs/guide/cli.md#ac-스윕)으로 확인합니다. 기본 실행은 측정 구간 앞뒤 절반의 이득이나 위상 차이가 큰 점만 정착 시간을 늘려 다시 측정합니다. 보드선도의 [보상기](docs/guide/editor.md#보상기-조정) 줄이나 [CLI](docs/guide/cli.md#보상기-조정)에서 값을 고쳐 예상 여유를 보고, 회로에 적용한 뒤 다시 측정할 수 있습니다.
 

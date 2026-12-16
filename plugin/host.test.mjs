@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
-import { initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -474,6 +474,87 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
     return result.step.done && result;
   });
   assert.equal(stepStale(restarted, revision, form, { ops: [] }), false);
+});
+
+test("step tab uses block defaults and explains exclusions and preview failures by reason", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-step-"));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const doc = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
+  async function preview(name, document = doc) {
+    const file = path.join(folder, name + ".litzsim");
+    writeFileSync(file, JSON.stringify(document));
+    const { revision } = await call("inspect", { file });
+    return call("stepResponsePreview", { file, expectedRevision: revision });
+  }
+  doc.parts.REF = { type: "step", parameters: { stepTime_s: .055, before: 0, after: 0 } };
+  const equal = await preview("equal");
+  const form = initialStep(equal);
+  assert.equal(stepProblem(equal, form), "변경 전후 값이 같습니다. 서로 다른 값을 입력하세요.");
+  assert.deepEqual(equal.loops[0].stimuli.map(s => s.kind), ["reference"]);
+  doc.parts.REF.parameters.after = 3;
+  const catalog = await preview("changed");
+  const updated = restoreStep(catalog, form);
+  assert.equal(stepProblem(catalog, updated), undefined);
+  assert.deepEqual(stepSettings(updated).stimulus, { kind: "reference", id: "REF", before: 0, after: 3 });
+  const loop = catalog.loops[0];
+  const load = { ...updated, ...stepSelection(loop, loop.stimuli[1]) };
+  assert.deepEqual(stepSettings(load).stimulus, { kind: "resistance", id: "R1", after: 5 });
+
+  doc.parts.REF.parameters = { stepTime_s: .055, before: 2.5, after: 0 };
+  const zero = await preview("zero");
+  assert.equal(stepProblem(zero, initialStep(zero)), undefined);
+  assert.deepEqual(zero.excluded.map(e => [e.targetId, e.reason]), [["R1", "zeroTarget"]]);
+  assert.ok(stepLoadNotice(zero, zero.loops[0]).includes("부하 시험"));
+  assert.equal(stepLoadNotice(catalog, loop), undefined);
+
+  doc.parts.REF.state = "disabled";
+  await assert.rejects(preview("disabled"), e => {
+    const message = stepMessage(e);
+    return e.reason === "disabledSignalDriver" && message.includes("REF") &&
+      message.includes("ERR.in1") && message.includes("활성으로 되돌리세요");
+  });
+  delete doc.parts.REF.state;
+  const reference = doc.nets.reference;
+  delete doc.nets.reference;
+  await assert.rejects(preview("unwired"), e => e.reason === "unconnectedSignalInput" &&
+    stepMessage(e).includes("ERR.in1") && stepMessage(e).includes("다시 연결하세요"));
+  doc.nets.reference = reference;
+
+  const buck = JSON.parse(readFileSync(new URL("../examples/buck-ac-sweep.litzsim", import.meta.url), "utf8"));
+  buck.parts.REF = { type: "step", parameters: {
+    stepTime_s: .055, before: 2.5, after: 3, sampleClock: { mode: "pwm", pwm: "PWM", position: 0 },
+  } };
+  const file = path.join(folder, "buck.litzsim");
+  writeFileSync(file, JSON.stringify(buck));
+  const opened = await call("inspect", { file });
+  const grouped = await call("apply", {
+    document: opened.document, expectedRevision: opened.revision,
+    ops: [{ op: "createSubcircuit", ids: ["ERR"], name: "Compare" }],
+  });
+  const disconnected = await call("apply", {
+    document: grouped.document, expectedRevision: grouped.layout.revision,
+    ops: [{ op: "disconnect", pin: "X1.reference" }],
+  });
+  await assert.rejects(preview("open-port", disconnected.document), e => {
+    assert.equal(e.reason, "unconnectedSignalInput");
+    assert.equal(e.targetId, "X1.reference");
+    assert.deepEqual(e.relatedIds, ["X1.reference"]);
+    assert.equal(stepMessage(e, true), "X1.reference에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.");
+    return true;
+  });
+
+  doc.parts.REF = { type: "carrier", parameters: { frequency_Hz: 10000, phase_deg: 0, amplitude_pp: 1, offset: .5, waveform: 1 } };
+  const blocked = await preview("carrier");
+  assert.equal(blocked.excluded[0].reason, "unsupportedReference");
+  assert.ok(stepMessage({ ...blocked.excluded[0], message: "changed" }).includes("계단 지령"));
+  doc.simulation.timeStep_s = 3e-7;
+  await assert.rejects(preview("grid"), e => e.reason === "pwmGrid" && stepMessage(e).includes("해석 간격"));
 });
 
 test("step trace retains pre-edge midpoints and both extrema in a single column", () => {
