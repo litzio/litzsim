@@ -608,8 +608,8 @@ fn admit(
             return Err(cause);
         }
     };
-    // A queued start needs its ID and snapshot for status/stop. It must
-    // not evict a previous result before a solver actually runs.
+    // A queued start needs its ID and snapshot for status/stop. Defer
+    // eviction until final publication, including cancellation in the queue.
     let pruned = if defer_prune {
         Vec::new()
     } else {
@@ -1089,8 +1089,7 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     let owner_closed = if owned {
         if io::stdin().read_exact(&mut [0]).is_err() {
             stop_request(path)?;
-            publish_run(path, Ok(None))?;
-            return Ok(());
+            return finish_run(path, root, active, Ok(None), KEEP_BYTES);
         }
         watch_eof(io::stdin())
     } else {

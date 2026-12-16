@@ -127,7 +127,14 @@ fn execute_with_progress<'a>(
                 && matches!(admitted, Ok(Some(_)))
                 && let Some(branches) = &branches
             {
-                let _ = branches.common_point();
+                // The queue is fixed during this solve. Only check the tail
+                // if the first admitted row stops, and at most once.
+                let pending = std::cell::LazyCell::new(|| {
+                    batch.cases[index + 1..]
+                        .iter()
+                        .any(|case| !progress.stopping() && batch.candidate(source, case).is_ok())
+                });
+                let _ = branches.common_point(|_| *pending);
             }
             admitted
         },
@@ -258,7 +265,10 @@ impl<'a> Branches<'a> {
         })
     }
 
-    fn common_point(&self) -> Result<&solver::BranchPoint<'a>, Value> {
+    fn common_point(
+        &self,
+        has_pending: impl Fn(usize) -> bool,
+    ) -> Result<&solver::BranchPoint<'a>, Value> {
         self.point
             .get_or_init(|| {
                 let mut next = Instant::now() + super::FIRST_PROGRESS;
@@ -266,11 +276,16 @@ impl<'a> Branches<'a> {
                     if self.progress.stopping() {
                         return true;
                     }
+                    #[cfg(test)]
+                    if let Some(check) = &self.progress.on_common {
+                        check(self.progress);
+                        next = Instant::now();
+                    }
                     if Instant::now() < next {
                         return false;
                     }
                     next = Instant::now() + super::PROGRESS;
-                    self.progress.common_finished(time, self.count)
+                    self.progress.common_finished(time, &has_pending)
                 })
                 .map_err(|e| json!(e))
             })
@@ -279,7 +294,7 @@ impl<'a> Branches<'a> {
     }
 
     fn solve(&self, run: &Admitted) -> Result<(), Value> {
-        let point = self.common_point()?;
+        let point = self.common_point(|seen| seen < self.count)?;
         if super::read_status(&run.path)?.state == State::Stopping {
             return Ok(());
         }

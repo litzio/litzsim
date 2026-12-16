@@ -136,6 +136,8 @@ pub(super) struct Progress {
     pub(super) budget: Option<&'static compute::Budget>,
     #[cfg(test)]
     pub on_attempt: Option<fn(&Progress, usize, &Value)>,
+    #[cfg(test)]
+    pub on_common: Option<Box<dyn Fn(&Progress) + Send + Sync>>,
 }
 
 impl Progress {
@@ -212,11 +214,9 @@ impl Progress {
 
     // During the shared solve, stopping a single row must not cancel the
     // prefix needed by the remaining rows (including those still queued).
-    pub fn common_finished(&self, time: f64, count: usize) -> bool {
+    pub fn common_finished(&self, time: f64, has_pending: impl FnOnce(usize) -> bool) -> bool {
         let state = self.lock();
-        // Rejected cases finish without ever entering current. Only serve
-        // retains their rows, so count finished cases in both modes.
-        let mut needed = state.current.len() + state.finished < count;
+        let mut needed = false;
         for path in state.current.values() {
             let update = || -> Result<bool, Value> {
                 use crate::runs::{STATUS, State, Status, control, read_json, write_status};
@@ -232,7 +232,11 @@ impl Progress {
             // Leave an I/O error to the individual row's publication.
             needed |= update().unwrap_or(true);
         }
-        !needed
+        // Rejected cases finish without entering current. Release the
+        // progress lock before checking candidates so status/stop can run.
+        let seen = state.current.len() + state.finished;
+        drop(state);
+        !needed && !has_pending(seen)
     }
 
     pub(super) fn stop(&self) -> Response {
@@ -657,10 +661,14 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
                     progress.finished(i, Some(&row), group.as_ref().ok());
                 } else {
                     let run = result.unwrap().unwrap();
-                    assert!(!progress.common_finished(0.0005, 2));
+                    assert!(!progress.common_finished(0.0005, |seen| seen < 2));
                     stop_request(&run.path).unwrap();
                 }
-                assert_eq!(progress.common_finished(0.001, 2), i == 1, "{values:?}");
+                assert_eq!(
+                    progress.common_finished(0.001, |seen| seen < 2),
+                    i == 1,
+                    "{values:?}"
+                );
             }
             for path in progress.lock().current.values() {
                 let (status, _) = publish_result(path, |_| Ok(())).unwrap();
@@ -671,6 +679,58 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn resident_common_stop_checks_candidates_before_their_admission() {
+    use crate::runs::{SaveMode, State as RunState, circuit, save_test};
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("rc.litzsim");
+    let doc = Document::from_bytes(include_bytes!("../../../../../examples/rc.litzsim")).unwrap();
+    circuit::save(&file, &doc, SaveMode::New).unwrap();
+    for valid_tail in [false, true] {
+        let mut cases = vec![
+            json!({"caseId":"a","values":{"r":500}}),
+            json!({"caseId":"b","values":{"r":0}}),
+        ];
+        if valid_tail {
+            cases.push(json!({"caseId":"c","values":{"r":1000}}));
+        }
+        let batch = serde_json::from_value(json!({
+            "version":1, "commonUntil_s":0.002,
+            "targets":{"r":{"op":"setParameter","id":"R1","key":"resistance_ohm"}},
+            "cases":cases,
+            "measures":[{"id":"v","channel":"VC_V","stat":"average","from_s":0.002,"to_s":0.005}]
+        }))
+        .unwrap();
+        // Check every solver tick instead of racing the progress timer.
+        let progress = Progress {
+            on_common: Some(Box::new(move |progress| {
+                let state = progress.lock();
+                assert_eq!(state.current.len(), 1);
+                assert!(state.rows.is_empty());
+                let path = &state.current[&0];
+                let status = read_status(path).unwrap();
+                if status.state == RunState::Stopping {
+                    assert!(valid_tail, "unneeded common solve advanced after stop");
+                } else if status.simulated_time > 0.0 {
+                    stop_request(path).unwrap();
+                }
+            })),
+            ..Progress::resident()
+        };
+        let revision = doc.revision();
+        let table = execute_with_progress(&file, &doc, &revision, &batch, 3, &progress).unwrap();
+        assert_eq!(table.rows[0].status, "canceled");
+        assert_eq!(table.rows[1].status, "failed");
+        assert_eq!(table.rows[1].stage, Some("candidate"));
+        assert!(table.rows[1].run_id.is_none());
+        if valid_tail {
+            assert_eq!(table.rows[2].status, "completed");
+        }
+    }
 }
 
 #[test]
