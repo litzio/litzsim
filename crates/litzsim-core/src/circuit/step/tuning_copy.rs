@@ -42,7 +42,7 @@ pub struct Selection {
     pub ki: Target,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub struct OperatingPoint {
     pub from_s: f64,
     pub to_s: f64,
@@ -593,17 +593,31 @@ impl InnerLoop<'_, '_> {
         }
         if let Some(stop) = stop {
             let op = measure(&self, stop)?;
-            path.origins
-                .part_mut(&mut step.0, &fixed)
-                .parameters
-                .insert("value".into(), op.value.into());
-            for (id, value) in &op.held {
-                hold_step(path.origins.part_mut(&mut step.0, id), *value);
-            }
-            step.refresh_projection()?;
+            op.apply(path, step, &fixed)?;
             return Ok((fixed, Some(op)));
         }
         Ok((fixed, None))
+    }
+}
+
+impl OperatingPoint {
+    pub(in crate::circuit) fn apply(
+        &self,
+        path: &Network<'_>,
+        copy: &mut Document,
+        fixed: &str,
+    ) -> Result<(), Error> {
+        path.origins
+            .part_mut(&mut copy.0, fixed)
+            .parameters
+            .insert("value".into(), self.value.into());
+        for (id, value) in &self.held {
+            if path.numeric.0.require_part(id)?.kind != "step" {
+                return Err(unsupported(id));
+            }
+            hold_step(path.origins.part_mut(&mut copy.0, id), *value);
+        }
+        copy.refresh_projection()
     }
 }
 

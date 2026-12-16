@@ -102,7 +102,12 @@ fn execute(
     id: &str,
     mode: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
-    let table = runs::sweeps::for_tuning(file, id)?;
+    let mut table = runs::sweeps::for_tuning(file, id)?;
+    let target = if table.get("target").is_some() {
+        Some(tuning::SavedTarget::load(&mut table)?)
+    } else {
+        None
+    };
     if table["settings"]["mode"] != "loop" {
         return Err(request_error(
             "보상기 조정에는 루프 이득 스윕이 필요합니다.",
@@ -117,7 +122,9 @@ fn execute(
     } else {
         current
     };
-    if measured.simulation_revision() != table["simulationRevision"] {
+    if measured.simulation_revision() != table["simulationRevision"]
+        || (target.is_some() && measured.revision() != table["baseRevision"])
+    {
         return Err(
             json!({"code":"circuitChanged","message":"측정 당시의 원본 회로를 확인할 수 없습니다. 다시 측정하세요."}),
         );
@@ -128,7 +135,15 @@ fn execute(
         .map(runs::batch::sweep::measured_point)
         .collect();
     let block = mode.as_ref().map(|(id, _)| *id);
-    let mut reply = tuning::request(measured, current, expected, injection, &points, mode)?;
+    let mut reply = tuning::request_with_target(
+        measured,
+        current,
+        expected,
+        injection,
+        target.as_ref(),
+        &points,
+        mode,
+    )?;
     reply["sweepId"] = json!(id);
     if let Some(block) = block {
         reply["blockId"] = json!(block);
