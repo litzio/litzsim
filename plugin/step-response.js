@@ -1,3 +1,5 @@
+import { runFailureText } from "./rules.js";
+
 const stepReasons = {
   missingDriver: "입력 신호가 없습니다. 연결되지 않은 입력에 신호 출력을 연결하세요.",
   variablePwm: "가변 주파수 PWM은 지원하지 않습니다. 고정 주파수 PWM을 사용하세요.",
@@ -17,7 +19,7 @@ const stepReasons = {
   startupRamp: "기동 램프는 유지됩니다. 지령을 바꾸려면 상수 지령이나 계단 지령을 연결하세요.",
   rampTarget: "램프가 최종값에 도달하지 못합니다. 기울기와 최종값의 부호를 확인하세요.",
   sensorTerminals: "전압 센서가 단락되었거나 연결되지 않았습니다. 두 단자를 서로 다른 노드에 연결하세요.",
-  zeroTarget: "유지할 목표가 0이면 부하 시험의 허용대를 정할 수 없습니다. 지령을 0이 아닌 값으로 설정하세요.",
+  zeroTarget: "유지할 지령이 0이라 부하 시험의 허용대를 정할 수 없습니다. 회로에서 지령의 최종값을 0이 아닌 값으로 설정하세요.",
   missingLoad: "부하 시험에는 전압 센서 양단에 연결된 저항이 필요합니다.",
   loadSource: "가변저항 입력에 상수 지령이나 계단 지령 하나를 연결하세요.",
   resistance: "부하 저항이 양수가 아닙니다. 저항을 0보다 크게 설정하세요.",
@@ -39,8 +41,22 @@ const stepReasons = {
   rampTime: "기동 램프가 끝나기 전입니다. 시작 시각을 램프가 끝난 뒤로 옮기세요.",
 };
 
-export function stepMessage(error) {
-  return stepReasons[error.reason] ?? error.message;
+export function stepMessage(error, showTarget = false) {
+  const state = runFailureText(error, null);
+  if (state) {
+    return error.reason === "disabledSignalDriver" ? `${state} 회로에서 ${error.targetId} 소자를 활성으로 되돌리세요.` : state;
+  }
+  if (error.reason === "unconnectedSignalInput") {
+    return `${error.relatedIds[0]}에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.`;
+  }
+  const prefix = showTarget && error.targetId ? error.targetId + " · " : "";
+  return prefix + (stepReasons[error.reason] ?? error.message);
+}
+
+export function stepLoadNotice(catalog, loop) {
+  if (loop?.heldReference !== 0) return;
+  const exclusion = catalog.excluded.find(e => e.reason === "zeroTarget");
+  if (exclusion) return stepMessage(exclusion);
 }
 
 export function stepSelection(loop, stimulus) {

@@ -712,7 +712,7 @@ export function failureText(failure) {
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
-function runFailureText(failure, fallback = failureText(failure)) {
+export function runFailureText(failure, fallback = failureText(failure)) {
   const id = failure.targetId;
   if (!id) return fallback;
   const related = failure.relatedIds ?? [];

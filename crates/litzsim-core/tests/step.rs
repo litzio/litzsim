@@ -417,8 +417,11 @@ fn step_reference_uses_resolved_levels_and_only_the_experiment_edge() {
         (3., 3., 0.06)
     );
     let flat = load.original.flat_json().unwrap();
-    assert_eq!(flat["parts"]["REF"]["type"], "constant");
-    assert_eq!(flat["parts"]["REF"]["parameters"], json!({"value":3.}));
+    assert_eq!(flat["parts"]["REF"]["type"], "step");
+    assert_eq!(
+        flat["parts"]["REF"]["parameters"],
+        json!({"stepTime_s":0., "before":3., "after":3.})
+    );
     assert_eq!(source, read(&v));
 
     v["variables"]["hi"] = json!(2.5);
@@ -441,4 +444,38 @@ fn step_reference_uses_resolved_levels_and_only_the_experiment_edge() {
     let shared = candidates(&read(&v)).unwrap();
     assert!(shared.loops.is_empty());
     assert_eq!(shared.excluded[0].reason, Some("sharedSource"));
+}
+
+#[test]
+fn load_holds_the_step_value_without_losing_the_inherited_pwm_clock() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let clock = json!({"mode":"pwm", "pwm":"PWM", "position":0.});
+    v["parts"]["REF"] = json!({"type":"step", "record":{"output":true}, "parameters":{
+        "stepTime_s":0.055, "before":2.5, "after":3., "sampleClock":clock
+    }});
+    let source = read(&v);
+    let load = prepare(&source, &request(Kind::Resistance), None).unwrap();
+    assert_eq!(
+        (load.window.before, load.window.after, load.window.band),
+        (3., 3., 0.06)
+    );
+    let wave = solver::simulate(&load.original, || false).unwrap();
+    let column = wave
+        .channels()
+        .iter()
+        .position(|c| c.name == "REF_out")
+        .unwrap();
+    assert_eq!(wave.rows().next().unwrap()[0], 0.);
+    assert_eq!(wave.rows().next_back().unwrap()[0], load.window.end_s);
+    assert!(wave.rows().all(|row| row[column] == 3.));
+
+    // With no feedback sampler, REF is the only clock that PI can inherit.
+    v["parts"]["ZOH_V"] = json!({"type":"gain", "parameters":{"gain":1}});
+    let source = read(&v);
+    let load = prepare(&source, &request(Kind::Resistance), None).unwrap();
+    for doc in [&source, &load.original] {
+        let drawing = serde_json::to_value(litzsim_core::layout::layout(doc).unwrap()).unwrap();
+        assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "sampled");
+        assert_eq!(drawing["inheritedClocks"]["PI"]["clock"], clock);
+    }
 }

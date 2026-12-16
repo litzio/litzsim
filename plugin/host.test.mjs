@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
-import { initialStep, restoreStep, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -505,6 +505,26 @@ test("step tab uses block defaults and explains exclusions and preview failures 
   const loop = catalog.loops[0];
   const load = { ...updated, ...stepSelection(loop, loop.stimuli[1]) };
   assert.deepEqual(stepSettings(load).stimulus, { kind: "resistance", id: "R1", after: 5 });
+
+  doc.parts.REF.parameters = { stepTime_s: .055, before: 2.5, after: 0 };
+  const zero = await preview("zero");
+  assert.equal(stepProblem(zero, initialStep(zero)), undefined);
+  assert.deepEqual(zero.excluded.map(e => [e.targetId, e.reason]), [["R1", "zeroTarget"]]);
+  assert.ok(stepLoadNotice(zero, zero.loops[0]).includes("부하 시험"));
+  assert.equal(stepLoadNotice(catalog, loop), undefined);
+
+  doc.parts.REF.state = "disabled";
+  await assert.rejects(preview("disabled"), e => {
+    const message = stepMessage(e);
+    return e.reason === "disabledSignalDriver" && message.includes("REF") &&
+      message.includes("ERR.in1") && message.includes("활성으로 되돌리세요");
+  });
+  delete doc.parts.REF.state;
+  const reference = doc.nets.reference;
+  delete doc.nets.reference;
+  await assert.rejects(preview("unwired"), e => e.reason === "unconnectedSignalInput" &&
+    stepMessage(e).includes("ERR.in1") && stepMessage(e).includes("다시 연결하세요"));
+  doc.nets.reference = reference;
 
   doc.parts.REF = { type: "carrier", parameters: { frequency_Hz: 10000, phase_deg: 0, amplitude_pp: 1, offset: .5, waveform: 1 } };
   const blocked = await preview("carrier");

@@ -4,7 +4,7 @@ import { CompensatorRow, editorRequest, useCompensator } from "./compensator.jsx
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { autoRange, niceStep, ticks } from "./plot.js";
-import { initialStep, restoreStep, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const text = "var(--id-color-text)";
@@ -145,6 +145,7 @@ function Step({ ui, adapter, file, request }) {
       snapshot: { form }, comparison: compare ? { sweepId: tuning.measurement, token: tuning.preview.token } : null });
   }
   const error = current?.error ?? run.error;
+  const loadNotice = stepLoadNotice(current, loop);
   const preview = tuning.open && tuning.preview;
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<div style={row}>
     {sweep && <ui.Button onClick={adapter.openBode}>보드선도</ui.Button>}
@@ -153,8 +154,9 @@ function Step({ ui, adapter, file, request }) {
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "auto",
       fontSize: "var(--font-size-xs)", fontVariantNumeric: "tabular-nums", color: muted }}>
       {error && <strong role="alert" style={{ color: "var(--id-color-danger)" }}>
-        {error.targetId && error.targetId + " · "}{stepMessage(error)}</strong>}
+        {stepMessage(error, true)}</strong>}
       {problem && <strong role="status" style={{ color: warning }}>{problem}</strong>}
+      {loadNotice && <div>{loadNotice}</div>}
       {loop?.heldReference != null && form.kind === "resistance" &&
         <div>부하 시험에서는 {loop.reference} 지령을 처음부터 {loop.heldReference}로 유지합니다.</div>}
       {current?.excluded?.length > 0 && !loop?.stimuli.length && current.excluded.map((e, i) =>

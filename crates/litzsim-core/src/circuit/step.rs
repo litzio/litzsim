@@ -408,6 +408,7 @@ impl<'a> Path<'a> {
         let outputs = &mut path.outputs;
         let stimuli = &mut path.stimuli;
         let mut preferred = Vec::new();
+        let mut has_load = false;
         if parts[sense].kind == "voltageSensor" {
             let node = |id: &str, pin: &str| {
                 self.nets
@@ -459,6 +460,7 @@ impl<'a> Path<'a> {
                 if pair != Some([p, n]) && pair != Some([n, p]) {
                     continue;
                 }
+                has_load = true;
                 if path.held_reference.unwrap_or(value) == 0. {
                     excluded.push(refusal(
                         id,
@@ -473,7 +475,7 @@ impl<'a> Path<'a> {
                 }
             }
         }
-        if !stimuli.iter().any(|s| s.kind == Kind::Resistance) {
+        if !has_load {
             excluded.push(refusal(
                 sense,
                 "missingLoad",

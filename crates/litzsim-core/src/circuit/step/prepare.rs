@@ -278,11 +278,11 @@ fn copy(
     if stimulus.kind == Kind::Resistance
         && let Some(value) = path.held_reference
     {
-        // Remove the authored edge entirely, including during warmup.
+        // Hold the final value from t=0 without changing the clock inherited by the PI.
         let part = part_at(&mut doc.0, &path.reference, &instances);
-        part.kind = "constant".into();
-        part.parameters.retain(|key, _| key == "sampleClock");
-        part.parameters.insert("value".into(), value.into());
+        part.parameters.insert("stepTime_s".into(), 0.0.into());
+        part.parameters.insert("before".into(), value.into());
+        part.parameters.insert("after".into(), value.into());
     }
     let target = match &stimulus.change {
         Change::Replace { source, .. } => source,
