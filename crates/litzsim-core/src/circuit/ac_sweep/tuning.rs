@@ -5,25 +5,25 @@ mod goal;
 mod grid;
 pub use grid::map_grid;
 mod request;
-pub(in crate::circuit) mod targets;
 pub use goal::Goal;
 pub(in crate::circuit) use goal::pi_targets;
 pub use request::{Preview, request};
 
 use super::{Point, Response, response};
+pub use crate::circuit::facts::Target;
 use crate::circuit::facts::{
-    AnalysisView,
-    reach::{Graph, Links, first_signals, links, reaches},
+    AnalysisView, Network,
+    reach::{Graph, Links, first_signals, reaches},
 };
 use crate::circuit::transfer::stored_numbers;
 use crate::circuit::{
     Circuit, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, SampleTiming,
     TRANSFER_FUNCTION_KIND,
 };
+use crate::solver::{SweepControl, sweep_control};
 use crate::waves::{FrequencyRatio, Fundamental};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
-pub use targets::Target;
 
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "type", content = "values", rename_all = "camelCase")]
@@ -127,10 +127,8 @@ enum LoopSampling {
 
 struct Paths<'a> {
     circuit: &'a Circuit,
-    edges: Graph<'a>,
+    links: &'a Links<'a>,
     pi_feedback: Option<Graph<'a>>,
-    inputs: Graph<'a>,
-    outputs: Graph<'a>,
     periods: BTreeMap<&'a str, f64>,
     sampling: LoopSampling,
     advisory: Option<&'static str>,
@@ -165,16 +163,18 @@ fn single_injected_path(
     true
 }
 
-fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
-    let circuit = doc.circuit();
-    let connections = circuit.connections();
-    let nodes = connections.electrical_nodes(circuit);
+fn dependencies<'a>(
+    network: &'a Network<'a>,
+    sweep: &SweepControl<'a>,
+    injection: &str,
+) -> Result<Paths<'a>, Error> {
+    let circuit = network.numeric.circuit();
     let Links {
         edges,
         upstream,
         downstream,
-    } = links(circuit, &connections, &nodes)?;
-    let periods = crate::solver::sweep_sample_periods(doc, injection)?;
+    } = &network.links;
+    let periods = sweep.periods()?;
     let mut sampling = LoopSampling::NoHold;
     let mut samples_injection = false;
     for &id in periods.keys() {
@@ -182,27 +182,27 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         if matches!(
             circuit.parts[id].kind.as_str(),
             "dutyPwm" | DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND
-        ) || !reaches(&edges, injection, id, None)
-            || !reaches(&edges, id, injection, None)
+        ) || !reaches(edges, injection, id, None)
+            || !reaches(edges, id, injection, None)
         {
             continue;
         }
         // A held output prevents prediction when it reaches INJ over
         // signal wires, without passing through the power stage.
-        if reaches(&downstream, id, injection, None) {
+        if reaches(downstream, id, injection, None) {
             sampling = LoopSampling::InjectionAfterSampler;
             samples_injection = false;
             break;
         }
         sampling = LoopSampling::Sampled;
-        samples_injection |= reaches(&downstream, injection, id, None);
+        samples_injection |= reaches(downstream, injection, id, None);
     }
     // Only inspect sensors feeding INJ over signal wires, not a closed inner loop.
     let (advisory, pi_feedback) = if samples_injection {
         // Use the same resolved nodes as the solver, including common ground.
         // A separate series element breaks the match; polarity does not matter.
         let terminals = |id: &str| {
-            let [p, n] = nodes.terminals(&connections, id)?;
+            let [p, n] = network.nodes.terminals(&network.nets, id)?;
             Some((p.min(n), p.max(n)))
         };
         let capacitors: BTreeSet<_> = circuit
@@ -211,7 +211,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
             .filter(|(_, part)| part.kind == "capacitor")
             .filter_map(|(id, _)| terminals(id))
             .collect();
-        let sensors = first_signals(&upstream, injection, |id| {
+        let sensors = first_signals(upstream, injection, |id| {
             matches!(
                 circuit.parts[id].kind.as_str(),
                 "currentSensor" | "voltageSensor"
@@ -223,7 +223,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
             .any(|id| {
                 let across_capacitor = circuit.parts[id].kind == "voltageSensor"
                     && terminals(id).is_some_and(|pair| capacitors.contains(&pair));
-                !across_capacitor && reaches(&edges, injection, id, None)
+                !across_capacitor && reaches(edges, injection, id, None)
             })
             .then_some("sampledRipple");
 
@@ -232,14 +232,14 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         // count this SOC as a second return around the injection. Keep the
         // timing edge for bypass checks and all other signal paths.
         let mut pi_feedback = None;
-        for sampler in first_signals(&downstream, injection, |id| periods.contains_key(id)) {
+        for sampler in first_signals(downstream, injection, |id| periods.contains_key(id)) {
             if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
                 circuit.parts[sampler].sample_timing(sampler)?
                 && circuit.parts[&pwm].kind == "dutyPwm"
-                && single_injected_path(circuit, &upstream, injection, sampler)
+                && single_injected_path(circuit, upstream, injection, sampler)
                 && sensors.iter().any(|sensor| {
                     circuit.parts[*sensor].kind == "currentSensor"
-                        && reaches(&edges, &pwm, sensor, Some(sampler))
+                        && reaches(edges, &pwm, sensor, Some(sampler))
                 })
             {
                 let graph = pi_feedback.get_or_insert_with(|| edges.clone());
@@ -255,10 +255,8 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
     };
     Ok(Paths {
         circuit,
-        edges,
+        links: &network.links,
         pi_feedback,
-        inputs: upstream,
-        outputs: downstream,
         periods,
         sampling,
         advisory,
@@ -268,16 +266,18 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
 // Either input may combine several carriers before reaching the comparator.
 fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
     let parts = &paths.circuit.parts;
-    first_signals(&paths.inputs, id, |node| parts[node].kind == "carrier")
-        .into_iter()
-        .map(|node| crate::circuit::timing::fixed_period(&parts[node]))
-        .reduce(f64::max)
+    first_signals(&paths.links.upstream, id, |node| {
+        parts[node].kind == "carrier"
+    })
+    .into_iter()
+    .map(|node| crate::circuit::timing::fixed_period(&parts[node]))
+    .reduce(f64::max)
 }
 
 // A block must dominate the return to the injection, and cannot remain
 // in a cycle when the injection is cut.
 fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Option<&'static str> {
-    let graph = &paths.edges;
+    let graph = &paths.links.edges;
     let feedback = if part.kind == "pi" && paths.periods.contains_key(id) {
         paths.pi_feedback.as_ref().unwrap_or(graph)
     } else {
@@ -301,7 +301,7 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
             ("pi", Some(&h)) => {
                 let clocked = |node: &str| paths.periods.contains_key(node);
                 let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
-                if first_signals(&paths.inputs, id, clocked)
+                if first_signals(&paths.links.upstream, id, clocked)
                     .into_iter()
                     .any(|node| {
                         slower(paths.periods[node]) && reaches(graph, injection, node, None)
@@ -309,7 +309,7 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
                 {
                     return Some("fastPi");
                 }
-                let outputs = first_signals(&paths.outputs, id, |node| {
+                let outputs = first_signals(&paths.links.downstream, id, |node| {
                     clocked(node) || paths.circuit.parts[node].kind == "comparator"
                 });
                 for node in outputs {
@@ -337,19 +337,53 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
 
 /// Apply the same cut and duty-dependent sampling checks without requiring editable gains.
 pub(in crate::circuit) fn series_pi(
-    numeric: &Document,
+    network: &Network<'_>,
+    sweep: &SweepControl<'_>,
     injection: &str,
     pi: &str,
 ) -> Result<Option<&'static str>, Error> {
-    let paths = dependencies(numeric, injection)?;
-    Ok(exclusion(&paths, injection, pi, &numeric.0.parts[pi]))
+    let paths = dependencies(network, sweep, injection)?;
+    Ok(exclusion(&paths, injection, pi, &paths.circuit.parts[pi]))
+}
+
+pub(in crate::circuit) fn tunable_parameter(key: &str) -> bool {
+    use crate::circuit::variables::{COEFFICIENT_KEYS, EXPRESSION};
+    matches!(key, "kp" | "ki" | "gain" | EXPRESSION) || COEFFICIENT_KEYS.contains(&key)
 }
 
 /// Find series compensators for a loop-gain sweep at the given injection.
 pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Error> {
-    let view = AnalysisView::new(measured)?;
-    let numeric = view.numeric();
-    let paths = dependencies(numeric, injection)?;
+    Ok(Analysis::new(measured, injection)?.list)
+}
+
+/// Measurements stay fixed across the grid and every goal in a tuning map.
+pub struct Analysis<'a> {
+    view: AnalysisView<'a>,
+    injection: &'a str,
+    reference_hz: f64,
+    list: Candidates,
+}
+
+impl<'a> Analysis<'a> {
+    pub fn new(source: &'a Document, injection: &'a str) -> Result<Self, Error> {
+        let view = AnalysisView::new(source)?;
+        let (list, reference_hz) = candidates_for(&Network::new(&view)?, injection)?;
+        Ok(Self {
+            view,
+            injection,
+            reference_hz,
+            list,
+        })
+    }
+}
+
+pub(in crate::circuit) fn candidates_for(
+    network: &Network<'_>,
+    injection: &str,
+) -> Result<(Candidates, f64), Error> {
+    let numeric = network.numeric;
+    let sweep = sweep_control(numeric, Some(&network.nets), injection)?;
+    let paths = dependencies(network, &sweep, injection)?;
     let mut result = Candidates {
         advisory: paths.advisory,
         ..Candidates::default()
@@ -363,7 +397,9 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
             continue;
         }
         let block = Compensator::read(id, part, paths.periods.get(id.as_str()).copied())?;
-        let (targets, source) = targets::collect(&view.origins, id, part)?;
+        let (targets, source) = network
+            .origins
+            .targets(id, part, tunable_parameter, false)?;
         let adjacent = |graph: &Graph<'_>| {
             graph
                 .get(id.as_str())
@@ -372,8 +408,8 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
                 .copied()
                 .filter(|&node| {
                     node == injection
-                        || (reaches(&paths.edges, injection, node, None)
-                            && reaches(&paths.edges, node, injection, None))
+                        || (reaches(&paths.links.edges, injection, node, None)
+                            && reaches(&paths.links.edges, node, injection, None))
                 })
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>()
@@ -381,15 +417,15 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
                 .collect()
         };
         result.eligible.push(Candidate {
-            before: adjacent(&paths.inputs),
-            after: adjacent(&paths.outputs),
+            before: adjacent(&paths.links.upstream),
+            after: adjacent(&paths.links.downstream),
             id: id.clone(),
             block,
             targets,
             source,
         });
     }
-    Ok(result)
+    Ok((result, sweep.reference_hz))
 }
 
 pub struct Prediction {
@@ -424,19 +460,59 @@ pub fn predict(
     id: &str,
     points: impl IntoIterator<Item = Option<Point>>,
 ) -> Result<Prediction, Error> {
-    let old = measured.flatten()?;
+    let old = AnalysisView::new(measured)?;
     let new = draft.flatten()?;
     // Ignore drawing-only parameters and terminal ordering just like simulationRevision.
     let a = old.numeric().simulation_inputs();
-    let b = new.numeric().simulation_inputs();
     let original = a.require_part(id)?;
-    let paths = dependencies(old.numeric(), injection)?;
+    let network = Network::new(&old)?;
+    let sweep = sweep_control(network.numeric, Some(&network.nets), injection)?;
+    let paths = dependencies(&network, &sweep, injection)?;
     let before = Compensator::read(id, original, paths.periods.get(id).copied())?;
     if let Some(reason) = exclusion(&paths, injection, id, original) {
         let mut error = Error::invalid(id, reason);
         error.reason = Some(reason);
         return Err(error);
     }
+    predict_change(
+        &a,
+        &before,
+        paths.advisory,
+        new.numeric(),
+        injection,
+        id,
+        points,
+    )
+}
+
+fn predict_change(
+    a: &Circuit,
+    before: &Compensator,
+    advisory: Option<&'static str>,
+    draft: &Document,
+    injection: &str,
+    id: &str,
+    points: impl IntoIterator<Item = Option<Point>>,
+) -> Result<Prediction, Error> {
+    let b = draft.simulation_inputs();
+    let part = check_change(a, &b, id)?;
+    let periods = sweep_control(draft, None, injection)?.periods()?;
+    let after = Compensator::read(id, part, periods.get(id).copied())?;
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|p| estimate(before, &after, p.ok_or("missingMeasurement")?))
+        .collect();
+    let response = response(points.iter().map(|p| p.as_ref().ok().copied()), true);
+    Ok(Prediction {
+        points,
+        response,
+        advisory,
+    })
+}
+
+// Candidates from both revisions have already passed the loop and clock checks.
+fn check_change<'a>(a: &Circuit, b: &'a Circuit, id: &str) -> Result<&'a Part, Error> {
+    let original = a.require_part(id)?;
     let changed: Vec<_> = a
         .parts
         .keys()
@@ -475,16 +551,5 @@ pub fn predict(
             "Loop, clock, limits or initial conditions changed",
         ));
     }
-    let periods = crate::solver::sweep_sample_periods(new.numeric(), injection)?;
-    let after = Compensator::read(id, part, periods.get(id).copied())?;
-    let points: Vec<_> = points
-        .into_iter()
-        .map(|p| estimate(&before, &after, p.ok_or("missingMeasurement")?))
-        .collect();
-    let response = response(points.iter().map(|p| p.as_ref().ok().copied()), true);
-    Ok(Prediction {
-        points,
-        response,
-        advisory: paths.advisory,
-    })
+    Ok(part)
 }

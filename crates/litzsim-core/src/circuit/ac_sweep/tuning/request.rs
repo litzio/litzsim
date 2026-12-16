@@ -1,4 +1,4 @@
-use super::{Candidate, Document, Goal, Point, candidates, goal, predict};
+use super::{Analysis, Candidate, Document, Goal, Point, check_change, goal, predict_change};
 use crate::circuit::{
     Operation, edit,
     facts::{AnalysisView, split_id},
@@ -107,6 +107,10 @@ fn validate_ops(c: &Candidate, ops: &[Operation], scope: Option<&str>) -> Result
     Ok(())
 }
 
+fn circuit_changed(changes: &[String]) -> Value {
+    json!({"code":"circuitChanged","message":instruction("circuitChanged"),"paths":changes})
+}
+
 /// Always compare the working copy and the final draft to the original sweep.
 pub fn request(
     measured: &Document,
@@ -117,7 +121,10 @@ pub fn request(
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
     let revision = edit::check_revision(current, expected).map_err(|e| json!(e))?;
-    let original = candidates(measured, injection).map_err(|e| json!(e))?;
+    let original = Analysis::new(measured, injection).map_err(|e| json!(e))?;
+    if std::ptr::eq(measured, current) {
+        return reply(&original, &original, &revision, points, preview, &[]);
+    }
     let baseline = json!(measured.simulation_inputs());
     let mut changes = vec![];
     differences(
@@ -126,18 +133,19 @@ pub fn request(
         "",
         &mut changes,
     );
-    let changed =
-        || json!({"code":"circuitChanged","message":instruction("circuitChanged"),"paths":changes});
-    let mut list = candidates(current, injection).map_err(|e| {
+    let changed = || circuit_changed(&changes);
+    let mut analysis = Analysis::new(current, injection).map_err(|e| {
         if changes.is_empty() {
             json!(e)
         } else {
             changed()
         }
     })?;
+    let list = &mut analysis.list;
     if !changes.is_empty() {
         list.eligible.retain(|c| {
             if original
+                .list
                 .eligible
                 .iter()
                 .any(|base| base.id == c.id && accepts(base, &changes))
@@ -150,14 +158,48 @@ pub fn request(
         if list.eligible.is_empty() {
             return Err(changed());
         }
+        let old = original.view.numeric().simulation_inputs();
+        let new = analysis.view.numeric().simulation_inputs();
         for c in &list.eligible {
-            predict(measured, current, injection, &c.id, []).map_err(|e| {
+            check_change(&old, &new, &c.id).map_err(|e| {
                 let mut err = changed();
                 err["relatedIds"] = json!(e.related_ids);
                 err
             })?;
         }
     }
+    reply(&original, &analysis, &revision, points, preview, &changes)
+}
+
+impl Analysis<'_> {
+    pub fn preview_goal(
+        &self,
+        id: &str,
+        points: &[Option<Point>],
+        goal: Goal,
+    ) -> Result<Value, Value> {
+        reply(
+            self,
+            self,
+            &self.view.origins.source.revision(),
+            points,
+            Some((id, Preview::Goal(goal))),
+            &[],
+        )
+    }
+}
+
+fn reply(
+    measured: &Analysis<'_>,
+    working: &Analysis<'_>,
+    revision: &str,
+    points: &[Option<Point>],
+    preview: Option<(&str, Preview)>,
+    changes: &[String],
+) -> Result<Value, Value> {
+    let original = &measured.list;
+    let list = &working.list;
+    let current = working.view.origins.source;
     let mut reply = json!({"ok":true,"revision":revision,"advisory":list.advisory});
     if let Some(advice) = list.advisory {
         reply["advisoryMessage"] = json!(instruction(advice));
@@ -189,7 +231,7 @@ pub fn request(
     };
     let Some(c) = list.eligible.iter().find(|c| c.id == id) else {
         if !changes.is_empty() {
-            return Err(changed());
+            return Err(circuit_changed(changes));
         }
         return Err(match list.excluded.get(id) {
             Some(reason) => failure(reason, instruction(reason)),
@@ -201,14 +243,17 @@ pub fn request(
         Preview::Edit { ops, scope } => (ops, scope, None),
         Preview::Goal(g) => {
             reply["goal"] = json!(g);
-            let Some((ops, scope)) = goal::solve(current, base, c, points, &g, &mut reply)? else {
+            let Some((ops, scope)) =
+                goal::solve(&working.view.origins, base, c, points, &g, &mut reply)?
+            else {
                 return Ok(reply);
             };
             (ops, scope, Some(g))
         }
     };
     validate_ops(c, &ops, scope.as_deref())?;
-    let draft = preview_in(current, expected, &ops, scope.as_deref()).map_err(|e| json!(e))?;
+    let draft = preview_in(current, revision, &ops, scope.as_deref()).map_err(|e| json!(e))?;
+    let baseline = json!(measured.view.origins.source.simulation_inputs());
     let mut edits = vec![];
     differences(&baseline, &json!(draft.simulation_inputs()), "", &mut edits);
     if !accepts(base, &edits) {
@@ -217,21 +262,31 @@ pub fn request(
             "측정한 보상기의 편집 대상만 바꾸세요.",
         ));
     }
-    let prediction =
-        predict(measured, &draft, injection, id, points.iter().copied()).map_err(|e| {
-            let mut error = json!(e);
-            if !e.related_ids.is_empty() {
-                error["reason"] = json!("sharedEdit");
-                error["message"] =
-                    json!("다른 소자의 실행값도 바뀝니다. 변수 표에서 변경한 뒤 다시 측정하세요.");
-            }
-            error
-        })?;
-    let response = prediction.response;
     let view = AnalysisView::new(&draft).map_err(|e| json!(e))?;
+    let prediction = predict_change(
+        &measured.view.numeric().simulation_inputs(),
+        &base.block,
+        original.advisory,
+        view.numeric(),
+        measured.injection,
+        id,
+        points.iter().copied(),
+    )
+    .map_err(|e| {
+        let mut error = json!(e);
+        if !e.related_ids.is_empty() {
+            error["reason"] = json!("sharedEdit");
+            error["message"] =
+                json!("다른 소자의 실행값도 바뀝니다. 변수 표에서 변경한 뒤 다시 측정하세요.");
+        }
+        error
+    })?;
+    let response = prediction.response;
     let part = view.numeric().0.require_part(id).map_err(|e| json!(e))?;
-    let (values, _) =
-        super::targets::collect_values(&view.origins, id, part, true).map_err(|e| json!(e))?;
+    let (values, _) = view
+        .origins
+        .targets(id, part, super::tunable_parameter, true)
+        .map_err(|e| json!(e))?;
     reply["draftRevision"] = json!(draft.revision());
     reply["draftTargets"] = json!(values);
     let mut warnings = Vec::new();

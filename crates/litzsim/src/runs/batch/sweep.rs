@@ -59,7 +59,7 @@ pub fn preview(source: &Document, raw: &str) -> Response {
             }
             return Ok(());
         }
-        request_plan(source, settings, Some(&mut reply))?;
+        request_plan(source, settings, None, Some(&mut reply))?;
         Ok(())
     })();
     if let Err(err) = inspect {
@@ -230,19 +230,27 @@ pub(super) fn working_plan(source: &Document, expected: &str, raw: &str) -> Resu
             json!({"code":"revisionConflict","message":"Circuit revision conflict","expected":expected,"actual":actual}),
         );
     }
-    Ok(request_plan(source, parse(raw)?, None)?.with_rows())
+    Ok(request_plan(source, parse(raw)?, None, None)?.with_rows())
+}
+
+pub(super) fn map_plan(source: &Document, raw: &str, reference: f64) -> Result<Plan, Value> {
+    Ok(request_plan(source, parse(raw)?, Some(reference), None)?.with_rows())
 }
 
 fn request_plan(
     source: &Document,
     options: Settings,
+    reference: Option<f64>,
     mut preview: Option<&mut Value>,
 ) -> Result<Plan, Value> {
     let id = options
         .block_id
         .as_deref()
         .ok_or_else(|| invalid("Specify blockId"))?;
-    let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
+    let reference = match reference {
+        Some(hz) => hz,
+        None => solver::injection_reference_hz(source, id).map_err(|e| json!(e))?,
+    };
     let mut units = source.recorded_channel_units().map_err(|e| json!(e))?;
     for suffix in ["in", "out"] {
         units.insert(format!("{id}_{suffix}"), "1");

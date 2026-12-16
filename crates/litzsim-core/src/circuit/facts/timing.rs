@@ -94,10 +94,14 @@ pub(crate) enum Update {
 
 /// Local sampling only. Use switching_rate for PWM latches and carriers.
 /// A cycle can leave a branch unresolved (None) even on a numeric sheet.
-pub(crate) fn sample_update(doc: &Document, id: &str) -> Result<Option<Update>, Error> {
+pub(crate) fn sample_update<'a>(
+    doc: &'a Document,
+    connections: &Connections<'a>,
+    id: &str,
+) -> Result<Option<Update>, Error> {
     let part = &doc.circuit().parts[id];
     if inherits_clock(part) && !part.parameters.contains_key("sampleClock") {
-        return Ok(inherited_clocks(doc, &doc.circuit().connections())?.remove(id));
+        return Ok(inherited_clocks(doc, connections)?.remove(id));
     }
     Ok(Some(match local_timing(id, part)? {
         Some(clock) => Update::sampled(clock),

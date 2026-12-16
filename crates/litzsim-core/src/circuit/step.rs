@@ -5,16 +5,15 @@ mod prepare;
 pub mod tuning_copy;
 pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 
-use super::ac_sweep::tuning::{self, Target};
-use super::connections::ElectricalNodes;
-use super::facts::reach::{Links, first_signals, links, reaches};
+use super::ac_sweep::tuning;
+use super::facts::reach::{first_signals, reaches};
 use super::{
-    AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error,
-    PHASE_SHIFT_PWM_KIND, Part, SampleTiming, TRANSFER_FUNCTION_KIND,
-    facts::{AnalysisView, OriginIndex, split_id},
+    AC_INJECTION_KIND, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, SampleTiming,
+    TRANSFER_FUNCTION_KIND,
+    facts::{AnalysisView, Network, Target, split_id},
     part_catalog,
 };
-use crate::solver::{integration_step, same_clock_time};
+use crate::solver::{integration_step_for, same_clock_time};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,15 +110,7 @@ struct Feedback<'a> {
     injection: Option<&'a str>,
 }
 
-struct Path<'a> {
-    circuit: &'a Circuit,
-    nets: Connections<'a>,
-    nodes: ElectricalNodes<'a>,
-    links: Links<'a>,
-    origins: &'a OriginIndex<'a>,
-}
-
-impl<'a> Path<'a> {
+impl<'a> Network<'a> {
     fn signal(&self, a: &'a str, b: &str) -> bool {
         reaches(&self.links.downstream, a, b, None)
     }
@@ -135,7 +126,7 @@ impl<'a> Path<'a> {
     // Identify the switching clock at the gate, not unrelated PWM signal
     // sources such as the periodic load command in digital-pwm-buck.
     fn clock(&self) -> Result<(&'a str, &'a str), Error> {
-        let parts = &self.circuit.parts;
+        let parts = &self.numeric.0.parts;
         for (kind, reason, message) in [
             (
                 PHASE_SHIFT_PWM_KIND,
@@ -214,7 +205,7 @@ impl<'a> Path<'a> {
         let mut id = self.driver(sum, pin)?;
         let mut visited = BTreeSet::new();
         while visited.insert(id) {
-            let part = &self.circuit.parts[id];
+            let part = &self.numeric.0.parts[id];
             match part.kind.as_str() {
                 "gain" => scale *= number(part, "gain"),
                 // Walking upstream, keep the hold closest to the error sum.
@@ -272,7 +263,7 @@ impl<'a> Path<'a> {
 
     fn replace(&self, id: &str, sink: &str, pwm: &str, digital: bool) -> Result<Change, Error> {
         self.check_branch(id, sink)?;
-        let source = &self.circuit.parts[id];
+        let source = &self.numeric.0.parts[id];
         match source.sample_timing(id)? {
             None => (),
             Some(SampleTiming::Pwm {
@@ -289,7 +280,8 @@ impl<'a> Path<'a> {
         }
         let soc = if digital {
             let (scope, local) = split_id(pwm);
-            if split_id(id).0 != scope || self.circuit.parts[pwm].parameters["socEvent"] != "zero" {
+            if split_id(id).0 != scope || self.numeric.0.parts[pwm].parameters["socEvent"] != "zero"
+            {
                 return Err(refusal(
                     id,
                     "digitalSoc",
@@ -306,19 +298,6 @@ impl<'a> Path<'a> {
         })
     }
 
-    fn new(view: &'a AnalysisView<'_>) -> Result<Self, Error> {
-        let circuit = view.numeric().circuit();
-        let nets = circuit.connections();
-        let nodes = nets.electrical_nodes(circuit);
-        Ok(Self {
-            circuit,
-            links: links(circuit, &nets, &nodes)?,
-            nets,
-            nodes,
-            origins: &view.origins,
-        })
-    }
-
     fn feedback(&self, sum: &str, drive: &'a str) -> Result<Feedback<'a>, Error> {
         self.trace_feedback(sum, drive, false)
     }
@@ -329,7 +308,7 @@ impl<'a> Path<'a> {
         drive: &'a str,
         filters: bool,
     ) -> Result<Feedback<'a>, Error> {
-        let parts = &self.circuit.parts;
+        let parts = &self.numeric.0.parts;
         let signs: Vec<_> = parts[sum].sum().unwrap().signs().collect();
         let &[a, b] = signs.as_slice() else {
             return Err(refusal(sum, "errorInputs", "Expected two error inputs"));
@@ -365,7 +344,7 @@ impl<'a> Path<'a> {
         clock: &str,
         excluded: &mut Vec<Error>,
     ) -> Result<ControlLoop, Error> {
-        let parts = &self.circuit.parts;
+        let parts = &self.numeric.0.parts;
         let Feedback {
             reference,
             sense,
@@ -459,7 +438,9 @@ impl<'a> Path<'a> {
                 path.injections.push(id.clone());
                 continue;
             }
-            let (targets, source) = tuning::targets::collect(self.origins, id, part)?;
+            let (targets, source) =
+                self.origins
+                    .targets(id, part, tuning::tunable_parameter, false)?;
             path.compensators.push(Compensator {
                 id: id.clone(),
                 kind: part.kind.clone(),
@@ -479,7 +460,7 @@ impl<'a> Path<'a> {
         gain: f64,
         excluded: &mut Vec<Error>,
     ) -> Result<(), Error> {
-        let parts = &self.circuit.parts;
+        let parts = &self.numeric.0.parts;
         let sense = path.sensor.as_str();
         let outputs = &mut path.outputs;
         let stimuli = &mut path.stimuli;
@@ -498,7 +479,7 @@ impl<'a> Path<'a> {
                     "Missing or shorted voltage sensor terminals",
                 )
             })?;
-            for (channel, m) in part_catalog::recorded_measurements(self.circuit) {
+            for (channel, m) in part_catalog::recorded_measurements(self.numeric.circuit()) {
                 let measure = m.measurement;
                 if measure.quantity != "voltage" {
                     continue;
@@ -593,7 +574,7 @@ impl<'a> Path<'a> {
             (number(part, "resistance_ohm"), Change::Resistor)
         } else {
             let source = self.driver(id, "r")?;
-            let input = &self.circuit.parts[source];
+            let input = &self.numeric.0.parts[source];
             let value = match input.kind.as_str() {
                 "step" => number(input, "before"),
                 "constant" => number(input, "value"),
@@ -652,17 +633,45 @@ fn align(time: f64, period: f64) -> Result<f64, Error> {
 /// A single injected path takes precedence. Multiple equally suitable
 /// choices have no default, and are selected explicitly by sum ID.
 pub fn candidates(source: &Document) -> Result<Candidates, Error> {
-    candidates_for(source, None)
+    Ok(Analysis::new(source)?.choices)
+}
+
+/// Keep the loop choices tied to the unchanged source used for comparisons.
+pub struct Analysis<'a> {
+    view: AnalysisView<'a>,
+    choices: Candidates,
+}
+
+impl<'a> Analysis<'a> {
+    pub fn new(source: &'a Document) -> Result<Self, Error> {
+        let view = AnalysisView::new(source)?;
+        let choices = candidates_for(&Network::new(&view)?, None)?;
+        Ok(Self { view, choices })
+    }
+
+    pub fn choices(&self) -> &Candidates {
+        &self.choices
+    }
+
+    pub fn source(&self) -> &Document {
+        self.view.origins.source
+    }
+
+    pub fn prepare(
+        &self,
+        request: &Request<'_>,
+        comparison: Option<Comparison<'_>>,
+    ) -> Result<Prepared, Error> {
+        prepare::prepare_for(self, request, comparison)
+    }
 }
 
 // Restrict diagnostics as well as successful loops when the caller selected a PI.
-fn candidates_for(source: &Document, sum: Option<&str>) -> Result<Candidates, Error> {
-    let view = AnalysisView::new(source)?;
-    let path = Path::new(&view)?;
-    let circuit = path.circuit;
+fn candidates_for(path: &Network<'_>, sum: Option<&str>) -> Result<Candidates, Error> {
+    let circuit = path.numeric.circuit();
     let (drive, pwm) = path.clock()?;
     let period_s = super::timing::fixed_period(&circuit.parts[pwm]);
-    let step = integration_step(view.numeric())?.applied_s;
+    let step = integration_step_for(path.numeric, &path.nets)?.applied_s;
     if period_s <= 0. || !same_clock_time(period_s, (period_s / step).round() * step) {
         return Err(refusal(
             pwm,
