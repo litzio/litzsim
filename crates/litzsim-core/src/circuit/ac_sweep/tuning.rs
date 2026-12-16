@@ -11,12 +11,14 @@ pub(in crate::circuit) use goal::pi_targets;
 pub use request::{Preview, request};
 
 use super::{Point, Response, response};
-use crate::circuit::connections::ElectricalNodes;
-use crate::circuit::facts::AnalysisView;
+use crate::circuit::facts::{
+    AnalysisView,
+    reach::{Graph, Links, first_signals, links, reaches},
+};
 use crate::circuit::transfer::stored_numbers;
 use crate::circuit::{
-    Circuit, Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind,
-    SampleTiming, TRANSFER_FUNCTION_KIND,
+    Circuit, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, SampleTiming,
+    TRANSFER_FUNCTION_KIND,
 };
 use crate::waves::{FrequencyRatio, Fundamental};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,8 +119,6 @@ pub struct Candidates {
     pub advisory: Option<&'static str>,
 }
 
-pub(in crate::circuit) type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
-
 enum LoopSampling {
     NoHold,
     Sampled,
@@ -134,66 +134,6 @@ struct Paths<'a> {
     periods: BTreeMap<&'a str, f64>,
     sampling: LoopSampling,
     advisory: Option<&'static str>,
-}
-
-pub(in crate::circuit) struct Links<'a> {
-    pub edges: Graph<'a>,
-    pub upstream: Graph<'a>,
-    pub downstream: Graph<'a>,
-}
-
-pub(in crate::circuit) fn links<'a>(
-    circuit: &'a Circuit,
-    connections: &Connections<'a>,
-    nodes: &ElectricalNodes<'a>,
-) -> Result<Links<'a>, Error> {
-    let mut edges = Graph::new();
-    let mut upstream = Graph::new();
-    let mut downstream = Graph::new();
-    for (&name, net) in &connections.nets {
-        if let Some(output) = net.flow.output {
-            let from = output.rsplit_once('.').unwrap().0;
-            for input in &net.flow.inputs {
-                let to = input.rsplit_once('.').unwrap().0;
-                edges.entry(from).or_default().push(to);
-                upstream.entry(to).or_default().push(from);
-                downstream.entry(from).or_default().push(to);
-            }
-        }
-        // Treat a connected power stage as mutually dependent. A common
-        // reference alone cannot transmit a perturbation between stages.
-        if !net.flow.is_signal() && nodes.of_resolved_net(name).is_some() {
-            let mut first = None;
-            for &pin in &net.terminals {
-                if circuit.require_pin(pin)? == PinKind::Electrical {
-                    let id = pin.rsplit_once('.').unwrap().0;
-                    if let Some(other) = first {
-                        edges.entry(other).or_default().push(id);
-                        edges.entry(id).or_default().push(other);
-                    } else {
-                        first = Some(id);
-                    }
-                }
-            }
-        }
-    }
-    // A duty-dependent sampling instant is also a feedback path.
-    for (id, part) in &circuit.parts {
-        if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
-            part.sample_timing(id)?
-        {
-            let (source, _) = circuit
-                .parts
-                .get_key_value(&pwm)
-                .ok_or_else(|| Error::invalid(id, "Missing PWM"))?;
-            edges.entry(source).or_default().push(id);
-        }
-    }
-    Ok(Links {
-        edges,
-        upstream,
-        downstream,
-    })
 }
 
 // A second signal (e.g. a slope compensation ramp) can still vary with
@@ -323,52 +263,6 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         sampling,
         advisory,
     })
-}
-
-/// Reachability after cutting one block. Start with the successors so a
-/// return to the start requires at least one edge.
-pub(in crate::circuit) fn reaches<'a>(
-    graph: &Graph<'a>,
-    start: &'a str,
-    end: &str,
-    cut: Option<&str>,
-) -> bool {
-    let mut pending = graph.get(start).cloned().unwrap_or_default();
-    let mut visited = BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if Some(id) == cut || !visited.insert(id) {
-            continue;
-        }
-        if id == end {
-            return true;
-        }
-        if let Some(next) = graph.get(id) {
-            pending.extend(next);
-        }
-    }
-    false
-}
-
-// Follow signal wires only, stopping at the first match on each branch.
-pub(in crate::circuit) fn first_signals<'a>(
-    links: &Graph<'a>,
-    id: &str,
-    stop: impl Fn(&str) -> bool,
-) -> Vec<&'a str> {
-    let mut pending = links.get(id).cloned().unwrap_or_default();
-    let mut visited = BTreeSet::new();
-    let mut found = Vec::new();
-    while let Some(node) = pending.pop() {
-        if !visited.insert(node) {
-            continue;
-        }
-        if stop(node) {
-            found.push(node);
-        } else if let Some(next) = links.get(node) {
-            pending.extend(next);
-        }
-    }
-    found
 }
 
 // Either input may combine several carriers before reaching the comparator.

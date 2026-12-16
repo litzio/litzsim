@@ -2,7 +2,7 @@ use super::{
     Block, Control, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, SampleTiming, TAU,
     pwm_frequency, same_clock_time,
 };
-use crate::circuit::AC_INJECTION_KIND;
+use crate::circuit::{AC_INJECTION_KIND, signal_path};
 
 /// A single run's perturbation. Use the expanded instance path for a nested block.
 #[derive(Clone, Copy, Debug)]
@@ -140,31 +140,7 @@ pub(super) fn reference(
     let id = blocks[target].id;
     let unsupported = |reason| problem(id, "unsupportedClock", reason);
     let parts = &document.circuit().parts;
-    let mut consumers = vec![Vec::new(); blocks.len()];
-    for (i, block) in blocks.iter().enumerate() {
-        for &input in &block.inputs {
-            consumers[input].push(i);
-        }
-    }
-    // Follow the injected signal, then the inputs that set the clocks on
-    // that path (e.g. the carrier on the other comparator pin). Never fan
-    // back out from a shared reference into independent control loops.
-    let mut path = vec![false; blocks.len()];
-    let mut pending = vec![target];
-    while let Some(i) = pending.pop() {
-        if !std::mem::replace(&mut path[i], true) {
-            pending.extend(&consumers[i]);
-        }
-    }
-    pending.extend((0..blocks.len()).filter(|&i| path[i]));
-    while let Some(i) = pending.pop() {
-        for &input in &blocks[i].inputs {
-            if !std::mem::replace(&mut path[input], true) {
-                pending.push(input);
-            }
-        }
-    }
-
+    let path = signal_path(target, blocks, |block| &block.inputs);
     let mut rates = Vec::new();
     let mut variable = None;
     for (i, block) in blocks.iter().enumerate().filter(|(i, _)| path[*i]) {
@@ -173,7 +149,7 @@ pub(super) fn reference(
         if part.kind == DIGITAL_PWM_KIND || matches!(timing, Some(SampleTiming::PwmIsr { .. })) {
             // Only a sampler separates the external signal from the ISR.
             let mut seen = vec![false; blocks.len()];
-            pending.push(i);
+            let mut pending = vec![i];
             while let Some(j) = pending.pop() {
                 if j == target {
                     return Err(unsupported("cannot inject directly inside a PWM ISR"));

@@ -1,5 +1,6 @@
 pub(super) mod flow;
 mod origin;
+pub(super) mod reach;
 pub(super) use origin::{OriginIndex, split_id};
 
 use super::{Document, Error};

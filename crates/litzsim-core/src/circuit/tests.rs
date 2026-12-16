@@ -4192,7 +4192,7 @@ fn fixed_label_group_refuses_to_strand_a_second_crossing() {
 
 #[test]
 fn ac_target_only_ground_in_common_does_not_join_power_stages() {
-    use ac_sweep::tuning::{links, reaches};
+    use facts::reach::{links, reaches};
     let mut v: Value =
         serde_json::from_slice(include_bytes!("../../../../examples/buck-ac-sweep.litzsim"))
             .unwrap();
