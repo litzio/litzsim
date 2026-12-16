@@ -15,7 +15,7 @@ pub struct LabelWarning<'a> {
 #[derive(Default)]
 pub(crate) struct Net<'a> {
     pub(crate) terminals: Vec<&'a str>,
-    pub(crate) signal: bool,
+    pub(crate) flow: super::facts::flow::SignalNet<'a>,
     labels: Vec<(&'a str, &'a str)>,
 }
 
@@ -100,7 +100,7 @@ impl<'a> Connections<'a> {
     pub(crate) fn signal_nets(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.drawn_to_resolved
             .iter()
-            .filter_map(|(&drawn, resolved)| self.nets[resolved].signal.then_some(drawn))
+            .filter_map(|(&drawn, resolved)| self.nets[resolved].flow.is_signal().then_some(drawn))
     }
 
     pub(super) fn validate(&self, circuit: &Circuit) -> Result<(), Error> {
@@ -209,7 +209,7 @@ impl Circuit {
             for terminal in &self.nets[drawn_net] {
                 pin_nets.insert(terminal.as_str(), representative);
                 let kind = self.require_pin(terminal).expect("validated terminal");
-                net.signal |= kind.is_signal();
+                net.flow.add(terminal, kind);
                 if kind != PinKind::NetLabel {
                     net.terminals.push(terminal);
                 }

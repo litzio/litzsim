@@ -22,17 +22,15 @@ pub fn recording(
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
     let parts = &numeric.circuit().parts;
-    let inspect = numeric.inspect();
-    let mut drivers = BTreeMap::new();
+    let nets = numeric.circuit().connections();
     let mut consumers = BTreeMap::<_, Vec<_>>::new();
     let mut upstream = BTreeMap::<_, Vec<_>>::new();
-    for flow in inspect.signal_flow() {
-        let output = flow.from.rsplit_once('.').unwrap();
-        for pin in flow.to {
-            let input = pin.rsplit_once('.').unwrap();
-            drivers.insert(input, output);
-            upstream.entry(input.0).or_default().push(output.0);
-            consumers.entry(output.0).or_default().push(input.0);
+    for (output, flow) in nets.driven_signals(numeric.circuit()) {
+        let source = output.rsplit_once('.').unwrap().0;
+        for pin in flow.inputs.iter().chain(&flow.probes) {
+            let input = pin.rsplit_once('.').unwrap().0;
+            upstream.entry(input).or_default().push(source);
+            consumers.entry(source).or_default().push(input);
         }
     }
     // Follow fan-out only downstream of the injection. Include upstream
@@ -69,22 +67,22 @@ pub fn recording(
             .get(name)
             .ok_or_else(|| Error::invalid(name, "Missing block"))?;
         let value = |key: &str| part.parameters[key].as_f64().unwrap();
+        let driver = |pin: &str| nets.driver(&format!("{name}.{pin}"))?.rsplit_once('.');
         match part.kind.as_str() {
             "pi" | "limiter" | "integrator" => limit((name, "out"), value("min"), value("max")),
             "dutyPwm" | DIGITAL_PWM_KIND => {
-                if let Some(&driver) = drivers.get(&(name, "duty")) {
+                if let Some(driver) = driver("duty") {
                     limit(driver, 0., 1.);
                 }
             }
             PHASE_SHIFT_PWM_KIND => {
-                if let Some(&driver) = drivers.get(&(name, "frequency")) {
+                if let Some(driver) = driver("frequency") {
                     limit(driver, value("minFrequency_Hz"), value("maxFrequency_Hz"));
                 }
             }
             "comparator" => {
                 for (a, b) in [("plus", "minus"), ("minus", "plus")] {
-                    if let (Some(&(carrier, _)), Some(&driver)) =
-                        (drivers.get(&(name, a)), drivers.get(&(name, b)))
+                    if let (Some((carrier, _)), Some(driver)) = (driver(a), driver(b))
                         && parts[carrier].kind == "carrier"
                     {
                         let p = &parts[carrier].parameters;

@@ -21,8 +21,8 @@ pub(crate) use finite_switch::branch_tick;
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, IntegrationMethod, PHASE_SHIFT_PWM_KIND, Part,
-    Record, RecordQuantity, part_definition,
+    DIGITAL_PWM_KIND, Document, Error, IntegrationMethod, PHASE_SHIFT_PWM_KIND, Part, Record,
+    RecordQuantity, part_definition,
 };
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
@@ -133,7 +133,7 @@ impl IntegrationStep {
 pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
     let document = document.numeric();
     let connections = document.circuit().connections();
-    let probes = signal_probes(document, &connections);
+    let probes = connections.signal_probes();
     let control = Control::compile(document, &connections, &probes)?;
     Ok(
         IntegrationStep::from_control(document.circuit().simulation.time_step_s, control.as_ref())
@@ -169,7 +169,7 @@ pub fn step_guidance(document: &Document) -> Option<StepGuidance> {
     let flat = document.flatten().ok()?;
     let document = flat.numeric();
     let connections = document.circuit().connections();
-    let probes = signal_probes(document, &connections);
+    let probes = connections.signal_probes();
     let control = Control::compile(document, &connections, &probes).ok()?;
     let requested = document.circuit().simulation.time_step_s;
     let (step, _) = IntegrationStep::from_control(requested, control.as_ref());
@@ -289,7 +289,7 @@ fn coarse_step_warning(
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let document = document.numeric();
     let connections = document.circuit().connections();
-    let probes = signal_probes(document, &connections);
+    let probes = connections.signal_probes();
     let result = Control::compile(document, &connections, &probes).and_then(|control| {
         let step = IntegrationStep::from_control(
             document.circuit().simulation.time_step_s,
@@ -881,24 +881,6 @@ impl Device<'_> {
     }
 }
 
-fn signal_probes<'a>(
-    document: &'a Document,
-    connections: &Connections<'a>,
-) -> BTreeMap<&'a str, &'a str> {
-    let circuit = document.circuit();
-    connections
-        .nets
-        .iter()
-        .filter(|(_, net)| net.signal)
-        .flat_map(|(&net_id, net)| {
-            net.terminals.iter().filter_map(move |terminal| {
-                let id = terminal.strip_suffix(".p")?;
-                (circuit.parts[id].kind == "voltageProbe").then_some((id, net_id))
-            })
-        })
-        .collect()
-}
-
 fn check_channel_names(wave: &Waveform, has_signal_probes: bool) -> Result<(), Error> {
     if has_signal_probes {
         unique_channel_names(wave.channels().iter().map(|c| c.name.as_str()))?;
@@ -926,7 +908,7 @@ pub(crate) fn validate_sweep_channels(
     additional: BTreeSet<String>,
 ) -> Result<(), Error> {
     let connections = document.circuit().connections();
-    let probes = signal_probes(document, &connections);
+    let probes = connections.signal_probes();
     if probes.is_empty() {
         return Ok(());
     }
@@ -948,10 +930,7 @@ pub(crate) fn validate_sweep_channels(
 /// Reject ground-referenced probes before a background run is admitted.
 pub fn validate_probe_reference(document: &Document) -> Result<(), Error> {
     let document = document.numeric();
-    check_probe_reference(
-        document,
-        &signal_probes(document, &document.circuit().connections()),
-    )
+    check_probe_reference(document, &document.circuit().connections().signal_probes())
 }
 
 fn check_probe_reference(

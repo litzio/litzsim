@@ -4,7 +4,7 @@ mod signals;
 
 use super::{
     AC_INJECTION_KIND, AnalysisView, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Path,
-    PinKind, number, reaches, refusal, tuning,
+    number, reaches, refusal, tuning,
     tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
 };
 use crate::{solver, waves::Channel};
@@ -101,50 +101,43 @@ fn out(id: &str) -> String {
     Channel::part_name(id, "out")
 }
 
-fn sites(doc: &Document) -> BTreeMap<String, Site> {
-    let inspect = doc.inspect();
-    let mut flows = inspect.signal_flow();
-    // Probes observe their original net. Only driven inputs define the cut.
-    for flow in &mut flows {
-        flow.to
-            .retain(|pin| doc.0.require_pin(pin).ok() == Some(PinKind::SignalInput));
-    }
+fn sites(path: &Path<'_>) -> BTreeMap<String, Site> {
     let mut sites = BTreeMap::new();
-    for flow in &flows {
-        if flow.to.is_empty() {
+    let parts = &path.circuit.parts;
+    for (from, flow) in path.nets.driven_signals(path.circuit) {
+        // Probes observe their original net. Only driven inputs define the cut.
+        if flow.inputs.is_empty() {
             continue;
         }
-        let source = part(flow.from);
-        // A single branch can reuse an upstream injection only if it is the whole cut.
-        let site = |to: Vec<&str>| {
+        let source = part(from);
+        let site = |to: &[&str]| {
             let mut site = Site {
-                from: flow.from.into(),
+                from: from.into(),
                 to: to.iter().map(|s| s.to_string()).collect(),
                 reused: None,
             };
-            if doc.0.parts[source].kind == AC_INJECTION_KIND && to == flow.to {
-                if let Some(input) = flows
-                    .iter()
-                    .find(|f| f.to.contains(&format!("{source}.in").as_str()))
-                {
-                    site.from = input.from.into();
+            // A single branch can reuse an upstream injection only if it is the whole cut.
+            if parts[source].kind == AC_INJECTION_KIND && to == flow.inputs {
+                if let Some(input) = path.nets.driver(&format!("{source}.in")) {
+                    site.from = input.into();
                     site.reused = Some(source.into());
                 }
-            } else if let [pin] = to.as_slice() {
+            } else if let [pin] = to {
                 let id = part(pin);
-                if doc.0.parts[id].kind == AC_INJECTION_KIND
-                    && let Some(output) = flows.iter().find(|f| part(f.from) == id)
-                    && !output.to.is_empty()
+                if parts[id].kind == AC_INJECTION_KIND
+                    && let Some(output) = path.nets.flow(&format!("{id}.out"))
+                    && !output.inputs.is_empty()
                 {
-                    site.to = output.to.iter().map(|s| s.to_string()).collect();
+                    site.to = output.inputs.iter().map(|s| s.to_string()).collect();
                     site.reused = Some(id.into());
                 }
             }
+            site.to.sort_unstable();
             site
         };
-        sites.insert(flow.from.into(), site(flow.to.clone()));
-        for &pin in &flow.to {
-            sites.insert(pin.into(), site(vec![pin]));
+        sites.insert(from.into(), site(&flow.inputs));
+        for &pin in &flow.inputs {
+            sites.insert(pin.into(), site(&[pin]));
         }
     }
     sites
@@ -326,7 +319,7 @@ fn build(
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
     let path = Path::new(&view)?;
-    let sites = sites(numeric);
+    let sites = sites(&path);
     let mut sweep = source.clone();
     let mut held_command = None;
     let mut held_channel = None;
@@ -346,11 +339,11 @@ fn build(
                 .nets
                 .get(net)
                 .ok_or_else(|| refusal(net, "unknownNet", "연결을 찾지 못했습니다."))?;
-            if let Some(sender) = pins
-                .iter()
-                .find(|p| numeric.0.require_pin(p).ok() == Some(PinKind::SignalOutput))
+            // Only a sender on the drawn segment selects the whole resolved net.
+            if let Some(sender) = path.nets.resolved_net(net).and_then(|n| n.flow.output)
+                && pins.iter().any(|p| p == sender)
             {
-                sender.clone()
+                sender.to_owned()
             } else {
                 let mut inputs = pins.iter().filter(|p| sites.contains_key(*p));
                 let p = inputs

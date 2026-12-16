@@ -1109,7 +1109,14 @@ impl<'a> Control<'a> {
                 }
             }
         }
-        let drivers = signal_drivers(document, connections, &indices, &extra_outputs)?;
+        // Scoped input ports are sources on the drawing but have no compiled slot.
+        let slot = |output: &str| {
+            let (id, _) = output.split_once('.')?;
+            extra_outputs
+                .get(output)
+                .or_else(|| indices.get(id))
+                .copied()
+        };
         let extra = |slot: usize| slot.checked_sub(parts.len()).map(|i| extras[i]);
         let scheduled_kind = |slot| {
             extra(slot).and_then(|(owner, _)| {
@@ -1130,7 +1137,7 @@ impl<'a> Control<'a> {
         let mut resistance_consumers = BTreeMap::new();
         let signal_input = |id: &str, pin: &str, expected: &str| {
             let terminal = format!("{id}.{pin}");
-            input_driver(connections, &drivers, &terminal).ok_or_else(|| {
+            connections.driver(&terminal).and_then(slot).ok_or_else(|| {
                 let error = Error::unconnected_signal_input(id, &terminal, expected);
                 match connections.net_of(&terminal) {
                     Some(net) => connections.nets[net].describe_labels(error, false),
@@ -1690,8 +1697,9 @@ impl<'a> Control<'a> {
         // Probes share the driver's held value and recording events without
         // participating in the dependency graph.
         for (&id, net) in signal_probes {
-            let &driver = drivers.get(net).ok_or_else(|| {
-                connections.nets[net].describe_labels(
+            let net = &connections.nets[net];
+            let driver = net.flow.output.and_then(slot).ok_or_else(|| {
+                net.describe_labels(
                     Error::unconnected_signal_input(id, &format!("{id}.p"), "a signal output"),
                     false,
                 )
@@ -3047,32 +3055,6 @@ fn evaluate_feedback(
     Ok(changed)
 }
 
-/// `extra_outputs` gives the blocks of outputs other than a part's first block.
-fn signal_drivers<'a>(
-    document: &'a Document,
-    connections: &Connections<'a>,
-    indices: &BTreeMap<&'a str, usize>,
-    extra_outputs: &BTreeMap<String, usize>,
-) -> Result<BTreeMap<&'a str, usize>, Error> {
-    let mut drivers = BTreeMap::new();
-    for (&id, net) in connections.nets.iter().filter(|(_, net)| net.signal) {
-        for terminal in &net.terminals {
-            if document.circuit().require_pin(terminal)? == PinKind::SignalOutput {
-                let (part, _) = terminal.split_once('.').expect("validated terminal");
-                // A scoped layout still shows definition inputs as sources at
-                // its boundary. Only compiled outputs contribute a driver.
-                if let Some(&index) = extra_outputs
-                    .get(&terminal[..])
-                    .or_else(|| indices.get(part))
-                {
-                    drivers.insert(id, index);
-                }
-            }
-        }
-    }
-    Ok(drivers)
-}
-
 /// PLECS Logical Operator NOT: a nonzero input is true.
 fn not(input: f64) -> f64 {
     f64::from(input == 0.0)
@@ -3162,17 +3144,6 @@ fn check_isr_inputs(
         }
     }
     Ok(())
-}
-
-fn input_driver(
-    connections: &Connections<'_>,
-    drivers: &BTreeMap<&str, usize>,
-    terminal: &str,
-) -> Option<usize> {
-    connections
-        .net_of(terminal)
-        .and_then(|net| drivers.get(net))
-        .copied()
 }
 
 fn inherits_clock(part: &Part) -> bool {
@@ -3290,12 +3261,11 @@ fn inherited_clocks_on_sheet<'a>(
     connections: &Connections<'a>,
 ) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
     let parts: Vec<_> = document.control_parts().collect();
-    let indices = parts
+    let indices: BTreeMap<_, _> = parts
         .iter()
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
-    let drivers = signal_drivers(document, connections, &indices, &BTreeMap::new())?;
     let inputs: Vec<Vec<_>> = parts
         .iter()
         .map(|&(id, part)| {
@@ -3303,7 +3273,9 @@ fn inherited_clocks_on_sheet<'a>(
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
                 .filter_map(|(pin, _, _)| {
-                    input_driver(connections, &drivers, &format!("{id}.{pin}"))
+                    let output = connections.driver(&format!("{id}.{pin}"))?;
+                    let (source, _) = output.split_once('.')?;
+                    indices.get(source).copied()
                 })
                 .collect()
         })

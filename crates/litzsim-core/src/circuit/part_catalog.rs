@@ -227,14 +227,11 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
         let definition = part_definition(&part.kind).expect("validated part");
         let mut always = definition.always_recorded();
         if part.kind == "voltageProbe"
-            && let Some(net) = connections.net_of(&format!("{id}.p"))
-            && connections.nets[net].signal
+            && let Some(flow) = connections.flow(&format!("{id}.p"))
+            && flow.is_signal()
         {
-            if let Some((kind, pin)) = connections.nets[net].terminals.iter().find_map(|terminal| {
-                let (driver, pin) = terminal.split_once('.')?;
-                (circuit.require_pin(terminal).ok()? == PinKind::SignalOutput)
-                    .then_some((circuit.parts[driver].kind.as_str(), pin))
-            }) {
+            if let Some((driver, pin)) = flow.output.and_then(|p| p.split_once('.')) {
+                let kind = &circuit.parts[driver].kind;
                 channels.insert(
                     id.clone(),
                     describe(Measurement {
@@ -322,21 +319,17 @@ pub(super) fn probe_recording(circuit: &Circuit, id: &str) -> Option<(RecordQuan
     }
     draft.validate_batch_state(true).ok()?;
     let connections = draft.connections();
-    let net = &connections.nets[connections.net_of(&format!("{id}.p"))?];
-    if net.signal {
-        let (kind, pin) = net.terminals.iter().find_map(|terminal| {
-            let (driver, pin) = terminal.split_once('.')?;
-            let part = &draft.parts[driver];
-            part.pins()
-                .iter()
-                .any(|(name, _, kind)| name == pin && *kind == PinKind::SignalOutput)
-                .then_some((part.kind.as_str(), pin))
-        })?;
+    let flow = connections.flow(&format!("{id}.p"))?;
+    if flow.is_signal() {
+        let (driver, pin) = flow.output?.split_once('.')?;
+        let part = &draft.parts[driver];
+        // Recovery only accepts outputs visible on the draft symbol.
+        part.pins().into_iter().find(|(name, _, _)| name == pin)?;
         Some((
             RecordQuantity::Output,
             Channel {
                 name: id.into(),
-                unit: output_unit(kind, pin).into(),
+                unit: output_unit(&part.kind, pin).into(),
             },
         ))
     } else {

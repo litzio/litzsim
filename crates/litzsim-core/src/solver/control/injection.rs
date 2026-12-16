@@ -111,7 +111,7 @@ pub(crate) fn sweep_sample_periods<'a>(
 fn sweep_control<'a>(document: &'a Document, id: &str) -> Result<Control<'a>, Error> {
     require_block(document, id)?;
     let connections = document.circuit().connections();
-    let probes = super::super::signal_probes(document, &connections);
+    let probes = connections.signal_probes();
     Ok(Control::compile(document, &connections, &probes)?.expect("injection is a control block"))
 }
 

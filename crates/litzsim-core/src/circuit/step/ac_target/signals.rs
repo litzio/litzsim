@@ -1,5 +1,5 @@
 use super::*;
-use crate::circuit::{part_catalog, part_definition, theta_output_enabled};
+use crate::circuit::{PinKind, part_catalog, part_definition, theta_output_enabled};
 
 type Signals = BTreeMap<String, Signal>;
 
