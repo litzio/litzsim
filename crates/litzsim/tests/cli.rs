@@ -5173,32 +5173,32 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     assert_eq!(sweep["rows"][0]["retryCount"], 3);
     assert_eq!(sweep["rows"][0]["warnings"], json!([]));
     assert!(sweep["operatingPoint"]["value"].is_number());
-    let id = sweep["sweepId"].as_str().unwrap();
-    let plant = folder.run(
-        &[
-            "ac-response",
-            file,
-            "--sweep",
-            id,
-            "--output",
-            "CS_out",
-            "--reference",
-            "PI_I_out",
-        ],
-        true,
-    );
-    assert_eq!(plant["sweep"]["rows"][0]["warnings"], json!(["unsettled"]));
-    assert_eq!(
-        plant["sweep"]["rows"][0]["runId"],
-        sweep["rows"][0]["runId"]
-    );
+    let response = |file: &str, sweep: &Value, output: &str, reference: &str| {
+        folder.run(
+            &[
+                "ac-response",
+                file,
+                "--sweep",
+                sweep["sweepId"].as_str().unwrap(),
+                "--output",
+                output,
+                "--reference",
+                reference,
+            ],
+            true,
+        )["sweep"]
+            .take()
+    };
+    let plant = response(file, &sweep, "CS_out", "PI_I_out");
+    assert_eq!(plant["rows"][0]["warnings"], json!(["unsettled"]));
+    assert_eq!(plant["rows"][0]["runId"], sweep["rows"][0]["runId"]);
 
     let file = "variable.litzsim";
-    std::fs::write(
-        folder.0.join(file),
-        include_bytes!("../../../examples/clllc-current-loop.litzsim"),
-    )
-    .unwrap();
+    let mut variable: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    variable["parts"]["FREQ_MON"] = json!({"type":"voltageProbe","parameters":{}});
+    variable["nets"]["freq"] = json!(["PI.out", "PWM.frequency", "FREQ_MON.p"]);
+    std::fs::write(folder.0.join(file), variable.to_string()).unwrap();
     let plant = folder.run(
         &[
             "ac-sweep",
@@ -5227,6 +5227,55 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
             .unwrap()
             < 13.
     );
+    for (output, reference) in [("CS_out", "FREQ_MON"), ("FREQ_MON", "ERR_out")] {
+        let probe = response(file, &plant, output, reference);
+        assert_eq!(
+            probe["selection"]["signals"]["FREQ_MON"]["pin"],
+            "FREQ_MON.p"
+        );
+        assert_eq!(probe["rows"][0]["warnings"], plant["rows"][0]["warnings"]);
+        assert_eq!(
+            probe["rows"][0]["commandSnr_dB"]["FREQ_MON"],
+            plant["rows"][0]["commandSnr_dB"]["PI_out"]
+        );
+    }
+
+    let file = "direct.litzsim";
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck["parts"]["AD"] = json!({"type":"acInjection","parameters":{}});
+    buck["parts"]["POST"] = json!({"type":"voltageProbe","parameters":{}});
+    buck["nets"]["duty"] = json!(["PI.out", "AD.in"]);
+    buck["nets"]["post"] = json!(["AD.out", "PWM.duty", "POST.p"]);
+    std::fs::write(folder.0.join(file), buck.to_string()).unwrap();
+    let direct = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--pin",
+            "PWM.duty",
+            "--from-hz",
+            "500",
+            "--to-hz",
+            "500",
+            "--min-settle-s",
+            "0",
+            "--cycles",
+            "4",
+        ],
+        true,
+    );
+    let probe = response(file, &direct, "VC_V", "POST");
+    assert_eq!(probe["selection"]["signals"]["POST"]["pin"], "POST.p");
+    assert_eq!(probe["rows"][0]["sampleAt"], "PWM.duty");
+    assert_eq!(probe["rows"][0]["warnings"], direct["rows"][0]["warnings"]);
+    assert!(
+        probe["rows"][0]["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("continuousCommand"))
+    );
+    assert!(probe["rows"][0].get("commandSnr_dB").is_none());
 }
 
 #[test]

@@ -337,6 +337,7 @@ pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
         return Err(unavailable());
     }
     table["selection"]["selected"] = json!(selected);
+    table["selection"]["signals"] = json!(selection.signals);
     table["settings"]["mode"] = json!(if selected.loop_gain {
         "loop"
     } else {

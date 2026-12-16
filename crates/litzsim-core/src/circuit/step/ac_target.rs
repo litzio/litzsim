@@ -451,6 +451,7 @@ fn build(
         &mut signals,
         r.block_id.is_some() && r.inject_at.is_none(),
     )?;
+    signals::command_probes(injected, &mut signals);
     let default = &responses[0];
     let output = r.output.as_ref().unwrap_or(&default.output);
     let reference = r.reference.as_ref().unwrap_or(&default.reference);

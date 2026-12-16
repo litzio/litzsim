@@ -431,6 +431,7 @@ $comp.summary
 - 앞뒤 차이가 1 dB 또는 5°를 넘으면 `weakResponse`, 반주기 이상의 기록 공백에는 `sparseSamples`, 주입 경로 한계에 닿으면 `clipped`를 표시합니다. 기준 기본파가 전체 또는 한쪽 절반에서 사라지거나 교란 직전·직후를 기준으로 쓸 때 그 진폭이 주입 피크의 0.1% 미만이면 `weakReference`가 나옵니다.
 - 가변 PWM 주파수·위상 지령을 쓰는 쌍은 기본파 실효값을 직류와 기본파를 뺀 잔차 실효값과 비교합니다. `commandSnr_dB`가 13 dB 미만이면 `weakCommand`가 나옵니다. 피크를 바꿔 재확인하세요. [검증 범위](../spikes/2026-12-16-plant-response-from-feedback.md)에 따라 벅 듀티에는 이 기준을 적용하지 않습니다.
 - `continuousCommand`는 직접 교란한 연속 지령을 그대로 사용했다는 뜻입니다. `sampleAt` 단자에서 실제로 읽고 유지한 지령과 위상이 다를 수 있습니다.
+- PWM 지령선에 붙인 신호 프로브를 기준이나 출력으로 선택해도 같은 선의 지령 채널과 같은 경고가 나옵니다. `selection.signals`에는 프로브 이름과 단자가 유지되고, `commandSnr_dB`가 있으면 프로브 이름으로 값을 찾을 수 있습니다.
 
 ### AC 스윕
 
