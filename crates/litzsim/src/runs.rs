@@ -115,6 +115,7 @@ pub struct Runs {
     pub batches: batch::Jobs,
     pub ac_sweeps: batch::Jobs<String>,
     pub steps: batch::Jobs<String>,
+    pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
@@ -462,7 +463,7 @@ impl Drop for Runs {
         for child in &mut self.supervisors {
             drop(child.stdin.take());
         }
-        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps, &self.steps);
+        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps, &self.steps, &self.maps);
         for child in &mut self.supervisors {
             let _ = child.wait();
         }

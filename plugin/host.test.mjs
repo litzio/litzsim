@@ -412,6 +412,35 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal((await call("acSweepPreview", { document, settings: repeat })).count, 1);
 });
 
+test("map operations share the working document and cancel through the owning connection", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-map-"));
+  const file = path.join(folder, "buck.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
+  writeFileSync(file, JSON.stringify(document));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const blockId = "PI";
+  document.parts.PI.parameters.ki = 120;
+  const { revision, selection } = await call("tuningMapCheck", { document, blockId });
+  assert.equal(selection.ki.value, 120);
+  const base = { file, document, expectedRevision: revision, blockId };
+  const { mapId } = await call("tuningMapStart", { ...base, settings: { step: { duration_s: 2 } } });
+  await call("tuningMapStop", { mapId });
+  const result = await waitFor(async () => {
+    const status = await call("tuningMapStatus", { mapId });
+    return status.done && status;
+  });
+  assert.equal(result.baseRevision, revision);
+  assert.equal(result.state, "canceled");
+  assert.equal(result.mapOk, false);
+  assert.equal(result.cells.completed, 0);
+});
+
 test("step tab keeps one-shot results by file and validates unmeasured drafts", async t => {
   const children = trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-step-"));

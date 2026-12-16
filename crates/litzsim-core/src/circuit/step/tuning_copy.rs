@@ -60,6 +60,37 @@ pub struct Prepared {
     pub control: ControlLoop,
 }
 
+impl Prepared {
+    /// Enable only on the step copy. Convert held feedback to the selected
+    /// plot units, including polarity and gains before the sampler.
+    pub fn record_sampler(&mut self, channel: &str) -> Result<Option<(String, f64)>, Error> {
+        let Some(id) = &self.selection.sampler else {
+            return Ok(None);
+        };
+        let scale = {
+            let flat = self.step.flatten()?;
+            let path = Path::new(&self.step, &flat.numeric().0)?;
+            let input = path.input(id, "in", 1.)?;
+            let (drive, _) = path.clock()?;
+            let feedback = path.feedback(&self.control.sum, drive)?;
+            let output = self
+                .control
+                .outputs
+                .iter()
+                .find(|o| o.channel == channel)
+                .ok_or_else(|| refusal(channel, "unknownChannel", "Unknown feedback channel"))?;
+            output.per_reference / feedback.ratio / input.scale
+        };
+        let mut step = self.step.clone();
+        part_at(&mut step.0, id, &self.step.instance_info())
+            .record
+            .output = true;
+        step.refresh_projection()?;
+        self.step = step;
+        Ok(Some((Channel::part_name(id, "out"), scale)))
+    }
+}
+
 fn ambiguous(id: &str) -> Error {
     refusal(
         id,

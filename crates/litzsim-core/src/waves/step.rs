@@ -63,6 +63,26 @@ pub struct StepMetrics {
 /// The caller supplies a completed run and an end on a PWM boundary.
 /// Memory is one file batch plus one mean per observed period.
 pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Result<StepResponse> {
+    read_step(path, channel, window, None)
+}
+
+/// A ZOH's output just before the next PWM boundary includes this cycle's
+/// conversion (also for a duty-dependent SOC), never the next cycle's.
+pub fn sampled_step_response(
+    path: &Path,
+    channel: &str,
+    window: StepWindow,
+    scale: f64,
+) -> io::Result<StepResponse> {
+    read_step(path, channel, window, Some(scale))
+}
+
+fn read_step(
+    path: &Path,
+    channel: &str,
+    window: StepWindow,
+    held_scale: Option<f64>,
+) -> io::Result<StepResponse> {
     let file = open_shared_read(path)?;
     let size = file.metadata()?.len();
     let mut input = BufReader::new(file);
@@ -89,7 +109,7 @@ pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Resu
     let mut samples = Vec::new();
     let mut offset = 0;
     let mut last = (f64::NEG_INFINITY, false);
-    let result = cycles(window, || {
+    let result = cycles(window, held_scale, || {
         if offset == samples.len() {
             if rows == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -112,6 +132,7 @@ pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Resu
 
 fn cycles(
     w: StepWindow,
+    held_scale: Option<f64>,
     mut next: impl FnMut() -> io::Result<(f64, f64)>,
 ) -> io::Result<StepResponse> {
     let StepWindow {
@@ -180,17 +201,25 @@ fn cycles(
             interpolate(left, right, end)
         };
         interval.add(end - previous, last, None);
-        let mean = interval.area / (end - start);
+        let mean = held_scale.map_or_else(|| interval.area / (end - start), |scale| left.1 * scale);
         if !mean.is_finite() {
             return Err(invalid("Cycle average exceeds numeric range"));
         }
         // In particular, a flat cycle at a band edge must stay on that edge.
-        let mean = mean.clamp(interval.minimum, interval.maximum);
+        let mean = if held_scale.is_none() {
+            mean.clamp(interval.minimum, interval.maximum)
+        } else {
+            mean
+        };
         if i < 0 {
             pre_step_averages.push(mean);
         } else {
             averages.push(mean);
-            raw_range = [interval.minimum, interval.maximum];
+            raw_range = if held_scale.is_some() {
+                [mean, mean]
+            } else {
+                [interval.minimum, interval.maximum]
+            };
         }
         start = end;
     }
@@ -270,7 +299,7 @@ mod tests {
 
     fn measured(window: StepWindow, points: &[(f64, f64)]) -> StepMetrics {
         let mut rows = points.iter().copied();
-        let result = cycles(window, || Ok(rows.next().unwrap())).unwrap();
+        let result = cycles(window, None, || Ok(rows.next().unwrap())).unwrap();
         let StepResponse::Measured(m) = result else {
             panic!("{result:?}")
         };
@@ -361,6 +390,33 @@ mod tests {
         );
         assert_eq!(m.averages, [1., 3., 1.]);
         assert_eq!(m.raw_range, [0., 4.]);
+        assert_eq!(m.settled_s, None);
+    }
+
+    #[test]
+    fn sampler_uses_held_output_after_center_soc_and_catches_late_exit() {
+        let mut data = [
+            (0., 0.),
+            (20.25, 0.),
+            (20.25, 1.),
+            (30.1, 1.),
+            (30.1, 1.5),
+            (31., 1.5),
+            (31., 1.),
+            (32., 1.),
+            (32., 9.),
+        ]
+        .into_iter();
+        let StepResponse::Measured(m) =
+            cycles(WINDOW, Some(2.), || Ok(data.next().unwrap())).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(m.pre_step_averages, [0.; 20]);
+        assert_eq!(&m.averages[..10], &[2.; 10]);
+        assert_eq!(&m.averages[10..], &[3., 2.]);
+        assert_eq!(m.overshoot_ratio, Some(0.5));
+        assert!(m.left_band_again);
         assert_eq!(m.settled_s, None);
     }
 

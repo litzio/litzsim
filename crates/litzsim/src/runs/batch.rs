@@ -1,4 +1,5 @@
 mod jobs;
+pub mod map;
 pub mod step;
 pub mod sweep;
 use super::{

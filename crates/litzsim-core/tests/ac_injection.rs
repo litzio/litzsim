@@ -1089,7 +1089,35 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
             .unwrap()
             .contains(&json!("belowTargetPhaseMargin"))
     );
+    // No 0 dB crossing. Anchor on the closest clean gain, and never
+    // offer a default PI which the independent preview would reject.
+    let grid = |rows: &[Option<Point>]| {
+        litzsim_core::circuit::ac_sweep::tuning::map_grid(&doc, "INJ", "PI", rows, vec![], vec![])
+            .unwrap()
+    };
+    let (hz, margins) = grid(&rows);
+    assert_eq!(hz.len() * margins.len(), 9);
+    assert_eq!(hz[0], rows[0].unwrap().hz);
+    for &f in &hz {
+        for &m in &margins {
+            let goal = Goal {
+                hz: f,
+                margin: Some(m),
+            };
+            let r = request(
+                &doc,
+                &doc,
+                &doc.revision(),
+                "INJ",
+                &rows,
+                Some(("PI", Preview::Goal(goal))),
+            )
+            .unwrap();
+            assert_eq!(r["ops"].as_array().unwrap().len(), 2);
+        }
+    }
     rows[1].as_mut().unwrap().warned = true;
+    assert!(!grid(&rows).0.contains(&rows[1].unwrap().hz));
     assert_eq!(
         run(&rows, Some(94.)).unwrap_err()["reason"],
         "unmeasuredGoal"

@@ -2,6 +2,8 @@
 //! The caller matches the sweep's simulationRevision to the original Document
 //! and supplies that same document and its measured rows for every preview.
 mod goal;
+mod grid;
+pub use grid::map_grid;
 mod request;
 pub(in crate::circuit) mod targets;
 pub use goal::Goal;

@@ -108,6 +108,21 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 실행별 `case.json`에 원본 리비전, 계단 조건, 편집 연산, 빌드가 남습니다. 같은 연결에서 파일별로 최근 완료한 조정 전 결과를 기억합니다. 해석 리비전, 사본의 해석 조건, 빌드, 계단과 채널·관찰 구간·허용대가 같은 비교에서는 조정 후만 실행합니다(`reused: true`). 파형이 정리되면 `runId`와 집계값은 남고 `runDirectory`는 `null`입니다.
 
+## 응답 지도 실행
+
+`serve`와 플러그인 Host는 다음 요청 이름과 필드를 공유합니다. [CLI 응답 지도](cli.md#pi-응답-지도)와 같은 연산을 실행합니다.
+
+1. `tuningMapCheck`에 작업본 `document`와 `blockId`를 보내 `revision`과 `selection`을 받습니다.
+2. `tuningMapStart`에 같은 두 필드, 저장 경로 `file`, `expectedRevision`을 보냅니다. `settings`는 CLI의 요청 객체이며 생략할 수 있습니다. 응답의 문자열 `mapId`는 이번 실행을 가리킵니다.
+3. `tuningMapStatus`에 `mapId`를 보냅니다. `stage`는 준비(`preparing`), 조정 전(`baseline`), 측정(`sweep`), 후보(`cells`), 종료(`done`) 순입니다. 스윕은 `pointsCompleted`와 `pointsTotal`, 후보는 `cells.completed`와 `cells.total`로 진행을 봅니다. `cells.unavailable`은 목표를 풀지 못한 칸 수입니다.
+4. `tuningMapStop`에 같은 ID를 보내고 `done: true`까지 조회합니다. 최종 응답은 한 번만 받습니다. 완료한 행은 유지되고 중지한 행은 `canceled`, 시작하지 않은 행은 `notRun`입니다. 조회 성공은 `ok`, 지도 실행 성공은 `mapOk`입니다. `sweepId`는 다음 확대에 사용합니다.
+
+`before`는 조정 전 응답입니다. `basis: "sample"`은 각 PWM 주기가 끝나기 직전 샘플러가 유지하는 값을 출력 단위로 환산해 `preSamples`와 `samples`에 넣습니다. 주기 시작 또는 켜짐 가운데 표본을 다음 주기의 값과 섞지 않습니다. 정착·오버슈트·피크는 모두 같은 열에서 구합니다. 샘플러가 없으면 `basis: "average"`로 [계단 응답](#계단-응답-실행)과 같은 주기 평균을 씁니다. 시간은 주기 단위이며 `peak_s`는 피크가 나온 주기의 중심입니다.
+
+- 직전 20주기가 모두 허용대에 있어야 칸의 `comparisonReady`가 참입니다. 관찰 끝까지 연속 10주기 이상 허용대에 머문 마지막 구간의 시작이 `settled_s`입니다. 미정착이면 `null`입니다. 지령 상승 시 `overRatio`에 100을 곱하면 오버슈트 백분율입니다. 부하 변경은 `under`와 `over`를 출력 단위로 봅니다.
+- `preAverages`, `averages`와 마지막 원파형 범위 `rawRange`는 항상 실제 출력 기준입니다. 표본을 쓰면 `meanMetrics`에서 평균 기준 지표와 경고도 확인합니다. `meanOutsideBand`는 제어기 표본이 허용대에 들어와도 평균이 벗어날 수 있다는 안내입니다.
+- 지도용 주입 사본은 보드선도와 분리해 `runs/map-sweeps/<회로 파일 이름>/`에 최근 스윕 10개를 저장합니다. 같은 원본·PI의 완료된 측정을 다시 쓸 때 빌드와 계단 조건도 같으면 `before.reused`가 참입니다. 안쪽 PI는 동작점을 다시 확인합니다. 파형은 [공통 보관 한도](#실행-보관과-정리)를 따릅니다. 정리된 행은 `runDirectory: null`이어도 표의 지표와 파형 열을 쓸 수 있습니다.
+
 ## AC 스윕 요약
 
 [AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/sweeps/<회로 파일 이름>/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.

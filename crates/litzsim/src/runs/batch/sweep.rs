@@ -348,6 +348,10 @@ fn prepare(
 }
 
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
+    run_in(plan, &group, progress)
+}
+
+pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Response {
     let Plan {
         mut table,
         measured_document,
@@ -379,7 +383,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 peak
             }
             Err(err) if resident => {
-                let journal = Journal::start(&group, &table, measured_document)?;
+                let journal = Journal::start(group, &table, measured_document)?;
                 if progress.stopping() {
                     table["state"] = json!("canceled");
                 } else {
@@ -396,9 +400,9 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
     if resident {
         progress.lock().sweep = table.clone();
     } else {
-        Journal::reserve(&group, &mut table, |_| false)?;
+        Journal::reserve(group, &mut table, |_| false)?;
     }
-    let journal = Journal::start(&group, &table, measured_document)?;
+    let journal = Journal::start(group, &table, measured_document)?;
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     // Only the summary records grid and scheduling options.
     let mut settings = table["settings"].clone();
@@ -439,7 +443,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 "injection": injection, "window": {"from_s": start, "to_s": end}
             });
             let Some((path, run_id)) = admit_record(
-                &group,
+                group,
                 index,
                 progress,
                 &candidate,
@@ -542,7 +546,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 }
             }
             journal.append(index, row);
-            progress.finished(index, Some(row), Some(&group));
+            progress.finished(index, Some(row), Some(group));
         },
     );
     for row in &mut rows {
