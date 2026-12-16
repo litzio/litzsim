@@ -324,6 +324,7 @@ pub(super) fn run(
         rows[0]["reused"] = json!(true);
     }
     parallel_rows(
+        progress,
         &mut rows,
         default_jobs(),
         |index, row| {
@@ -369,6 +370,7 @@ pub(super) fn run(
                         &prepared.channel,
                         prepared.window,
                         averages || (index == 0 && cache.is_some()),
+                        progress.budget.is_some(),
                     )?;
                     if index == 0
                         && row["status"] == "completed"
@@ -432,10 +434,13 @@ fn solve(
     channel: &str,
     w: StepWindow,
     averages: bool,
+    background: bool,
 ) -> Result<(), Value> {
     row["stage"] = json!("simulation");
-    let (status, control) =
-        runs::publish_run(path, runs::supervise_solver(path, &Default::default()))?;
+    let (status, control) = runs::publish_run(
+        path,
+        runs::supervise_solver(path, &Default::default(), background),
+    )?;
     drop(control);
     measure(path, row, status, channel, w, averages, None)
 }

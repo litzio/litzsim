@@ -3328,11 +3328,12 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
     assert_eq!(running, [json!("running"), json!("running")]);
 }
 
-#[test]
-fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
+fn reserved_supervisor(
+    folder: &TestDirectory,
+    owned: bool,
+) -> (PathBuf, std::fs::File, std::process::Child) {
     use std::fs::{self, File, OpenOptions};
 
-    let folder = TestDirectory::new("early-stop");
     let root = folder.0.join("runs");
     let run = root.join("1-2-0");
     fs::create_dir_all(&run).unwrap();
@@ -3361,13 +3362,14 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
         .open(root.join("admission.lock"))
         .unwrap();
     gate.lock().unwrap();
-    let mut supervisor = folder
-        .command()
-        .arg("_supervise")
-        .arg(&run)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut command = folder.command();
+    command.arg("_supervise").arg(&run);
+    if owned {
+        command.arg("--owned").stdin(Stdio::piped());
+    } else {
+        command.stdin(Stdio::null());
+    }
+    let supervisor = command.spawn().unwrap();
     fs::write(
         root.join("rc.litzsim.starting"),
         json!({
@@ -3376,6 +3378,13 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
         .to_string(),
     )
     .unwrap();
+    (run, gate, supervisor)
+}
+
+#[test]
+fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
+    let folder = TestDirectory::new("early-stop");
+    let (run, gate, mut supervisor) = reserved_supervisor(&folder, false);
     let path = run.to_str().unwrap();
     let stopped = folder.run(&["stop", path], true);
     drop(gate);
@@ -3403,6 +3412,48 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+}
+
+#[test]
+fn queued_single_prunes_on_stop_and_owner_eof_without_solver_permission() {
+    use std::fs;
+    for stop in [true, false] {
+        let folder = TestDirectory::new("queued-stop");
+        let root = folder.0.join("runs");
+        for second in 0..=10 {
+            let id = format!("20000101-0000{second:02}");
+            let dir = root.join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            let status = json!({ "runId":id, "circuit":"rc.litzsim", "startedAt":second,
+                "revision":"old", "state":"canceled", "simulatedTime":0, "stopTime":1,
+                "solverPid":null });
+            fs::write(dir.join("status.json"), status.to_string()).unwrap();
+            fs::File::create_new(dir.join("status.lock")).unwrap();
+            if second == 0 {
+                fs::File::create_new(dir.join("pinned")).unwrap();
+            }
+        }
+        let (run, gate, mut supervisor) = reserved_supervisor(&folder, true);
+        drop(gate);
+        // The owner's pipe stays open but never grants a solver slot.
+        let path = run.to_str().unwrap();
+        if stop {
+            assert_eq!(folder.run(&["stop", path], true)["state"], "stopping");
+        }
+        drop(supervisor.stdin.take());
+        assert!(supervisor.wait().unwrap().success());
+        let canceled = folder.run(&["status", path], true);
+        assert_eq!(canceled["state"], "canceled");
+        assert!(canceled["solverPid"].is_null());
+        let list = folder.run(&["runs", "."], true);
+        let runs = list["runs"].as_array().unwrap();
+        assert_eq!(runs.iter().filter(|r| r["pinned"] == false).count(), 10);
+        assert!(
+            runs.iter()
+                .any(|r| r["runId"] == "20000101-000000" && r["pinned"] == true)
+        );
+        assert!(!root.join("20000101-000001").exists());
     }
 }
 
