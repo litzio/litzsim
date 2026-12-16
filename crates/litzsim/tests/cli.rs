@@ -5192,6 +5192,20 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     let plant = response(file, &sweep, "CS_out", "PI_I_out");
     assert_eq!(plant["rows"][0]["warnings"], json!(["unsettled"]));
     assert_eq!(plant["rows"][0]["runId"], sweep["rows"][0]["runId"]);
+    let inner = folder.run(
+        &[
+            "tuning-candidates",
+            file,
+            "--sweep",
+            sweep["sweepId"].as_str().unwrap(),
+            "--expect",
+            sweep["baseRevision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(inner["candidates"][0]["blockId"], "PI_I");
+    assert_eq!(inner["advisory"], "sampledRipple");
+    assert!(!inner.to_string().contains("TuneRef"));
 
     let file = "variable.litzsim";
     let mut variable: Value =
@@ -7179,13 +7193,10 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
         include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
     )
     .unwrap();
-    let table = folder.run(
-        &[
-            "ac-sweep",
-            "buck.litzsim",
-            "--inject",
-            "INJ",
-            "--loop",
+    let sweep = |selection: &[&str]| {
+        let mut args = vec!["ac-sweep", "buck.litzsim"];
+        args.extend_from_slice(selection);
+        args.extend_from_slice(&[
             "--from-hz",
             "120",
             "--to-hz",
@@ -7198,9 +7209,10 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
             "0.04",
             "--jobs",
             "1",
-        ],
-        true,
-    );
+        ]);
+        folder.run(&args, true)
+    };
+    let table = sweep(&["--inject", "INJ", "--loop"]);
     let id = table["sweepId"].as_str().unwrap();
     let rev = table["baseRevision"].as_str().unwrap();
     let mut serve = folder
@@ -7344,6 +7356,58 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     assert_eq!(preview(next, false)["error"]["code"], "circuitChanged");
     std::fs::write(&file, original.to_string()).unwrap();
     assert_eq!(preview(rev, true), r);
+
+    // Store the plant pair first, with no injection in the authored circuit.
+    // Both previews must use the measured loop and edit the original PI.
+    let mut auto = original.clone();
+    for key in ["parts", "layout"] {
+        auto[key].as_object_mut().unwrap().remove("INJ");
+    }
+    auto["nets"].as_object_mut().unwrap().remove("injected");
+    auto["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    std::fs::write(&file, auto.to_string()).unwrap();
+    let plant = sweep(&["--block", "PI", "--output", "VC_V", "--reference", "PI_out"]);
+    assert_eq!(plant["settings"]["mode"], "transfer");
+    let id = plant["sweepId"].as_str().unwrap();
+    let rev = plant["baseRevision"].as_str().unwrap();
+    let saved = folder
+        .0
+        .join("runs/sweeps/buck.litzsim")
+        .join(format!("{id}.json"));
+    let bytes = std::fs::read(&saved).unwrap();
+    let candidates = folder.run(
+        &[
+            "tuning-candidates",
+            "buck.litzsim",
+            "--sweep",
+            id,
+            "--expect",
+            rev,
+        ],
+        true,
+    );
+    assert_eq!(candidates["candidates"], list["candidates"]);
+    for args in [
+        &["--frequency-hz", "120", "--phase-margin-deg", "94"][..],
+        &["--ops", "ops.json"],
+    ] {
+        let mut command = vec![
+            "tuning-preview",
+            "buck.litzsim",
+            "--sweep",
+            id,
+            "--expect",
+            rev,
+            "--block",
+            "PI",
+        ];
+        command.extend_from_slice(args);
+        let plan = folder.run(&command, true);
+        assert_eq!(plan["ops"], r["ops"]);
+        assert_eq!(plan["rows"], r["rows"]);
+        assert!(!plan.to_string().contains("TuneAc"));
+    }
+    assert_eq!(std::fs::read(saved).unwrap(), bytes);
 }
 
 #[test]
