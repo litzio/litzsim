@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { coreCall, postSignal, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { coreCall, postSignal, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
 import { Location, Signals, PairError } from "./ac-sweep.jsx";
-import { directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
+import { acMessage, directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { CompensatorRow, useCompensator } from "./compensator.jsx";
 
@@ -77,7 +77,7 @@ function Bode({ ui, adapter, file, request }) {
     } catch (e) { setError(e); }
   }
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
-    {error && <span role="alert" style={{ color: danger }}>{failureText(error)}</span>}
+    {error && <span role="alert" style={{ color: danger }}>{acMessage(error)}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
     {result && <ResponseView key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
       stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}
@@ -225,7 +225,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
           {numberOrStatus(shown.summary[key], unit, status)}</b>
       </div>)}
     </div>}
-    {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : failureText(result.error)}</div>}
+    {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : acMessage(result.error)}</div>}
     <Charts {...{ result, cursor, setCursor, shown, prior, prediction }} />
     <div style={{ ...rowStyle, borderTop: border }}>
       <ui.Button size="sm" variant="ghost" aria-expanded={!folded} onClick={() => setFolded(!folded)}>

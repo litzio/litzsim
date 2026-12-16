@@ -1,4 +1,12 @@
-import { failureText, matchesCircuit } from "./rules.js";
+import { matchesCircuit } from "./rules.js";
+import { stepMessage } from "./step-response.js";
+
+export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
+  if (!error) return fallback;
+  if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
+  const message = stepMessage(error);
+  return /[가-힣]/.test(message) ? message : fallback;
+}
 
 export const initialAcForm = { points: "21" };
 
@@ -83,7 +91,7 @@ const warnings = { weakReference: "기준 신호 약함", weakCommand: "조작�
   unsettled: "정착 부족", sparseSamples: "표본 간격이 큼", aboveRecommendedBand: "대역 초과", clipped: "한계 닿음", weakResponse: "응답 약함" };
 export function pointWarnings(row) {
   return [...row.warnings, ...(row.solverWarnings ?? [])]
-    .map(w => warnings[w.code ?? w] ?? w.message ?? w.code ?? String(w)).join(" · ");
+    .map(w => warnings[w.code ?? w] ?? acMessage(w, "측정 경고")).join(" · ");
 }
 
 const stages = { warmup: "기동", settling: "정착", measurement: "측정" };
@@ -93,7 +101,7 @@ export function pointState(row) {
   if (row.status === "failed") {
     const reason = { frequencyOutOfRange: "기준 주파수의 절반 이상", noReference: "기준의 기본파가 없음",
       noResponse: "출력의 기본파가 없음" }[row.error?.code];
-    return "실패 · " + (reason ?? failureText(row.error));
+    return "실패 · " + (reason ?? acMessage(row.error));
   }
   if (row.status === "completed") return row.retryCount ? "재측정 " + row.retryCount + "회" : "";
   return row.status === "canceled" ? "중지됨" : "미실행";

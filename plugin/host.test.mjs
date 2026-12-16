@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
@@ -324,6 +324,11 @@ test("AC settings omit automatic overrides and only select an enabled injection"
     "기준 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
   assert.match(pointWarnings({ warnings: ["continuousCommand"] }), /PWM/);
   assert.equal(pointState({ status: "failed", error: { code: "noReference" } }), "실패 · 기준의 기본파가 없음");
+  assert.equal(acMessage({ reason: "ambiguousLoop", message: "Expected a unique error sum and feedback branch" }),
+    "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
+  assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
+  assert.equal(pointState({ status: "failed", error: { message: "Unknown diagnostic" } }),
+    "실패 · AC 스윕 위치와 설정을 확인하세요.");
   const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };
   assert.equal(heldValue(held, { value: 3 }), "3");
   assert.equal(heldValue(held, { value: 3, unit: "A" }), "3 A");

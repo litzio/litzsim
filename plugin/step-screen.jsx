@@ -307,7 +307,11 @@ function Charts({ step, rows, map }) {
     const traces = rows.map(r => stepTrace(r, period, from, to, right - left));
     const limits = traces.flatMap(points => points.map(p => [convert(p.v), convert(p.v)]));
     limits.push([convert(target - band), convert(target + band)]);
-    const [low, high] = autoRange(limits);
+    const [minimum, high] = autoRange(limits);
+    // Leave room below a valley for its label, clear of the returning trace and time ticks.
+    const marked = latest ?? rows[0];
+    const below = map && !detail && step.targetBefore >= target && marked.peak < step.targetBefore && marked.peak_s * 1000 <= to;
+    const low = below ? minimum - (high - minimum) * 24 / (bottom - top - 24) : minimum;
     const y = v => top + (high - v) / (high - low) * (bottom - top);
     const Y = v => y(convert(v));
     const dy = niceStep(high - low, Math.max(2, (bottom - top) / 26));
@@ -351,7 +355,7 @@ function Charts({ step, rows, map }) {
             strokeDasharray={primary ? undefined : "5 4"} opacity={primary ? 1 : .8} />
           {!detail && (!map || r.peak_s * 1000 <= to) && <>
             <circle cx={peak} cy={Y(r.peak)} r={4} stroke="var(--id-color-surface)" fill={color} />
-            {(primary || rows.length === 1) && label(peak, Y(r.peak) - 9, color, r.peak.toFixed(4) + (map && unit === "1" ? "" : " " + unit), peak > right - 100)}
+            {(primary || rows.length === 1) && label(peak, Y(r.peak) + (below ? 18 : -9), color, r.peak.toFixed(4) + (map && unit === "1" ? "" : " " + unit), peak > right - 100)}
           </>}
           {(!map || detail && primary) && r.settled_s != null && at >= from && !same && <>
             <line x1={sx} x2={sx} y1={top} y2={bottom} stroke={color} strokeDasharray="3 4" />
