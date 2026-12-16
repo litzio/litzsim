@@ -148,6 +148,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "variable-table.jsx",
         "sweep.jsx",
         "ac-sweep.jsx",
+        "ac-markers.jsx",
         "ac-sweep.js",
         "bode-screen.jsx",
         "step-screen.jsx",

@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
@@ -308,11 +308,26 @@ test("AC settings omit automatic overrides and only select an enabled injection"
   const block = acBlock(candidates, "INJ");
   assert.equal(block, "X1/INJ");
   assert.equal(acBlock({ ...candidates, other: null }, ""), "");
-  const form = { ...initialAcForm, peak: "0.01", minSettle_s: "5", output: "VC_V" };
-  assert.deepEqual(acSettings(form, block), { blockId: block, mode: "loop", perDecade: 20 });
-  assert.deepEqual(acSettings({ ...form, mode: "transfer", manualPeak: true, manualSettle: true }, block),
-    { blockId: block, mode: "transfer", perDecade: 20, output: "VC_V", peak: 0.01, minSettle_s: 0.005 });
-  assert.equal(acSettings({ ...form, manualPeak: true, peak: "" }, block), null);
+  const form = { ...initialAcForm, peak: "0.01", minSettle_s: "5" };
+  const target = { pin: block + ".out" };
+  assert.deepEqual(acSettings(form, target), { target, points: 21 });
+  assert.deepEqual(acSettings({ ...form, manualPeak: true, manualSettle: true, jobs: "2" }, target),
+    { target, points: 21, peak: 0.01, minSettle_s: 0.005, jobs: 2 });
+  assert.equal(acSettings({ ...form, manualPeak: true, peak: "" }, target), null);
+  assert.equal(acSettings({ ...form, points: "" }, target), null);
+  const sheet = { trail: [{ id: "X1" }], document: { parts: { PI: { type: "pi" } } } };
+  assert.deepEqual(drawingTarget(sheet, { part: "PI" }), { blockId: "X1/PI" });
+  assert.deepEqual(drawingTarget(sheet, { pin: "PI.out" }), { pin: "X1/PI.out" });
+  assert.deepEqual(drawingTarget(sheet, { net: "iL" }), { net: "X1/iL" });
+  assert.equal(pointWarnings({ warnings: ["weakReference", "weakCommand", "unsettled", "sparseSamples"] }),
+    "기준 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
+  assert.match(pointWarnings({ warnings: ["continuousCommand"] }), /PWM/);
+  assert.equal(pointState({ status: "failed", error: { code: "noReference" } }), "실패 · 기준의 기본파가 없음");
+  const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };
+  assert.equal(heldValue(held, { value: 3 }), "3");
+  assert.equal(heldValue(held, { value: 3, unit: "A" }), "3 A");
+  held.signals.ref.unit = "V";
+  assert.equal(heldValue(held, { value: 3 }), "3 V");
 });
 
 test("tuning keeps the instance path, coefficient sources and only the latest draft", () => {
@@ -410,6 +425,36 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const repeat = repeatSettings(result.settings);
   for (const [key, value] of Object.entries(settings)) assert.equal(repeat[key], value);
   assert.equal((await call("acSweepPreview", { document, settings: repeat })).count, 1);
+  const target = { blockId: "PI" };
+  const { selection } = await call("acTarget", { document, target });
+  assert.equal(selection.site.reused, "INJ");
+  assert.equal(signalName(selection, "PI_out"), "PI 듀티 (0–1)");
+  assert.deepEqual(drawingChannels({ document, trail: [] }, selection, { part: "L1" }), ["L1_A", "L1_V"]);
+  await call("acSweepStart", { file, document, expectedRevision: revision,
+    settings: { target, from_Hz: 1000, to_Hz: 1000, points: 1, peak: 0.01, minSettle_s: 0 } });
+  const measured = await finish();
+  const rerun = repeatSettings(measured.settings, measured.target);
+  assert.equal(rerun.points, 1);
+  assert.equal((await call("acSweepPreview", { document, settings: rerun })).selection.site.reused, "INJ");
+  assert.equal(signalName(selection, "REF_out"), "REF 출력");
+  const plant = selection.responses.find(r => r.kind === "plant");
+  const weak = { ...measured, selection: { ...selection, selected: plant }, rows: [{ warnings: ["weakReference"] }] };
+  assert.equal(directTarget({ ...weak, rows: [{ warnings: [] }] }), undefined);
+  assert.equal(directTarget({ ...weak, selection: { ...selection, selected: { ...plant, reference: "REF_out" } } }), undefined);
+  assert.equal(directTarget({ ...weak, rows: [{ warnings: ["weakCommand"], commandSnr_dB: { PI_out: 9 } }] }).injectAt, "PI.out");
+  const direct = directTarget(weak);
+  assert.equal(direct.injectAt, "PI.out");
+  const injected = (await call("acTarget", { document, target: direct })).selection;
+  assert.equal(injected.selected.kind, "plant");
+  assert.doesNotMatch(signalName(injected, injected.selected.reference), /TuneAc/);
+  const response = pair => call("acResponse", { file, sweepId: measured.sweepId, pair });
+  for (const r of [...selection.responses, { kind: "custom", output: "L1_A", reference: "PI_out" }]) {
+    const { sweep } = await response(pairOf(r));
+    assert.equal(sweep.selection.selected.kind, r.kind);
+    assert.equal(sweep.rows[0].runId, measured.rows[0].runId);
+  }
+  await assert.rejects(response({ output: "VC_V", reference: "INJ_in" }),
+    { reason: "injectionBetween", expected: "INJ_out" });
 });
 
 test("map operations share the working document and cancel through the owning connection", async t => {

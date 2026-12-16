@@ -1,4 +1,5 @@
 import React from "react";
+import { AcMarkers } from "./ac-markers.jsx";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
 
@@ -145,7 +146,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId, tuningId,
+  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId, tuningId, acMarkers,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -302,6 +303,7 @@ export function Schematic({
         </g>
       </g>;
     })}
+    {acMarkers && <AcMarkers {...acMarkers} layout={layout} zoom={zoom} />}
     {/* Hit targets, drawn transparent above the ink. */}
     <g fill="none" stroke="transparent" strokeWidth={12} onPointerDown={onSegmentDown}>
       {wireHits}
