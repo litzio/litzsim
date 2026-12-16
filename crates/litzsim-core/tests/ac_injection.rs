@@ -1015,6 +1015,42 @@ fn tuning_shared_definition_and_instance_override_are_distinct_edits() {
 }
 
 #[test]
+fn tuning_map_spans_octaves_and_keeps_two_unavailable_goals() {
+    use litzsim_core::circuit::ac_sweep::tuning::map_grid;
+    let doc =
+        Document::from_bytes(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let grid = |rows: &[Option<Point>]| map_grid(&doc, "INJ", "PI", rows, vec![], vec![]).unwrap();
+    // 316.05 Hz is the original crossing. The top two margins at 630 Hz
+    // would need negative Ki. Keep the wide grid and use rounded goals.
+    let mut points = [
+        sample(100., 5., -155.),
+        sample(200., 3., -155.),
+        sample(316.05, 0., -155.),
+        sample(400., -2., -155.),
+        sample(500., -3., -155.),
+        sample(632.1, -4., -175.),
+        sample(1000., -6., -175.),
+    ];
+    let standard = vec![45., 60., 75.];
+    assert_eq!(grid(&points), (vec![160., 320., 630.], standard.clone()));
+    // A third hole moves the centre, not the requested standard margins.
+    points[5].as_mut().unwrap().phase_deg = -185.;
+    assert_eq!(grid(&points), (vec![130., 250., 500.], standard.clone()));
+    points[5].as_mut().unwrap().warned = true;
+    let (hz, _) = grid(&points);
+    assert!(hz.iter().all(|&f| f <= 500. || f == 1000.));
+    assert_eq!(hz.len(), 3);
+    let rows = [sample(100., -1., -155.), sample(1000., -5., -145.)];
+    assert_eq!(grid(&rows), (vec![100., 200., 400.], standard.clone()));
+    let rows = [
+        sample(100., 5., -155.),
+        sample(1000., 1., -145.),
+        sample(2000., 0., -130.),
+    ];
+    assert_eq!(grid(&rows), (vec![250., 500., 1000.], standard));
+}
+
+#[test]
 fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
     use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
     let doc =

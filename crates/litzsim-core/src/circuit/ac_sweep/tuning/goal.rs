@@ -16,6 +16,13 @@ pub struct Goal {
     pub margin: Option<f64>,
 }
 
+/// Between adjacent clean samples, using the unwrapped phase of the full sweep.
+pub(super) fn between(a: (Point, f64), b: (Point, f64), hz: f64) -> (f64, f64) {
+    let ((a, p), (b, q)) = (a, b);
+    let t = (hz / a.hz).ln() / (b.hz / a.hz).ln();
+    (a.gain_db + t * (b.gain_db - a.gain_db), p + t * (q - p))
+}
+
 pub(super) fn interpolate(points: &[Option<Point>], hz: f64) -> Result<(f64, f64), Value> {
     let phases = response(points.iter().copied(), true).phases;
     let mut previous: Option<(Point, f64)> = None;
@@ -31,8 +38,7 @@ pub(super) fn interpolate(points: &[Option<Point>], hz: f64) -> Result<(f64, f64
             && a.hz < hz
             && hz < b.hz
         {
-            let t = (hz / a.hz).ln() / (b.hz / a.hz).ln();
-            return Ok((a.gain_db + t * (b.gain_db - a.gain_db), p + t * (q - p)));
+            return Ok(between((a, p), (b, q), hz));
         }
         previous = Some((b, q));
     }
