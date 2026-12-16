@@ -3,7 +3,7 @@ import { pinOwner, signalName, siteName } from "./ac-sweep.js";
 
 const ink = {
   site: "var(--id-color-accent-plum-paper)", output: "var(--id-color-accent-blue-paper)",
-  reference: "var(--id-color-success-paper)", held: "var(--id-color-warning-paper)",
+  reference: "var(--id-color-success-paper, var(--id-color-highlight-green-paper))", held: "var(--id-color-warning-paper)",
 };
 const labels = { site: "+∿ 교란", output: "출력", reference: "기준", held: "지령 고정" };
 const between = (x, a, b) => x >= Math.min(a, b) && x <= Math.max(a, b);
