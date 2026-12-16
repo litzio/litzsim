@@ -4,7 +4,10 @@ use super::{
     AC_INJECTION_KIND, AnalysisView, Circuit, ControlLoop, Document, Error, Part, Path, Target,
     candidates_for, first_signals, number, prepare::hold_step, refusal, tuning,
 };
-use crate::circuit::{SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND};
+use crate::circuit::{
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND,
+    timing::{self, Update},
+};
 use crate::{
     solver,
     waves::{self, Channel},
@@ -264,15 +267,9 @@ impl<'a> Path<'a> {
 }
 
 pub(super) fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
-    let part = &doc.0.parts[pi];
-    if let Some(timing) = part.sample_timing(pi)? {
-        return Ok(Some(timing));
-    }
-    match solver::inherited_clocks(doc, &doc.0.connections())?.remove(pi) {
-        Some(solver::InheritedClock::Sampled { clock, .. }) => Ok(Some(clock)),
-        Some(solver::InheritedClock::Conflict { .. }) => {
-            Err(refusal(pi, "sourceClock", "Conflicting PI clocks"))
-        }
+    match timing::sample_update(doc, pi)? {
+        Some(Update::Sampled { clock, .. }) => Ok(Some(clock)),
+        Some(Update::Conflict { .. }) => Err(refusal(pi, "sourceClock", "Conflicting PI clocks")),
         _ => Ok(None),
     }
 }
@@ -378,7 +375,7 @@ fn build_checked(
                 ),
             )));
         }
-        solver::sample_schedule(numeric, timing).map_err(&clock_error)?
+        timing::sample_schedule(numeric, timing).map_err(&clock_error)?
     } else {
         None
     };
@@ -710,7 +707,7 @@ fn measure(
         ..
     } = *inner;
     let command = feedback.reference;
-    let period = 1. / number(&numeric.0.parts[pwm], "frequency_Hz");
+    let period = timing::fixed_period(&numeric.0.parts[pwm]);
     let to_s = numeric.stop_time_s();
     let from_s = to_s - 40. * period;
     if from_s < 0. {

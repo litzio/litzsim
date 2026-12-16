@@ -8,77 +8,9 @@
 //! period that starts there, and schedules turn-on after the dead time.
 
 use super::same_clock_time;
-use crate::circuit::{Document, Error, Part};
+use crate::circuit::{Error, timing::DigitalSettings};
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Settings {
-    pub(super) frequency: f64,
-    /// SOC position in the period: 0 for ZERO, 1/2 for PRD.
-    pub(super) soc_position: f64,
-    pub(super) isr_delay: f64,
-    load_zero: bool,
-    load_prd: bool,
-    dead_time: f64,
-    pub(super) initial_duty: f64,
-}
-
-impl Settings {
-    pub(super) fn of(document: &Document, id: &str) -> Result<Self, Error> {
-        Self::read(id, &document.circuit().parts[id])
-    }
-
-    pub(super) fn read(id: &str, part: &Part) -> Result<Self, Error> {
-        let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
-        let text = |key: &str| part.parameters[key].as_str().expect("validated parameter");
-        let frequency = number("frequency_Hz");
-        let period = 1.0 / frequency;
-        if frequency <= 0.0 || !period.is_finite() {
-            return Err(Error::invalid(
-                id,
-                "PWM frequency must have a positive, finite period",
-            ));
-        }
-        let isr_delay = number("isrDelay_s");
-        if !(0.0..period).contains(&isr_delay) {
-            return Err(Error::invalid(
-                id,
-                format!("isrDelay_s must be in [0, {period} s), got {isr_delay} s"),
-            ));
-        }
-        let dead_time = number("deadTime_s");
-        if !(0.0..period / 2.0).contains(&dead_time) {
-            return Err(Error::invalid(
-                id,
-                format!(
-                    "deadTime_s must be in [0, {} s), got {dead_time} s",
-                    period / 2.0
-                ),
-            ));
-        }
-        let initial_duty = number("initialDuty");
-        if !(0.0..=1.0).contains(&initial_duty) {
-            return Err(Error::invalid(id, "initialDuty must be in [0, 1]"));
-        }
-        let load = text("shadowLoad");
-        Ok(Self {
-            frequency,
-            soc_position: if text("socEvent") == "prd" { 0.5 } else { 0.0 },
-            isr_delay,
-            load_zero: load != "prd",
-            load_prd: load != "zero",
-            dead_time,
-            initial_duty,
-        })
-    }
-
-    fn soc_time(&self, period: u64) -> f64 {
-        (period as f64 + self.soc_position) / self.frequency
-    }
-
-    fn isr_time(&self, period: u64) -> f64 {
-        self.soc_time(period) + self.isr_delay
-    }
-
+impl DigitalSettings {
     /// Half-period boundary `k`: ZERO for even `k`, PRD for odd `k`.
     fn half_time(&self, half: u64) -> f64 {
         ((half / 2) as f64 + if half % 2 == 1 { 0.5 } else { 0.0 }) / self.frequency
@@ -106,7 +38,7 @@ pub(super) const OUTPUTS: [&str; 6] = ["gateA", "gateB", "duty", "socTick", "isr
 
 #[derive(Clone, Debug)]
 pub(super) struct DigitalPwm {
-    settings: Settings,
+    settings: DigitalSettings,
     next_soc: u64,
     next_isr: u64,
     next_half: u64,
@@ -122,7 +54,7 @@ pub(super) struct DigitalPwm {
 }
 
 impl DigitalPwm {
-    pub(super) fn new(settings: Settings) -> Self {
+    pub(super) fn new(settings: DigitalSettings) -> Self {
         Self {
             settings,
             next_soc: 0,

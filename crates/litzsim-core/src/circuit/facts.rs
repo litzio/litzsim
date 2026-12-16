@@ -1,6 +1,7 @@
 pub(super) mod flow;
 mod origin;
 pub(super) mod reach;
+pub(crate) mod timing;
 pub(super) use origin::{OriginIndex, split_id};
 
 use super::{Document, Error};

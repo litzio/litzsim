@@ -661,7 +661,7 @@ fn candidates_for(source: &Document, sum: Option<&str>) -> Result<Candidates, Er
     let path = Path::new(&view)?;
     let circuit = path.circuit;
     let (drive, pwm) = path.clock()?;
-    let period_s = 1. / number(&circuit.parts[pwm], "frequency_Hz");
+    let period_s = super::timing::fixed_period(&circuit.parts[pwm]);
     let step = integration_step(view.numeric())?.applied_s;
     if period_s <= 0. || !same_clock_time(period_s, (period_s / step).round() * step) {
         return Err(refusal(

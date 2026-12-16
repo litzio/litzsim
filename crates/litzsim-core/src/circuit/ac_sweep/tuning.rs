@@ -270,7 +270,7 @@ fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
     let parts = &paths.circuit.parts;
     first_signals(&paths.inputs, id, |node| parts[node].kind == "carrier")
         .into_iter()
-        .map(|node| 1. / parts[node].parameters["frequency_Hz"].as_f64().unwrap())
+        .map(|node| crate::circuit::timing::fixed_period(&parts[node]))
         .reduce(f64::max)
 }
 

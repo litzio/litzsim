@@ -2,8 +2,8 @@ mod quality;
 mod routing;
 mod symbols;
 
+use crate::circuit::timing::{Update, inherited_clocks};
 use crate::circuit::{ClockChoices, Document, Error, LabelWarning, PartState, RecordQuantity};
-use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
 pub(crate) use routing::junction::junction_routes;
@@ -84,7 +84,7 @@ pub struct Layout<'a> {
     unattached: BTreeSet<&'a str>,
     pub quality: LayoutQuality<'a>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) inherited_clocks: BTreeMap<&'a str, InheritedClock>,
+    pub(crate) inherited_clocks: BTreeMap<&'a str, Update>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub label_counts: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
