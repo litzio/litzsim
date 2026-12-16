@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { postSignal, sameFile } from "./rules.js";
 import { observeRun, RUN_POLL_MS } from "./run-progress.js";
-import { drawingChannels, drawingTarget, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
+import { drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 const row = { display: "flex", alignItems: "center", gap: "var(--space-2)" };
@@ -189,7 +189,7 @@ export function Location({ selection, operatingPoint }) {
   return <>
     <span style={{ color: purple, overflowWrap: "anywhere" }}><b>+∿ 교란</b>　{siteName(selection.site)}</span>
     {selection.heldCommand && <span style={{ color: "var(--id-color-warning)" }}>
-      지령 고정　{siteName(selection.heldCommand)}{operatingPoint && " · " + Number(operatingPoint.value.toPrecision(6))}
+      지령 고정　{siteName(selection.heldCommand)}{operatingPoint && " · " + heldValue(selection, operatingPoint)}
     </span>}
   </>;
 }
@@ -217,8 +217,8 @@ export function Signals({ ui, selection, draft, choose, pick, startPick, canPick
 }
 
 export function PairError({ ui, error, pair, choose }) {
-  return <div style={danger} role="alert">
-    {error.message}
+  return <div style={{ ...danger, ...row, flexWrap: "wrap" }} role="alert">
+    <span>{error.message}</span>
     {error.reason === "injectionBetween" && error.expected && <ui.Button size="sm"
       onClick={() => choose({ ...pair, reference: error.expected })}>교란 직후를 기준으로</ui.Button>}
   </div>;

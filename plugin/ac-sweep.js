@@ -31,7 +31,14 @@ export function signalName(selection, channel) {
   const duty = signal.kind === "duty" || side && Object.values(selection.signals)
     .some(s => s.pin === selection.site.from && s.kind === "duty");
   const label = side ? side + (duty ? " 듀티" : "") : pinOwner(signal.pin) + " " + (quantities[signal.kind] ?? signal.pin.split(".").at(-1));
-  return label + " (" + (duty ? "0–1" : signal.unit) + ")";
+  const unit = duty ? "0–1" : signal.unit;
+  return unit && unit !== "1" ? label + " (" + unit + ")" : label;
+}
+
+export function heldValue(selection, operatingPoint) {
+  const unit = operatingPoint.unit ?? selection.signals[selection.heldChannel]?.unit ??
+    Object.values(selection.signals).find(s => s.pin === selection.heldCommand.from)?.unit;
+  return Number(operatingPoint.value.toPrecision(6)) + (unit && unit !== "1" ? " " + unit : "");
 }
 
 export const siteName = site => [site.from, site.reused, site.to.join(", ")].filter(Boolean).join(" → ");
@@ -39,8 +46,11 @@ export const pairOf = ({ output, reference }) => ({ output, reference });
 export function directTarget(result) {
   const s = result.selection;
   const plant = s?.responses.find(r => r.kind === "plant");
-  const command = s?.signals[plant?.reference];
+  if (!plant || s.selected.reference !== plant.reference) return;
+  const command = s.signals[plant.reference];
   if (!command || command.kind === "after" || !s.sites[command.pin]) return;
+  if (!result.rows.some(r => r.warnings.includes("weakReference") ||
+    r.warnings.includes("weakCommand") && r.commandSnr_dB?.[plant.reference] != null)) return;
   const { blockId, pin, net } = result.target;
   return { blockId, pin, net, injectAt: command.pin };
 }

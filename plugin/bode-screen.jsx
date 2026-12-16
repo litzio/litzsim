@@ -138,7 +138,7 @@ function ResponseView({ ui, result: original, adapter, file, revision, stale, ..
     } catch (e) { if (id === seq.current) setError(e); }
   }
   const kinds = ["loopGain", selection?.defaultResponse === "output" ? "output" : "plant", "compensator", "custom"];
-  const direct = result.rows.some(r => r.warnings.includes("weakReference")) && directTarget(result);
+  const direct = canPick && directTarget(result);
   return <Result {...{ ...rest, ui, result, adapter, file, revision, stale }}>
     <div style={{ ...rowStyle, marginBottom: "var(--space-2)" }}>
       {kinds.map(kind => {
@@ -164,7 +164,7 @@ function ResponseView({ ui, result: original, adapter, file, revision, stale, ..
       </div>
       {custom && <Signals {...{ ui, selection, draft, choose, pick, startPick, canPick }} />}
       {error && <PairError {...{ ui, error, choose }} pair={draft} />}
-      {direct && canPick && <div style={{ ...rowStyle, color: warning }}>
+      {direct && <div style={{ ...rowStyle, color: warning }}>
         기준이 약한 점이 있습니다.
         <ui.Button size="sm" onClick={() => send({ type: "acSetup", target: direct })}>
           조작량에 직접 교란해 다시 측정하기…</ui.Button>
@@ -214,7 +214,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
           " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>
     </div>
-    {canTune && !!tuning.candidates.length && <CompensatorRow ui={ui} tuning={tuning} />}
+    {canTune && <CompensatorRow ui={ui} tuning={tuning} />}
     {loop && <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
       {metrics.map(([label, key, unit, status], i) => <div key={key} style={{ flex: "1 0 auto" }}>
         {label}{!i && shown.gainCrossings.length > 1 && " · " + shown.gainCrossings.length + "곳"}
