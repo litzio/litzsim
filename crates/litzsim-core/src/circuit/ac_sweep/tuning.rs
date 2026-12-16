@@ -124,6 +124,7 @@ enum LoopSampling {
 struct Paths<'a> {
     circuit: &'a Circuit,
     edges: Graph<'a>,
+    pi_feedback: Option<Graph<'a>>,
     inputs: Graph<'a>,
     outputs: Graph<'a>,
     periods: BTreeMap<&'a str, f64>,
@@ -227,7 +228,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         samples_injection |= reaches(&downstream, injection, id, None);
     }
     // Only inspect sensors feeding INJ over signal wires, not a closed inner loop.
-    let advisory = if samples_injection {
+    let (advisory, pi_feedback) = if samples_injection {
         // Use the same resolved nodes as the solver, including common ground.
         // A separate series element breaks the match; polarity does not matter.
         let terminals = |id: &str| {
@@ -246,20 +247,45 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
                 "currentSensor" | "voltageSensor"
             )
         });
-        sensors
-            .into_iter()
+        let advice = sensors
+            .iter()
+            .copied()
             .any(|id| {
                 let across_capacitor = circuit.parts[id].kind == "voltageSensor"
                     && terminals(id).is_some_and(|pair| capacitors.contains(&pair));
                 !across_capacitor && reaches(&edges, injection, id, None)
             })
-            .then_some("sampledRipple")
+            .then_some("sampledRipple");
+
+        // The measured current includes the duty-dependent ripple. Its center
+        // sample tracks the cycle mean to first order. For a sampled PI, don't
+        // count this SOC as a second return around the injection. Keep the
+        // timing edge for bypass checks and all other signal paths.
+        let mut pi_feedback = None;
+        for sampler in first_signals(&downstream, injection, |id| periods.contains_key(id)) {
+            if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
+                circuit.parts[sampler].sample_timing(sampler)?
+                && circuit.parts[&pwm].kind == "dutyPwm"
+                && sensors.iter().any(|sensor| {
+                    circuit.parts[*sensor].kind == "currentSensor"
+                        && reaches(&edges, &pwm, sensor, Some(sampler))
+                })
+            {
+                let graph = pi_feedback.get_or_insert_with(|| edges.clone());
+                graph
+                    .get_mut(pwm.as_str())
+                    .unwrap()
+                    .retain(|&to| to != sampler);
+            }
+        }
+        (advice, pi_feedback)
     } else {
-        None
+        (None, None)
     };
     Ok(Paths {
         circuit,
         edges,
+        pi_feedback,
         inputs: upstream,
         outputs: downstream,
         periods,
@@ -327,13 +353,18 @@ fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
 // in a cycle when the injection is cut.
 fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Option<&'static str> {
     let graph = &paths.edges;
+    let feedback = if part.kind == "pi" && paths.periods.contains_key(id) {
+        paths.pi_feedback.as_ref().unwrap_or(graph)
+    } else {
+        graph
+    };
     if matches!(paths.sampling, LoopSampling::InjectionAfterSampler) {
         Some("injectionAfterSampler")
     } else if !reaches(graph, injection, id, None) || !reaches(graph, id, injection, None) {
         Some("outsideLoop")
     } else if reaches(graph, injection, injection, Some(id)) {
         Some("bypass")
-    } else if reaches(graph, id, id, Some(injection)) {
+    } else if reaches(feedback, id, id, Some(injection)) {
         Some("feedback")
     } else {
         match (part.kind.as_str(), paths.periods.get(id)) {
