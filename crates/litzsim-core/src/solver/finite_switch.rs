@@ -2458,7 +2458,7 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) = simulate(&circuit, None, |_| false).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, None, None, |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

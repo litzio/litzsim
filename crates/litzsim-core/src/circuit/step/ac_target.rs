@@ -226,7 +226,14 @@ impl<'a> Network<'a> {
                 .iter()
                 .find(|(id, p)| p.kind == "pi" && self.signal(pi, id) && self.signal(id, drive))
                 .unwrap();
-            (self.error_sum(inner.0)?, Some(inner.0.as_str()))
+            let sum = self.error_sum(inner.0)?;
+            // Reachability identifies the sum, but the PI tick only tells us
+            // when the command was read through an instantaneous error path.
+            let reader = self
+                .input(inner.0, "in", 1.)
+                .is_ok_and(|input| input.source == sum && input.sampler.is_none())
+                .then_some(inner.0.as_str());
+            (sum, reader)
         } else {
             (drive.as_str(), None)
         };

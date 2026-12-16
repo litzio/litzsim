@@ -5207,6 +5207,53 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     assert_eq!(inner["advisory"], "sampledRipple");
     assert!(!inner.to_string().contains("TuneRef"));
 
+    let check_outer = |file: &str, warnings: Value, gain: f64, phase: f64| {
+        let result = folder.run(
+            &[
+                "ac-sweep",
+                file,
+                "--pin",
+                "ERR_I.in1",
+                "--from-hz",
+                "4000",
+                "--to-hz",
+                "4000",
+                "--peak",
+                "0.06",
+                "--min-settle-s",
+                "0.009",
+            ],
+            true,
+        );
+        let row = &result["rows"][0];
+        assert_eq!(row["sampleAt"], "ERR_I.in1");
+        assert_eq!(row["warnings"], warnings);
+        assert!((row["gain_dB"].as_f64().unwrap() - gain).abs() < 1e-6);
+        assert!((row["phase_deg"].as_f64().unwrap() - phase).abs() < 1e-6);
+    };
+    // Integrate the command held at the 200 PI ticks in [21, 23) ms.
+    check_outer(file, json!([]), -14.580992827, -108.567066212);
+
+    // The PI now reads an error captured half a cycle earlier. Expect
+    // the continuous response from #862 and its warning.
+    let mut sampled: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    sampled["parts"]["S_ERR"] = json!({
+        "type":"sampler", "parameters":{"soc":{"mode":"pwm","pwm":"PWM","position":0.5}},
+        "record":{"output":true}
+    });
+    sampled["parts"]["ZOH_I"]["record"] = json!({"output":true});
+    sampled["nets"]["current_error"] = json!(["ERR_I.out", "S_ERR.in"]);
+    sampled["nets"]["sampled_error"] = json!(["S_ERR.out", "PI_I.in"]);
+    let file = "sampled.litzsim";
+    std::fs::write(folder.0.join(file), sampled.to_string()).unwrap();
+    check_outer(
+        file,
+        json!(["continuousCommand"]),
+        -14.596655359,
+        -122.923643411,
+    );
+
     let file = "variable.litzsim";
     let mut variable: Value =
         serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();

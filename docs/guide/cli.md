@@ -430,7 +430,7 @@ $comp.summary
 - 자동 정착은 `selection.responses` 중 하나라도 앞뒤 절반의 차이가 0.2 dB 또는 2°를 넘으면 해당 주파수를 함께 다시 잽니다. 마지막 창에서 기준을 넘은 응답에만 `unsettled`를 표시합니다. 직접 고른 쌍도 같은 창으로 판정합니다. 조회하면 대기 시간과 실행 ID가 그대로 유지됩니다.
 - 앞뒤 차이가 1 dB 또는 5°를 넘으면 `weakResponse`, 반주기 이상의 기록 공백에는 `sparseSamples`, 주입 경로 한계에 닿으면 `clipped`를 표시합니다. 기준 기본파가 전체 또는 한쪽 절반에서 사라지거나 교란 직전·직후를 기준으로 쓸 때 그 진폭이 주입 피크의 0.1% 미만이면 `weakReference`가 나옵니다.
 - 가변 PWM 주파수·위상 지령을 쓰는 쌍은 기본파 실효값을 직류와 기본파를 뺀 잔차 실효값과 비교합니다. `commandSnr_dB`가 13 dB 미만이면 `weakCommand`가 나옵니다. 피크를 바꿔 재확인하세요. [검증 범위](../spikes/2026-12-16-plant-response-from-feedback.md)에 따라 벅 듀티에는 이 기준을 적용하지 않습니다.
-- `--pin PWM.duty`처럼 조작량을 직접 교란하면 `sampleAt`이 가리키는 PWM이 주기마다 적용한 듀티·주파수·위상을 다음 주기까지 유지해 기본파를 구합니다. 이중 루프의 바깥 전류 지령은 안쪽 PI가 갱신될 때 읽은 값입니다. 해당 채널을 기준이나 출력으로 고르면 정착 판정과 잔차에도 같은 값을 씁니다. 예를 들어 `litzsim ac-sweep examples/buck-ac-sweep.litzsim --pin PWM.duty --from-hz 1000 --to-hz 1000 --min-settle-s 0.027`로 전력단 응답을 잽니다.
+- `--pin PWM.duty`처럼 조작량을 직접 교란하면 `sampleAt`이 가리키는 PWM이 주기마다 적용한 듀티·주파수·위상을 다음 주기까지 유지해 기본파를 구합니다. 이중 루프의 바깥 전류 지령은 안쪽 PI가 갱신될 때 읽은 값입니다. 오차 합산기와 안쪽 PI 사이에 샘플러 등이 있어 같은 시각의 지령이 전달되는지 확인할 수 없으면 연속 지령을 쓰고 `continuousCommand`로 알립니다. 해당 채널을 기준이나 출력으로 고르면 정착 판정과 잔차에도 같은 값을 씁니다. 예를 들어 `litzsim ac-sweep examples/buck-ac-sweep.litzsim --pin PWM.duty --from-hz 1000 --to-hz 1000 --min-settle-s 0.027`로 전력단 응답을 잽니다.
 - 유지값을 확인할 수 없거나 이전에 연속 지령으로 측정한 쌍에는 `continuousCommand`가 표시됩니다. 디지털 PWM의 ISR 내부 듀티 직접 주입은 `unsupportedClock`으로 거절됩니다. 기존 `--inject` 단일 쌍 측정과 원파형은 그대로 주입 직후의 연속 신호를 사용합니다.
 - PWM 지령선에 붙인 신호 프로브를 기준이나 출력으로 선택해도 같은 선의 지령 채널과 같은 경고가 나옵니다. `selection.signals`에는 프로브 이름과 단자가 유지되고, `commandSnr_dB`가 있으면 프로브 이름으로 값을 찾을 수 있습니다.
 
