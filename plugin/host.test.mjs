@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
-import { initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -474,6 +474,44 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
     return result.step.done && result;
   });
   assert.equal(stepStale(restarted, revision, form, { ops: [] }), false);
+});
+
+test("step tab uses block defaults and explains exclusions and preview failures by reason", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-step-"));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const doc = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
+  async function preview(name) {
+    const file = path.join(folder, name + ".litzsim");
+    writeFileSync(file, JSON.stringify(doc));
+    const { revision } = await call("inspect", { file });
+    return call("stepResponsePreview", { file, expectedRevision: revision });
+  }
+  doc.parts.REF = { type: "step", parameters: { stepTime_s: .055, before: 0, after: 0 } };
+  const equal = await preview("equal");
+  const form = initialStep(equal);
+  assert.equal(stepProblem(equal, form), "변경 전후 값이 같습니다. 서로 다른 값을 입력하세요.");
+  assert.deepEqual(equal.loops[0].stimuli.map(s => s.kind), ["reference"]);
+  doc.parts.REF.parameters.after = 3;
+  const catalog = await preview("changed");
+  const updated = restoreStep(catalog, form);
+  assert.equal(stepProblem(catalog, updated), undefined);
+  assert.deepEqual(stepSettings(updated).stimulus, { kind: "reference", id: "REF", before: 0, after: 3 });
+  const loop = catalog.loops[0];
+  const load = { ...updated, ...stepSelection(loop, loop.stimuli[1]) };
+  assert.deepEqual(stepSettings(load).stimulus, { kind: "resistance", id: "R1", after: 5 });
+
+  doc.parts.REF = { type: "carrier", parameters: { frequency_Hz: 10000, phase_deg: 0, amplitude_pp: 1, offset: .5, waveform: 1 } };
+  const blocked = await preview("carrier");
+  assert.equal(blocked.excluded[0].reason, "unsupportedReference");
+  assert.ok(stepMessage({ ...blocked.excluded[0], message: "changed" }).includes("계단 지령"));
+  doc.simulation.timeStep_s = 3e-7;
+  await assert.rejects(preview("grid"), e => e.reason === "pwmGrid" && stepMessage(e).includes("해석 간격"));
 });
 
 test("step trace retains pre-edge midpoints and both extrema in a single column", () => {

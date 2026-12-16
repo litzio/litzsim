@@ -355,7 +355,7 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 
 ### 계단 응답
 
-고정 주파수 PWM 하나로 제어하는 직류 지령이나 출력 양단의 저항 부하를 바꿔 봅니다. AC 주입 블록은 없어도 됩니다. 원본을 저장하지 않고 각 사본을 초기조건부터 실행합니다.
+고정 주파수 PWM 하나로 제어하는 회로에서 지령이나 출력 양단의 저항 부하를 바꿔 봅니다. AC 주입 블록은 없어도 됩니다. 원본을 저장하지 않고 각 사본을 초기조건부터 실행합니다.
 
 ```powershell
 litzsim step-response examples/buck-ac-sweep.litzsim --preview
@@ -373,7 +373,8 @@ litzsim step-response examples/buck-ac-sweep.litzsim
 }
 ```
 
-- `stimulus`의 기본은 지령(`reference`) +10%이고, 저항은 기본 절반입니다. 0 지령은 `after`가 필요합니다. 기본 선택이 없으면 `sum`, `stimulus.id`, `channel`을 지정합니다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`에 정의 이름을 줍니다. `compareOps`를 빼면 현재 회로만 실행합니다.
+- 지령 시험은 상수와 계단 모두 `stimulus.kind`를 `reference`로 지정합니다. 계단 지령 블록(`step`)은 `before`와 `after`를 기본값으로 씁니다. 변수는 계산한 값을 씁니다. `stimulus.before`와 `stimulus.after`로 덮어쓸 수 있습니다. 두 값은 달라야 합니다. 블록의 `stepTime_s`는 무시하고 `start_s`를 PWM 경계에 맞춘 시각에 한 번만 바꿉니다. 부하 시험에서는 블록의 `after`를 전 구간에 유지합니다. 이 값이 0이면 상대 허용대를 정할 수 없어 부하 시험을 제외합니다.
+- 상수 지령은 기본 +10%이고, 0이면 `after`가 필요합니다. 저항은 기본 절반입니다. 기본 선택이 없으면 `sum`, `stimulus.id`, `channel`을 지정합니다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`에 정의 이름을 줍니다. `compareOps`를 빼면 현재 회로만 실행합니다.
 - `start_s`와 `duration_s`는 각각 종료 시각과 40 ms 중 긴 쪽이 기본이며 PWM 경계까지 올립니다. `tolerance`는 지령 변화량 또는 부하 시험의 유지 목표 절댓값에 대한 비율입니다(기본 0.02). `target ± band`가 허용대입니다.
 - 표준 오류에서 전 → 후를 비교합니다. 표준 출력 JSON의 `under`, `over`, `peak`는 출력 단위이고 `peak_s`, `settled_s`는 실제 계단 시각 `start_s`부터 잰 초입니다. 주기 평균이 끝까지 10주기 이상 허용대에 머문 첫 시각이 정착 시간입니다. 미정착이면 `null`입니다. 적용할 때는 `applyOps`와 해당하는 `in`만 사용합니다.
 - [상주 요청과 그래프 데이터](runs.md#계단-응답-실행)에서 진행·중지와 경고를 확인합니다.

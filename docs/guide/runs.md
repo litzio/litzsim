@@ -94,7 +94,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 ## 계단 응답 실행
 
-`litzsim serve`의 한 연결에서 [계단 응답](cli.md#계단-응답)을 실행합니다. 고정 주파수 PWM 하나와 직류 지령, 저항 부하를 지원합니다.
+`litzsim serve`의 한 연결에서 [계단 응답](cli.md#계단-응답)을 실행합니다. 고정 주파수 PWM 하나를 쓰는 회로에서 상수·계단 지령이나 저항 부하를 바꿉니다. 계단 지령이면 루프의 `heldReference`가 부하 시험에서 유지할 값입니다. 후보 제외 사유와 실행 거절은 `reason`으로 구분할 수 있습니다.
 
 1. `stepResponsePreview`에 작업본 `document`를 보내 후보와 `revision`을 받습니다.
 2. `stepResponseStart`에 같은 `document`, 저장 파일 경로 `file`, `expectedRevision`을 보냅니다. 선택 사항인 `settings`는 CLI 요청 파일과 같은 객체입니다. 응답의 `stepId`로 조회합니다.

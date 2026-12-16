@@ -1,4 +1,4 @@
-use super::{Change, ControlLoop, Kind, Output, Stimulus, align, candidates, number};
+use super::{Change, ControlLoop, Kind, Output, Stimulus, align, candidates, number, refusal};
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
 use crate::waves::StepWindow;
 use serde_json::json;
@@ -7,6 +7,7 @@ pub struct Request<'a> {
     pub sum: &'a str,
     pub kind: Kind,
     pub id: &'a str,
+    pub before: Option<f64>,
     pub after: f64,
     pub channel: &'a str,
     pub start_s: f64,
@@ -41,21 +42,46 @@ pub fn prepare(
         .loops
         .iter()
         .find(|l| l.sum == request.sum)
-        .ok_or_else(|| Error::invalid(request.sum, "Unknown DC loop"))?;
+        .ok_or_else(|| refusal(request.sum, "unknownLoop", "Unknown DC loop"))?;
     let stimulus = path
         .stimuli
         .iter()
         .find(|s| s.id == request.id && s.kind == request.kind)
-        .ok_or_else(|| Error::invalid(request.id, "Unsupported step on this loop"))?;
+        .ok_or_else(|| {
+            refusal(
+                request.id,
+                "unsupportedStimulus",
+                "Unsupported step on this loop",
+            )
+        })?;
     let output = path
         .outputs
         .iter()
         .find(|o| o.channel == request.channel)
-        .ok_or_else(|| Error::invalid(request.channel, "Unknown feedback channel"))?;
+        .ok_or_else(|| {
+            refusal(
+                request.channel,
+                "unknownChannel",
+                "Unknown feedback channel",
+            )
+        })?;
     let period_s = choices.period_s;
     let step_s = align(request.start_s, period_s)?;
     let end_s = step_s + align(request.duration_s, period_s)?;
-    let before = output.before;
+    if request.before.is_some()
+        && (stimulus.kind != Kind::Reference || path.held_reference.is_none())
+    {
+        return Err(refusal(
+            request.id,
+            "beforeOverride",
+            "Only a step reference accepts a before value",
+        ));
+    }
+    let before = match stimulus.kind {
+        Kind::Reference => request.before,
+        Kind::Resistance => path.held_reference,
+    }
+    .map_or(output.before, |v| v * output.per_reference);
     let after = match stimulus.kind {
         Kind::Reference => request.after * output.per_reference,
         Kind::Resistance => before,
@@ -66,15 +92,22 @@ pub fn prepare(
         before.abs()
     };
     let band = width * request.tolerance;
+    if request.after == request.before.unwrap_or(stimulus.before) {
+        return Err(refusal(
+            request.id,
+            "sameLevels",
+            "The before and after values must differ",
+        ));
+    }
     if ![request.after, before, after, band, end_s]
         .iter()
         .all(|v| v.is_finite())
-        || request.after == stimulus.before
         || band <= 0.
         || (stimulus.kind == Kind::Resistance && request.after <= 0.)
     {
-        return Err(Error::invalid(
+        return Err(refusal(
             request.id,
+            "invalidChange",
             "Expected a finite change, positive resistance and positive tolerance band",
         ));
     }
@@ -86,7 +119,7 @@ pub fn prepare(
         after,
         band,
     };
-    let make = |doc: &Document| copy(doc, path, stimulus, request.after, output, window);
+    let make = |doc: &Document| copy(doc, path, stimulus, request, output, window);
     let original = make(source)?;
     let comparison = comparison
         .map(|edit| make(&draft(source, path, edit)?))
@@ -111,14 +144,21 @@ pub fn draft(
         .compensators
         .iter()
         .find(|c| c.id == edit.block)
-        .ok_or_else(|| Error::invalid(edit.block, "Not a compensator on this loop"))?;
+        .ok_or_else(|| {
+            refusal(
+                edit.block,
+                "unknownCompensator",
+                "Not a compensator on this loop",
+            )
+        })?;
     for op in edit.ops {
         let address = match op {
             Operation::SetVariable { name, .. } => variables::variable_path(name),
             Operation::SetParameter { id, key, .. } => variables::parameter_path(id, key),
             _ => {
-                return Err(Error::invalid(
+                return Err(refusal(
                     edit.block,
+                    "compensatorEdit",
                     "Expected a compensator value edit",
                 ));
             }
@@ -130,8 +170,9 @@ pub fn draft(
                         .strip_prefix(&address)
                         .is_some_and(|suffix| suffix.starts_with('/')))
         }) {
-            return Err(Error::invalid(
+            return Err(refusal(
                 edit.block,
+                "compensatorValue",
                 format!("Not an editable value: {address}"),
             ));
         }
@@ -145,7 +186,11 @@ pub fn draft(
         let changed = &b.parts[id];
         if id != edit.block {
             if part != changed || a.math_programs.get(id) != b.math_programs.get(id) {
-                return Err(Error::invalid(id, "Comparison changes another part"));
+                return Err(refusal(
+                    id,
+                    "comparisonPart",
+                    "Comparison changes another part",
+                ));
             }
         } else {
             for key in [
@@ -156,8 +201,9 @@ pub fn draft(
                 "initialState",
             ] {
                 if part.parameters.get(key) != changed.parameters.get(key) {
-                    return Err(Error::invalid(
+                    return Err(refusal(
                         id,
+                        "comparisonState",
                         "Comparison changes clock, limits or initial state",
                     ));
                 }
@@ -173,8 +219,9 @@ pub fn draft(
                     .zip(&path.outputs)
                     .all(|(x, y)| x.per_reference == y.per_reference)
         }) {
-            return Err(Error::invalid(
+            return Err(refusal(
                 edit.block,
+                "comparisonTarget",
                 "Comparison changes the DC target",
             ));
         }
@@ -186,7 +233,7 @@ fn copy(
     source: &Document,
     path: &ControlLoop,
     stimulus: &Stimulus,
-    after: f64,
+    request: &Request<'_>,
     output: &Output,
     window: StepWindow,
 ) -> Result<Document, Error> {
@@ -202,24 +249,40 @@ fn copy(
             < number(reference, "startTime_s")
                 + number(reference, "finalValue") / number(reference, "slope_per_s")
     {
-        return Err(Error::invalid(
+        return Err(refusal(
             &path.reference,
+            "rampTime",
             "Load step precedes end of startup ramp",
         ));
     }
     let instances = source.instance_info();
-    if !output.recorded {
-        let sensor = match path.sensor.rsplit_once('/') {
+    fn part_at<'a>(
+        doc: &'a mut Circuit,
+        path: &str,
+        instances: &std::collections::BTreeMap<String, super::InstanceInfo<'_>>,
+    ) -> &'a mut Part {
+        match path.rsplit_once('/') {
             Some((scope, id)) => doc
-                .0
                 .subcircuits
                 .get_mut(instances[scope].definition)
                 .unwrap()
                 .parts
                 .get_mut(id),
-            None => doc.0.parts.get_mut(&path.sensor),
-        };
-        sensor.unwrap().record.output = true;
+            None => doc.parts.get_mut(path),
+        }
+        .unwrap()
+    }
+    if !output.recorded {
+        part_at(&mut doc.0, &path.sensor, &instances).record.output = true;
+    }
+    if stimulus.kind == Kind::Resistance
+        && let Some(value) = path.held_reference
+    {
+        // Remove the authored edge entirely, including during warmup.
+        let part = part_at(&mut doc.0, &path.reference, &instances);
+        part.kind = "constant".into();
+        part.parameters.retain(|key, _| key == "sampleClock");
+        part.parameters.insert("value".into(), value.into());
     }
     let target = match &stimulus.change {
         Change::Replace { source, .. } => source,
@@ -228,10 +291,10 @@ fn copy(
     if let Some((scope, id)) = target.rsplit_once('/') {
         let name = instances[scope].definition;
         let mut body = doc.0.body(name)?;
-        insert(&mut body, id, stimulus, after, window.step_s);
+        insert(&mut body, id, stimulus, request, window.step_s);
         doc.0.store_body(name, body);
     } else {
-        insert(&mut doc.0, target, stimulus, after, window.step_s);
+        insert(&mut doc.0, target, stimulus, request, window.step_s);
     }
     doc.refresh_projection()?;
     doc.numeric().0.validate()?;
@@ -241,14 +304,17 @@ fn copy(
     Ok(doc)
 }
 
-fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, after: f64, time: f64) {
+fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Request<'_>, time: f64) {
     let part = circuit.parts.get_mut(id).unwrap();
     let step = Part {
         kind: "step".into(),
         parameters: [
             ("stepTime_s".into(), time.into()),
-            ("before".into(), stimulus.before.into()),
-            ("after".into(), after.into()),
+            (
+                "before".into(),
+                request.before.unwrap_or(stimulus.before).into(),
+            ),
+            ("after".into(), request.after.into()),
         ]
         .into(),
         record: Default::default(),

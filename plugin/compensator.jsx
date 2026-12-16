@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { stepMessage } from "./step-response.js";
 import { postSignal, sameFile } from "./rules.js";
 import { currentPreview, goalProblem, matchingTarget, tuningFields, tuningInput } from "./compensator.js";
 
@@ -183,7 +184,7 @@ export function CompensatorRow({ ui, tuning }) {
   const range = preview?.phaseMarginRange_deg ?? error?.phaseMarginRange_deg;
   const fields = candidate ? tuningFields(candidate) : [];
   const scope = fields.find(f => Object.hasOwn(draft.values, f.identity));
-  const messages = [error?.message, ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
+  const messages = [tuning.stepLoop && error ? stepMessage(error) : error?.message, ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
     ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
     catalog.advisoryMessage,
     ...(catalog.excluded ?? []).map(e => e.blockId + " · " + e.message)].filter(Boolean);
