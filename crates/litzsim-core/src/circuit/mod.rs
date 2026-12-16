@@ -864,39 +864,6 @@ pub struct SignalFlow<'a> {
     pub net: Option<&'a str>,
 }
 
-impl Inspection<'_> {
-    /// List each signal output and its consumers on the resolved net.
-    pub fn signal_flow(&self) -> Vec<SignalFlow<'_>> {
-        let mut inputs = BTreeMap::<_, Vec<_>>::new();
-        let mut outputs = Vec::new();
-        for (terminal, &net) in &self.resolved_pin_nets {
-            match self
-                .document
-                .0
-                .require_pin(terminal)
-                .expect("validated terminal")
-            {
-                PinKind::SignalOutput => outputs.push((terminal.as_str(), net)),
-                PinKind::SignalInput | PinKind::VoltageProbe => {
-                    if let Some(net) = net {
-                        inputs.entry(net).or_default().push(terminal.as_str());
-                    }
-                }
-                PinKind::Electrical | PinKind::NetLabel => {}
-            }
-        }
-        // Validation allows at most one driver per resolved net.
-        outputs
-            .into_iter()
-            .map(|(from, net)| SignalFlow {
-                from,
-                to: net.and_then(|net| inputs.remove(net)).unwrap_or_default(),
-                net,
-            })
-            .collect()
-    }
-}
-
 pub(crate) struct LayoutPart<'a> {
     pub state: Option<PartState>,
     pub bypass_pins: Option<[&'static str; 2]>,
@@ -1183,8 +1150,9 @@ impl Document {
                 && let Some(mut measurement) = definition.measurement
             {
                 if part.kind == "voltageProbe"
-                    && let Some(net) = connections.net_of(&format!("{id}.p"))
-                    && connections.nets[net].signal
+                    && connections
+                        .flow(&format!("{id}.p"))
+                        .is_some_and(|flow| flow.is_signal())
                 {
                     measurement.quantity = "output";
                     measurement.unit = RecordQuantity::Output.unit();

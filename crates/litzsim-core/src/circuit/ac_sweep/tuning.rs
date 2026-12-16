@@ -151,17 +151,22 @@ pub(in crate::circuit) fn links<'a>(
     let mut upstream = Graph::new();
     let mut downstream = Graph::new();
     for (&name, net) in &connections.nets {
-        let mut driver = None;
-        let mut inputs = Vec::new();
+        if let Some(output) = net.flow.output {
+            let from = output.rsplit_once('.').unwrap().0;
+            for input in &net.flow.inputs {
+                let to = input.rsplit_once('.').unwrap().0;
+                edges.entry(from).or_default().push(to);
+                upstream.entry(to).or_default().push(from);
+                downstream.entry(from).or_default().push(to);
+            }
+        }
         // Treat a connected power stage as mutually dependent. A common
         // reference alone cannot transmit a perturbation between stages.
-        let mut first = None;
-        for &pin in &net.terminals {
-            let id = pin.rsplit_once('.').unwrap().0;
-            match circuit.require_pin(pin)? {
-                PinKind::SignalOutput => driver = Some(id),
-                PinKind::SignalInput => inputs.push(id),
-                PinKind::Electrical if nodes.of_resolved_net(name).is_some() => {
+        if !net.flow.is_signal() && nodes.of_resolved_net(name).is_some() {
+            let mut first = None;
+            for &pin in &net.terminals {
+                if circuit.require_pin(pin)? == PinKind::Electrical {
+                    let id = pin.rsplit_once('.').unwrap().0;
                     if let Some(other) = first {
                         edges.entry(other).or_default().push(id);
                         edges.entry(id).or_default().push(other);
@@ -169,14 +174,6 @@ pub(in crate::circuit) fn links<'a>(
                         first = Some(id);
                     }
                 }
-                _ => {}
-            }
-        }
-        if let Some(from) = driver {
-            for to in inputs {
-                edges.entry(from).or_default().push(to);
-                upstream.entry(to).or_default().push(from);
-                downstream.entry(from).or_default().push(to);
             }
         }
     }

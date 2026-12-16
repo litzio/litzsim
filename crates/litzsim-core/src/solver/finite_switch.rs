@@ -1587,7 +1587,7 @@ fn initial<'a>(
 ) -> Result<State<'a>, Error> {
     let settings = &document.circuit().simulation;
     let connections = document.circuit().connections();
-    let signal_probes = signal_probes(document, &connections);
+    let signal_probes = connections.signal_probes();
     let mut control = Control::compile_for_run(document, &connections, &signal_probes, injection)?;
     let super::assemble::Assembly {
         devices,

@@ -9,7 +9,7 @@ use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
 use super::connections::ElectricalNodes;
 use super::{
     AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error,
-    PHASE_SHIFT_PWM_KIND, Part, PinKind, SampleTiming, TRANSFER_FUNCTION_KIND,
+    PHASE_SHIFT_PWM_KIND, Part, SampleTiming, TRANSFER_FUNCTION_KIND,
     facts::{AnalysisView, OriginIndex, split_id},
     part_catalog,
 };
@@ -126,13 +126,8 @@ impl<'a> Path<'a> {
     fn driver(&self, id: &str, pin: &str) -> Result<&'a str, Error> {
         let terminal = format!("{id}.{pin}");
         self.nets
-            .net_of(&terminal)
-            .and_then(|net| {
-                self.nets.nets[net].terminals.iter().find_map(|&p| {
-                    (self.circuit.require_pin(p).ok()? == PinKind::SignalOutput)
-                        .then(|| p.rsplit_once('.').unwrap().0)
-                })
-            })
+            .driver(&terminal)
+            .map(|p| p.rsplit_once('.').unwrap().0)
             .ok_or_else(|| Error::unconnected_signal_input(id, &terminal, "a signal output"))
     }
 

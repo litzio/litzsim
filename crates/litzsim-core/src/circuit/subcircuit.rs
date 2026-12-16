@@ -981,16 +981,7 @@ fn check_open_signal_inputs(circuit: &Circuit, open_inputs: OpenSignalInputs) ->
         let Some(net) = connections.resolved_net(&net) else {
             continue;
         };
-        let mut consumer = false;
-        let mut driver = false;
-        for terminal in &net.terminals {
-            match circuit.require_pin(terminal)? {
-                PinKind::SignalInput | PinKind::VoltageProbe => consumer = true,
-                PinKind::SignalOutput => driver = true,
-                _ => {}
-            }
-        }
-        if consumer && !driver {
+        if net.undriven_receiver().is_some() {
             return Err(Error::unconnected_signal_input(
                 &port,
                 &port,

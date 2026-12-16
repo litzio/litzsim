@@ -72,7 +72,7 @@ pub(super) fn assemble<'a>(
     let nodes: BTreeMap<_, _> = connections
         .nets
         .iter()
-        .filter(|(_, net)| !net.terminals.is_empty() && !net.signal)
+        .filter(|(_, net)| !net.terminals.is_empty() && !net.flow.is_signal())
         .map(|(&net, _)| {
             (
                 net,

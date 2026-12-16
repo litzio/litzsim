@@ -123,7 +123,7 @@ pub(super) fn apply(
         && connections
             .nets
             .values()
-            .any(|net| !net.signal && !net.terminals.is_empty())
+            .any(|net| !net.flow.is_signal() && !net.terminals.is_empty())
     {
         let message = if disabled_grounds.len() == 1 {
             format!("Missing reference ground: {id} is disabled")
@@ -145,18 +145,7 @@ pub(super) fn apply(
             let Some(net) = connections.resolved_net(representative(&merged, net)) else {
                 continue;
             };
-            let mut consumer = None;
-            let mut driver = false;
-            for &terminal in &net.terminals {
-                match circuit.require_pin(terminal)? {
-                    PinKind::SignalInput | PinKind::VoltageProbe => {
-                        consumer.get_or_insert(terminal);
-                    }
-                    PinKind::SignalOutput => driver = true,
-                    _ => {}
-                }
-            }
-            if let Some(consumer) = consumer.filter(|_| !driver) {
+            if let Some(consumer) = net.undriven_receiver() {
                 let mut error = Error::invalid(
                     &id,
                     format!("{state} part {id} leaves {consumer} without a signal driver"),

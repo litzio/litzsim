@@ -6,7 +6,7 @@ use crate::circuit::subcircuit::{
     is_port,
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
-use crate::circuit::{Part, PinKind, SUBCIRCUIT_KIND, identifier, part_definition, variables};
+use crate::circuit::{Part, SUBCIRCUIT_KIND, identifier, part_definition, variables};
 use crate::layout::Wires;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -254,15 +254,8 @@ impl Document {
             };
             let local = cut.fixed.unwrap_or(local);
             let net = &connections.nets[resolved];
-            let (kind, side) = if net.signal {
-                let local_driver = net.terminals.iter().any(|pin| {
-                    inside(pin)
-                        && self
-                            .0
-                            .require_pin(pin)
-                            .is_ok_and(|kind| kind == PinKind::SignalOutput)
-                });
-                if local_driver {
+            let (kind, side) = if net.flow.is_signal() {
+                if net.flow.output.is_some_and(inside) {
                     ("outputPort", "right")
                 } else {
                     ("inputPort", "left")

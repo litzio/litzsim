@@ -2116,8 +2116,8 @@ fn insert_in_branch(
     let connections = circuit.connections();
     if kind_at_terminal.is_signal()
         || connections
-            .net_of(first_terminal)
-            .is_some_and(|net| connections.nets[net].signal)
+            .flow(first_terminal)
+            .is_some_and(|flow| flow.is_signal())
     {
         return Err(Error::invalid(
             first_terminal,

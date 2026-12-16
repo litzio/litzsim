@@ -202,6 +202,26 @@ fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
         "nets":{"a":["X.out","A.p"],"b":["B.p","Probe.p"]},
         "layout":{}
     }));
+    // Inspection sorts receivers together. A disabled source reports the
+    // first one on the resolved net, even when that is an observer.
+    let mut mixed: Value = serde_json::from_slice(&base.to_bytes()).unwrap();
+    for id in ["Gain", "Z"] {
+        mixed["parts"][id] = json!({"type":"gain","parameters":{"gain":1}});
+    }
+    mixed["nets"]["b"] = json!(["B.p", "Probe.p", "Z.in", "Gain.in"]);
+    let connected = document(&mixed);
+    let inspect = connected.inspect();
+    let flow = inspect
+        .signal_flow()
+        .into_iter()
+        .find(|f| f.from == "X.out")
+        .unwrap();
+    assert_eq!(flow.to, ["Gain.in", "Probe.p", "Z.in"]);
+    mixed["parts"]["X"]["state"] = json!("disabled");
+    let error = document(&mixed).flatten().unwrap_err();
+    assert_eq!(error.reason, Some("disabledSignalDriver"));
+    assert_eq!(error.related_ids, ["Probe.p"]);
+
     for (scope, id, target) in [
         (None, "X", "X"),
         (Some("Stage"), "C", "X/C"),
