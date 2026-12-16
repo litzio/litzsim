@@ -293,8 +293,6 @@ pub(super) fn validate(
     if response.reference == after || u == id || response.output == before {
         return Ok(());
     }
-    // Cut the actual block in the execution graph. Starting from a sensor OUTPUT
-    // must follow its signal, never walk backwards through the sensor's power pins.
     let graph = &path.links.edges;
     let from_reference = |end: &str, cut: Option<&str>| {
         if response.reference == before {
@@ -304,13 +302,7 @@ pub(super) fn validate(
             path.circuit.parts[u].kind.as_str(),
             "currentSensor" | "voltageSensor"
         ) {
-            return path
-                .links
-                .downstream
-                .get(u)
-                .into_iter()
-                .flatten()
-                .any(|&next| Some(next) != cut && (next == end || reaches(graph, next, end, cut)));
+            return path.links.reaches_from_output(u, end, cut);
         }
         reaches(graph, u, end, cut)
     };

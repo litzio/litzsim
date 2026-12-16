@@ -5,8 +5,9 @@ mod prepare;
 pub mod tuning_copy;
 pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 
-use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
+use super::ac_sweep::tuning::{self, Target};
 use super::connections::ElectricalNodes;
+use super::facts::reach::{Links, first_signals, links, reaches};
 use super::{
     AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error,
     PHASE_SHIFT_PWM_KIND, Part, SampleTiming, TRANSFER_FUNCTION_KIND,
@@ -311,7 +312,7 @@ impl<'a> Path<'a> {
         let nodes = nets.electrical_nodes(circuit);
         Ok(Self {
             circuit,
-            links: tuning::links(circuit, &nets, &nodes)?,
+            links: links(circuit, &nets, &nodes)?,
             nets,
             nodes,
             origins: &view.origins,

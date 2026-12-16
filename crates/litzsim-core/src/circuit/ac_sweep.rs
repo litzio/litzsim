@@ -23,33 +23,20 @@ pub fn recording(
     let numeric = view.numeric();
     let parts = &numeric.circuit().parts;
     let nets = numeric.circuit().connections();
-    let mut consumers = BTreeMap::<_, Vec<_>>::new();
-    let mut upstream = BTreeMap::<_, Vec<_>>::new();
+    // Number parts in limit order. Recording includes probes as receivers.
+    let indices: BTreeMap<_, _> = parts.keys().map(String::as_str).zip(0..).collect();
+    let &start = indices
+        .get(id)
+        .ok_or_else(|| Error::invalid(id, "Missing block"))?;
+    let mut inputs = vec![Vec::new(); parts.len()];
     for (output, flow) in nets.driven_signals(numeric.circuit()) {
-        let source = output.rsplit_once('.').unwrap().0;
+        let source = indices[output.rsplit_once('.').unwrap().0];
         for pin in flow.inputs.iter().chain(&flow.probes) {
-            let input = pin.rsplit_once('.').unwrap().0;
-            upstream.entry(input).or_default().push(source);
-            consumers.entry(source).or_default().push(input);
+            let input = indices[pin.rsplit_once('.').unwrap().0];
+            inputs[input].push(source);
         }
     }
-    // Follow fan-out only downstream of the injection. Include upstream
-    // limits (e.g. PI -> injection -> PWM) without following sibling paths.
-    let mut path = BTreeSet::new();
-    let mut pending = vec![id];
-    while let Some(name) = pending.pop() {
-        if path.insert(name)
-            && let Some(next) = consumers.get(name)
-        {
-            pending.extend(next);
-        }
-    }
-    pending.extend(&path);
-    while let Some(name) = pending.pop() {
-        if let Some(inputs) = upstream.get(name) {
-            pending.extend(inputs.iter().copied().filter(|input| path.insert(input)));
-        }
-    }
+    let path = super::signal_path(start, &inputs, Vec::as_slice);
 
     let mut limits = Vec::new();
     let mut record = BTreeSet::from([id]);
@@ -62,10 +49,11 @@ pub fn recording(
         }
         limits.push(Limit { channel, min, max });
     };
-    for name in path {
-        let part = parts
-            .get(name)
-            .ok_or_else(|| Error::invalid(name, "Missing block"))?;
+    for ((name, part), included) in parts.iter().zip(path) {
+        if !included {
+            continue;
+        }
+        let name = name.as_str();
         let value = |key: &str| part.parameters[key].as_f64().unwrap();
         let driver = |pin: &str| nets.driver(&format!("{name}.{pin}"))?.rsplit_once('.');
         match part.kind.as_str() {

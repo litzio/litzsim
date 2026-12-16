@@ -557,6 +557,11 @@ fn tuning_ignores_holds_on_reference_and_observation_branches() {
         candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
         "TF1"
     );
+    // The upstream hold sets the limit. Fanning back out to OBS would
+    // wrongly reject the sweep for asynchronous clocks.
+    doc["parts"]["REF_H"]["parameters"]["soc"]["frequency_Hz"] = json!(50000);
+    doc["parts"]["OBS"]["parameters"]["soc"]["frequency_Hz"] = json!(7000);
+    assert_eq!(injection_reference_hz(&read(&doc), "AC1").unwrap(), 50000.);
 }
 
 #[test]
@@ -1490,4 +1495,11 @@ fn ac_target_reuses_feedback_injection_without_moving_probe() {
         serde_json::to_value(plan.sweep).unwrap()["nets"]["voltage_sense"],
         v["nets"]["voltage_sense"]
     );
+    // The probe reads VS.out. Walking back through VS.p would invent a
+    // path to the voltmeter around the cut at INJ.
+    let req = target(json!({"blockId":"PI","output":"VC_V","reference":"PROBE"}));
+    let err = check(&read(&v), &req).unwrap_err();
+    assert_eq!(err.reason, Some("injectionBetween"));
+    assert_eq!(err.target_id.as_deref(), Some("VS"));
+    assert_eq!(err.expected, Some(json!("INJ_out")));
 }

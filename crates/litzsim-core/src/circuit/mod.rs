@@ -25,6 +25,7 @@ pub use edit::{
     operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
+pub(crate) use facts::reach::signal_path;
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
