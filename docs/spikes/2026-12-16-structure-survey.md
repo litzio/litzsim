@@ -56,6 +56,11 @@
 
 ## #851 구현 순서
 
+**구현 기록(2026-12-16)** · [#853 원본 대응](https://github.com/litzio/litzsim/pull/853) → [#856 단자별 공급자](https://github.com/litzio/litzsim/pull/856) → [#858 도달과 절단](https://github.com/litzio/litzsim/pull/858) → [#860 갱신 시계](https://github.com/litzio/litzsim/pull/860) → [#861 호출자와 편집 대상](https://github.com/litzio/litzsim/pull/861)
+
+아래 표는 조사 당시의 이름과 설계안이다. 실제로는 기존 연결에 `SignalNet`을 붙이고, [Network](../../crates/litzsim-core/src/circuit/facts.rs)에서 원본 색인·수치 회로·연결과 [도달 그래프](../../crates/litzsim-core/src/circuit/facts/reach.rs)를 함께 쓴다. [편집 대상](../../crates/litzsim-core/src/circuit/facts/targets.rs)은 원본 색인에서 추적하고 조정할 항목은 튜닝이 고른다.
+정적 시계 계산은 [timing](../../crates/litzsim-core/src/circuit/facts/timing.rs)에 두고, 주입 기준과 유효 주기는 해석기의 같은 컴파일 결과에서 읽는다. 소비자 단자의 실제 명령 읽기 시각(`command(pin)`)은 #844에 남겼다. 지도에서는 같은 측정의 후보를 공유하고 각 칸의 편집 사본은 다시 검증한다.
+
 ### 같은 회로에서 다른 답이 필요한 경우
 
 [기록](../../crates/litzsim-core/src/circuit/ac_sweep.rs#L16)은 출력 단자의 소비자를 끝까지 찾고 그 집합의 입력을 거슬러 간다. 뒤로 간 뒤에는 다시 옆 가지로 퍼지지 않는다. [주파수 제한](../../crates/litzsim-core/src/solver/control/injection.rs#L135)도 순서는 같지만 컴파일한 출력 슬롯을 따라간다. [튜닝](../../crates/litzsim-core/src/circuit/ac_sweep/tuning.rs#L144)은 제어선 외에 전력단과 표본 시점까지 넣고 한 블록을 끊어 귀환이 남는지 본다.

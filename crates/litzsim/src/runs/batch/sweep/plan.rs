@@ -58,7 +58,7 @@ pub fn preview(source: &Document, raw: &str) -> Response {
             }
             return Ok(());
         }
-        request_plan(source, settings, Some(&mut reply))?;
+        request_plan(source, settings, None, Some(&mut reply))?;
         Ok(())
     })();
     if let Err(err) = inspect {
@@ -166,7 +166,7 @@ pub(super) fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, 
         let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
         prepare(source, settings, reference, None, None)
     } else {
-        request_plan(source, settings, None)
+        request_plan(source, settings, None, None)
     }
 }
 
@@ -188,12 +188,21 @@ pub(in crate::runs::batch) fn working_plan(
             json!({"code":"revisionConflict","message":"Circuit revision conflict","expected":expected,"actual":actual}),
         );
     }
-    Ok(request_plan(source, parse(raw)?, None)?.with_rows())
+    Ok(request_plan(source, parse(raw)?, None, None)?.with_rows())
+}
+
+pub(in crate::runs::batch) fn map_plan(
+    source: &Document,
+    raw: &str,
+    reference: f64,
+) -> Result<Plan, Value> {
+    Ok(request_plan(source, parse(raw)?, Some(reference), None)?.with_rows())
 }
 
 fn request_plan(
     source: &Document,
     mut options: Settings,
+    reference: Option<f64>,
     mut preview: Option<&mut Value>,
 ) -> Result<Plan, Value> {
     let mut prepared = None;
@@ -220,24 +229,29 @@ fn request_plan(
         }
         prepared = Some(copy);
     }
-    let working = prepared.as_ref().map_or(source, |p| &p.sweep);
-    let id = options
-        .block_id
-        .as_deref()
-        .ok_or_else(|| invalid("Specify blockId"))?;
-    let reference = solver::injection_reference_hz(working, id).map_err(|e| json!(e))?;
-    let mut units = working.recorded_channel_units().map_err(|e| json!(e))?;
-    for suffix in ["in", "out"] {
-        units.insert(format!("{id}_{suffix}"), "1");
-    }
-    if let Some(copy) = &prepared {
-        units = copy
+    let (reference, units) = if let Some(copy) = &prepared {
+        let units = copy
             .selection
             .signals
             .iter()
             .map(|(name, signal)| (name.clone(), signal.unit))
             .collect();
-    }
+        (copy.reference_hz, units)
+    } else {
+        let id = options
+            .block_id
+            .as_deref()
+            .ok_or_else(|| invalid("Specify blockId"))?;
+        let reference = match reference {
+            Some(hz) => hz,
+            None => solver::injection_reference_hz(source, id).map_err(|e| json!(e))?,
+        };
+        let mut units = source.recorded_channel_units().map_err(|e| json!(e))?;
+        for suffix in ["in", "out"] {
+            units.insert(format!("{id}_{suffix}"), "1");
+        }
+        (reference, units)
+    };
     if let Some(reply) = preview.as_deref_mut() {
         reply["channels"] = json!(units);
         reply["reference_Hz"] = json!(reference);

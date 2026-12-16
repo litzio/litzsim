@@ -96,7 +96,7 @@ pub fn recording_for(
     if !parts[id].record.output {
         additional.insert(Channel::part_name(id, "out"));
     }
-    crate::solver::validate_sweep_channels(numeric, additional)?;
+    crate::solver::validate_sweep_channels(numeric, &nets, additional)?;
     let mut doc = source.clone();
     let circuit = &mut doc.0;
     for part in circuit.parts.values_mut().chain(
@@ -153,6 +153,7 @@ pub fn recording_for(
     if selection.is_some() {
         crate::solver::validate_sweep_channels(
             doc.flatten()?.numeric(),
+            &nets,
             [Channel::part_name(id, "in")].into(),
         )?;
     }

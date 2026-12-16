@@ -1,5 +1,6 @@
 use super::{
-    AnalysisView, Change, ControlLoop, Kind, Output, Stimulus, align, candidates, number, refusal,
+    Analysis, AnalysisView, Change, Compensator, ControlLoop, Kind, Output, Stimulus, align,
+    number, refusal,
 };
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
 use crate::waves::StepWindow;
@@ -39,7 +40,15 @@ pub fn prepare(
     request: &Request<'_>,
     comparison: Option<Comparison<'_>>,
 ) -> Result<Prepared, Error> {
-    let choices = candidates(source)?;
+    Analysis::new(source)?.prepare(request, comparison)
+}
+
+pub(super) fn prepare_for(
+    analysis: &Analysis<'_>,
+    request: &Request<'_>,
+    comparison: Option<Comparison<'_>>,
+) -> Result<Prepared, Error> {
+    let choices = analysis.choices();
     let path = choices
         .loops
         .iter()
@@ -121,10 +130,15 @@ pub fn prepare(
         after,
         band,
     };
-    let make = |doc: &Document| copy(doc, path, stimulus, request, output, window);
-    let original = make(source)?;
+    let make = |view: &AnalysisView<'_>| copy(view, path, stimulus, request, output, window);
+    let original = make(&analysis.view)?;
     let comparison = comparison
-        .map(|edit| make(&draft(source, path, edit)?))
+        .map(|edit| {
+            let (draft, block) = apply_comparison(analysis.source(), path, &edit)?;
+            let view = AnalysisView::new(&draft)?;
+            check_comparison(&analysis.view, &view, path, block)?;
+            make(&view)
+        })
         .transpose()?;
     Ok(Prepared {
         original,
@@ -142,6 +156,21 @@ pub fn draft(
     path: &ControlLoop,
     edit: Comparison<'_>,
 ) -> Result<Document, Error> {
+    let (draft, block) = apply_comparison(source, path, &edit)?;
+    check_comparison(
+        &AnalysisView::new(source)?,
+        &AnalysisView::new(&draft)?,
+        path,
+        block,
+    )?;
+    Ok(draft)
+}
+
+fn apply_comparison<'a>(
+    source: &Document,
+    path: &'a ControlLoop,
+    edit: &Comparison<'_>,
+) -> Result<(Document, &'a Compensator), Error> {
     let block = path
         .compensators
         .iter()
@@ -179,14 +208,23 @@ pub fn draft(
             ));
         }
     }
-    let draft = apply_in(source, &source.revision(), edit.ops, edit.definition)?.document;
-    let old = source.flatten()?;
-    let new = draft.flatten()?;
+    Ok((
+        apply_in(source, &source.revision(), edit.ops, edit.definition)?.document,
+        block,
+    ))
+}
+
+fn check_comparison(
+    old: &AnalysisView<'_>,
+    new: &AnalysisView<'_>,
+    path: &ControlLoop,
+    block: &Compensator,
+) -> Result<(), Error> {
     let a = old.numeric().circuit();
     let b = new.numeric().circuit();
     for (id, part) in &a.parts {
         let changed = &b.parts[id];
-        if id != edit.block {
+        if id != &block.id {
             if part != changed || a.math_programs.get(id) != b.math_programs.get(id) {
                 return Err(refusal(
                     id,
@@ -213,7 +251,7 @@ pub fn draft(
         }
     }
     if block.kind == "gain" {
-        let updated = candidates(&draft)?;
+        let updated = super::candidates_for(&super::Network::new(new)?, None)?;
         if !updated.loops.iter().any(|l| {
             l.sum == path.sum
                 && l.outputs
@@ -222,13 +260,13 @@ pub fn draft(
                     .all(|(x, y)| x.per_reference == y.per_reference)
         }) {
             return Err(refusal(
-                edit.block,
+                &block.id,
                 "comparisonTarget",
                 "Comparison changes the DC target",
             ));
         }
     }
-    Ok(draft)
+    Ok(())
 }
 
 pub(super) fn hold_step(part: &mut Part, value: f64) {
@@ -239,19 +277,18 @@ pub(super) fn hold_step(part: &mut Part, value: f64) {
 }
 
 fn copy(
-    source: &Document,
+    view: &AnalysisView<'_>,
     path: &ControlLoop,
     stimulus: &Stimulus,
     request: &Request<'_>,
     output: &Output,
     window: StepWindow,
 ) -> Result<Document, Error> {
-    let mut doc = source.clone();
+    let mut doc = view.origins.source.clone();
     let simulation = &mut doc.0.simulation;
     simulation.stop_time_s = window.end_s;
     simulation.output_start_s = None;
     simulation.output_step_s = None;
-    let view = AnalysisView::new(source)?;
     let reference = &view.numeric().0.parts[&path.reference];
     if reference.kind == "ramp"
         && window.step_s
@@ -284,8 +321,7 @@ fn copy(
     doc.refresh_projection()?;
     doc.numeric().0.validate()?;
     let flat = doc.flatten()?;
-    crate::solver::integration_step(&flat)?;
-    crate::solver::validate_sweep_channels(flat.numeric(), Default::default())?;
+    crate::solver::validate_step_copy(flat.numeric())?;
     Ok(doc)
 }
 

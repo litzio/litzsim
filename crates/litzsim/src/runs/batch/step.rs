@@ -167,14 +167,32 @@ pub fn tuning_preview(source: &Document, expected: &str, raw: &str) -> Response 
 pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan, Value> {
     check(source, expected)?;
     let settings = parse_settings(raw)?;
-    let choices = step::candidates(source).map_err(|e| json!(e))?;
-    let sum = settings.sum.or(choices.default_sum);
+    let analysis = step::Analysis::new(source).map_err(|e| json!(e))?;
+    plan_for(&analysis, expected, settings)
+}
+
+pub(super) fn map_step(analysis: &step::Analysis<'_>, raw: &str) -> Result<Plan, Value> {
+    plan_for(
+        analysis,
+        &analysis.source().revision(),
+        parse_settings(raw)?,
+    )
+}
+
+fn plan_for(
+    analysis: &step::Analysis<'_>,
+    expected: &str,
+    settings: Settings,
+) -> Result<Plan, Value> {
+    let source = analysis.source();
+    let choices = analysis.choices();
+    let sum = settings.sum.as_ref().or(choices.default_sum.as_ref());
     let selection_error =
         |msg| json!({"code":"invalidRequest","message":msg,"excluded":choices.excluded});
     let path = choices
         .loops
         .iter()
-        .find(|p| Some(&p.sum) == sum.as_ref())
+        .find(|p| Some(&p.sum) == sum)
         .ok_or_else(|| selection_error("Select a DC loop (sum)"))?;
     let select = settings.stimulus;
     let s = if select.id.is_none() && select.kind.is_none() {
@@ -227,10 +245,10 @@ pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan,
         rows.push(row("after"));
     }
     // Never apply an invalid draft. A rejected edit must not hide a valid baseline.
-    let prepared = match step::prepare(source, &request, edit) {
+    let prepared = match analysis.prepare(&request, edit) {
         Ok(p) => p,
         Err(e) if compare => {
-            let original = step::prepare(source, &request, None).map_err(|e| json!(e))?;
+            let original = analysis.prepare(&request, None).map_err(|e| json!(e))?;
             rows[1]["status"] = json!("failed");
             rows[1]["stage"] = json!("candidate");
             rows[1]["error"] = json!(e);

@@ -16,7 +16,7 @@ mod plan;
 pub(crate) use litzsim_core::circuit::ac_sweep::measurement::measured_point;
 use plan::invalid;
 pub use plan::preview;
-pub(super) use plan::working_plan;
+pub(super) use plan::{map_plan, working_plan};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 

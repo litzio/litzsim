@@ -3,8 +3,8 @@
 mod signals;
 
 use super::{
-    AC_INJECTION_KIND, AnalysisView, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Path,
-    number, reaches, refusal, tuning,
+    AC_INJECTION_KIND, AnalysisView, DIGITAL_PWM_KIND, Document, Error, Network,
+    PHASE_SHIFT_PWM_KIND, number, reaches, refusal, tuning,
     tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
 };
 use crate::{solver, waves::Channel};
@@ -89,6 +89,7 @@ impl Response {
 
 #[derive(Debug)]
 pub struct Prepared {
+    pub reference_hz: f64,
     pub selection: Selection,
     pub operating_point: Option<OperatingPoint>,
     pub sweep: Document,
@@ -101,10 +102,10 @@ fn out(id: &str) -> String {
     Channel::part_name(id, "out")
 }
 
-fn sites(path: &Path<'_>) -> BTreeMap<String, Site> {
+fn sites(path: &Network<'_>) -> BTreeMap<String, Site> {
     let mut sites = BTreeMap::new();
-    let parts = &path.circuit.parts;
-    for (from, flow) in path.nets.driven_signals(path.circuit) {
+    let parts = &path.numeric.0.parts;
+    for (from, flow) in path.nets.driven_signals(path.numeric.circuit()) {
         // Probes observe their original net. Only driven inputs define the cut.
         if flow.inputs.is_empty() {
             continue;
@@ -155,13 +156,9 @@ struct Loop<'a> {
     consumer: String,
 }
 
-impl<'a> Path<'a> {
-    fn pick_pi(
-        &self,
-        numeric: &'a Document,
-        pi: &str,
-    ) -> Result<(Loop<'a>, Option<InnerLoop<'a, '_>>), Error> {
-        let parts = &self.circuit.parts;
+impl<'a> Network<'a> {
+    fn pick_pi(&self, pi: &str) -> Result<(Loop<'a>, Option<InnerLoop<'a, '_>>), Error> {
+        let parts = &self.numeric.0.parts;
         let (pi, _) = parts
             .get_key_value(pi)
             .filter(|(_, p)| p.kind == "pi")
@@ -210,7 +207,6 @@ impl<'a> Path<'a> {
             let f = self.trace_feedback(self.error_sum(outer)?, drive, true)?;
             hold = Some(InnerLoop {
                 path: self,
-                numeric,
                 pi,
                 sum,
                 drive,
@@ -324,7 +320,7 @@ fn build(
 ) -> Result<Prepared, Error> {
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
-    let path = Path::new(&view)?;
+    let path = Network::new(&view)?;
     let sites = sites(&path);
     let mut sweep = source.clone();
     let mut held_command = None;
@@ -333,7 +329,7 @@ fn build(
     let mut chosen = None;
     let pin = match (&r.block_id, &r.pin, &r.net) {
         (Some(pi), None, None) => {
-            let (control, hold) = path.pick_pi(numeric, pi)?;
+            let (control, hold) = path.pick_pi(pi)?;
             let pin = format!("{}.out", control.injection.unwrap_or(control.sensor));
             chosen = Some((control, hold));
             pin
@@ -389,7 +385,7 @@ fn build(
             .parts
             .iter()
             .filter(|(_, p)| p.kind == "pi")
-            .filter_map(|(pi, _)| path.pick_pi(numeric, pi).ok())
+            .filter_map(|(pi, _)| path.pick_pi(pi).ok())
             .filter(|(c, _)| {
                 let from = part(&site.from);
                 (from == c.sensor && path.signal(part(&site.to[0]), c.pi))
@@ -404,7 +400,7 @@ fn build(
         if let Some(inner) = hold {
             let command = format!("{}.out", inner.feedback.reference);
             held_command = sites.get(&command).cloned();
-            let clock = pi_clock(numeric, pi)?;
+            let clock = pi_clock(&path, pi)?;
             let (fixed, op) = inner.open(&mut sweep, clock, |e| e, stop)?;
             path.origins.part_mut(&mut sweep.0, &fixed).record.output = true;
             held_channel = Some(out(&fixed));
@@ -425,19 +421,30 @@ fn build(
         let (id, pin) = key.rsplit_once('.').unwrap();
         path.splice(&mut sweep, id, pin, key != site.from, None)?
     };
-    let recommended_max_hz =
-        solver::injection_reference_hz(&sweep, &injection).map_err(|mut e| {
+    // Preserve injection diagnostics before resolving paths on the edited copy.
+    let compile = |doc, nets: &_| {
+        solver::sweep_control(doc, Some(nets), &injection).map_err(|mut e| {
             e.reason.get_or_insert(e.code);
             e.related_ids
                 .extend(site.to.iter().map(|pin| part(pin).to_owned()));
             e
-        })? / 10.;
-    let sweep_view = AnalysisView::new(&sweep)?;
-    let injected = Path::new(&sweep_view)?;
+        })
+    };
+    let sweep_view;
+    let (injected, clock) = if held_channel.is_some() || site.reused.is_none() {
+        sweep_view = AnalysisView::new(&sweep)?;
+        let numeric = sweep_view.numeric();
+        let nets = numeric.circuit().connections();
+        let clock = compile(numeric, &nets)?;
+        (&Network::with_connections(&sweep_view, nets)?, clock)
+    } else {
+        (&path, compile(path.numeric, &path.nets)?)
+    };
+    let reference_hz = clock.reference_hz;
     let mut signals = signals::catalog(&path, &sites, &site, &injection);
     let responses = signals::responses(
-        &injected,
-        sweep_view.numeric(),
+        injected,
+        &clock,
         control.as_ref(),
         &site,
         &injection,
@@ -452,7 +459,7 @@ fn build(
         .find(|resp| &resp.output == output && &resp.reference == reference)
         .cloned()
         .unwrap_or_else(|| Response::new("custom", output, reference));
-    signals::validate(&injected, &signals, &injection, &selected)?;
+    signals::validate(injected, &signals, &injection, &selected)?;
     let mut enabled = std::collections::BTreeSet::new();
     for resp in responses.iter().chain([&selected]) {
         enabled.extend([resp.output.as_str(), resp.reference.as_str()]);
@@ -477,8 +484,11 @@ fn build(
         .record
         .output = true;
     sweep.refresh_projection()?;
+    let recorded = sweep.flatten()?;
+    let numeric = recorded.numeric();
     solver::validate_sweep_channels(
-        sweep.flatten()?.numeric(),
+        numeric,
+        &numeric.circuit().connections(),
         [Channel::part_name(&injection, "in")].into(),
     )?;
     let selection = Selection {
@@ -493,13 +503,14 @@ fn build(
         sites,
         held_command,
         held_channel,
-        recommended_max_hz,
+        recommended_max_hz: reference_hz / 10.,
         signals,
         default_response: default.kind,
         responses,
         selected,
     };
     Ok(Prepared {
+        reference_hz,
         selection,
         operating_point,
         sweep,

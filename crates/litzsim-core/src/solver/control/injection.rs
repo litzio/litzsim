@@ -2,7 +2,7 @@ use super::{
     Block, Control, DIGITAL_PWM_KIND, Document, Error, SampleTiming, TAU, same_clock_time,
 };
 use crate::circuit::{
-    AC_INJECTION_KIND, signal_path,
+    AC_INJECTION_KIND, Connections, signal_path,
     timing::{Rate, switching_rate},
 };
 
@@ -81,42 +81,63 @@ impl Tone {
 pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Error> {
     let flat = document.flatten()?;
     let document = flat.numeric();
-    let control = sweep_control(document, id)?;
-    reference(document, &control.blocks, control.outputs[id])
+    Ok(sweep_control(document, None, id)?.reference_hz)
 }
 
-/// Nominal block and SOC periods after inheritance and ISR scheduling.
-/// Include command latches, using the longest period for variable PWM.
-pub(crate) fn sweep_sample_periods<'a>(
+/// One validated injection. Only tuning needs the nominal block and SOC periods.
+pub(crate) struct SweepControl<'a> {
     document: &'a Document,
-    id: &str,
-) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
-    let control = sweep_control(document, id)?;
-    reference(document, &control.blocks, control.outputs[id])?;
-    let mut periods = std::collections::BTreeMap::new();
-    for sampler in &control.samplers {
-        periods.insert(control.blocks[sampler.index].id, sampler.clock.period());
-    }
-    for block in &control.blocks {
-        if let Some(clock) = &block.clock {
-            periods.insert(block.id, clock.period());
-        } else if matches!(
-            block.equation,
-            super::Equation::DutyPwm { .. } | super::Equation::PhaseShiftPwm { .. }
-        ) {
-            let rate =
-                switching_rate(block.id, &document.circuit().parts[block.id])?.expect("PWM clock");
-            periods.insert(block.id, rate.longest_period());
-        }
-    }
-    Ok(periods)
+    control: Control<'a>,
+    pub reference_hz: f64,
 }
 
-fn sweep_control<'a>(document: &'a Document, id: &str) -> Result<Control<'a>, Error> {
+impl<'a> SweepControl<'a> {
+    pub(crate) fn periods(&self) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
+        let control = &self.control;
+        let document = self.document;
+        let mut periods = std::collections::BTreeMap::new();
+        for sampler in &control.samplers {
+            periods.insert(control.blocks[sampler.index].id, sampler.clock.period());
+        }
+        for block in &control.blocks {
+            if let Some(clock) = &block.clock {
+                periods.insert(block.id, clock.period());
+            } else if matches!(
+                block.equation,
+                super::Equation::DutyPwm { .. } | super::Equation::PhaseShiftPwm { .. }
+            ) {
+                let rate = switching_rate(block.id, &document.circuit().parts[block.id])?
+                    .expect("PWM clock");
+                periods.insert(block.id, rate.longest_period());
+            }
+        }
+        Ok(periods)
+    }
+}
+
+pub(crate) fn sweep_control<'a>(
+    document: &'a Document,
+    connections: Option<&Connections<'a>>,
+    id: &str,
+) -> Result<SweepControl<'a>, Error> {
     require_block(document, id)?;
-    let connections = document.circuit().connections();
+    let nets;
+    let connections = match connections {
+        Some(c) => c,
+        None => {
+            nets = document.circuit().connections();
+            &nets
+        }
+    };
     let probes = connections.signal_probes();
-    Ok(Control::compile(document, &connections, &probes)?.expect("injection is a control block"))
+    let control =
+        Control::compile(document, connections, &probes)?.expect("injection is a control block");
+    let reference_hz = reference(document, &control.blocks, control.outputs[id])?;
+    Ok(SweepControl {
+        document,
+        control,
+        reference_hz,
+    })
 }
 
 pub(in crate::solver) fn require_block(document: &Document, id: &str) -> Result<(), Error> {

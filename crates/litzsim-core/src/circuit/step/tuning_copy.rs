@@ -1,11 +1,11 @@
 //! Pick a loop by expanded PI ID. The authored scopes survive in both copies
 //! so the same edits work in tuning::request, step::prepare and the original.
 use super::{
-    AC_INJECTION_KIND, AnalysisView, Circuit, ControlLoop, Document, Error, Part, Path, Target,
+    AC_INJECTION_KIND, AnalysisView, ControlLoop, Document, Error, Network, Part, Target,
     candidates_for, first_signals, number, prepare::hold_step, refusal, tuning,
 };
 use crate::circuit::{
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND,
+    Circuit, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND,
     timing::{self, Update},
 };
 use crate::{
@@ -57,6 +57,7 @@ pub struct Prepared {
     pub selection: Selection,
     pub operating_point: Option<OperatingPoint>,
     pub sweep: Document,
+    pub reference_hz: f64,
     pub step: Document,
     pub control: ControlLoop,
     // None for a PI that inherits a duty-dependent centre conversion.
@@ -75,7 +76,7 @@ impl Prepared {
         };
         let view = AnalysisView::new(&self.step)?;
         let scale = {
-            let path = Path::new(&view)?;
+            let path = Network::new(&view)?;
             let input = path.input(id, "in", 1.)?;
             let (drive, _) = path.clock()?;
             let feedback = path.feedback(&self.control.sum, drive)?;
@@ -111,10 +112,10 @@ fn ambiguous(id: &str) -> Error {
 
 // Follow the selected PI to its own error sum. In a cascade both PIs are
 // forward compensators of the outer sum, so membership alone is insufficient.
-impl<'a> Path<'a> {
+impl<'a> Network<'a> {
     pub(super) fn error_sum(&self, pi: &'a str) -> Result<&'a str, Error> {
         let sums = first_signals(&self.links.upstream, pi, |id| {
-            self.circuit.parts[id].kind == "sum"
+            self.numeric.0.parts[id].kind == "sum"
         });
         match sums.as_slice() {
             [sum] => Ok(sum),
@@ -132,7 +133,8 @@ impl<'a> Path<'a> {
             return Err(refusal(pi, "outsideLoop", "PI does not drive the PWM"));
         }
         let others: Vec<_> = self
-            .circuit
+            .numeric
+            .0
             .parts
             .iter()
             .filter(|(id, p)| id.as_str() != pi && p.kind == "pi" && self.signal(id, drive))
@@ -153,7 +155,7 @@ impl<'a> Path<'a> {
                 return Err(ambiguous(current));
             }
             if !matches!(
-                self.circuit.parts[current].kind.as_str(),
+                self.numeric.0.parts[current].kind.as_str(),
                 "limiter" | "gain" | AC_INJECTION_KIND
             ) {
                 return Err(ambiguous(current));
@@ -179,7 +181,7 @@ impl<'a> Path<'a> {
             .count();
         if branches != 1
             || matches!(
-                self.circuit.parts[feedback.reference].kind.as_str(),
+                self.numeric.0.parts[feedback.reference].kind.as_str(),
                 "currentSensor" | "voltageSensor"
             )
         {
@@ -266,16 +268,16 @@ impl<'a> Path<'a> {
     }
 }
 
-pub(super) fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
-    match timing::sample_update(doc, pi)? {
+pub(super) fn pi_clock(path: &Network<'_>, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
+    match timing::sample_update(path.numeric, &path.nets, pi)? {
         Some(Update::Sampled { clock, .. }) => Ok(Some(clock)),
         Some(Update::Conflict { .. }) => Err(refusal(pi, "sourceClock", "Conflicting PI clocks")),
         _ => Ok(None),
     }
 }
 
-fn selected(doc: &Document, sum: &str) -> Result<ControlLoop, Error> {
-    let list = candidates_for(doc, Some(sum))?;
+fn selected(network: &Network<'_>, sum: &str) -> Result<ControlLoop, Error> {
+    let list = candidates_for(network, Some(sum))?;
     let path = list.loops.into_iter().find(|l| l.sum == sum);
     if let Some(path) = path
         && !path.stimuli.is_empty()
@@ -329,7 +331,7 @@ fn build_checked(
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
     let circuit = &numeric.0;
-    let path = Path::new(&view)?;
+    let path = Network::new(&view)?;
     let (drive, pwm) = path.clock()?;
     let Some((id, _)) = circuit
         .parts
@@ -355,7 +357,7 @@ fn build_checked(
         }
         e
     };
-    let clock = pi_clock(numeric, pi).map_err(&clock_error)?;
+    let clock = pi_clock(&path, pi).map_err(&clock_error)?;
     let sample_schedule = if sampler.is_some() {
         let timing = clock.as_ref().ok_or_else(|| {
             clock_error(refusal(
@@ -390,7 +392,6 @@ fn build_checked(
         let outer_loop = path.find_loop(outer_sum, drive, pwm, &mut vec![])?;
         operating_point = InnerLoop {
             path: &path,
-            numeric,
             pi,
             sum,
             drive,
@@ -403,8 +404,17 @@ fn build_checked(
         .open(&mut step, clock, clock_error, stop)?
         .1;
     }
-    let mut control = selected(&step, sum)?;
+    // Step and sweep start identical. Borrow the sweep so a later load
+    // adjustment on the step copy cannot invalidate its network.
     let mut sweep = step.clone();
+    let opened;
+    let initial = if role == Role::Inner {
+        opened = AnalysisView::new(&sweep)?;
+        &Network::new(&opened)?
+    } else {
+        &path
+    };
+    let mut control = selected(initial, sum)?;
     // A load stimulus replaces the old step from t=0. When the inner
     // sensor measures voltage, base that stimulus on the settled load.
     if let Some(op) = &operating_point {
@@ -425,15 +435,20 @@ fn build_checked(
         }
         if changed {
             step.refresh_projection()?;
-            control = selected(&step, sum)?;
+            control = selected(&Network::new(&AnalysisView::new(&step)?)?, sum)?;
         }
     }
     let reused = existing.is_some();
-    let injection = match existing {
-        Some(id) => id,
-        None => path.substitute(&mut sweep, feedback.sense, None)?,
+    let (injection, candidates) = if let Some(id) = existing {
+        let candidates = tuning::candidates_for(initial, &id);
+        (id, candidates)
+    } else {
+        let id = path.substitute(&mut sweep, feedback.sense, None)?;
+        let candidates =
+            AnalysisView::new(&sweep).and_then(|v| tuning::candidates_for(&Network::new(&v)?, &id));
+        (id, candidates)
     };
-    let list = tuning::candidates(&sweep, &injection).map_err(&clock_error)?;
+    let (list, reference_hz) = candidates.map_err(&clock_error)?;
     let mut candidate = list
         .eligible
         .into_iter()
@@ -456,7 +471,10 @@ fn build_checked(
         .as_ref()
         .is_some_and(|op| !op.held.is_empty())
     {
-        candidate.targets = tuning::targets::collect(path.origins, id, &circuit.parts[id])?.0;
+        candidate.targets = path
+            .origins
+            .targets(id, &circuit.parts[id], tuning::tunable_parameter, false)?
+            .0;
     }
     // A literal override has no uses in its parent. Its parameter can
     // still feed several blocks inside the child definition.
@@ -507,6 +525,7 @@ fn build_checked(
         selection,
         operating_point,
         sweep,
+        reference_hz,
         step,
         control,
         sample_schedule,
@@ -514,8 +533,7 @@ fn build_checked(
 }
 
 pub(super) struct InnerLoop<'a, 'b> {
-    pub path: &'b Path<'a>,
-    pub numeric: &'a Document,
+    pub path: &'b Network<'a>,
     pub pi: &'a str,
     pub sum: &'a str,
     pub drive: &'a str,
@@ -550,10 +568,11 @@ impl InnerLoop<'_, '_> {
         let fixed = path.substitute(step, cmd, Some(1.))?;
         {
             let view = AnalysisView::new(step)?;
-            let after = Path::new(&view)?;
+            let after = Network::new(&view)?;
             if after.signal(outer, drive)
                 || after
-                    .circuit
+                    .numeric
+                    .0
                     .parts
                     .iter()
                     .any(|(id, p)| power_input(p) && after.signal(outer, id))
@@ -564,7 +583,7 @@ impl InnerLoop<'_, '_> {
                     "Outer PI still drives the power stage after disconnection",
                 ));
             }
-            if pi_clock(view.numeric(), pi).map_err(&clock_error)? != clock {
+            if pi_clock(&after, pi).map_err(&clock_error)? != clock {
                 return Err(clock_error(refusal(
                     pi,
                     "sourceClock",
@@ -614,13 +633,13 @@ fn unsupported(id: &str) -> Error {
 // Account for scheduled changes independently of the measured drift. In
 // particular, a last-cycle load edge can precede the next PI update.
 fn conditions<'a>(
-    doc: &'a Document,
-    path: &Path<'a>,
+    path: &Network<'a>,
     drive: &str,
     startup: &str,
     from: f64,
     to: f64,
 ) -> Result<(Option<&'a str>, std::collections::BTreeMap<String, f64>), Error> {
+    let doc = path.numeric;
     let parts = &doc.0.parts;
     let mut sources = std::collections::BTreeSet::new();
     let mut latest: Option<(f64, &str)> = None;
@@ -697,7 +716,6 @@ fn measure(
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<OperatingPoint, Error> {
     let InnerLoop {
-        numeric,
         path,
         drive,
         pwm,
@@ -706,6 +724,7 @@ fn measure(
         outer_sensor,
         ..
     } = *inner;
+    let numeric = path.numeric;
     let command = feedback.reference;
     let period = timing::fixed_period(&numeric.0.parts[pwm]);
     let to_s = numeric.stop_time_s();
@@ -713,7 +732,7 @@ fn measure(
     if from_s < 0. {
         return Err(unsettled(command));
     }
-    let (last_change, held) = conditions(numeric, path, drive, outer_reference, from_s, to_s)?;
+    let (last_change, held) = conditions(path, drive, outer_reference, from_s, to_s)?;
     let invalid = |id: &str| unsettled(last_change.unwrap_or(id));
     let startup = &numeric.0.parts[outer_reference];
     if startup.kind == "ramp"
@@ -728,7 +747,7 @@ fn measure(
     sim.output_step_s = None;
     sim.output_start_s = Some((from_s - 2. * sim.time_step_s).max(0.));
     let mut ids = vec![command, feedback.sense, outer_sensor];
-    for (id, part) in &path.circuit.parts {
+    for (id, part) in &path.numeric.0.parts {
         if matches!(part.kind.as_str(), "pi" | "limiter") && id != command && path.signal(id, drive)
         {
             ids.push(id.as_str());
@@ -741,7 +760,7 @@ fn measure(
     for &id in &ids {
         doc.0.parts.get_mut(id).unwrap().record.output = true;
     }
-    solver::validate_sweep_channels(&doc, Default::default())?;
+    solver::validate_sweep_channels(&doc, &doc.circuit().connections(), Default::default())?;
     let wave = waves::record_only(&names, || solver::simulate(&doc, stop))?;
     let stats = |a, b| {
         wave.measure(&names, a, b)

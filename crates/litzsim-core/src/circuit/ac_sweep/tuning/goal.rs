@@ -1,10 +1,5 @@
-use super::{Candidate, Compensator, Document, Point, Target, request::failure, response};
-use crate::circuit::{
-    Operation,
-    expression::Expression,
-    facts::OriginIndex,
-    variables::{parameter_path, variable_path},
-};
+use super::{Candidate, Compensator, Point, Target, request::failure, response};
+use crate::circuit::{Operation, expression::Expression, facts::OriginIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -70,67 +65,25 @@ fn invalid() -> Value {
     )
 }
 
-// Resolve a scalar slot or an exact variable reference, following instance
-// overrides towards the root. Never replace an arbitrary subexpression.
-fn inspect_slot<'a>(
-    origins: &OriginIndex<'_>,
-    c: &'a Candidate,
-    key: &str,
-    source: &Value,
-    mut visit_override: impl FnMut(&str, &str),
-) -> Option<&'a Target> {
-    let mut origin = origins.locate(&c.id);
-    let local = origin.local;
-    let mut path = if key == "numerator" {
-        format!("{}/0", parameter_path(local, key))
-    } else {
-        parameter_path(local, key)
-    };
-    let mut source = source;
-    loop {
-        let definition = origin.instance.map(|i| i.definition);
-        let find = |p: &str| {
-            c.targets
-                .iter()
-                .find(|t| t.definition.as_deref() == definition && t.path == p)
-        };
-        if let Some(t) = find(&path) {
-            return Some(t);
-        }
-        let name = source.as_str()?.trim();
-        if let Some(t) = find(&variable_path(name)) {
-            return Some(t);
-        }
-        let definition = definition?;
-        origin = origins.locate(origin.scope);
-        source = origins.part(&origin).parameters.get(name)?;
-        visit_override(definition, name);
-        path = parameter_path(origin.local, name);
-    }
-}
-
 pub(in crate::circuit) fn pi_targets<'a>(
     origins: &OriginIndex<'_>,
     c: &'a Candidate,
     mut visit_override: impl FnMut(&str, &str),
 ) -> Option<[&'a Target; 2]> {
-    let p = inspect_slot(origins, c, "kp", c.source.get("kp")?, &mut visit_override)?;
-    let i = inspect_slot(origins, c, "ki", c.source.get("ki")?, visit_override)?;
+    let p = origins.direct_target(
+        &c.id,
+        &c.targets,
+        "kp",
+        c.source.get("kp")?,
+        &mut visit_override,
+    )?;
+    let i = origins.direct_target(&c.id, &c.targets, "ki", c.source.get("ki")?, visit_override)?;
     (p.definition == i.definition && p.path != i.path).then_some([p, i])
-}
-
-fn slot<'a>(
-    origins: &OriginIndex<'_>,
-    c: &'a Candidate,
-    key: &str,
-    source: &Value,
-) -> Option<&'a Target> {
-    inspect_slot(origins, c, key, source, |_, _| {})
 }
 
 fn scale<'a>(origins: &OriginIndex<'_>, c: &'a Candidate) -> Option<&'a Target> {
     if let Some(gain) = c.source.get("gain") {
-        return slot(origins, c, "gain", gain);
+        return origins.direct_target(&c.id, &c.targets, "gain", gain, |_, _| {});
     }
     if let Some(num) = c
         .source
@@ -138,7 +91,7 @@ fn scale<'a>(origins: &OriginIndex<'_>, c: &'a Candidate) -> Option<&'a Target> 
         .as_array()
         .filter(|n| n.len() == 1)
     {
-        return slot(origins, c, "numerator", &num[0]);
+        return origins.direct_target(&c.id, &c.targets, "numerator", &num[0], |_, _| {});
     }
     None
 }
@@ -161,7 +114,9 @@ fn factor<'a>(origins: &OriginIndex<'_>, c: &'a Candidate) -> Option<&'a Target>
             if !visited.insert(name) {
                 return None;
             }
-            if let Some(t) = slot(origins, c, "expression", &json!(name)) {
+            if let Some(t) =
+                origins.direct_target(&c.id, &c.targets, "expression", &json!(name), |_, _| {})
+            {
                 if found.replace(t).is_some() {
                     return None;
                 }
@@ -227,7 +182,7 @@ pub(super) fn pi_range(
 }
 
 pub(super) fn solve(
-    doc: &Document,
+    origins: &OriginIndex<'_>,
     base: &Candidate,
     c: &Candidate,
     points: &[Option<Point>],
@@ -273,7 +228,7 @@ pub(super) fn solve(
         if kp < 0. || ki < 0. {
             return Err(invalid());
         }
-        let [p, i] = pi_targets(&OriginIndex::new(doc), c, |_, _| {}).ok_or_else(independent)?;
+        let [p, i] = pi_targets(origins, c, |_, _| {}).ok_or_else(independent)?;
         Ok(Some((
             vec![operation(p, kp)?, operation(i, ki)?],
             p.definition.clone(),
@@ -285,9 +240,8 @@ pub(super) fn solve(
                 "이득과 전달함수에는 교차 주파수만 입력하세요.",
             ));
         }
-        let origins = OriginIndex::new(doc);
-        let t = scale(&origins, c)
-            .or_else(|| factor(&origins, c))
+        let t = scale(origins, c)
+            .or_else(|| factor(origins, c))
             .ok_or_else(no_scale)?;
         let now = c.block.at(hz).ok_or_else(invalid)?;
         let ratio = required / now.re.hypot(now.im);
@@ -303,6 +257,7 @@ pub(super) fn solve(
             denominator,
         } = &c.block
         {
+            let doc = origins.source;
             let draft =
                 crate::circuit::preview_in(doc, &doc.revision(), &ops, t.definition.as_deref())
                     .map_err(|e| json!(e))?;

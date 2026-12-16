@@ -3,9 +3,9 @@ use crate::circuit::{PinKind, part_catalog, part_definition, theta_output_enable
 
 type Signals = BTreeMap<String, Signal>;
 
-pub(super) fn command(path: &Path<'_>, pin: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn command(path: &Network<'_>, pin: &str) -> Option<(&'static str, &'static str)> {
     let (id, input) = pin.rsplit_once('.')?;
-    match (path.circuit.parts[id].kind.as_str(), input) {
+    match (path.numeric.0.parts[id].kind.as_str(), input) {
         ("dutyPwm" | DIGITAL_PWM_KIND, "duty") => Some(("duty", "1")),
         (PHASE_SHIFT_PWM_KIND, "frequency") => Some(("frequency", "Hz")),
         (PHASE_SHIFT_PWM_KIND, "phase") => Some(("phase", "deg")),
@@ -13,7 +13,7 @@ pub(super) fn command(path: &Path<'_>, pin: &str) -> Option<(&'static str, &'sta
             let other = path
                 .driver(id, if input == "plus" { "minus" } else { "plus" })
                 .ok()?;
-            let carrier = &path.circuit.parts[other];
+            let carrier = &path.numeric.0.parts[other];
             if carrier.kind != "carrier" {
                 return None;
             }
@@ -33,20 +33,20 @@ pub(super) fn command(path: &Path<'_>, pin: &str) -> Option<(&'static str, &'sta
 }
 
 pub(super) fn catalog(
-    path: &Path<'_>,
+    path: &Network<'_>,
     sites: &BTreeMap<String, Site>,
     site: &Site,
     injection: &str,
 ) -> Signals {
     // Ask the same catalog that describes saved runs for polarity and channel names.
-    let mut all = path.circuit.clone();
+    let mut all = path.numeric.0.clone();
     for p in all.parts.values_mut() {
         let def = part_definition(&p.kind).unwrap();
         for &q in def.recordable(theta_output_enabled(&p.parameters)) {
             p.record.set(q, true)
         }
     }
-    let recorded = part_catalog::recorded_measurements(path.circuit);
+    let recorded = part_catalog::recorded_measurements(path.numeric.circuit());
     let mut signals = Signals::new();
     for (name, m) in part_catalog::recorded_measurements(&all) {
         let pin = format!("{}.{}", m.part_path, m.measurement.from_pin);
@@ -131,8 +131,8 @@ pub(super) fn catalog(
 }
 
 // Positive polarity across the feedback terminals, or the unscaled sensor itself.
-fn measured(path: &Path<'_>, signals: &Signals, control: &Loop<'_>) -> String {
-    if path.circuit.parts[control.sensor].kind == "voltageSensor"
+fn measured(path: &Network<'_>, signals: &Signals, control: &Loop<'_>) -> String {
+    if path.numeric.0.parts[control.sensor].kind == "voltageSensor"
         && let Some([p, n]) = path.nodes.terminals(&path.nets, control.sensor)
     {
         let node = |pin: &str| {
@@ -150,7 +150,7 @@ fn measured(path: &Path<'_>, signals: &Signals, control: &Loop<'_>) -> String {
             .min_by_key(|(_, s)| {
                 (
                     !s.recorded,
-                    path.circuit.parts[part(&s.pin)].kind != "voltmeter",
+                    path.numeric.0.parts[part(&s.pin)].kind != "voltmeter",
                 )
             })
         {
@@ -161,8 +161,8 @@ fn measured(path: &Path<'_>, signals: &Signals, control: &Loop<'_>) -> String {
 }
 
 pub(super) fn responses(
-    path: &Path<'_>,
-    doc: &Document,
+    path: &Network<'_>,
+    clock: &solver::SweepControl<'_>,
     control: Option<&Loop<'_>>,
     site: &Site,
     injection: &str,
@@ -175,7 +175,7 @@ pub(super) fn responses(
         let feedback = part(&site.from) == c.sensor;
         let direct = (part(&site.from) == c.command || injection == c.command)
             && site.to.contains(&c.consumer);
-        let reason = tuning::series_pi(doc, injection, c.pi)?;
+        let reason = tuning::series_pi(path, clock, injection, c.pi)?;
         if automatic && let Some(reason) = reason {
             return Err(refusal(
                 c.pi,
@@ -250,7 +250,7 @@ pub(super) fn responses(
         })
         .min_by_key(|(_, s)| {
             (
-                path.circuit.parts[part(&s.pin)].kind != "voltmeter",
+                path.numeric.0.parts[part(&s.pin)].kind != "voltmeter",
                 !s.recorded,
                 s.unit != "V",
             )
@@ -269,7 +269,7 @@ pub(super) fn responses(
 }
 
 pub(super) fn validate(
-    path: &Path<'_>,
+    path: &Network<'_>,
     signals: &Signals,
     id: &str,
     response: &Response,
@@ -282,7 +282,7 @@ pub(super) fn validate(
             .ok_or_else(|| refusal(name, "unknownChannel", "기록할 수 있는 신호를 선택하세요."))?;
         let (owner, pin) = signal.pin.rsplit_once('.').unwrap();
         // The probe stays on its drawing pin, but its source can change after splicing.
-        if signal.kind == "output" && path.circuit.parts[owner].kind == "voltageProbe" {
+        if signal.kind == "output" && path.numeric.0.parts[owner].kind == "voltageProbe" {
             path.driver(owner, pin)
         } else {
             Ok(owner)
@@ -299,7 +299,7 @@ pub(super) fn validate(
             return cut.is_none() && (end == id || reaches(graph, id, end, None));
         }
         if matches!(
-            path.circuit.parts[u].kind.as_str(),
+            path.numeric.0.parts[u].kind.as_str(),
             "currentSensor" | "voltageSensor"
         ) {
             return path.links.reaches_from_output(u, end, cut);

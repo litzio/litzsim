@@ -8,9 +8,9 @@ use litzsim_core::{
         Document,
         ac_sweep::{
             self,
-            tuning::{self, Goal, Preview},
+            tuning::{Analysis, Goal},
         },
-        step::tuning_copy,
+        step::{Analysis as StepAnalysis, tuning_copy},
     },
     solver, waves,
 };
@@ -229,22 +229,15 @@ impl Experiment<'_> {
 }
 
 fn cell(
-    copies: &tuning_copy::Prepared,
+    block: &str,
+    analysis: &Analysis<'_>,
+    steps: &StepAnalysis<'_>,
     points: &[Option<ac_sweep::Point>],
     goal: Goal,
     step_request: &Value,
     row: &mut Value,
 ) -> Result<Document, Value> {
-    let selection = &copies.selection;
-    let doc = &copies.sweep;
-    let preview = tuning::request(
-        doc,
-        doc,
-        &doc.revision(),
-        &selection.injection,
-        points,
-        Some((&selection.block_id, Preview::Goal(goal))),
-    )?;
+    let preview = analysis.preview_goal(block, points, goal)?;
     for key in [
         "summary",
         "goalCrossing",
@@ -267,8 +260,8 @@ fn cell(
     let mut request = step_request.clone();
     request["compareOps"] = preview["ops"].clone();
     request["in"] = preview["in"].clone();
-    request["blockId"] = json!(selection.block_id);
-    let plan = step::plan(&copies.step, &copies.step.revision(), &request.to_string())?;
+    request["blockId"] = json!(block);
+    let plan = step::map_step(steps, &request.to_string())?;
     plan.prepared
         .comparison
         .ok_or_else(|| plan.table["rows"][1]["error"].clone())
@@ -306,16 +299,11 @@ fn setup(
         let mut options = Value::Object(settings.sweep.clone());
         options["blockId"] = json!(copies.selection.injection);
         options["jobs"] = json!(settings.jobs.unwrap_or_else(default_jobs));
-        let reference = solver::injection_reference_hz(&copies.sweep, &copies.selection.injection)
-            .map_err(|e| json!(e))?;
+        let reference = copies.reference_hz;
         if options.get("from_Hz").is_none() {
             options["from_Hz"] = json!((reference / 500.).max(100.).min(reference / 20.));
         }
-        let plan = sweep::working_plan(
-            &copies.sweep,
-            &copies.sweep.revision(),
-            &options.to_string(),
-        )?;
+        let plan = sweep::map_plan(&copies.sweep, &options.to_string(), reference)?;
         plan.validate_map(settings.frequencies.is_empty())?;
         Some(plan)
     };
@@ -518,24 +506,21 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         return finish(table, "failed", &group);
     }
     let start = Instant::now();
-    let (frequencies, margins) = match tuning::map_grid(
-        &copies.sweep,
-        &copies.selection.injection,
-        &block,
-        &points,
-        settings.frequencies,
-        settings.margins,
-    ) {
-        Ok(grid) => grid,
-        Err(err) => {
-            table["error"] = err;
-            return finish(table, "failed", &group);
-        }
-    };
+    let analysis =
+        Analysis::new(&copies.sweep, &copies.selection.injection).map_err(|e| json!(e))?;
+    let (frequencies, margins) =
+        match analysis.grid(&block, &points, settings.frequencies, settings.margins) {
+            Ok(grid) => grid,
+            Err(err) => {
+                table["error"] = err;
+                return finish(table, "failed", &group);
+            }
+        };
     table["frequencies_Hz"] = json!(frequencies);
     table["phaseMargins_deg"] = json!(margins);
     table["stage"] = json!("cells");
     experiment.record["sweepId"] = table["sweepId"].clone();
+    let steps = StepAnalysis::new(&copies.step).map_err(|e| json!(e))?;
     let mut rows = Vec::new();
     let mut docs = Vec::new();
     for &margin in &margins {
@@ -548,7 +533,7 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
             let doc = if progress.stopping() {
                 None
             } else {
-                match cell(&copies, &points, goal, &request, &mut row) {
+                match cell(&block, &analysis, &steps, &points, goal, &request, &mut row) {
                     Ok(d) => Some(d),
                     Err(err) => {
                         row["status"] = json!("unavailable");

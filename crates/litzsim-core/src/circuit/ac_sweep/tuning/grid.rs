@@ -1,4 +1,4 @@
-use super::{Document, Point, candidates, goal, request::failure, response};
+use super::{Analysis, Candidate, Document, Point, goal, request::failure, response};
 use serde_json::{Value, json};
 
 const STANDARD: [f64; 3] = [45., 60., 75.];
@@ -74,12 +74,39 @@ pub fn map_grid(
     if !hz.is_empty() && !margins.is_empty() {
         return Ok((hz, margins));
     }
-    let list = candidates(doc, injection).map_err(|e| json!(e))?;
-    let c = list
-        .eligible
-        .iter()
-        .find(|c| c.id == block)
-        .ok_or_else(|| failure("unknownBlock", "PI를 확인하세요."))?;
+    Analysis::new(doc, injection)
+        .map_err(|e| json!(e))?
+        .grid(block, points, hz, margins)
+}
+
+impl Analysis<'_> {
+    pub fn grid(
+        &self,
+        block: &str,
+        points: &[Option<Point>],
+        hz: Vec<f64>,
+        margins: Vec<f64>,
+    ) -> Result<(Vec<f64>, Vec<f64>), Value> {
+        if !hz.is_empty() && !margins.is_empty() {
+            return Ok((hz, margins));
+        }
+        let list = &self.list;
+        let c = list
+            .eligible
+            .iter()
+            .find(|c| c.id == block)
+            .ok_or_else(|| failure("unknownBlock", "PI를 확인하세요."))?;
+        choose_grid(c, self.reference_hz / 10., points, hz, margins)
+    }
+}
+
+fn choose_grid(
+    c: &Candidate,
+    limit: f64,
+    points: &[Option<Point>],
+    hz: Vec<f64>,
+    margins: Vec<f64>,
+) -> Result<(Vec<f64>, Vec<f64>), Value> {
     let range = |hz, phase| {
         let (low, high, _) = goal::pi_range(c, hz, phase).ok()?;
         Some(Column { hz, low, high })
@@ -93,7 +120,6 @@ pub fn map_grid(
     }
 
     let measured = response(points.iter().copied(), true);
-    let limit = crate::solver::injection_reference_hz(doc, injection).map_err(|e| json!(e))? / 10.;
     let clean: Vec<_> = points
         .iter()
         .zip(measured.phases)
