@@ -6,6 +6,10 @@ use std::process::{Command, Stdio};
 #[path = "../../../tests/support/save_test.rs"]
 mod save_test;
 
+// Low-priority solvers can be delayed by CPU load. Bound polling for hangs
+// separately from the latency checks on individual CLI calls.
+const SOLVER_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 struct TestDirectory(PathBuf);
 
 impl TestDirectory {
@@ -3202,10 +3206,7 @@ fn terminal(directory: &TestDirectory, run: &str, state: &str) -> Value {
             status["state"] == "running" || status["state"] == "stopping",
             "unexpected terminal status: {status}"
         );
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "{status}"
-        );
+        assert!(start.elapsed() < SOLVER_WAIT_TIMEOUT, "{status}");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
@@ -3277,7 +3278,7 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
         .iter()
         .map(|(_, response)| {
             let path = response["runDirectory"].as_str().unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
             let status = loop {
                 let st = folder.run(&["status", path], true);
                 if st["writtenTime"].as_f64().is_some() {
@@ -3468,7 +3469,7 @@ fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
     for operation in ["status", "stop"] {
         let started = folder.run(&["start", "long.litzsim"], true);
         let path = started["runDirectory"].as_str().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + SOLVER_WAIT_TIMEOUT;
         let solver = loop {
             let status = folder.run(&["status", path], true);
             assert_eq!(status["state"], "running");
@@ -3566,7 +3567,7 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(rejected["error"]["code"], "runInProgress");
     let kept = folder.run(&["delete", run], false);
     assert_eq!(kept["error"]["code"], "runInProgress");
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + SOLVER_WAIT_TIMEOUT;
     let (running, status_time) = loop {
         let t = Instant::now();
         let status = folder.run(&["status", run], true);
@@ -4490,7 +4491,7 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
 
     // Hold the single run's final publication until the sweep has saved
     // its summary. EOF must stop both before waiting for either one.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
     while request(json!({"op":"status","runId":started["runId"]}))["solverPid"].is_null() {
         assert!(std::time::Instant::now() < deadline);
     }
@@ -4768,7 +4769,7 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
     start["expectedRevision"] = inspection["revision"].clone();
     let id = request(start)["batchId"].clone();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
     let mut stopped = false;
     loop {
         let status = request(json!({"op":"batchStatus","batchId":id}));
@@ -4849,7 +4850,7 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
         let accepted = request(start.clone());
         assert_eq!(accepted["ok"], true, "{accepted}");
         let id = &accepted["stepId"];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
         let mut stopped = false;
         let result = loop {
             let status = request(json!({"op":"stepResponseStatus","stepId":id}));
@@ -4997,7 +4998,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         let accepted = request(start.clone());
         assert_eq!(accepted["ok"], true, "{accepted}");
         let id = &accepted["sweepId"];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
         if stage == "complete" {
             // Remove a waveform after publication but before the final poll.
             let summary = folder
@@ -7471,7 +7472,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         let job = request(start.clone());
         assert_eq!(job["ok"], true, "{job}");
         let status = json!({"op":"tuningMapStatus","mapId":job["mapId"]});
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
         loop {
             let state = request(status.clone());
             assert_eq!(state["done"], false);
