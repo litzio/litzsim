@@ -87,6 +87,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 [CLI의 `tuning-map`](docs/guide/cli.md#pi-응답-지도)으로 PI를 지정하면 원본을 유지한 채 AC 스윕 한 번으로 교차 주파수와 위상 여유별 실제 스위칭 계단 응답을 비교합니다. 이중 루프 벅의 안쪽 PI는 원래 회로에서 측정한 전류 지령을 사용합니다.
 
+[CLI의 `ac-target`](docs/guide/cli.md#ac-스윕-대상과-실행-사본)으로 PI나 신호선을 고르면 해석 전에 교란 위치와 출력·기준 채널을 확인하고 원본을 유지한 채 주입과 기록을 켠 실행 사본을 만들 수 있습니다.
+
 폐루프 벅의 루프 이득·위상과 교차 주파수·여유는 왼쪽 [AC 스윕과 보드선도](docs/guide/editor.md#ac-스윕과-보드선도) 또는 [CLI의 `ac-sweep`](docs/guide/cli.md#ac-스윕)으로 확인합니다. 기본 실행은 측정 구간 앞뒤 절반의 이득이나 위상 차이가 큰 점만 정착 시간을 늘려 다시 측정합니다. 보드선도의 [보상기](docs/guide/editor.md#보상기-조정) 줄이나 [CLI](docs/guide/cli.md#보상기-조정)에서 값을 고쳐 예상 여유를 보고, 회로에 적용한 뒤 다시 측정할 수 있습니다.
 
 원본 회로를 그대로 두고 여러 입력 전압에서 출력 평균과 기울기를 비교하려면 [운전점 일괄 실행](docs/guide/cli.md#운전점-일괄-실행)의 조건 목록과 `batch`를 사용합니다. 기본은 병렬 실행이며 `--jobs 1`을 붙이면 한 조건씩 실행합니다.

@@ -1164,3 +1164,165 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
         "unmeasuredGoal"
     );
 }
+
+use litzsim_core::circuit::step::ac_target::{Request, check, prepare};
+
+fn target(options: Value) -> Request {
+    serde_json::from_value(options).unwrap()
+}
+
+#[test]
+fn ac_target_resolves_physical_pairs_and_enables_disabled_channels_only_in_copy() {
+    let original = include_str!("../../../examples/buck-ac-sweep.litzsim");
+    let mut v: Value =
+        serde_json::from_str(&original.replace("PI", "Controller").replace("INJ", "Break"))
+            .unwrap();
+    v["layout"]["Controller"]["x"] = json!(47);
+    for id in ["Controller", "ERR", "L1"] {
+        v["parts"][id].as_object_mut().unwrap().remove("record");
+    }
+    let doc = read(&v);
+    let revision = doc.revision();
+    let req = target(json!({"blockId":"Controller","output":"L1_A","reference":"Controller_out"}));
+    let plan = prepare(&doc, &req, || panic!()).unwrap();
+    let s = &plan.selection;
+    assert_eq!(s.site.reused.as_deref(), Some("Break"));
+    assert_eq!(s.recommended_max_hz, 1000.);
+    assert_eq!(s.default_response, "loopGain");
+    assert_eq!(s.responses[0].sign, -1);
+    assert!(s.responses[0].loop_gain);
+    assert_eq!(s.responses[1].output, "VC_V");
+    assert_eq!(s.responses[1].reference, "Controller_out");
+    assert_eq!(s.signals["Controller_out"].kind, "duty");
+    assert_eq!(s.responses[2].reference, "ERR_out");
+    assert_eq!(s.selected.kind, "custom");
+    for name in ["L1_A", "Controller_out", "ERR_out"] {
+        assert!(!s.signals[name].recorded);
+        assert!(
+            plan.sweep
+                .recorded_channel_units()
+                .unwrap()
+                .contains_key(name)
+        );
+    }
+    assert_eq!(doc.revision(), revision);
+    let mut direct = target(
+        json!({"blockId":"Controller","injectAt":"PWM.duty","reference":"Controller_out","output":"L1_A"}),
+    );
+    let err = check(&doc, &direct).unwrap_err();
+    assert_eq!(err.reason, Some("injectionBetween"));
+    direct.reference = Some(err.expected.unwrap().as_str().unwrap().into());
+    let s = check(&doc, &direct).unwrap();
+    assert_eq!(
+        s.signals[&s.selected.reference].sample_at.as_deref(),
+        Some("PWM.duty")
+    );
+    assert_eq!(s.default_response, "plant");
+}
+
+#[test]
+fn ac_target_checks_both_sides_of_label_and_holds_only_the_inner_command() {
+    let doc =
+        Document::from_bytes(include_bytes!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    let inner = check(&doc, &target(json!({"blockId":"PI_I"}))).unwrap();
+    assert_eq!(inner.signals[&inner.selected.output].pin, "CS.out");
+    assert_eq!(inner.signals[&inner.selected.reference].pin, "ZOH_I.in");
+    assert_eq!(inner.responses[1].output, "CS_out");
+    let via_label = check(&doc, &target(json!({"net":"current_sample_2"}))).unwrap();
+    assert_eq!(via_label.block_id.as_deref(), Some("PI_I"));
+    assert!(via_label.held_command.is_some());
+    let held = inner.held_command.unwrap();
+    assert_eq!(held.from, "I_REF.out");
+    assert_eq!(held.to, ["ERR_I.in1"]);
+    let outer = check(&doc, &target(json!({"blockId":"PI_V"}))).unwrap();
+    assert!(outer.held_command.is_none());
+    assert_eq!(outer.responses[1].output, "C1_V");
+    assert_eq!(outer.responses[1].reference, "I_REF_out");
+    assert_eq!(outer.signals["I_REF_out"].unit, "A");
+    assert_eq!(outer.recommended_max_hz, 10000.);
+}
+
+#[test]
+fn ac_target_uses_the_command_carrier_and_variable_frequency_lower_bound() {
+    let open = Document::from_bytes(include_bytes!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    let mut req = target(json!({"net":"command"}));
+    let s = check(&open, &req).unwrap();
+    assert_eq!(s.default_response, "output");
+    assert_eq!(s.selected.output, "VC_V");
+    assert_eq!(s.signals[&s.selected.reference].pin, "CMP1.plus");
+    req.reference = Some("CMD_out".into());
+    assert_eq!(
+        check(&open, &req).unwrap_err().reason,
+        Some("injectionBetween")
+    );
+    assert_eq!(
+        check(&open, &target(json!({"net":"sw"})))
+            .unwrap_err()
+            .reason,
+        Some("notSignal")
+    );
+    let doc = Document::from_bytes(include_bytes!(
+        "../../../examples/clllc-current-loop.litzsim"
+    ))
+    .unwrap();
+    let s = check(&doc, &target(json!({"blockId":"PI"}))).unwrap();
+    assert_eq!(s.site.to, ["AVG.in"]);
+    assert_eq!(s.recommended_max_hz, 9000.);
+    assert_eq!(s.signals["PI_out"].unit, "Hz");
+    assert_eq!(s.signals["PH_out"].unit, "deg");
+    assert_eq!(s.signals["ERR_out"].unit, "A");
+}
+
+#[test]
+fn ac_target_distinguishes_a_branch_from_the_whole_net_and_rejects_isr() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    v["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    v["nets"]["error"] = json!(["ERR.out", "PI.in", "ADD.in1"]);
+    v["nets"]["pi"] = json!(["PI.out", "ADD.in2"]);
+    v["nets"]["duty"] = json!(["ADD.out", "PWM.duty"]);
+    let doc = read(&v);
+    assert_eq!(
+        check(&doc, &target(json!({"blockId":"PI"})))
+            .unwrap_err()
+            .reason,
+        Some("bypass")
+    );
+    for (pin, n) in [("PI.in", 1), ("ERR.out", 2)] {
+        let plan = prepare(
+            &doc,
+            &target(json!({"pin":pin,"output":"VC_V"})),
+            || panic!(),
+        )
+        .unwrap();
+        let s = plan.selection;
+        assert_eq!(s.default_response, "custom");
+        assert_eq!(s.site.to.len(), n);
+        let inspection = plan.sweep.inspect();
+        let flows = inspection.signal_flow();
+        assert_eq!(
+            flows
+                .iter()
+                .find(|f| f.from == format!("{}.out", s.injection))
+                .unwrap()
+                .to
+                .len(),
+            n
+        );
+    }
+    let doc = Document::from_bytes(DIGITAL.as_bytes()).unwrap();
+    let err = check(&doc, &target(json!({"pin":"DPWM1.duty"}))).unwrap_err();
+    assert_eq!(err.reason, Some("unsupportedClock"));
+    let sub =
+        Document::from_bytes(include_bytes!("subcircuits/digital-pwm-regulator.litzsim")).unwrap();
+    let plan = prepare(&sub, &target(json!({"blockId":"X1/PI_V"})), || panic!()).unwrap();
+    assert!(
+        plan.sweep
+            .recorded_channel_units()
+            .unwrap()
+            .contains_key("X1/PI_V_out")
+    );
+}

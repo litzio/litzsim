@@ -443,6 +443,16 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
     }
 }
 
+/// Apply the same cut and duty-dependent sampling checks without requiring editable gains.
+pub(in crate::circuit) fn series_pi(
+    numeric: &Document,
+    injection: &str,
+    pi: &str,
+) -> Result<Option<&'static str>, Error> {
+    let paths = dependencies(numeric, injection)?;
+    Ok(exclusion(&paths, injection, pi, &numeric.0.parts[pi]))
+}
+
 /// Find series compensators for a loop-gain sweep at the given injection.
 pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Error> {
     let flat = measured.flatten()?;
