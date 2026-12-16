@@ -447,7 +447,7 @@ pub(super) fn measure(
     channel: &str,
     w: StepWindow,
     averages: bool,
-    sampler: Option<&(String, f64)>,
+    sampler: Option<&(String, waves::StepSample)>,
 ) -> Result<(), Value> {
     row["solverWarnings"] = json!(status.warnings);
     // Stopping also finalizes the wave file. Only publication decides completion.

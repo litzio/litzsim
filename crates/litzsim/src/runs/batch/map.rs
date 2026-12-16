@@ -36,6 +36,15 @@ pub(super) struct Plan {
     block: String,
     settings: Settings,
     saved: Option<Value>,
+    setup: Option<Setup>,
+}
+
+struct Setup {
+    copies: tuning_copy::Prepared,
+    sampler: Option<(String, waves::StepSample)>,
+    request: Value,
+    baseline: step::Plan,
+    sweep: Option<sweep::Plan>,
 }
 
 fn invalid(message: &str) -> Value {
@@ -103,11 +112,17 @@ pub(super) fn plan(
     } else {
         None
     };
-    tuning_copy::check(source, block).map_err(|e| json!(e))?;
+    // Reject structural, step and sweep errors before the lease, even in serve.
+    // Only an inner loop needs a measured replacement for its DC command.
+    let copies = tuning_copy::preview(source, block).map_err(|e| json!(e))?;
+    let inner = copies.selection.role == tuning_copy::Role::Inner;
+    let prepared = setup(copies, &settings, saved.as_ref())?;
+    let setup = (!inner).then_some(prepared);
     Ok(Plan {
         block: block.into(),
         settings,
         saved,
+        setup,
     })
 }
 
@@ -124,7 +139,7 @@ pub fn execute(file: &Path, source: Document, expected: &str, block: &str, raw: 
 struct Experiment<'a> {
     group: &'a RunGroup,
     progress: &'a Progress,
-    sampler: Option<(String, f64)>,
+    sampler: Option<(String, waves::StepSample)>,
     record: Value,
     channel: String,
     window: waves::StepWindow,
@@ -153,7 +168,7 @@ impl Experiment<'_> {
                 record["caseId"] = row["caseId"].clone();
                 record["in"] = row["in"].clone();
                 record["goal"] = row["goal"].clone();
-                let Some((path, id)) = admit_record(
+                let Some((path, _)) = admit_record(
                     self.group,
                     index,
                     self.progress,
@@ -165,8 +180,6 @@ impl Experiment<'_> {
                 else {
                     return Ok(None);
                 };
-                row["runId"] = json!(id);
-                row["runDirectory"] = json!(path);
                 Ok(Some((path, doc)))
             },
             |index, row, admitted: Result<_, Value>| {
@@ -268,17 +281,15 @@ fn finish(mut table: Value, state: &str, group: &RunGroup) -> Response {
     Ok(table)
 }
 
-fn measure_sweep(
-    copies: &tuning_copy::Prepared,
-    settings: &mut Settings,
-    saved: Option<Value>,
-    key: Value,
-    table: &mut Value,
-    group: &RunGroup,
-    progress: &Progress,
-) -> Response {
-    if let Some(saved) = saved {
-        if saved["simulationRevision"] != copies.sweep.simulation_revision()
+fn setup(
+    mut copies: tuning_copy::Prepared,
+    settings: &Settings,
+    saved: Option<&Value>,
+) -> Result<Setup, Value> {
+    let placeholder =
+        copies.selection.role == tuning_copy::Role::Inner && copies.operating_point.is_none();
+    let sweep = if let Some(saved) = saved {
+        if (!placeholder && saved["simulationRevision"] != copies.sweep.simulation_revision())
             || saved["settings"]["blockId"] != copies.selection.injection
         {
             return Err(error(
@@ -286,10 +297,12 @@ fn measure_sweep(
                 "측정 사본이 달라졌습니다. 다시 측정하세요.",
             ));
         }
-        table["sweep_s"] = json!(0.);
-        Ok(saved)
+        if !saved["rows"].is_array() {
+            return Err(invalid("Missing sweep rows"));
+        }
+        None
     } else {
-        let mut options = Value::Object(std::mem::take(&mut settings.sweep));
+        let mut options = Value::Object(settings.sweep.clone());
         options["blockId"] = json!(copies.selection.injection);
         options["jobs"] = json!(settings.jobs.unwrap_or_else(default_jobs));
         let reference = solver::injection_reference_hz(&copies.sweep, &copies.selection.injection)
@@ -297,43 +310,15 @@ fn measure_sweep(
         if options.get("from_Hz").is_none() {
             options["from_Hz"] = json!((reference / 500.).max(100.).min(reference / 20.));
         }
-        let mut plan = sweep::working_plan(
+        let plan = sweep::working_plan(
             &copies.sweep,
             &copies.sweep.revision(),
             &options.to_string(),
         )?;
-        plan.table["baseline"] = json!({"key":key,"row":table["before"]});
-        plan.table["mapRevision"] = table["baseRevision"].clone();
-        plan.table["mapBlockId"] = json!(copies.selection.block_id);
-        sweeps::Journal::reserve(group, &mut plan.table, |_| false)?;
-        progress.begin_stage(&plan.table);
-        let start = Instant::now();
-        let sweep = sweep::run_in(plan, group, progress)?;
-        table["sweep_s"] = json!(start.elapsed().as_secs_f64());
-        Ok(sweep)
-    }
-}
-
-pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Progress) -> Response {
-    let Plan {
-        block,
-        mut settings,
-        saved,
-    } = plan;
-    let jobs = settings.jobs.unwrap_or_else(default_jobs);
-    let revision = source.revision();
-    let mut copies = match tuning_copy::prepare(&source, &block, || progress.stopping()) {
-        Ok(p) => p,
-        Err(_) if progress.stopping() => {
-            return finish(
-                json!({"baseRevision":revision,"rows":[]}),
-                "canceled",
-                &group,
-            );
-        }
-        Err(e) => return Err(json!(e)),
+        plan.validate_map(settings.frequencies.is_empty())?;
+        Some(plan)
     };
-    let mut request = Value::Object(std::mem::take(&mut settings.step));
+    let mut request = Value::Object(settings.step.clone());
     request["sum"] = json!(copies.control.sum);
     if request.get("channel").is_none() {
         request["channel"] = json!(
@@ -351,7 +336,71 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
                 .ok_or_else(|| invalid("Expected channel name"))?,
         )
         .map_err(|e| json!(e))?;
-    let baseline = step::plan(&copies.step, &copies.step.revision(), &request.to_string())?;
+    let make =
+        |request: &Value| step::plan(&copies.step, &copies.step.revision(), &request.to_string());
+    let baseline = match make(&request) {
+        // The placeholder level can equal an explicit target. Check all
+        // other settings now, then check the true change after measurement.
+        Err(e) if placeholder && e["reason"] == "sameLevels" => {
+            let mut trial = request.clone();
+            if let Some(stimulus) = trial["stimulus"].as_object_mut() {
+                stimulus.remove("after");
+            }
+            make(&trial)?
+        }
+        result => result?,
+    };
+    let w = baseline.prepared.window;
+    if w.step_s < 20. * w.period_s {
+        return Err(invalid("Expected at least 20 PWM cycles before the step"));
+    }
+    if let Some((_, sample)) = &sampler
+        && let Some((first, _)) = sample.schedule
+        && first >= w.step_s - 19. * w.period_s
+    {
+        return Err(invalid(
+            "Allow 20 PWM cycles of feedback after the first PI tick",
+        ));
+    }
+    Ok(Setup {
+        copies,
+        sampler,
+        request,
+        baseline,
+        sweep,
+    })
+}
+
+pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Progress) -> Response {
+    let Plan {
+        block,
+        settings,
+        saved,
+        setup: ready,
+    } = plan;
+    let jobs = settings.jobs.unwrap_or_else(default_jobs);
+    let revision = source.revision();
+    let Setup {
+        copies,
+        sampler,
+        request,
+        baseline,
+        sweep,
+    } = match ready {
+        Some(prepared) => prepared,
+        None => match tuning_copy::prepare(&source, &block, || progress.stopping()) {
+            Ok(copies) => setup(copies, &settings, saved.as_ref())?,
+            Err(_) if progress.stopping() => {
+                return finish(
+                    json!({"baseRevision":revision,"rows":[]}),
+                    "canceled",
+                    &group,
+                );
+            }
+            Err(e) => return Err(json!(e)),
+        },
+    };
+    let group = group.temporary()?;
     let mut table = baseline.table;
     table.as_object_mut().unwrap().remove("applyOps");
     table["baseRevision"] = json!(revision);
@@ -380,8 +429,8 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         window: baseline.prepared.window,
     };
     // Reuse only the completed baseline of this exact sweep, build and
-    // fully resolved stimulus. Retention may already have removed its file.
-    let key = json!({"snapshot":baseline.prepared.original.simulation_revision(),"settings":experiment.record});
+    // fully resolved stimulus. Never reuse the previous end-of-cycle sampling rule.
+    let key = json!({"mapVersion":2,"snapshot":baseline.prepared.original.simulation_revision(),"settings":experiment.record});
     if let Some(cache) = saved
         .as_ref()
         .map(|s| &s["baseline"])
@@ -415,15 +464,20 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         return finish(table, "failed", &group);
     }
 
-    let sweep = measure_sweep(
-        &copies,
-        &mut settings,
-        saved,
-        key,
-        &mut table,
-        &group,
-        progress,
-    )?;
+    let sweep = if let Some(mut plan) = sweep {
+        plan.table["baseline"] = json!({"key":key,"row":table["before"]});
+        plan.table["mapRevision"] = table["baseRevision"].clone();
+        plan.table["mapBlockId"] = json!(copies.selection.block_id);
+        sweeps::Journal::reserve(&group, &mut plan.table, |_| false)?;
+        progress.begin_stage(&plan.table);
+        let start = Instant::now();
+        let measured = sweep::run_in(plan, &group, progress)?;
+        table["sweep_s"] = json!(start.elapsed().as_secs_f64());
+        measured
+    } else {
+        table["sweep_s"] = json!(0.);
+        saved.expect("validated saved sweep")
+    };
     table["sweepId"] = sweep["sweepId"].clone();
     table["reusedSweep"] = json!(settings.sweep_id.is_some());
     table["sweepSettings"] = sweep["settings"].clone();

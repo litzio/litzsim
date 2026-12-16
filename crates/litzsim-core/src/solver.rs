@@ -15,6 +15,7 @@ mod preview;
 mod resonance;
 
 pub(crate) use control::{InheritedClock, inherited_clocks};
+
 pub use finite_switch::BranchPoint;
 pub(crate) use finite_switch::branch_tick;
 pub use preview::{SourcePreview, source_preview};
@@ -43,6 +44,22 @@ const MIN_ROOT_INTERVAL: f64 = 1.0 / (1_u64 << 60) as f64;
 
 fn right_probe_time(start: f64, scale: f64) -> f64 {
     start + MIN_ROOT_INTERVAL.max(2.0 * CLOCK_EPSILON * scale)
+}
+
+/// Use the solver's tick origin (including ISR delay) and nominal period.
+pub(crate) fn sample_schedule(
+    doc: &Document,
+    timing: &crate::circuit::SampleTiming,
+) -> Result<Option<(f64, f64)>, Error> {
+    use crate::circuit::SampleTiming;
+    if matches!(
+        timing,
+        SampleTiming::OnCenter { .. } | SampleTiming::OffCenter { .. }
+    ) {
+        return Ok(None);
+    }
+    let clock = control::periodic_clock(doc, timing)?;
+    Ok(Some((clock.time(0), clock.period())))
 }
 
 // #152 R1': inclusive relative comparison, with no absolute floor at zero.

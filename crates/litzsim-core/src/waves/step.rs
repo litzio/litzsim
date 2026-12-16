@@ -66,22 +66,29 @@ pub fn step_response(path: &Path, channel: &str, window: StepWindow) -> io::Resu
     read_step(path, channel, window, None)
 }
 
-/// A ZOH's output just before the next PWM boundary includes this cycle's
-/// conversion (also for a duty-dependent SOC), never the next cycle's.
+#[derive(Clone, Copy, Debug)]
+pub struct StepSample {
+    pub scale: f64,
+    /// First PI tick and period in seconds. For an inherited centre SOC,
+    /// the PI updates with the sampler, once per PWM cycle.
+    pub schedule: Option<(f64, f64)>,
+}
+
+/// Record the last feedback value actually read by the PI before each PWM boundary.
 pub fn sampled_step_response(
     path: &Path,
     channel: &str,
     window: StepWindow,
-    scale: f64,
+    sample: StepSample,
 ) -> io::Result<StepResponse> {
-    read_step(path, channel, window, Some(scale))
+    read_step(path, channel, window, Some(sample))
 }
 
 fn read_step(
     path: &Path,
     channel: &str,
     window: StepWindow,
-    held_scale: Option<f64>,
+    sample: Option<StepSample>,
 ) -> io::Result<StepResponse> {
     let file = open_shared_read(path)?;
     let size = file.metadata()?.len();
@@ -109,7 +116,7 @@ fn read_step(
     let mut samples = Vec::new();
     let mut offset = 0;
     let mut last = (f64::NEG_INFINITY, false);
-    let result = cycles(window, held_scale, || {
+    let result = cycles(window, sample, || {
         if offset == samples.len() {
             if rows == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -132,7 +139,7 @@ fn read_step(
 
 fn cycles(
     w: StepWindow,
-    held_scale: Option<f64>,
+    sample: Option<StepSample>,
     mut next: impl FnMut() -> io::Result<(f64, f64)>,
 ) -> io::Result<StepResponse> {
     let StepWindow {
@@ -176,6 +183,36 @@ fn cycles(
     let mut raw_range = [0.0; 2];
     for i in -STARTUP_CYCLES..count as i32 {
         let end = edge(i + 1);
+        if let Some(sample) = sample {
+            // The right limit at a PI tick includes simultaneous conversions.
+            // A slower PI keeps its previous input across PWM cycles.
+            let at = sample.schedule.map(|(first, period)| {
+                let tick = ((end - eps - first) / period).floor();
+                first + tick * period
+            });
+            while right.0 < end - eps
+                && at.is_none_or(|t| right.0 <= t || crate::solver::same_clock_time(right.0, t))
+            {
+                left = right;
+                right = next()?;
+            }
+            let value = left.1 * sample.scale;
+            if !value.is_finite() {
+                return Err(invalid("Invalid sampled feedback"));
+            }
+            if i < 0 {
+                pre_step_averages.push(value);
+            } else {
+                averages.push(value);
+                raw_range = [value, value];
+            }
+            if i + 1 == count as i32 {
+                while right.0 < end - eps {
+                    right = next()?;
+                }
+            }
+            continue;
+        }
         // Consume both rows at the start, but stop on the first at the end.
         // Keep the bracketing pair when a segment spans multiple boundaries.
         while right.0 <= start + eps {
@@ -201,25 +238,17 @@ fn cycles(
             interpolate(left, right, end)
         };
         interval.add(end - previous, last, None);
-        let mean = held_scale.map_or_else(|| interval.area / (end - start), |scale| left.1 * scale);
+        let mean = interval.area / (end - start);
         if !mean.is_finite() {
             return Err(invalid("Cycle average exceeds numeric range"));
         }
         // In particular, a flat cycle at a band edge must stay on that edge.
-        let mean = if held_scale.is_none() {
-            mean.clamp(interval.minimum, interval.maximum)
-        } else {
-            mean
-        };
+        let mean = mean.clamp(interval.minimum, interval.maximum);
         if i < 0 {
             pre_step_averages.push(mean);
         } else {
             averages.push(mean);
-            raw_range = if held_scale.is_some() {
-                [mean, mean]
-            } else {
-                [interval.minimum, interval.maximum]
-            };
+            raw_range = [interval.minimum, interval.maximum];
         }
         start = end;
     }
@@ -407,9 +436,15 @@ mod tests {
             (32., 9.),
         ]
         .into_iter();
-        let StepResponse::Measured(m) =
-            cycles(WINDOW, Some(2.), || Ok(data.next().unwrap())).unwrap()
-        else {
+        let StepResponse::Measured(m) = cycles(
+            WINDOW,
+            Some(StepSample {
+                scale: 2.,
+                schedule: None,
+            }),
+            || Ok(data.next().unwrap()),
+        )
+        .unwrap() else {
             panic!()
         };
         assert_eq!(m.pre_step_averages, [0.; 20]);
@@ -418,6 +453,32 @@ mod tests {
         assert_eq!(m.overshoot_ratio, Some(0.5));
         assert!(m.left_band_again);
         assert_eq!(m.settled_s, None);
+    }
+
+    #[test]
+    fn pi_reads_the_latest_conversion_at_its_own_tick() {
+        // Two conversions per period. The right side of each conversion
+        // is held until the next one. Include a slower independent PI.
+        for (first, period, expected) in [
+            (0., 1., [40., 42., 44.]),
+            (0.5, 1., [41., 43., 45.]),
+            (0.75, 2., [41., 41., 45.]),
+        ] {
+            let mut data = (0..=64).flat_map(|i| {
+                let t = i as f64 * 0.5;
+                [(t, i as f64 - 1.), (t, i as f64)]
+            });
+            let feedback = StepSample {
+                scale: 1.,
+                schedule: Some((first, period)),
+            };
+            let StepResponse::Measured(m) =
+                cycles(WINDOW, Some(feedback), || Ok(data.next().unwrap())).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(m.averages[..3], expected);
+        }
     }
 
     #[test]

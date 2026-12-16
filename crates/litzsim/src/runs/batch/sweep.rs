@@ -178,6 +178,25 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    // Ordinary AC sweeps keep their per-point error reporting. Maps can
+    // reject an invalid grid before starting any step or reserving a journal.
+    pub(super) fn validate_map(&self, automatic: bool) -> Result<(), Value> {
+        let low = self.frequencies[0];
+        let high = *self.frequencies.last().unwrap();
+        if high >= self.reference / 2. || (automatic && low > self.reference / 10.) {
+            return Err(invalid("Sweep outside the available map frequency range"));
+        }
+        for hz in [low, high] {
+            let start = self.warm + self.wait.max(self.settle as f64 / hz);
+            let end = start + self.cycles as f64 / hz;
+            if !end.is_finite() || end <= start {
+                return Err(invalid("Invalid sweep measurement window"));
+            }
+            ac_sweep::window(&self.doc, start, end).map_err(|e| json!(e))?;
+        }
+        Ok(())
+    }
+
     fn with_rows(mut self) -> Self {
         let mut rows = Vec::with_capacity(self.frequencies.len());
         let method = &self.table["settleSelection"]["method"];
@@ -454,8 +473,10 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
             else {
                 return Ok(None);
             };
-            row["runId"] = json!(run_id);
-            row["runDirectory"] = json!(path);
+            if group.scratch.is_none() {
+                row["runId"] = json!(run_id);
+                row["runDirectory"] = json!(path);
+            }
             Ok(Some((path, candidate, start, end)))
         },
         |index, row, admitted: Result<_, Value>| {
@@ -533,7 +554,9 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
                         .unwrap_or_else(|| error("runNotCompleted", "Simulation stopped")));
                 }
                 *row = attempt;
-                row["sizeBytes"] = json!(runs::directory_size(&path).ok());
+                if group.scratch.is_none() {
+                    row["sizeBytes"] = json!(runs::directory_size(&path).ok());
+                }
                 row["solverWarnings"] = json!(status.warnings);
                 measured
             });

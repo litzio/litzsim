@@ -310,7 +310,7 @@ fn admit_record(
     if progress.stopping() {
         return Ok(None);
     }
-    let _admission = admission_lock(&group.root)?;
+    let _admission = admission_lock(group.run_root())?;
     let (path, status) = group.admit_with_case(
         candidate,
         numeric,
@@ -318,8 +318,10 @@ fn admit_record(
         Some((record, base)),
     )?;
     state.current.insert(index, path.clone());
-    state.latest = status.run_id.clone();
-    state.prune(group);
+    if group.scratch.is_none() {
+        state.latest = status.run_id.clone();
+        state.prune(group);
+    }
     Ok(Some((path, status.run_id)))
 }
 

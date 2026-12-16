@@ -11,7 +11,9 @@ use std::sync::{
 };
 
 mod step;
-pub use step::{StepMetrics, StepResponse, StepWindow, sampled_step_response, step_response};
+pub use step::{
+    StepMetrics, StepResponse, StepSample, StepWindow, sampled_step_response, step_response,
+};
 
 const MAGIC: &[u8; 8] = b"LITZWV02";
 const HEADER_SIZE: u64 = 20;

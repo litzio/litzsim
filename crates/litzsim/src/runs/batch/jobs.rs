@@ -176,11 +176,17 @@ impl Progress {
             }
             state.rows.insert(index, row);
         }
-        if state.current.remove(&index).is_some()
+        if let Some(path) = state.current.remove(&index)
             && let Some(group) = group
-            && let Ok(_admission) = admission_lock(&group.root)
         {
-            state.prune(group);
+            if group.scratch.is_some() {
+                // Readers hold this state lock until they finish reading status.
+                drop(state);
+                // The workspace guard also cleans up if a file is still busy.
+                let _ = std::fs::remove_dir_all(path);
+            } else if let Ok(_admission) = admission_lock(&group.root) {
+                state.prune(group);
+            }
         }
     }
 
@@ -525,7 +531,9 @@ impl Progress {
             let s = read_status(path)?;
             let row = &mut table["rows"][index];
             row["status"] = json!("running");
-            row["runId"] = json!(s.run_id);
+            if !state.latest.is_empty() {
+                row["runId"] = json!(s.run_id);
+            }
             row["simulatedTime"] = json!(s.simulated_time);
             row["stopTime"] = json!(s.stop_time);
         }

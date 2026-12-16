@@ -200,8 +200,58 @@ pub fn map_grid(
             consider([*a, m, *b], 1.);
         }
     }
-    if let Some((_, hz, ms)) = best {
+    let Some(((excess, ..), hz, ms)) = best else {
+        return Ok((valid.iter().map(|c| c.hz).collect(), rows(&valid, &margins)));
+    };
+    if excess == 0 {
         return Ok((hz, ms));
     }
-    Ok((valid.iter().map(|c| c.hz).collect(), rows(&valid, &margins)))
+
+    // Only refine a grid that loses at least three cells. A feasible
+    // region may be wholly inside a clean measurement interval.
+    let mut refined = None;
+    let mut try_grid = |targets: [Option<Column>; 3], unrounded: bool| {
+        let [Some(l), Some(m), Some(r)] = targets else {
+            return;
+        };
+        if !(l.hz < m.hz && m.hz < r.hz) {
+            return;
+        }
+        let cols = [l, m, r];
+        let mut candidate = rows(&cols, &margins);
+        if margins.is_empty() && blanks(&cols, &candidate) > 0 {
+            let other = alternative(&cols);
+            if blanks(&cols, &other) == 0 {
+                candidate = other.to_vec();
+            }
+        }
+        let lost = blanks(&cols, &candidate);
+        let score = (
+            lost,
+            candidate != STANDARD,
+            unrounded,
+            -(r.hz / l.hz),
+            (m.hz / anchor).ln().abs(),
+        );
+        if lost < excess + 2 && refined.as_ref().is_none_or(|(old, _)| score < *old) {
+            refined = Some((score, (vec![l.hz, m.hz, r.hz], candidate)));
+        }
+    };
+    for pair in clean.windows(2) {
+        let [(i, a, _), (j, b, _)] = [pair[0], pair[1]];
+        if i + 1 != j {
+            continue;
+        }
+        let width = b.hz - a.hz;
+        for part in 0..=4 {
+            let mid = a.hz + width * part as f64 / 4.;
+            for divisor in [2., 3., 4., 8., 16., 32., 64.] {
+                let gap = width / divisor;
+                let targets = [mid - gap, mid, mid + gap];
+                try_grid(targets.map(rounded), false);
+                try_grid(targets.map(column), true);
+            }
+        }
+    }
+    Ok(refined.map_or((hz, ms), |(_, grid)| grid))
 }
