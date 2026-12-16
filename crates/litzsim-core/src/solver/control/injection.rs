@@ -229,3 +229,60 @@ pub(super) fn reference(
     }
     Ok(slowest)
 }
+
+#[test]
+fn ac_injection_transform_pins_and_compiled_slots_stay_distinct() {
+    use serde_json::json;
+    let mut v: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../examples/digital-pwm-buck.litzsim"
+    ))
+    .unwrap();
+    for id in ["A", "B", "T"] {
+        v["parts"][id] = json!({"type":"constant","parameters":{"value":1}});
+    }
+    v["parts"]["P"] = json!({"type":"alphaBetaToDq","parameters":{}});
+    v["parts"]["D"] = json!({"type":"gain","parameters":{"gain":1}});
+    v["parts"]["Q"] = json!({"type":"gain","parameters":{"gain":1}});
+    v["nets"]["alpha"] = json!(["A.out", "P.alpha"]);
+    v["nets"]["beta"] = json!(["B.out", "P.beta"]);
+    v["nets"]["angle"] = json!(["T.out", "P.theta"]);
+    v["nets"]["direct"] = json!(["P.d", "D.in"]);
+    v["nets"]["quadrature"] = json!(["P.q", "Q.in"]);
+    let source = Document::from_bytes(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let numeric = source.numeric();
+    let inspect = numeric.inspect();
+    let pins: Vec<_> = inspect
+        .signal_flow()
+        .into_iter()
+        .filter(|f| f.from.starts_with("P."))
+        .map(|f| (f.from, f.to))
+        .collect();
+    assert_eq!(pins, [("P.d", vec!["D.in"]), ("P.q", vec!["Q.in"])]);
+    let nets = numeric.circuit().connections();
+    let control = Control::compile(numeric, &nets, &Default::default())
+        .unwrap()
+        .unwrap();
+    let inputs = |id, name| {
+        let b = control
+            .blocks
+            .iter()
+            .find(|b| b.id == id && b.name == name)
+            .unwrap();
+        b.inputs
+            .iter()
+            .map(|&i| (control.blocks[i].id, control.blocks[i].name))
+            .collect::<Vec<_>>()
+    };
+    for name in ["d", "q"] {
+        assert_eq!(
+            inputs("P", name),
+            [("A", "out"), ("B", "out"), ("T", "out")]
+        );
+    }
+    assert_eq!(inputs("D", "out"), [("P", "d")]);
+    assert_eq!(inputs("Q", "out"), [("P", "q")]);
+    assert_eq!(inputs("DPWM1", "shadow"), [("PI_V", "out")]);
+    for gate in ["gateA", "gateB"] {
+        assert!(inputs("DPWM1", gate).is_empty());
+    }
+}

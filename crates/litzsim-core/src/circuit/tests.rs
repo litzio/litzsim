@@ -4189,3 +4189,78 @@ fn fixed_label_group_refuses_to_strand_a_second_crossing() {
         assert!(e.message.contains("common") && e.message.contains("Select"));
     }
 }
+
+#[test]
+fn ac_target_only_ground_in_common_does_not_join_power_stages() {
+    use ac_sweep::tuning::{links, reaches};
+    let mut v: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/buck-ac-sweep.litzsim"))
+            .unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["OtherV"] = v["parts"]["V1"].clone();
+    v["parts"]["OtherR"] = v["parts"]["R1"].clone();
+    v["nets"]["other"] = json!(["OtherV.p", "OtherR.p"]);
+    v["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("OtherV.n"), json!("OtherR.n")]);
+    let source = Document::from_bytes(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let circuit = source.numeric().circuit();
+    let nets = circuit.connections();
+    let graph = links(circuit, &nets, &nets.electrical_nodes(circuit)).unwrap();
+    let reachable = |start, cut| {
+        circuit
+            .parts
+            .keys()
+            .map(String::as_str)
+            .filter(|id| reaches(&graph.edges, start, id, cut))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reachable("OtherV", None), ["OtherR", "OtherV"]);
+    assert_eq!(reachable("INJ", Some("PWM")), ["ERR", "PI", "ZOH_V"]);
+    assert!(reaches(&graph.edges, "INJ", "INJ", None));
+    assert!(!reaches(&graph.edges, "INJ", "OtherV", None));
+}
+
+#[test]
+fn subcircuit_layout_keeps_open_ports_and_states_until_execution() {
+    let mut v = json!({
+        "version":23, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "subcircuits":{"Stage":{"layout":{},"parts":{
+            "i":{"type":"inputPort","parameters":{"side":"left"}},
+            "G":{"type":"gain","parameters":{"gain":2}},
+            "B":{"type":"gain","parameters":{"gain":3},"state":"bypassed"},
+            "Off":{"type":"constant","parameters":{"value":0},"state":"disabled"}
+        },"nets":{"a":["i.p","B.in"],"b":["B.out","G.in"]}}},
+        "parts":{"X":{"type":"subcircuit","definition":"Stage","parameters":{}},
+                 "C":{"type":"constant","parameters":{"value":1}}},"nets":{}
+    });
+    let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap();
+    let open = read(&v);
+    let drawing = open.flatten_for_layout().unwrap();
+    assert!(drawing.0.parts.contains_key("X/Off"));
+    assert!(drawing.0.parts.contains_key("X/B"));
+    // The bypass check runs before the open input check.
+    let error = open.flatten().unwrap_err();
+    assert_eq!(error.reason, Some("bypassedSignalDriver"));
+    assert_eq!(error.target_id.as_deref(), Some("X/B"));
+    v["nets"]["input"] = json!(["C.out", "X.i"]);
+    let source = read(&v);
+    let flat = source.flatten().unwrap();
+    assert_eq!(
+        flat.0.parts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["C", "X/G"]
+    );
+    assert_eq!(
+        flat.inspect()
+            .signal_flow()
+            .into_iter()
+            .find(|f| f.from == "C.out")
+            .unwrap()
+            .to,
+        ["X/G.in"]
+    );
+    let reopened = Document::from_bytes(&source.to_bytes()).unwrap();
+    assert_eq!(source.revision(), reopened.revision());
+    assert_eq!(source.simulation_revision(), reopened.simulation_revision());
+}
