@@ -195,6 +195,35 @@ pub(in crate::circuit) fn links<'a>(
     })
 }
 
+// A second signal (e.g. a slope compensation ramp) can still vary with
+// sample time after cutting INJ. Only explicit constants are time independent
+// by construction. Stop at INJ so the measured side is left untouched.
+fn single_injected_path(
+    circuit: &Circuit,
+    upstream: &Graph<'_>,
+    injection: &str,
+    sampler: &str,
+) -> bool {
+    let mut node = sampler;
+    let mut visited = BTreeSet::new();
+    while node != injection {
+        if !visited.insert(node) {
+            return false;
+        }
+        let mut inputs = upstream
+            .get(node)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&id| circuit.parts[id].kind != "constant");
+        let (Some(input), None) = (inputs.next(), inputs.next()) else {
+            return false;
+        };
+        node = input;
+    }
+    true
+}
+
 fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
     let circuit = doc.circuit();
     let connections = circuit.connections();
@@ -266,6 +295,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
             if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
                 circuit.parts[sampler].sample_timing(sampler)?
                 && circuit.parts[&pwm].kind == "dutyPwm"
+                && single_injected_path(circuit, &upstream, injection, sampler)
                 && sensors.iter().any(|sensor| {
                     circuit.parts[*sensor].kind == "currentSensor"
                         && reaches(&edges, &pwm, sensor, Some(sampler))

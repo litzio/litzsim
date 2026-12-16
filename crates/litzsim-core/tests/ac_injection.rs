@@ -848,6 +848,27 @@ fn tuning_center_sampled_current_pi_keeps_ripple_advice_and_solves_goals() {
         assert!((reply["rows"][0]["phase_deg"].as_f64().unwrap() + 120.).abs() < 1e-10);
     }
 
+    // At onCenter the 0..2 sawtooth contributes D even with AC1 cut.
+    single["parts"]["ZOH_I"]["parameters"]["soc"]["mode"] = json!("onCenter");
+    single["parts"]["MIX"] =
+        json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    single["parts"]["CAR"] = json!({"type":"carrier","parameters":{
+        "frequency_Hz":100000,"waveform":1,"amplitude_pp":2,"offset":1,"phase_deg":0}});
+    single["nets"]["added"] = json!(["AC1.out", "MIX.in1"]);
+    single["nets"]["carrier"] = json!(["CAR.out", "MIX.in2"]);
+    single["nets"]["mixed"] = json!(["MIX.out", "Tag_iL_1.p"]);
+    assert_excluded(&single, "PI_I", "feedback");
+
+    // A merge can be upstream of a single-input filter.
+    single["parts"]["LP"] =
+        json!({"type":"transferFunction","parameters":{"expression":"10000/(s+10000)"}});
+    single["nets"]["mixed"] = json!(["MIX.out", "LP.in"]);
+    single["nets"]["filtered"] = json!(["LP.out", "Tag_iL_1.p"]);
+    assert_excluded(&single, "PI_I", "feedback");
+    single["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":0.2}});
+    let list = candidates(&read(&single), "AC1").unwrap();
+    assert!(list.eligible.iter().any(|c| c.id == "PI_I"));
+
     // A center clock alone doesn't establish a measured current return.
     let mut voltage = split(BUCK, "voltage_sense");
     voltage["parts"]["ZOH_V"]["parameters"]["soc"] = json!({"mode":"onCenter","pwm":"PWM"});
