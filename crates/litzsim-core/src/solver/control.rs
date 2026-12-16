@@ -910,8 +910,16 @@ pub(super) enum GateSource<'a> {
 }
 
 #[derive(Clone)]
+struct CommandRead {
+    reader: usize,
+    source: usize,
+    value: Option<f64>,
+}
+
+#[derive(Clone)]
 pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
+    command_read: Option<CommandRead>,
     order: Vec<usize>,
     feedback: Vec<Vec<FeedbackBlock>>,
     values: Vec<f64>,
@@ -1634,6 +1642,7 @@ impl<'a> Control<'a> {
         }
         Ok(Some(Self {
             blocks,
+            command_read: None,
             order,
             feedback,
             values,
@@ -1922,6 +1931,20 @@ impl<'a> Control<'a> {
                 ),
             )),
         }
+    }
+
+    pub(super) fn watch_command(&mut self, reader: &str, injection: &str) {
+        if let Some(&reader) = self.outputs.get(reader) {
+            self.command_read = Some(CommandRead {
+                reader,
+                source: self.output_index(injection),
+                value: None,
+            });
+        }
+    }
+
+    pub(super) fn take_command_read(&mut self) -> Option<f64> {
+        self.command_read.as_mut()?.value.take()
     }
 
     pub(super) fn duty(&self, index: usize) -> f64 {
@@ -2467,6 +2490,13 @@ impl<'a> Control<'a> {
                 }
                 clock.advance();
                 verify_advance(block.id, clock, nominal)?;
+                // Clocked blocks are skipped during trials. Read the injected
+                // branch before a later evaluation can overwrite its value.
+                if let Some(read) = &mut self.command_read
+                    && read.reader == index
+                {
+                    read.value = Some(self.values[read.source]);
+                }
                 (nominal, clock.period())
             } else {
                 (time, interval)

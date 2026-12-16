@@ -335,6 +335,33 @@ pub fn simulate_with_injections(
     injections: &[AcInjection<'_>],
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    simulate_with_command(document, injections, None, should_stop)
+}
+
+/// Observe only the selected consumer during a direct-injection sweep.
+pub struct CommandTrace<'a> {
+    pub(crate) pin: &'a str,
+    pub(crate) inner_pi: Option<&'a str>,
+    pub(crate) start: f64,
+    pub(crate) samples: Vec<(f64, f64)>,
+}
+
+impl CommandTrace<'_> {
+    fn record(&mut self, time: f64, value: f64) {
+        // Only the last pre-window hold contributes to the measurement.
+        if time <= self.start {
+            self.samples.clear();
+        }
+        self.samples.push((time, value));
+    }
+}
+
+pub fn simulate_with_command(
+    document: &Document,
+    injections: &[AcInjection<'_>],
+    command: Option<&mut CommandTrace<'_>>,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let flat = document.flatten()?;
     let document = flat.numeric();
     let request = match injections {
@@ -351,7 +378,7 @@ pub fn simulate_with_injections(
             ));
         }
     };
-    finite_switch::simulate(document, request, should_stop)
+    finite_switch::simulate(document, request, command, should_stop)
 }
 
 fn next_discontinuity(

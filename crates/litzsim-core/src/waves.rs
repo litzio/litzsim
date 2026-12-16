@@ -2051,6 +2051,38 @@ struct Interval {
     integral: Fundamental,
 }
 
+/// Integrate constant segments, including partial holds at both boundaries.
+/// Removing the first level reduces DC cancellation over whole cycles.
+pub(crate) fn held_tone(
+    samples: &[(f64, f64)],
+    hz: f64,
+    start: f64,
+    end: f64,
+) -> Option<(Fundamental, f64)> {
+    let first = samples
+        .partition_point(|&(t, _)| t <= start)
+        .checked_sub(1)?;
+    let offset = samples[first].1;
+    let mut interval = Interval::new(0.);
+    let mut left = start;
+    for (i, &(time, level)) in samples.iter().enumerate().skip(first) {
+        if time >= end {
+            break;
+        }
+        let right = samples.get(i + 1).map_or(end, |s| s.0.min(end));
+        let h = right - left;
+        if h > 0. {
+            let value = level - offset;
+            interval.previous = value;
+            interval.add(h, value, Some(&FourierWeights::new(hz, left, h)));
+        }
+        left = right;
+    }
+    let width = end - start;
+    let ac_power = interval.square / width - (interval.area / width).powi(2);
+    Some((interval.fundamental(width), ac_power))
+}
+
 impl Interval {
     fn new(first: f64) -> Self {
         Self {

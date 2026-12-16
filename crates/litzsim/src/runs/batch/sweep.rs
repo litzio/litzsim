@@ -234,19 +234,28 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
                         if let Some(observe) = progress.on_attempt {
                             observe(progress, index, row);
                         }
+                        let mut command = analysis.command_trace(start);
                         runs::stage_simulation(&path, &Default::default(), |observe| {
                             litzsim_core::waves::record_only(&analysis.channels, || {
-                                solver::simulate_with_injections(&candidate, &[tone], observe)
+                                solver::simulate_with_command(
+                                    &candidate,
+                                    &[tone],
+                                    command.as_mut(),
+                                    observe,
+                                )
                             })
                         })?;
                         let retry;
                         (retry, measured) =
                             match WaveIndex::default().for_measurement(&path.join(runs::STAGED)) {
-                                Ok(wave) => {
-                                    analysis.measure(&wave, tone, [start, end], &mut attempt, |e| {
-                                        runs::wave_request_error(wave.channels(), e)
-                                    })
-                                }
+                                Ok(wave) => analysis.measure(
+                                    &wave,
+                                    tone,
+                                    [start, end],
+                                    command.as_ref(),
+                                    &mut attempt,
+                                    |e| runs::wave_request_error(wave.channels(), e),
+                                ),
                                 Err(e) => (false, Err(io_error(e))),
                             };
                         if explicit_settle || !retry {
