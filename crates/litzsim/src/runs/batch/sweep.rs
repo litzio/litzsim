@@ -1,166 +1,42 @@
 use super::{Progress, RunGroup, admit_record, default_jobs, error, parallel_rows};
-use crate::runs::{self, Response, State, io_error, measure_waveform, sweeps::Journal};
+use crate::runs::{self, Response, State, io_error, sweeps::Journal};
 use litzsim_core::{
     circuit::{
         self, Document,
-        ac_sweep::{self, Limit},
+        ac_sweep::{
+            self, Limit,
+            measurement::{Analysis, RETRY_CYCLES, summarize},
+        },
+        step::ac_target,
     },
     solver::{self, AcInjection},
-    waves::{FrequencyRatio, Recording, WaveIndex},
+    waves::WaveIndex,
 };
-use serde::Deserialize;
+mod plan;
+pub(crate) use litzsim_core::circuit::ac_sweep::measurement::measured_point;
+use plan::invalid;
+pub use plan::preview;
+pub(super) use plan::working_plan;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{ffi::OsString, path::Path};
 
 const AUTO_FRACTION: f64 = 0.02;
-const RETRY_CYCLES: [usize; 3] = [9, 27, 81];
-const RETRY_DB: f64 = 0.2;
-const RETRY_DEG: f64 = 2.;
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-struct Settings {
-    block_id: Option<String>,
-    mode: Option<String>,
-    input: Option<String>,
-    output: Option<String>,
-    #[serde(rename = "from_Hz")]
-    from: Option<f64>,
-    #[serde(rename = "to_Hz")]
-    to: Option<f64>,
-    per_decade: Option<usize>,
-    peak: Option<f64>,
-    #[serde(rename = "warmup_s")]
-    warm: Option<f64>,
-    #[serde(rename = "minSettle_s")]
-    wait: Option<f64>,
-    settle_cycles: Option<usize>,
-    cycles: Option<usize>,
-    jobs: Option<usize>,
-}
-
-fn invalid(msg: impl Into<String>) -> Value {
-    error("invalidRequest", msg)
-}
-
-fn parse(raw: &str) -> Result<Settings, Value> {
-    serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))
-}
-
-pub fn preview(source: &Document, raw: &str) -> Response {
-    let mut reply = json!({"ok":true,"revision":source.revision(),
-        "candidates":source.configured_injections(),"channels":{},
-        "frequencies_Hz":[], "count":0,"aboveRecommendedBand":[],"frequencyOutOfRange":[]});
-    let inspect = (|| -> Result<(), Value> {
-        let settings = parse(raw)?;
-        if settings.block_id.is_none() {
-            if let Ok(units) = source.recorded_channel_units() {
-                reply["channels"] = json!(units);
-            }
-            return Ok(());
-        }
-        request_plan(source, settings, Some(&mut reply))?;
-        Ok(())
-    })();
-    if let Err(err) = inspect {
-        reply["error"] = err;
-    }
-    Ok(reply)
-}
 
 pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let file = file.canonicalize().map_err(io_error)?;
     let source = circuit::open(&file).map_err(|e| json!(e))?;
-    let plan = cli_plan(&source.document, options)?.with_rows();
+    let plan = plan::cli_plan(&source.document, options)?.with_rows();
     let group = RunGroup::acquire(&file)?;
     let table = run(plan, group, &Progress::default())?;
     print_summary(&table);
     Ok(table)
 }
 
-fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, Value> {
-    let mut args = BTreeMap::new();
-    let mut iter = options.iter();
-    while let Some(arg) = iter.next() {
-        let key = arg
-            .to_str()
-            .ok_or_else(|| invalid("Expected UTF-8 option"))?;
-        let value = if key == "--loop" {
-            ""
-        } else {
-            iter.next()
-                .and_then(|v| v.to_str())
-                .filter(|s| !s.is_empty() && !s.starts_with("--"))
-                .ok_or_else(|| invalid(format!("Missing value for {key}")))?
-        };
-        if args.insert(key, value).is_some() {
-            return Err(invalid(format!("Duplicate {key}")));
-        }
-    }
-    let id = args
-        .remove("--inject")
-        .ok_or_else(|| invalid("Specify --inject ID"))?;
-    let loop_gain = args.remove("--loop").is_some();
-    let input = args.remove("--input").map(String::from);
-    let output = args.remove("--output").map(String::from);
-    if (loop_gain && (input.is_some() || output.is_some())) || (!loop_gain && output.is_none()) {
-        return Err(invalid(
-            "Specify --loop or --output CHANNEL [--input CHANNEL]",
-        ));
-    }
-    let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
-    let mut number = |key: &str| match args.remove(key) {
-        Some(v) => v
-            .parse::<f64>()
-            .ok()
-            .filter(|x| x.is_finite() && *x >= 0.)
-            .map(Some)
-            .ok_or_else(|| invalid(format!("Expected finite nonnegative {key}"))),
-        None => Ok(None),
-    };
-    let from = number("--from-hz")?;
-    let to = number("--to-hz")?;
-    let warm = number("--warmup-s")?;
-    let wait = number("--min-settle-s")?;
-    let peak = number("--peak")?;
-    validate_range(from.unwrap_or(100.), to.unwrap_or(reference / 10.), peak)?;
-    let mut count = |key: &str| match args.remove(key) {
-        Some(v) => v
-            .parse::<usize>()
-            .ok()
-            .filter(|n| *n > 0 || key == "--settle-cycles")
-            .map(Some)
-            .ok_or_else(|| invalid(format!("Invalid count for {key}"))),
-        None => Ok(None),
-    };
-    let per_decade = count("--per-decade")?;
-    let settle_cycles = count("--settle-cycles")?;
-    let cycles = count("--cycles")?;
-    let jobs = count("--jobs")?;
-    if let Some(key) = args.keys().next() {
-        return Err(invalid(format!("Unknown option {key}")));
-    }
-    let settings = Settings {
-        block_id: Some(id.into()),
-        mode: Some(if loop_gain { "loop" } else { "transfer" }.into()),
-        input,
-        output,
-        from,
-        to,
-        warm,
-        wait,
-        peak,
-        per_decade,
-        settle_cycles,
-        cycles,
-        jobs,
-    };
-    prepare(source, settings, reference, None)
-}
-
 pub(super) struct Plan {
     pub table: Value,
     measured_document: Value,
+    selection: Option<ac_target::Selection>,
+    inner: Option<(Document, ac_target::Request)>,
     doc: Document,
     limits: Vec<Limit>,
     id: String,
@@ -216,156 +92,6 @@ impl Plan {
     }
 }
 
-fn validate_range(from: f64, to: f64, peak: Option<f64>) -> Result<(), Value> {
-    if from <= 0. || from > to || peak == Some(0.) {
-        return Err(invalid("Expected 0 < from-hz <= to-hz and positive peak"));
-    }
-    Ok(())
-}
-
-pub(super) fn working_plan(source: &Document, expected: &str, raw: &str) -> Result<Plan, Value> {
-    let actual = source.revision();
-    if actual != expected {
-        return Err(
-            json!({"code":"revisionConflict","message":"Circuit revision conflict","expected":expected,"actual":actual}),
-        );
-    }
-    Ok(request_plan(source, parse(raw)?, None)?.with_rows())
-}
-
-fn request_plan(
-    source: &Document,
-    options: Settings,
-    mut preview: Option<&mut Value>,
-) -> Result<Plan, Value> {
-    let id = options
-        .block_id
-        .as_deref()
-        .ok_or_else(|| invalid("Specify blockId"))?;
-    let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
-    let mut units = source.recorded_channel_units().map_err(|e| json!(e))?;
-    for suffix in ["in", "out"] {
-        units.insert(format!("{id}_{suffix}"), "1");
-    }
-    if let Some(reply) = preview.as_deref_mut() {
-        reply["channels"] = json!(units);
-        reply["reference_Hz"] = json!(reference);
-        reply["defaults"] = json!({
-            "from_Hz":100., "to_Hz":reference/10., "validRange":reference/10. >= 100.,
-            "warmup_s":source.stop_time_s(), "perDecade":10, "settleCycles":3, "cycles":8, "jobs":default_jobs()
-        });
-    }
-    let plan = prepare(source, options, reference, preview)?;
-    // Serve can diagnose these before starting. CLI keeps its row errors.
-    if plan.peak.is_none() {
-        peak_window(plan.warm, reference)?;
-    }
-    if let Some(name) = plan.channels.iter().find(|name| !units.contains_key(*name)) {
-        return Err(invalid(format!("Unknown channel {name}")));
-    }
-    Ok(plan)
-}
-
-fn prepare(
-    source: &Document,
-    options: Settings,
-    reference: f64,
-    preview: Option<&mut Value>,
-) -> Result<Plan, Value> {
-    let id = options.block_id.unwrap();
-    let from = options.from.unwrap_or(100.);
-    let to = options.to.unwrap_or(reference / 10.);
-    let warm = options.warm.unwrap_or_else(|| source.stop_time_s());
-    let explicit_settle = options.wait.is_some();
-    let wait = options.wait.unwrap_or(0.);
-    let density = options.per_decade.unwrap_or(10);
-    let settle = options.settle_cycles.unwrap_or(3);
-    let cycles = options.cycles.unwrap_or(8);
-    let jobs = options.jobs.unwrap_or_else(default_jobs);
-    if from < 0. || to < 0. || warm < 0. || wait < 0. || options.peak.is_some_and(|p| p < 0.) {
-        return Err(invalid("Expected nonnegative times, frequencies and peak"));
-    }
-    validate_range(from, to, options.peak)?;
-    if density == 0 || cycles == 0 || jobs == 0 {
-        return Err(invalid("Expected positive perDecade, cycles and jobs"));
-    }
-    let frequencies = grid(from, to, density)?;
-    if let Some(reply) = preview {
-        reply["count"] = json!(frequencies.len());
-        reply["frequencies_Hz"] = json!(frequencies);
-        reply["aboveRecommendedBand"] = json!(
-            frequencies
-                .iter()
-                .filter(|&&hz| hz > reference / 10.)
-                .collect::<Vec<_>>()
-        );
-        reply["frequencyOutOfRange"] = json!(
-            frequencies
-                .iter()
-                .filter(|&&hz| hz >= reference / 2.)
-                .collect::<Vec<_>>()
-        );
-    }
-    let (loop_gain, channels) = match (
-        options.mode.as_deref().unwrap_or("loop"),
-        options.input,
-        options.output,
-    ) {
-        ("loop", None, None) => (true, [format!("{id}_out"), format!("{id}_in")]),
-        ("transfer", input, Some(output)) => (
-            false,
-            [input.unwrap_or_else(|| format!("{id}_out")), output],
-        ),
-        _ => {
-            return Err(invalid(
-                "Specify loop or transfer with output and optional input",
-            ));
-        }
-    };
-    let (doc, limits) = ac_sweep::recording(source, &id, &channels).map_err(|e| json!(e))?;
-    let peak = options.peak;
-    let method = peak.map(|_| json!({"method":"explicit"}));
-    let selection = if explicit_settle {
-        json!({"method":"explicit","minSettle_s":wait})
-    } else {
-        json!({"method":"automatic", "retryCycles":RETRY_CYCLES,
-               "gainThreshold_dB":RETRY_DB, "phaseThreshold_deg":RETRY_DEG})
-    };
-    let settings = json!({
-        "settleSelection": selection,
-        "blockId": id, "peak": peak, "peakSelection": method, "start_s": warm,
-        "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
-        "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
-    });
-    let mut table = json!({
-        "ok": false, "baseRevision": source.revision(),
-        "simulationRevision": source.simulation_revision(),
-        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
-    });
-    table["settings"]["from_Hz"] = json!(from);
-    table["settings"]["to_Hz"] = json!(to);
-    table["settings"]["perDecade"] = json!(density);
-    table["settings"]["jobs"] = json!(jobs);
-    Ok(Plan {
-        table,
-        measured_document: json!(source),
-        doc,
-        limits,
-        id,
-        channels,
-        loop_gain,
-        reference,
-        frequencies,
-        warm,
-        wait,
-        explicit_settle,
-        settle,
-        cycles,
-        jobs,
-        peak,
-    })
-}
-
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
     run_in(plan, &group, progress)
 }
@@ -374,8 +100,10 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
     let Plan {
         mut table,
         measured_document,
-        doc,
-        limits,
+        selection,
+        inner,
+        mut doc,
+        mut limits,
         id,
         channels,
         loop_gain,
@@ -391,30 +119,40 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
     } = plan;
     let id = id.as_str();
     let resident = progress.report_rows;
-    let peak = match peak {
-        Some(peak) => peak,
-        None => match automatic_peak(&doc, id, warm, reference, progress) {
-            Ok((peak, method)) => {
-                table["peak"] = json!(peak);
-                table["peakSelection"] = method.clone();
-                table["settings"]["peak"] = json!(peak);
-                table["settings"]["peakSelection"] = method;
-                peak
+    let initialize = (|| {
+        if let Some((original, request)) = inner {
+            let _slot = progress.slot();
+            let copy = ac_target::prepare(&original, &request, || progress.stopping())
+                .map_err(|e| json!(e))?;
+            (doc, limits) = ac_sweep::recording_for(&copy.sweep, id, &channels, selection.as_ref())
+                .map_err(|e| json!(e))?;
+            table["operatingPoint"] = json!(copy.operating_point);
+        }
+        if let Some(value) = peak {
+            return Ok(value);
+        }
+        let (peak, method) = automatic_peak(&doc, id, warm, reference, progress)?;
+        table["peak"] = json!(peak);
+        table["peakSelection"] = method.clone();
+        table["settings"]["peak"] = json!(peak);
+        table["settings"]["peakSelection"] = method;
+        Ok(peak)
+    })();
+    let peak = match initialize {
+        Ok(peak) => peak,
+        Err(err) if resident => {
+            let journal = Journal::start(group, &table, measured_document)?;
+            if progress.stopping() {
+                table["state"] = json!("canceled");
+            } else {
+                table["state"] = json!("failed");
+                table["error"] = err;
             }
-            Err(err) if resident => {
-                let journal = Journal::start(group, &table, measured_document)?;
-                if progress.stopping() {
-                    table["state"] = json!("canceled");
-                } else {
-                    table["state"] = json!("failed");
-                    table["error"] = err;
-                }
-                summarize(&mut table);
-                journal.finish(&table)?;
-                return Ok(table);
-            }
-            Err(err) => return Err(err),
-        },
+            summarize(&mut table);
+            journal.finish(&table)?;
+            return Ok(table);
+        }
+        Err(err) => return Err(err),
     };
     if resident {
         progress.lock().sweep = table.clone();
@@ -425,17 +163,10 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     // Only the summary records grid and scheduling options.
     let mut settings = table["settings"].clone();
-    for key in ["from_Hz", "to_Hz", "perDecade", "jobs"] {
+    for key in ["from_Hz", "to_Hz", "perDecade", "points", "jobs"] {
         settings.as_object_mut().unwrap().remove(key);
     }
-    let mut recorded = channels.to_vec();
-    recorded.extend(limits.iter().map(|limit| limit.channel.clone()));
-    let analysis = Analysis {
-        channels: &channels,
-        limits: &limits,
-        loop_gain,
-        cycles,
-    };
+    let analysis = Analysis::new(channels, loop_gain, &limits, selection.as_ref(), cycles);
     parallel_rows(
         progress,
         &mut rows,
@@ -504,17 +235,21 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
                             observe(progress, index, row);
                         }
                         runs::stage_simulation(&path, &Default::default(), |observe| {
-                            litzsim_core::waves::record_only(&recorded, || {
+                            litzsim_core::waves::record_only(&analysis.channels, || {
                                 solver::simulate_with_injections(&candidate, &[tone], observe)
                             })
                         })?;
-                        measured = WaveIndex::default()
-                            .for_measurement(&path.join(runs::STAGED))
-                            .map_err(io_error)
-                            .and_then(|wave| {
-                                analysis.measure(&wave, tone, start, end, &mut attempt)
-                            });
-                        if explicit_settle || measured.is_err() || !needs_retry(&attempt) {
+                        let retry;
+                        (retry, measured) =
+                            match WaveIndex::default().for_measurement(&path.join(runs::STAGED)) {
+                                Ok(wave) => {
+                                    analysis.measure(&wave, tone, [start, end], &mut attempt, |e| {
+                                        runs::wave_request_error(wave.channels(), e)
+                                    })
+                                }
+                                Err(e) => (false, Err(io_error(e))),
+                            };
+                        if explicit_settle || !retry {
                             break;
                         }
                         let Some(next) = retries.next() else { break };
@@ -698,12 +433,6 @@ fn print_summary(table: &Value) {
     }
 }
 
-fn needs_retry(row: &Value) -> bool {
-    let diff = &row["halfWindowDifference"];
-    matches!((diff["gain_dB"].as_f64(), diff["phase_deg"].as_f64()),
-        (Some(db), Some(deg)) if db > RETRY_DB || deg > RETRY_DEG)
-}
-
 // The run is still private to this point. Never restart a stopped run or
 // expose a completed status with an earlier waveform and a later window.
 fn restart(
@@ -782,32 +511,6 @@ fn restart(
     Ok(true)
 }
 
-pub(crate) fn measured_point(r: &Value) -> Option<ac_sweep::Point> {
-    if r["status"] != "completed" {
-        return None;
-    }
-    Some(ac_sweep::Point {
-        hz: r["frequency_Hz"].as_f64()?,
-        gain_db: r["gain_dB"].as_f64()?,
-        phase_deg: r["phase_deg"].as_f64()?,
-        warned: ["warnings", "solverWarnings"]
-            .iter()
-            .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
-    })
-}
-
-pub(in crate::runs) fn summarize(table: &mut Value) {
-    let loop_gain = table["settings"]["mode"] == "loop";
-    let rows = table["rows"].as_array_mut().unwrap();
-    let result = ac_sweep::response(rows.iter().map(measured_point), loop_gain);
-    for (row, phase) in rows.iter_mut().zip(result.phases) {
-        row["unwrappedPhase_deg"] = json!(phase);
-    }
-    table["gainCrossings"] = json!(result.gain_crossings);
-    table["phaseCrossings"] = json!(result.phase_crossings);
-    table["summary"] = json!(result.summary);
-}
-
 fn print_table(rows: &[Value]) {
     eprintln!("Hz\tdB\tphase_deg\tstatus");
     for row in rows {
@@ -831,23 +534,6 @@ fn print_table(rows: &[Value]) {
             row["error"]["message"].as_str().unwrap_or("")
         );
     }
-}
-
-fn grid(from: f64, to: f64, density: usize) -> Result<Vec<f64>, Value> {
-    let mut frequencies = vec![];
-    for i in 0..=10_000 {
-        let hz = from * 10_f64.powf(i as f64 / density as f64);
-        if hz >= to * (1. - 8. * f64::EPSILON) && (i != 0 || from == to) {
-            break;
-        }
-        frequencies.push(hz);
-    }
-    if frequencies.len() >= 10_000 {
-        return Err(error("invalidRequest", "At most 10,000 points per sweep"));
-    }
-    frequencies.push(to);
-
-    Ok(frequencies)
 }
 
 fn automatic_peak(
@@ -901,94 +587,6 @@ fn peak_window(warm: f64, reference: f64) -> Result<f64, Value> {
 
 fn warn(row: &mut Value, code: &str) {
     row["warnings"].as_array_mut().unwrap().push(json!(code));
-}
-
-struct Analysis<'a> {
-    channels: &'a [String; 2],
-    limits: &'a [Limit],
-    loop_gain: bool,
-    cycles: usize,
-}
-
-impl Analysis<'_> {
-    fn measure(
-        &self,
-        wave: &Recording,
-        tone: AcInjection<'_>,
-        start: f64,
-        end: f64,
-        row: &mut Value,
-    ) -> Result<(), Value> {
-        let response = |a, b| {
-            let m = measure_waveform(wave, self.channels, a, b, Some(tone.frequency_hz))?;
-            let component = |i: usize| {
-                m.channels[i].fundamental.flatten().ok_or_else(|| {
-                    error(
-                        "incompleteWindow",
-                        "Recording does not cover the measurement window",
-                    )
-                })
-            };
-            let input = component(0)?;
-            let mut output = component(1)?;
-            if self.loop_gain {
-                output.re = -output.re;
-                output.im = -output.im;
-            }
-            Ok::<_, Value>((
-                FrequencyRatio::new(input, output),
-                input.re.hypot(input.im),
-                output.re.hypot(output.im),
-            ))
-        };
-        let (ratio, input, output) = response(start, end)?;
-        row["referenceAmplitude"] = json!(input);
-        row["responseAmplitude"] = json!(output);
-        // A PI output and a PWM command can share a channel but have different bounds.
-        for limit in self.limits {
-            let stats =
-                measure_waveform(wave, std::slice::from_ref(&limit.channel), start, end, None)?;
-            let s = &stats.channels[0];
-            if s.minimum.is_some_and(|x| x <= limit.min)
-                || s.maximum.is_some_and(|x| x >= limit.max)
-            {
-                warn(row, "clipped");
-                break;
-            }
-        }
-        if ratio.status != "completed" {
-            if ratio.status == "noResponse" {
-                warn(row, "weakResponse");
-            }
-            return Err(error(ratio.status, "Cannot form a frequency ratio"));
-        }
-        // A complete window can still span a half-period between two
-        // recorded samples. Interpolation cannot recover the missing tone.
-        let sparse = wave
-            .has_sparse_interval(start, end, tone.frequency_hz)
-            .map_err(io_error)?;
-        let mut weak = sparse || (self.loop_gain && output < 0.001 * tone.peak);
-        if self.cycles.is_multiple_of(2) {
-            let mid = start + (end - start) / 2.;
-            let (a, ..) = response(start, mid)?;
-            let (b, ..) = response(mid, end)?;
-            weak |= match (a.gain_db, b.gain_db, a.phase_deg, b.phase_deg) {
-                (Some(x), Some(y), Some(p), Some(q)) => {
-                    let gain = (x - y).abs();
-                    let phase = ((p - q + 180.).rem_euclid(360.) - 180.).abs();
-                    row["halfWindowDifference"] = json!({"gain_dB":gain,"phase_deg":phase});
-                    gain > 1. || phase > 5.
-                }
-                _ => true,
-            };
-        }
-        if weak {
-            warn(row, "weakResponse");
-        }
-        row["gain_dB"] = json!(ratio.gain_db);
-        row["phase_deg"] = json!(ratio.phase_deg);
-        Ok(())
-    }
 }
 
 #[cfg(windows)]

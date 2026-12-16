@@ -410,6 +410,28 @@ litzsim ac-sweep inner.litzsim --inject $plan.selection.injection --loop
 
 상주 모드에서는 `op`에 `acTarget` 또는 사본을 포함하는 `acTargetCopy`를 넣고 `document`와 `target`을 보냅니다. 예를 들어 `target`은 `{"blockId":"PI","output":"L1_A","reference":"PI_out"}`입니다. `blockId`, `pin`, `net` 중 하나를 지정하고 필요할 때 `injectAt`으로 위치를 바꿉니다.
 
+### 한 번 측정하고 응답 바꾸기
+
+`ac-sweep`에 [대상 선택](#ac-스윕-대상과-실행-사본)과 같은 `--block`, `--pin`, `--net` 중 하나를 줍니다. 필요하면 `--inject-at`으로 교란 위치를, `--output`과 `--reference`로 처음 볼 응답을 정합니다. 실행 사본은 자동으로 만들고 결과는 원본에 연결합니다.
+
+```powershell
+$file = "examples/buck-ac-sweep.litzsim"
+$loop = litzsim ac-sweep $file --block PI --points 21 | ConvertFrom-Json
+$loop.selection.responses
+$id = $loop.sweepId
+$plant = (litzsim ac-response $file --sweep $id --output VC_V --reference PI_out | ConvertFrom-Json).sweep
+$comp = (litzsim ac-response $file --sweep $id --output PI_out --reference ERR_out | ConvertFrom-Json).sweep
+$plant.rows[0]
+$comp.summary
+```
+
+- `--points N`은 양 끝을 포함한 로그 간격 N점입니다. 범위가 있으면 2–10,000점, 양 끝이 같으면 1점입니다. `--per-decade`와 함께 쓸 수 없습니다. 두 옵션을 생략하면 기존처럼 10배마다 10점입니다. 기존 `--inject` 실행에도 `--points`를 쓸 수 있습니다.
+- `ac-response`는 측정 당시의 회로와 [스윕 요약](runs.md#ac-스윕-요약)만 읽습니다. `selection.signals`에서 다른 두 채널을 골라도 됩니다. 부호는 제시된 식을 따르고 직접 고른 쌍은 +1입니다. `--sign -1` 또는 `--sign 1`로 바꿀 수 있습니다. 루프 이득으로 제시된 **−교란 직전 ÷ 직후**에서만 안정 여유를 구합니다. 교란이 기준에서 출력으로 가는 길을 끊으면 `injectionBetween`과 함께 `expected`에 직후 채널이 나옵니다.
+- 자동 정착은 `selection.responses` 중 하나라도 앞뒤 절반의 차이가 0.2 dB 또는 2°를 넘으면 해당 주파수를 함께 다시 잽니다. 마지막 창에서 기준을 넘은 응답에만 `unsettled`를 표시합니다. 직접 고른 쌍도 같은 창으로 판정합니다. 조회하면 대기 시간과 실행 ID가 그대로 유지됩니다.
+- 앞뒤 차이가 1 dB 또는 5°를 넘으면 `weakResponse`, 반주기 이상의 기록 공백에는 `sparseSamples`, 주입 경로 한계에 닿으면 `clipped`를 표시합니다. 기준 기본파가 전체 또는 한쪽 절반에서 사라지거나 교란 직전·직후를 기준으로 쓸 때 그 진폭이 주입 피크의 0.1% 미만이면 `weakReference`가 나옵니다.
+- 가변 PWM 주파수·위상 지령을 쓰는 쌍은 기본파 실효값을 직류와 기본파를 뺀 잔차 실효값과 비교합니다. `commandSnr_dB`가 13 dB 미만이면 `weakCommand`가 나옵니다. 피크를 바꿔 재확인하세요. [검증 범위](../spikes/2026-12-16-plant-response-from-feedback.md)에 따라 벅 듀티에는 이 기준을 적용하지 않습니다.
+- `continuousCommand`는 직접 교란한 연속 지령을 그대로 사용했다는 뜻입니다. `sampleAt` 단자에서 실제로 읽고 유지한 지령과 위상이 다를 수 있습니다.
+
 ### AC 스윕
 
 [폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. `ZOH_V`는 PWM 주기가 시작될 때마다 전압을 읽습니다. `fsw`를 바꾸면 스위칭 주파수와 표본 주파수가 함께 바뀝니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
@@ -450,7 +472,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 `runDirectory`의 `case.json`에 원본 `baseRevision`, `injection`(블록, 주파수, 실제 피크, 시작 시각, 모드와 채널, 정착·측정 설정), `window`(측정 시작과 끝)가 남습니다. 한 점을 재현하려면 같은 폴더의 `circuit.litzsim`에 `ac-sweep`을 실행하고 두 끝에 같은 주파수, `--peak`에 실제 피크, `--warmup-s`에 `start_s`, `--min-settle-s`에 해당 행의 `settle_s`를 넣고 나머지 설정을 맞춥니다. 같은 점을 다시 잴 때는 실행 폴더 하나를 사용하며 최종 시도의 파형과 설정만 남습니다. [자동 정리](runs.md#실행-보관과-정리)된 점은 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시하고 `runId`와 측정값은 유지합니다. `sizeBytes`는 정리 전에 측정한 실행 폴더 크기입니다. 표와 교차는 [스윕 요약](runs.md#ac-스윕-요약)에서 다시 읽습니다.
 
-점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
+대상 선택 실행은 선택 가능한 신호를 함께 기록하므로 파형 용량이 커집니다. `--inject`로 한 쌍을 측정하면 점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
 
 ### PI 응답 지도
 

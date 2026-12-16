@@ -1893,7 +1893,7 @@ pub struct Statistics<'a> {
     pub fundamental: Option<Option<Fundamental>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Fundamental {
     pub re: f64,
     pub im: f64,

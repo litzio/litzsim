@@ -11,7 +11,7 @@ use crate::{solver, waves::Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, Debug, Deserialize)]
+#[derive(Default, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub block_id: Option<String>,
@@ -290,6 +290,12 @@ impl<'a> Path<'a> {
 
 pub fn check(source: &Document, request: &Request) -> Result<Selection, Error> {
     Ok(resolve(source, request, None)?.selection)
+}
+
+/// Resolve a runnable topology without integrating the inner-loop operating
+/// point. Its placeholder must be replaced by prepare before simulation.
+pub fn preview(source: &Document, request: &Request) -> Result<Prepared, Error> {
+    resolve(source, request, None)
 }
 
 pub fn prepare(

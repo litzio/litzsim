@@ -1,6 +1,6 @@
 mod tuning;
 use crate::runs::{self, Runs};
-use litzsim_core::circuit::step::ac_target;
+use litzsim_core::circuit::{ac_sweep::measurement::Pair, step::ac_target};
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode, SubcircuitSource},
     layout::{Layout, layout},
@@ -384,6 +384,30 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         }
         [cmd, file, options @ ..] if cmd == "tuning-candidates" || cmd == "tuning-preview" => {
             return tuning::cli(cmd == "tuning-preview", Path::new(file), options);
+        }
+        [cmd, file, args @ ..] if cmd == "ac-response" => {
+            let mut options = std::collections::BTreeMap::new();
+            for option in args.chunks(2) {
+                let [key, value] = option else {
+                    return Err(usage());
+                };
+                if options.insert(text_arg(key)?, text_arg(value)?).is_some() {
+                    return Err(usage());
+                }
+            }
+            let id = options.remove("--sweep").ok_or_else(usage)?;
+            let pair = Pair {
+                output: options.remove("--output").ok_or_else(usage)?.into(),
+                reference: options.remove("--reference").ok_or_else(usage)?.into(),
+                sign: options
+                    .remove("--sign")
+                    .map(|s| s.parse().map_err(|_| usage()))
+                    .transpose()?,
+            };
+            if !options.is_empty() {
+                return Err(usage());
+            }
+            return runs::sweeps::response(Path::new(file), id, pair);
         }
         [cmd, file, options @ ..] if cmd == "ac-sweep" => {
             return runs::batch::sweep::execute(Path::new(file), options);
@@ -919,6 +943,7 @@ struct Request<'a> {
     block_id: Option<&'a str>,
     goal: Option<circuit::ac_sweep::tuning::Goal>,
     target: Option<ac_target::Request>,
+    pair: Option<Pair>,
     sweeps: Option<bool>,
     settings: Option<&'a RawValue>,
     batch: Option<&'a RawValue>,
@@ -1289,6 +1314,11 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             Ok(success(json!({"values":values})))
         }
         "tuningCandidates" | "tuningPreview" => tuning::serve(&request),
+        "acResponse" => runs::sweeps::response(
+            &required(request.file, "file")?,
+            required(request.sweep_id, "sweepId")?,
+            required(request.pair, "pair")?,
+        ),
         "acSweepPreview" => runs::batch::sweep::preview(
             &document(required(request.document, "document")?)?,
             request.settings.map_or("{}", RawValue::get),
