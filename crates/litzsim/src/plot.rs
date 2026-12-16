@@ -266,6 +266,7 @@ pub fn export(path: &Path, out: &Path, args: &[OsString]) -> Result<Value, Value
     let view = wave
         .view(&names, from, to, WIDTH * 2)
         .map_err(|e| wave_request_error(wave.channels(), e))?;
+    drop(wave);
     if view.channels[0].points.is_empty() {
         return Err(request_error("No recorded rows in the selected interval"));
     }
