@@ -1,5 +1,6 @@
 mod tuning;
 use crate::runs::{self, Runs};
+use litzsim_core::circuit::step::ac_target;
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode, SubcircuitSource},
     layout::{Layout, layout},
@@ -275,6 +276,32 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return with_layout(&opened.document, scope, |drawing| {
                 crate::schematic::export(drawing, out, issues)
             });
+        }
+        [cmd, file, args @ ..] if cmd == "ac-target" => {
+            let mut target = ac_target::Request::default();
+            let mut copy = false;
+            let mut args = args.iter();
+            while let Some(flag) = args.next() {
+                let slot = match text_arg(flag)? {
+                    "--block" => &mut target.block_id,
+                    "--pin" => &mut target.pin,
+                    "--net" => &mut target.net,
+                    "--inject-at" => &mut target.inject_at,
+                    "--output" => &mut target.output,
+                    "--reference" => &mut target.reference,
+                    "--copy" if !copy => {
+                        copy = true;
+                        continue;
+                    }
+                    _ => return Err(usage()),
+                };
+                if slot.is_some() {
+                    return Err(usage());
+                }
+                *slot = Some(text_arg(args.next().ok_or_else(usage)?)?.to_owned());
+            }
+            let opened = circuit::open(Path::new(file)).map_err(core_error)?;
+            return ac_target_reply(&opened.document, &target, copy);
         }
         [cmd, file, flag, id, mode] if cmd == "tuning-map" && flag == "--block" => {
             use circuit::step::tuning_copy;
@@ -886,6 +913,7 @@ struct Request<'a> {
     sweep_id: Option<&'a str>,
     block_id: Option<&'a str>,
     goal: Option<circuit::ac_sweep::tuning::Goal>,
+    target: Option<ac_target::Request>,
     sweeps: Option<bool>,
     settings: Option<&'a RawValue>,
     batch: Option<&'a RawValue>,
@@ -1207,6 +1235,11 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let disk_revision = circuit::save(&file, &document, mode).map_err(core_error)?;
             Ok(json!({ "ok": true, "diskRevision": disk_revision }))
         }
+        "acTarget" | "acTargetCopy" => ac_target_reply(
+            &document(required(request.document, "document")?)?,
+            &required(request.target, "target")?,
+            request.op == "acTargetCopy",
+        ),
         "tuningMapCheck" => {
             let doc = document(required(request.document, "document")?)?;
             let selection =
@@ -1391,6 +1424,22 @@ fn success(value: impl serde::Serialize) -> Value {
     let mut response = json!(value);
     response["ok"] = true.into();
     response
+}
+
+fn ac_target_reply(
+    doc: &Document,
+    target: &ac_target::Request,
+    copy: bool,
+) -> Result<Value, Value> {
+    if copy {
+        let p = ac_target::prepare(doc, target, || false).map_err(core_error)?;
+        Ok(
+            json!({"ok":true,"revision":doc.revision(),"selection":p.selection,"sweep":p.sweep,"operatingPoint":p.operating_point}),
+        )
+    } else {
+        let selection = ac_target::check(doc, target).map_err(core_error)?;
+        Ok(json!({"ok":true,"revision":doc.revision(),"selection":selection}))
+    }
 }
 
 fn core_error(error: circuit::Error) -> Value {

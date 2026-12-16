@@ -1,5 +1,6 @@
 //! Fixed PWM, DC step experiments. Select by expanded error sum, stimulus
-//! and channel. Only tuning_copy::prepare for an inner PI runs the solver.
+//! and channel. Only preparing a copy for an inner PI runs the solver.
+pub mod ac_target;
 mod prepare;
 pub mod tuning_copy;
 pub use prepare::{Comparison, Prepared, Request, draft, prepare};
@@ -98,6 +99,7 @@ struct Input<'a> {
     injection: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
 struct Feedback<'a> {
     reference: &'a str,
     sense: &'a str,
@@ -198,7 +200,17 @@ impl<'a> Path<'a> {
 
     // Only transparent signal paths with a known DC scale can establish
     // targets. In particular the inner command of a cascade is not a source.
-    fn input(&self, sum: &str, pin: &str, mut scale: f64) -> Result<Input<'a>, Error> {
+    fn input(&self, sum: &str, pin: &str, scale: f64) -> Result<Input<'a>, Error> {
+        self.trace_input(sum, pin, scale, false)
+    }
+
+    fn trace_input(
+        &self,
+        sum: &str,
+        pin: &str,
+        mut scale: f64,
+        filters: bool,
+    ) -> Result<Input<'a>, Error> {
         let mut sampler = None;
         let mut injection = None;
         let mut id = self.driver(sum, pin)?;
@@ -212,6 +224,7 @@ impl<'a> Path<'a> {
                     sampler.get_or_insert(id);
                 }
                 AC_INJECTION_KIND => (),
+                TRANSFER_FUNCTION_KIND if filters => (),
                 _ => {
                     return Ok(Input {
                         source: id,
@@ -317,13 +330,22 @@ impl<'a> Path<'a> {
     }
 
     fn feedback(&self, sum: &str, drive: &'a str) -> Result<Feedback<'a>, Error> {
+        self.trace_feedback(sum, drive, false)
+    }
+
+    fn trace_feedback(
+        &self,
+        sum: &str,
+        drive: &'a str,
+        filters: bool,
+    ) -> Result<Feedback<'a>, Error> {
         let parts = &self.circuit.parts;
         let signs: Vec<_> = parts[sum].sum().unwrap().signs().collect();
         let &[a, b] = signs.as_slice() else {
             return Err(refusal(sum, "errorInputs", "Expected two error inputs"));
         };
-        let mut r = self.input(sum, "in1", a)?;
-        let mut f = self.input(sum, "in2", b)?;
+        let mut r = self.trace_input(sum, "in1", a, filters)?;
+        let mut f = self.trace_input(sum, "in2", b, filters)?;
         let sensor =
             |id: &str| matches!(parts[id].kind.as_str(), "voltageSensor" | "currentSensor");
         if sensor(r.source) {

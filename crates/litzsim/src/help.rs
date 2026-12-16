@@ -147,6 +147,11 @@ Only completed runs have metrics. Peak and settling times are relative to the ac
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
+        "ac-target",
+        "FILE (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL] [--copy]",
+        "Resolve the injection, signals and responses without simulation. An output terminal selects all branches, an input selects one. --copy returns a runnable sweep document and measures the held outer command for an inner loop.",
+    ),
+    (
         "tuning-map",
         "FILE --block PI [--check | --preview | --copies | [--request FILE] [--expect REV]]",
         "Select an active PI by instance path. Run a switching step map with a single sweep. Optional JSON settings: frequencies_Hz, phaseMargins_deg, sweep or sweepId, step, jobs. --check verifies loop isolation without simulation. --preview lists step choices and measures the inner command over the final 40 PWM cycles. Extend the stop time if a change overlaps this window or has not settled. --copies also returns both circuits with later load and supply steps held at their measured levels for inner tuning.",

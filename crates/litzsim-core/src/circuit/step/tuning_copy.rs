@@ -113,7 +113,7 @@ fn ambiguous(id: &str) -> Error {
 // Follow the selected PI to its own error sum. In a cascade both PIs are
 // forward compensators of the outer sum, so membership alone is insufficient.
 impl<'a> Path<'a> {
-    fn error_sum(&self, pi: &'a str) -> Result<&'a str, Error> {
+    pub(super) fn error_sum(&self, pi: &'a str) -> Result<&'a str, Error> {
         let sums = first_signals(&self.links.upstream, pi, |id| {
             self.circuit.parts[id].kind == "sum"
         });
@@ -124,7 +124,11 @@ impl<'a> Path<'a> {
         }
     }
 
-    fn cascade(&self, pi: &'a str, drive: &'a str) -> Result<(Role, Option<&'a str>), Error> {
+    pub(super) fn cascade(
+        &self,
+        pi: &'a str,
+        drive: &'a str,
+    ) -> Result<(Role, Option<&'a str>), Error> {
         if !self.signal(pi, drive) {
             return Err(refusal(pi, "outsideLoop", "PI does not drive the PWM"));
         }
@@ -160,7 +164,11 @@ impl<'a> Path<'a> {
         Ok((role, Some(outer)))
     }
 
-    fn check_site(&self, feedback: &super::Feedback<'a>, drive: &'a str) -> Result<(), Error> {
+    pub(super) fn check_site(
+        &self,
+        feedback: &super::Feedback<'a>,
+        drive: &'a str,
+    ) -> Result<(), Error> {
         let node = feedback.sense;
         let branches = self
             .links
@@ -189,6 +197,18 @@ impl<'a> Path<'a> {
         id: &str,
         value: Option<f64>,
     ) -> Result<String, Error> {
+        self.splice(doc, id, "out", false, value)
+    }
+
+    // Moving the driver cuts the whole net. Moving an input only cuts that branch.
+    pub(super) fn splice(
+        &self,
+        doc: &mut Document,
+        id: &str,
+        terminal: &str,
+        receiver: bool,
+        value: Option<f64>,
+    ) -> Result<String, Error> {
         self.check_instance(id)?;
         let insert = |sheet: &mut Circuit, local: &str| -> Result<String, Error> {
             let (kind, prefix) = if value.is_some() {
@@ -200,13 +220,20 @@ impl<'a> Path<'a> {
                 .map(|n| format!("{prefix}{n}"))
                 .find(|s| !sheet.parts.contains_key(s) && !sheet.nets.contains_key(s))
                 .unwrap();
-            let out = format!("{local}.out");
+            let endpoint = format!("{local}.{terminal}");
             let (net, pin) = sheet
                 .nets
                 .iter_mut()
-                .find_map(|(name, pins)| pins.iter_mut().find(|p| **p == out).map(|p| (name, p)))
+                .find_map(|(name, pins)| {
+                    pins.iter_mut().find(|p| **p == endpoint).map(|p| (name, p))
+                })
                 .ok_or_else(|| ambiguous(id))?;
-            *pin = format!("{fresh}.out");
+            let (near, far) = if receiver {
+                ("in", "out")
+            } else {
+                ("out", "in")
+            };
+            *pin = format!("{fresh}.{near}");
             sheet.routes.remove(net);
             let mut part = Part {
                 kind: kind.into(),
@@ -222,7 +249,7 @@ impl<'a> Path<'a> {
             } else {
                 sheet
                     .nets
-                    .insert(fresh.clone(), vec![out, format!("{fresh}.in")]);
+                    .insert(fresh.clone(), vec![endpoint, format!("{fresh}.{far}")]);
             }
             sheet.parts.insert(fresh.clone(), part);
             Ok(fresh)
@@ -242,7 +269,7 @@ impl<'a> Path<'a> {
     }
 }
 
-fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
+pub(super) fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
     let part = &doc.0.parts[pi];
     if let Some(timing) = part.sample_timing(pi)? {
         return Ok(Some(timing));
@@ -370,47 +397,20 @@ fn build_checked(
     if let (Role::Inner, Some(outer)) = (role, outer) {
         let outer_sum = path.error_sum(outer)?;
         let outer_loop = path.find_loop(source, outer_sum, drive, pwm, &mut vec![])?;
-        let cmd = feedback.reference;
-        path.check_branch(cmd, sum)?;
-        // Disconnect first, even during the menu check. A branch before
-        // the limiter can still feed the duty command or another actuator.
-        let fixed = path.substitute(&mut step, cmd, Some(1.))?;
-        {
-            let opened = step.flatten()?;
-            let opened = opened.numeric();
-            let after = Path::new(&step, &opened.0)?;
-            if after.signal(outer, drive)
-                || opened
-                    .0
-                    .parts
-                    .iter()
-                    .any(|(id, p)| power_input(p) && after.signal(outer, id))
-            {
-                return Err(refusal(
-                    outer,
-                    "outerFeedback",
-                    "Outer PI still drives the power stage after disconnection",
-                ));
-            }
-            if pi_clock(opened, pi).map_err(&clock_error)? != clock {
-                return Err(clock_error(refusal(
-                    pi,
-                    "sourceClock",
-                    "Opening the outer loop changes the PI clock",
-                )));
-            }
+        operating_point = InnerLoop {
+            path: &path,
+            numeric,
+            pi,
+            sum,
+            drive,
+            pwm,
+            outer,
+            feedback,
+            outer_reference: &outer_loop.reference,
+            outer_sensor: &outer_loop.sensor,
         }
-        if let Some(stop) = stop {
-            let op = measure(numeric, &path, drive, pwm, &feedback, &outer_loop, stop)?;
-            part_at(&mut step.0, &fixed, &path.instances)
-                .parameters
-                .insert("value".into(), op.value.into());
-            for (id, value) in &op.held {
-                hold_step(part_at(&mut step.0, id, &path.instances), *value);
-            }
-            step.refresh_projection()?;
-            operating_point = Some(op);
-        }
+        .open(&mut step, clock, clock_error, stop)?
+        .1;
     }
     let mut control = selected(&step, sum)?;
     let mut sweep = step.clone();
@@ -527,6 +527,81 @@ fn build_checked(
     })
 }
 
+pub(super) struct InnerLoop<'a, 'b> {
+    pub path: &'b Path<'a>,
+    pub numeric: &'a Document,
+    pub pi: &'a str,
+    pub sum: &'a str,
+    pub drive: &'a str,
+    pub pwm: &'a str,
+    pub outer: &'a str,
+    pub feedback: super::Feedback<'a>,
+    pub outer_reference: &'b str,
+    pub outer_sensor: &'b str,
+}
+
+impl InnerLoop<'_, '_> {
+    pub(super) fn open(
+        self,
+        step: &mut Document,
+        clock: Option<super::SampleTiming>,
+        clock_error: impl Fn(Error) -> Error,
+        stop: Option<&mut dyn FnMut() -> bool>,
+    ) -> Result<(String, Option<OperatingPoint>), Error> {
+        let Self {
+            path,
+            pi,
+            sum,
+            drive,
+            outer,
+            feedback,
+            ..
+        } = self;
+        let cmd = feedback.reference;
+        path.check_branch(cmd, sum)?;
+        // Disconnect first, even during the menu check. A branch before
+        // the limiter can still feed the duty command or another actuator.
+        let fixed = path.substitute(step, cmd, Some(1.))?;
+        {
+            let opened = step.flatten()?;
+            let opened = opened.numeric();
+            let after = Path::new(step, &opened.0)?;
+            if after.signal(outer, drive)
+                || opened
+                    .0
+                    .parts
+                    .iter()
+                    .any(|(id, p)| power_input(p) && after.signal(outer, id))
+            {
+                return Err(refusal(
+                    outer,
+                    "outerFeedback",
+                    "Outer PI still drives the power stage after disconnection",
+                ));
+            }
+            if pi_clock(opened, pi).map_err(&clock_error)? != clock {
+                return Err(clock_error(refusal(
+                    pi,
+                    "sourceClock",
+                    "Opening the outer loop changes the PI clock",
+                )));
+            }
+        }
+        if let Some(stop) = stop {
+            let op = measure(&self, stop)?;
+            part_at(&mut step.0, &fixed, &path.instances)
+                .parameters
+                .insert("value".into(), op.value.into());
+            for (id, value) in &op.held {
+                hold_step(part_at(&mut step.0, id, &path.instances), *value);
+            }
+            step.refresh_projection()?;
+            return Ok((fixed, Some(op)));
+        }
+        Ok((fixed, None))
+    }
+}
+
 fn power_input(part: &Part) -> bool {
     matches!(
         part.kind.as_str(),
@@ -632,14 +707,19 @@ fn conditions<'a>(
 // Read the actual command after limiting. A cycle mean of the sensor is
 // not the command when current is sampled at the start of the period.
 fn measure(
-    numeric: &Document,
-    path: &Path<'_>,
-    drive: &str,
-    pwm: &str,
-    feedback: &super::Feedback<'_>,
-    outer: &ControlLoop,
+    inner: &InnerLoop<'_, '_>,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<OperatingPoint, Error> {
+    let InnerLoop {
+        numeric,
+        path,
+        drive,
+        pwm,
+        feedback,
+        outer_reference,
+        outer_sensor,
+        ..
+    } = *inner;
     let command = feedback.reference;
     let period = 1. / number(&numeric.0.parts[pwm], "frequency_Hz");
     let to_s = numeric.stop_time_s();
@@ -647,21 +727,21 @@ fn measure(
     if from_s < 0. {
         return Err(unsettled(command));
     }
-    let (last_change, held) = conditions(numeric, path, drive, &outer.reference, from_s, to_s)?;
+    let (last_change, held) = conditions(numeric, path, drive, outer_reference, from_s, to_s)?;
     let invalid = |id: &str| unsettled(last_change.unwrap_or(id));
-    let startup = &numeric.0.parts[&outer.reference];
+    let startup = &numeric.0.parts[outer_reference];
     if startup.kind == "ramp"
         && from_s
             < number(startup, "startTime_s")
                 + number(startup, "finalValue") / number(startup, "slope_per_s")
     {
-        return Err(unsettled(&outer.reference));
+        return Err(unsettled(outer_reference));
     }
     let mut doc = numeric.clone();
     let sim = &mut doc.0.simulation;
     sim.output_step_s = None;
     sim.output_start_s = Some((from_s - 2. * sim.time_step_s).max(0.));
-    let mut ids = vec![command, feedback.sense, outer.sensor.as_str()];
+    let mut ids = vec![command, feedback.sense, outer_sensor];
     for (id, part) in &path.circuit.parts {
         if matches!(part.kind.as_str(), "pi" | "limiter") && id != command && path.signal(id, drive)
         {

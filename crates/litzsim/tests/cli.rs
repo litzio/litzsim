@@ -6996,6 +6996,30 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let original = &stored["measuredDocument"];
     assert!(original.is_object());
+    for (op, copy) in [("acTarget", false), ("acTargetCopy", true)] {
+        let mut args = vec![
+            "ac-target",
+            "buck.litzsim",
+            "--block",
+            "PI",
+            "--output",
+            "L1_A",
+            "--reference",
+            "PI_out",
+        ];
+        if copy {
+            args.push("--copy");
+        }
+        let reply = folder.run(&args, true);
+        assert_eq!(reply["selection"]["selected"]["kind"], "custom");
+        assert_eq!(reply.get("sweep").is_some(), copy);
+        assert_eq!(
+            request(
+                json!({"op":op,"document":original,"target":{"blockId":"PI","output":"L1_A","reference":"PI_out"}})
+            ),
+            reply
+        );
+    }
     let mut query = json!({"op":"tuningCandidates","file":file,"sweepId":id,
         "expectedRevision":rev,"document":original});
     let list = folder.run(

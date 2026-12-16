@@ -1,0 +1,510 @@
+//! Resolve on a private copy, using expanded names for both drawing and execution.
+//! A check may compile clocks, but never integrates the model.
+mod signals;
+
+use super::{
+    AC_INJECTION_KIND, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Path, PinKind,
+    number, reaches, refusal, tuning,
+    tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
+};
+use crate::{solver, waves::Channel};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Default, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Request {
+    pub block_id: Option<String>,
+    pub pin: Option<String>,
+    pub net: Option<String>,
+    /// Output for the whole net or input for a single branch.
+    pub inject_at: Option<String>,
+    pub output: Option<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Site {
+    pub from: String,
+    pub to: Vec<String>,
+    pub reused: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selection {
+    pub block_id: Option<String>,
+    pub role: Option<Role>,
+    pub injection: String,
+    pub site: Site,
+    /// Keys are selectable terminals in the original, including instance paths.
+    pub sites: BTreeMap<String, Site>,
+    pub held_command: Option<Site>,
+    pub held_channel: Option<String>,
+    #[serde(rename = "recommendedMax_Hz")]
+    pub recommended_max_hz: f64,
+    pub signals: BTreeMap<String, Signal>,
+    /// Power-stage feedback joins the PI output here, preventing a plant/controller split.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedback_merge: Option<String>,
+    pub responses: Vec<Response>,
+    pub default_response: &'static str,
+    pub selected: Response,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signal {
+    pub pin: String,
+    pub return_pin: Option<String>,
+    pub kind: &'static str,
+    pub unit: &'static str,
+    pub recorded: bool,
+    /// Set when the continuous sum must be sampled at the consumer's read time.
+    pub sample_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    pub kind: &'static str,
+    pub output: String,
+    pub reference: String,
+    pub sign: i8,
+    pub loop_gain: bool,
+}
+
+impl Response {
+    fn new(kind: &'static str, output: &str, reference: &str) -> Self {
+        let loop_gain = kind == "loopGain";
+        Self {
+            kind,
+            output: output.into(),
+            reference: reference.into(),
+            sign: if loop_gain { -1 } else { 1 },
+            loop_gain,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Prepared {
+    pub selection: Selection,
+    pub operating_point: Option<OperatingPoint>,
+    pub sweep: Document,
+}
+
+fn part(pin: &str) -> &str {
+    pin.rsplit_once('.').unwrap().0
+}
+fn out(id: &str) -> String {
+    Channel::part_name(id, "out")
+}
+
+fn sites(doc: &Document) -> BTreeMap<String, Site> {
+    let inspect = doc.inspect();
+    let mut flows = inspect.signal_flow();
+    // Probes observe their original net. Only driven inputs define the cut.
+    for flow in &mut flows {
+        flow.to
+            .retain(|pin| doc.0.require_pin(pin).ok() == Some(PinKind::SignalInput));
+    }
+    let mut sites = BTreeMap::new();
+    for flow in &flows {
+        if flow.to.is_empty() {
+            continue;
+        }
+        let source = part(flow.from);
+        // A single branch can reuse an upstream injection only if it is the whole cut.
+        let site = |to: Vec<&str>| {
+            let mut site = Site {
+                from: flow.from.into(),
+                to: to.iter().map(|s| s.to_string()).collect(),
+                reused: None,
+            };
+            if doc.0.parts[source].kind == AC_INJECTION_KIND && to == flow.to {
+                if let Some(input) = flows
+                    .iter()
+                    .find(|f| f.to.contains(&format!("{source}.in").as_str()))
+                {
+                    site.from = input.from.into();
+                    site.reused = Some(source.into());
+                }
+            } else if let [pin] = to.as_slice() {
+                let id = part(pin);
+                if doc.0.parts[id].kind == AC_INJECTION_KIND
+                    && let Some(output) = flows.iter().find(|f| part(f.from) == id)
+                    && !output.to.is_empty()
+                {
+                    site.to = output.to.iter().map(|s| s.to_string()).collect();
+                    site.reused = Some(id.into());
+                }
+            }
+            site
+        };
+        sites.insert(flow.from.into(), site(flow.to.clone()));
+        for &pin in &flow.to {
+            sites.insert(pin.into(), site(vec![pin]));
+        }
+    }
+    sites
+}
+
+struct Loop<'a> {
+    pi: &'a str,
+    role: Role,
+    sensor: &'a str,
+    injection: Option<&'a str>,
+    feedback_merge: Option<&'a str>,
+    sum: &'a str,
+    command: String,
+    command_kind: Option<(&'static str, &'static str)>,
+    consumer: String,
+}
+
+impl<'a> Path<'a> {
+    fn pick_pi(
+        &self,
+        numeric: &'a Document,
+        pi: &str,
+    ) -> Result<(Loop<'a>, Option<InnerLoop<'a, '_>>), Error> {
+        let parts = &self.circuit.parts;
+        let (pi, _) = parts
+            .get_key_value(pi)
+            .filter(|(_, p)| p.kind == "pi")
+            .ok_or_else(|| refusal(pi, "inactivePi", "활성 PI의 사용처를 선택하세요."))?;
+        let mut drives = parts.iter().filter(|(id, p)| {
+            matches!(
+                p.kind.as_str(),
+                "dutyPwm" | DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND | "comparator"
+            ) && self.signal(pi, id)
+                && parts
+                    .iter()
+                    .any(|(gate, g)| g.kind == "nmos" && self.signal(id, gate))
+        });
+        let Some((drive, driver)) = drives.next() else {
+            return Err(refusal(
+                pi,
+                "outsideLoop",
+                "PI에서 스위치로 이어지는 변조기를 찾지 못했습니다.",
+            ));
+        };
+        if drives.next().is_some() {
+            return Err(refusal(
+                pi,
+                "feedbackPwm",
+                "여러 변조기로 이어집니다. 신호선을 선택하세요.",
+            ));
+        }
+        let (role, outer) = self.cascade(pi, drive)?;
+        let sum = self.error_sum(pi)?;
+        let feedback = self.trace_feedback(sum, drive, true)?;
+        self.check_site(&feedback, drive)?;
+        let mut hold = None;
+        if let (Role::Inner, Some(outer)) = (role, outer) {
+            if driver.kind == PHASE_SHIFT_PWM_KIND {
+                return Err(refusal(
+                    drive,
+                    "variablePwm",
+                    "가변 주기에서는 바깥 지령의 고정 구간을 결정할 수 없습니다.",
+                ));
+            }
+            let pwm = if driver.kind == "comparator" {
+                self.clock()?.1
+            } else {
+                drive
+            };
+            let f = self.trace_feedback(self.error_sum(outer)?, drive, true)?;
+            hold = Some(InnerLoop {
+                path: self,
+                numeric,
+                pi,
+                sum,
+                drive,
+                pwm,
+                outer,
+                feedback,
+                outer_reference: f.reference,
+                outer_sensor: f.sense,
+            });
+        }
+        let sink = if role == Role::Outer {
+            let inner = parts
+                .iter()
+                .find(|(id, p)| p.kind == "pi" && self.signal(pi, id) && self.signal(id, drive))
+                .unwrap();
+            self.error_sum(inner.0)?
+        } else {
+            drive
+        };
+        let pins: &[&str] = match parts[sink].kind.as_str() {
+            "sum" => &["in1", "in2"],
+            "comparator" => &["plus", "minus"],
+            PHASE_SHIFT_PWM_KIND => &["frequency", "phase"],
+            _ => &["duty"],
+        };
+        let mut commands = pins.iter().filter_map(|pin| {
+            let source = self.driver(sink, pin).ok()?;
+            (source == pi || self.signal(pi, source)).then_some((source, *pin))
+        });
+        let Some((cmd, pin)) = commands.next() else {
+            return Err(refusal(pi, "missingCommand", "조작량을 찾지 못했습니다."));
+        };
+        if commands.next().is_some() {
+            return Err(refusal(
+                pi,
+                "ambiguousCommand",
+                "조작량이 여러 개입니다. 신호선을 선택하세요.",
+            ));
+        }
+        // Stop at the selected command, before the comparator or inner error sum.
+        // A second input reachable from the stage without this PI is feedback.
+        let feedback_merge = self.links.upstream.iter().find_map(|(&id, inputs)| {
+            (inputs.len() > 1
+                && (id == cmd || self.signal(id, cmd))
+                && self.signal(pi, id)
+                && inputs.iter().any(|&input| {
+                    !self.signal(pi, input) && reaches(&self.links.edges, drive, input, Some(pi))
+                }))
+            .then_some(id)
+        });
+        let command_kind = if role == Role::Outer {
+            let sense = self.trace_feedback(sink, drive, true)?.sense;
+            match parts[sense].kind.as_str() {
+                "currentSensor" => Some(("currentCommand", "A")),
+                "voltageSensor" => Some(("voltageCommand", "V")),
+                _ => None,
+            }
+        } else {
+            signals::command(self, &format!("{sink}.{pin}"))
+        };
+        Ok((
+            Loop {
+                pi,
+                role,
+                sensor: feedback.sense,
+                injection: feedback.injection,
+                feedback_merge,
+                sum,
+                command: cmd.into(),
+                command_kind,
+                consumer: format!("{sink}.{pin}"),
+            },
+            hold,
+        ))
+    }
+}
+
+pub fn check(source: &Document, request: &Request) -> Result<Selection, Error> {
+    Ok(resolve(source, request, None)?.selection)
+}
+
+pub fn prepare(
+    source: &Document,
+    request: &Request,
+    mut stop: impl FnMut() -> bool,
+) -> Result<Prepared, Error> {
+    resolve(source, request, Some(&mut stop))
+}
+
+fn resolve(
+    source: &Document,
+    r: &Request,
+    stop: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Prepared, Error> {
+    build(source, r, stop).map_err(|mut error| {
+        error.reason.get_or_insert(error.code);
+        error
+    })
+}
+
+fn build(
+    source: &Document,
+    r: &Request,
+    stop: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Prepared, Error> {
+    let flat = source.flatten()?;
+    let doc = flat.numeric();
+    let path = Path::new(source, &doc.0)?;
+    let sites = sites(doc);
+    let mut sweep = source.clone();
+    let mut held_command = None;
+    let mut held_channel = None;
+    let mut operating_point = None;
+    let mut chosen = None;
+    let pin = match (&r.block_id, &r.pin, &r.net) {
+        (Some(pi), None, None) => {
+            let (control, hold) = path.pick_pi(doc, pi)?;
+            let pin = format!("{}.out", control.injection.unwrap_or(control.sensor));
+            chosen = Some((control, hold));
+            pin
+        }
+        (None, Some(pin), None) => pin.clone(),
+        (None, None, Some(net)) => {
+            let pins = doc
+                .0
+                .nets
+                .get(net)
+                .ok_or_else(|| refusal(net, "unknownNet", "연결을 찾지 못했습니다."))?;
+            if let Some(sender) = pins
+                .iter()
+                .find(|p| doc.0.require_pin(p).ok() == Some(PinKind::SignalOutput))
+            {
+                sender.clone()
+            } else {
+                let mut inputs = pins.iter().filter(|p| sites.contains_key(*p));
+                let p = inputs
+                    .next()
+                    .ok_or_else(|| refusal(net, "notSignal", "제어 신호선을 선택하세요."))?;
+                if inputs.next().is_some() {
+                    return Err(refusal(
+                        net,
+                        "ambiguousBranch",
+                        "갈라지는 연결에서 받는 단자를 선택하세요.",
+                    ));
+                }
+                p.clone()
+            }
+        }
+        _ => {
+            return Err(refusal(
+                "target",
+                "invalidTarget",
+                "PI, 단자, 연결 중 하나를 선택하세요.",
+            ));
+        }
+    };
+    let lookup = |pin: &str| {
+        sites
+            .get(pin)
+            .ok_or_else(|| refusal(pin, "notSignal", "연결된 제어 신호 단자를 선택하세요."))
+    };
+    lookup(&pin)?;
+    let key = r.inject_at.as_deref().unwrap_or(&pin);
+    let site = lookup(key)?.clone();
+    // Infer a loop only at an unambiguous sensor or command connection.
+    // A branch or an unrecognized controller is still usable as a custom pair.
+    if chosen.is_none() && site.to.len() == 1 {
+        let mut matches = doc
+            .0
+            .parts
+            .iter()
+            .filter(|(_, p)| p.kind == "pi")
+            .filter_map(|(pi, _)| path.pick_pi(doc, pi).ok())
+            .filter(|(c, _)| {
+                let from = part(&site.from);
+                (from == c.sensor && path.signal(part(&site.to[0]), c.pi))
+                    || (site.to[0] == c.consumer
+                        && (from == c.command || site.reused.as_ref() == Some(&c.command)))
+            });
+        chosen = matches.next().filter(|_| matches.next().is_none());
+    }
+    let mut control = None;
+    if let Some((selected, hold)) = chosen {
+        let pi = selected.pi;
+        if let Some(inner) = hold {
+            let command = format!("{}.out", inner.feedback.reference);
+            held_command = sites.get(&command).cloned();
+            let clock = pi_clock(doc, pi)?;
+            let (fixed, op) = inner.open(&mut sweep, clock, |e| e, stop)?;
+            super::prepare::part_at(&mut sweep.0, &fixed, &path.instances)
+                .record
+                .output = true;
+            held_channel = Some(out(&fixed));
+            operating_point = op;
+        }
+        control = Some(selected);
+    }
+    if held_command.as_ref().is_some_and(|h| h.from == site.from) {
+        return Err(refusal(
+            key,
+            "heldCommand",
+            "고정된 바깥 지령 대신 안쪽 신호선을 선택하세요.",
+        ));
+    }
+    let injection = if let Some(id) = &site.reused {
+        id.clone()
+    } else {
+        let (id, pin) = key.rsplit_once('.').unwrap();
+        path.splice(&mut sweep, id, pin, key != site.from, None)?
+    };
+    let recommended_max_hz =
+        solver::injection_reference_hz(&sweep, &injection).map_err(|mut e| {
+            e.reason.get_or_insert(e.code);
+            e.related_ids
+                .extend(site.to.iter().map(|pin| part(pin).to_owned()));
+            e
+        })? / 10.;
+    let flat_sweep = sweep.flatten()?;
+    let numeric = flat_sweep.numeric();
+    let injected = Path::new(&sweep, &numeric.0)?;
+    let mut signals = signals::catalog(&path, &sites, &site, &injection);
+    let responses = signals::responses(
+        &injected,
+        numeric,
+        control.as_ref(),
+        &site,
+        &injection,
+        &mut signals,
+        r.block_id.is_some() && r.inject_at.is_none(),
+    )?;
+    let default = &responses[0];
+    let output = r.output.as_ref().unwrap_or(&default.output);
+    let reference = r.reference.as_ref().unwrap_or(&default.reference);
+    let selected = responses
+        .iter()
+        .find(|resp| &resp.output == output && &resp.reference == reference)
+        .cloned()
+        .unwrap_or_else(|| Response::new("custom", output, reference));
+    signals::validate(&injected, &signals, &injection, &selected)?;
+    let mut enabled = std::collections::BTreeSet::new();
+    for resp in responses.iter().chain([&selected]) {
+        enabled.extend([resp.output.as_str(), resp.reference.as_str()]);
+    }
+    for name in enabled {
+        let signal = &signals[name];
+        if signal.recorded
+            || name == out(&injection)
+            || name == Channel::part_name(&injection, "in")
+        {
+            continue;
+        }
+        let p = super::prepare::part_at(&mut sweep.0, part(&signal.pin), &path.instances);
+        match signal.kind {
+            "voltage" => p.record.voltage = true,
+            "current" => p.record.current = true,
+            _ => p.record.output = true,
+        }
+    }
+    super::prepare::part_at(&mut sweep.0, &injection, &path.instances)
+        .record
+        .output = true;
+    sweep.refresh_projection()?;
+    solver::validate_sweep_channels(
+        sweep.flatten()?.numeric(),
+        [Channel::part_name(&injection, "in")].into(),
+    )?;
+    let selection = Selection {
+        block_id: control.as_ref().map(|c| c.pi.into()),
+        feedback_merge: control
+            .as_ref()
+            .and_then(|c| c.feedback_merge)
+            .map(str::to_owned),
+        role: control.map(|c| c.role),
+        injection,
+        site,
+        sites,
+        held_command,
+        held_channel,
+        recommended_max_hz,
+        signals,
+        default_response: default.kind,
+        responses,
+        selected,
+    };
+    Ok(Prepared {
+        selection,
+        operating_point,
+        sweep,
+    })
+}

@@ -382,6 +382,34 @@ litzsim step-response examples/buck-ac-sweep.litzsim
 - 표준 오류에서 전 → 후를 비교합니다. 표준 출력 JSON의 `under`, `over`, `peak`는 출력 단위이고 `peak_s`, `settled_s`는 실제 계단 시각 `start_s`부터 잰 초입니다. 주기 평균이 끝까지 10주기 이상 허용대에 머문 첫 시각이 정착 시간입니다. 미정착이면 `null`입니다. 적용할 때는 `applyOps`와 해당하는 `in`만 사용합니다.
 - [상주 요청과 그래프 데이터](runs.md#계단-응답-실행)에서 진행·중지와 경고를 확인합니다.
 
+### AC 스윕 대상과 실행 사본
+
+`ac-target`은 PI나 신호선을 골라 해석 전에 교란 위치와 나눗셈을 확인합니다. 원본 파일은 그대로 둡니다.
+
+```powershell
+litzsim ac-target examples/buck-ac-sweep.litzsim --block PI
+litzsim ac-target examples/buck-analog-open-loop.litzsim --net command
+litzsim ac-target examples/buck-ac-sweep.litzsim --block PI --output L1_A --reference PI_out --copy
+litzsim ac-target examples/clllc-current-loop.litzsim --block PI
+```
+
+- `--block`에는 PI 사용처 경로를 줍니다. 예를 들어 `cllc-stage.litzsim`에서는 `X1/PI`입니다. `--net`은 연결 이름, `--pin`은 `부품.단자`입니다. 보내는 단자는 분기 전체에, 받는 단자는 해당 가지에 교란을 넣습니다. `--inject-at`으로 단자를 바꿀 수 있습니다.
+- `selection.site`의 `from`과 `to`는 라벨 양끝을 포함한 원래 단자입니다. `reused`는 재사용한 주입 블록 ID이며 새로 넣으면 `null`입니다. 기존 주입 뒤에 여러 입력이 있으면 선택한 입력 앞에만 새로 넣습니다. 관측용 프로브는 입력 수에 포함하지 않습니다. PI를 고르면 귀환 센서 바로 뒤의 기존 주입을 재사용하고 프로브는 원래 연결에 둡니다.
+- `sites`에서 다른 위치를 고릅니다. `recommendedMax_Hz`는 경로에서 가장 느린 표본·갱신·스위칭 주파수의 1/10입니다.
+- `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −교란 직전 ÷ 직후)입니다. 같은 귀환 쪽 교란으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. PI 출력과 비교기 사이에 전력단 귀환이 합류하면 `selection.feedbackMerge`에 합류 블록 ID가 나오고 루프 이득만 제시합니다. 출력과 기준은 직접 고를 수 있습니다(`custom`). 개루프 벅의 지령선은 출력 전압 ÷ 교란 직후 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다.
+- `signals`의 키가 `--output`과 `--reference`에 쓸 채널입니다. 각 항목은 원본의 표시 단자(`pin`, `returnPin`), 종류, 단위와 원래 기록 여부를 담습니다. 듀티는 0–1, CLLLC 주파수 지령은 Hz입니다. 기록이 꺼져 있어도 고를 수 있습니다.
+- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요. `sampleAt`이 있으면 그 단자에서 값을 읽을 때의 지령이 필요합니다. 현재 `ac-sweep`으로 주입 직후의 연속 신호를 그대로 나누면 위상이 어긋날 수 있습니다.
+
+```powershell
+$plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
+$plan.sweep | ConvertTo-Json -Depth 100 | Set-Content -Encoding utf8 inner.litzsim
+litzsim ac-sweep inner.litzsim --inject $plan.selection.injection --loop
+```
+
+`--copy`는 `sweep`에 주입과 필요한 기록을 켠 실행용 회로를 반환합니다. 새 파일 이름을 사용하세요. 이중 루프의 안쪽은 `heldCommand`로 고정할 위치를 먼저 확인합니다. 사본을 만들 때만 원본을 기동해 [튜닝 사본](#pi-튜닝-사본)과 같은 방식으로 마지막 40주기 평균을 구합니다. `operatingPoint.value`가 고정값이며 `heldChannel`은 사본의 고정 지령 채널입니다. 바깥 PI를 고르면 안쪽 루프를 유지합니다.
+
+상주 모드에서는 `op`에 `acTarget` 또는 사본을 포함하는 `acTargetCopy`를 넣고 `document`와 `target`을 보냅니다. 예를 들어 `target`은 `{"blockId":"PI","output":"L1_A","reference":"PI_out"}`입니다. `blockId`, `pin`, `net` 중 하나를 지정하고 필요할 때 `injectAt`으로 위치를 바꿉니다.
+
 ### AC 스윕
 
 [폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. `ZOH_V`는 PWM 주기가 시작될 때마다 전압을 읽습니다. `fsw`를 바꾸면 스위칭 주파수와 표본 주파수가 함께 바뀝니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
