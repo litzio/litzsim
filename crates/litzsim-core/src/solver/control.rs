@@ -1131,12 +1131,7 @@ impl<'a> Control<'a> {
         let signal_input = |id: &str, pin: &str, expected: &str| {
             let terminal = format!("{id}.{pin}");
             input_driver(connections, &drivers, &terminal).ok_or_else(|| {
-                let mut error = Error::invalid(
-                    id,
-                    format!("Unconnected signal input {terminal}: expected {expected}"),
-                );
-                error.reason = Some("unconnectedSignalInput");
-                error.related_ids.push(terminal.clone());
+                let error = Error::unconnected_signal_input(id, &terminal, expected);
                 match connections.net_of(&terminal) {
                     Some(net) => connections.nets[net].describe_labels(error, false),
                     None => error,
@@ -1697,10 +1692,7 @@ impl<'a> Control<'a> {
         for (&id, net) in signal_probes {
             let &driver = drivers.get(net).ok_or_else(|| {
                 connections.nets[net].describe_labels(
-                    Error::invalid(
-                        id,
-                        format!("Unconnected signal input {id}.p: expected a signal output"),
-                    ),
+                    Error::unconnected_signal_input(id, &format!("{id}.p"), "a signal output"),
                     false,
                 )
             })?;

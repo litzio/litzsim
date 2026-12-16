@@ -104,15 +104,16 @@ impl<'a> Path<'a> {
     }
 
     fn driver(&self, id: &str, pin: &str) -> Result<&'a str, Error> {
+        let terminal = format!("{id}.{pin}");
         self.nets
-            .net_of(&format!("{id}.{pin}"))
+            .net_of(&terminal)
             .and_then(|net| {
                 self.nets.nets[net].terminals.iter().find_map(|&p| {
                     (self.circuit.require_pin(p).ok()? == PinKind::SignalOutput)
                         .then(|| p.rsplit_once('.').unwrap().0)
                 })
             })
-            .ok_or_else(|| refusal(id, "missingDriver", format!("Missing driver for {pin}")))
+            .ok_or_else(|| Error::unconnected_signal_input(id, &terminal, "a signal output"))
     }
 
     // Identify the switching clock at the gate, not unrelated PWM signal

@@ -486,9 +486,9 @@ test("step tab uses block defaults and explains exclusions and preview failures 
   });
   const call = coreCall((op, input) => host.operations[op](input));
   const doc = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
-  async function preview(name) {
+  async function preview(name, document = doc) {
     const file = path.join(folder, name + ".litzsim");
-    writeFileSync(file, JSON.stringify(doc));
+    writeFileSync(file, JSON.stringify(document));
     const { revision } = await call("inspect", { file });
     return call("stepResponsePreview", { file, expectedRevision: revision });
   }
@@ -525,6 +525,29 @@ test("step tab uses block defaults and explains exclusions and preview failures 
   await assert.rejects(preview("unwired"), e => e.reason === "unconnectedSignalInput" &&
     stepMessage(e).includes("ERR.in1") && stepMessage(e).includes("다시 연결하세요"));
   doc.nets.reference = reference;
+
+  const buck = JSON.parse(readFileSync(new URL("../examples/buck-ac-sweep.litzsim", import.meta.url), "utf8"));
+  buck.parts.REF = { type: "step", parameters: {
+    stepTime_s: .055, before: 2.5, after: 3, sampleClock: { mode: "pwm", pwm: "PWM", position: 0 },
+  } };
+  const file = path.join(folder, "buck.litzsim");
+  writeFileSync(file, JSON.stringify(buck));
+  const opened = await call("inspect", { file });
+  const grouped = await call("apply", {
+    document: opened.document, expectedRevision: opened.revision,
+    ops: [{ op: "createSubcircuit", ids: ["ERR"], name: "Compare" }],
+  });
+  const disconnected = await call("apply", {
+    document: grouped.document, expectedRevision: grouped.layout.revision,
+    ops: [{ op: "disconnect", pin: "X1.reference" }],
+  });
+  await assert.rejects(preview("open-port", disconnected.document), e => {
+    assert.equal(e.reason, "unconnectedSignalInput");
+    assert.equal(e.targetId, "X1.reference");
+    assert.deepEqual(e.relatedIds, ["X1.reference"]);
+    assert.equal(stepMessage(e, true), "X1.reference에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.");
+    return true;
+  });
 
   doc.parts.REF = { type: "carrier", parameters: { frequency_Hz: 10000, phase_deg: 0, amplitude_pp: 1, offset: .5, waveform: 1 } };
   const blocked = await preview("carrier");

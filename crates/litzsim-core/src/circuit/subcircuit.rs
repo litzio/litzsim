@@ -991,9 +991,10 @@ fn check_open_signal_inputs(circuit: &Circuit, open_inputs: OpenSignalInputs) ->
             }
         }
         if consumer && !driver {
-            return Err(Error::invalid(
+            return Err(Error::unconnected_signal_input(
                 &port,
-                format!("Unconnected signal input {port}: expected a signal output"),
+                &port,
+                "a signal output",
             ));
         }
     }

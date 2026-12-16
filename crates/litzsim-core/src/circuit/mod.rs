@@ -195,6 +195,16 @@ impl Error {
         error
     }
 
+    pub(crate) fn unconnected_signal_input(target: &str, terminal: &str, expected: &str) -> Self {
+        let mut error = Self::invalid(
+            target,
+            format!("Unconnected signal input {terminal}: expected {expected}"),
+        );
+        error.reason = Some("unconnectedSignalInput");
+        error.related_ids.push(terminal.into());
+        error
+    }
+
     fn with_candidates(mut self, candidates: Candidates) -> Self {
         self.candidates = Some(Box::new(candidates));
         self
