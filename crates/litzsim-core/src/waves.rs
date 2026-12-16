@@ -300,6 +300,15 @@ impl Waveform {
         self.samples.chunks_exact(self.channels.len())
     }
 
+    fn require_resident_prefix(&self) -> io::Result<()> {
+        if self.flushed_rows != 0 {
+            return Err(invalid(
+                "Only the last part of the waveform remains in memory. Reopen the completed file with waves::read.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Includes the prefix already on disk while streaming.
     pub fn row_count(&self) -> usize {
         self.flushed_rows + self.rows().len()
@@ -928,6 +937,53 @@ mod tests {
     }
 
     #[test]
+    fn streaming_queries_require_reopening_only_after_the_first_flush() {
+        let path = std::env::temp_dir().join(format!("litzsim-query-{}", std::process::id()));
+        let channels = ["probe".to_string()];
+        let limit = FILE_BATCH_BYTES / size_of::<[f64; 2]>();
+        let end = (limit - 1) as f64;
+        let (mut w, error) = stream_staged(&path, |_| {
+            let mut w = wave(|i| i as f64, limit - 1);
+            let before = end - 1.;
+            assert_eq!(
+                w.view(&channels, 0., before, 128).unwrap().channels[0].minimum,
+                Some(0.)
+            );
+            assert_eq!(
+                w.measure(&channels, 0., before).unwrap().channels[0].average,
+                Some(before / 2.)
+            );
+            assert!(w.push(end, [end].into_iter()));
+            assert_eq!(w.rows().len(), 1);
+            assert!(w.view(&channels, 0., end, 128).is_err());
+            w
+        });
+        assert!(error.is_none());
+        finish_staged(&path, &mut w).unwrap();
+        for err in [
+            w.view(&channels, 0., end, 128).err().unwrap(),
+            w.measure(&channels, 0., end).err().unwrap(),
+            w.measure_with_frequency(&channels, 0., end, Some(1. / end))
+                .err()
+                .unwrap(),
+            extend_partial(&mut w, &path).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("waves::read"));
+        }
+        let full = read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            full.view(&channels, 0., end, 128).unwrap().channels[0].points[0].t_s,
+            0.
+        );
+        assert_eq!(
+            full.measure(&channels, 0., end).unwrap().channels[0].average,
+            Some(end / 2.)
+        );
+    }
+
+    #[test]
     fn streaming_write_error_keeps_the_published_prefix_and_rejects_finish() {
         let path = std::env::temp_dir().join(format!("litzsim-failed-{}", std::process::id()));
         let (mut w, error) = stream_staged(&path, |handle| {
@@ -1353,11 +1409,7 @@ fn write_row_batches(
 }
 
 fn encode(file: &mut File, wave: &Waveform) -> io::Result<()> {
-    if wave.flushed_rows != 0 {
-        return Err(invalid(
-            "cannot encode a streamed tail as a complete waveform",
-        ));
-    }
+    wave.require_resident_prefix()?;
     let rows = wave.rows().len() as u64;
     write_header(file, rows, wave.channels())?;
     let mut buffer = Vec::new();
@@ -1643,6 +1695,7 @@ fn extend_partial_bounded(
     path: &Path,
     max_time: Option<f64>,
 ) -> io::Result<()> {
+    wave.require_resident_prefix()?;
     let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
     let mut input = BufReader::new(&mut file);
@@ -2079,6 +2132,7 @@ impl Waveform {
         to: f64,
         pixels: u32,
     ) -> io::Result<View<'_>> {
+        self.require_resident_prefix()?;
         let width = to - from;
         if !width.is_finite() || width < 0.0 || pixels == 0 || channels.is_empty() {
             return Err(invalid(
@@ -2210,6 +2264,7 @@ impl Waveform {
         to: f64,
         frequency_hz: Option<f64>,
     ) -> io::Result<Measurement<'_>> {
+        self.require_resident_prefix()?;
         if !from.is_finite() || !to.is_finite() || channels.is_empty() {
             return Err(invalid("Expected finite cursor times and channels"));
         }
