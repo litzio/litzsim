@@ -1,16 +1,19 @@
 pub(super) mod injection;
 use super::digital_pwm;
 use super::same_clock_time;
+use crate::circuit::timing::{
+    DigitalSettings, Schedule, TickClock, evaluation_order, immediate_inputs, resolve_timing,
+    schedule,
+};
 use crate::circuit::{
-    CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
-    PARK_KINDS, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SampleTiming, ScalarEvaluator,
-    TRANSFER_FUNCTION_KIND, TransferFunction, math_block, part_definition, zero_pin_enabled,
+    CLARKE_KINDS, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND, PARK_KINDS,
+    PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity, SIGNAL_CURRENT_KIND,
+    SIGNAL_VOLTAGE_KIND, SampleTiming, ScalarEvaluator, TRANSFER_FUNCTION_KIND, TransferFunction,
+    math_block, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
-use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
@@ -262,7 +265,7 @@ impl Equation {
             "dutyPwm" => Self::DutyPwm { duty: 0.0 },
             PHASE_SHIFT_PWM_KIND => Self::PhaseShiftPwm { outputs: 0 },
             DIGITAL_PWM_KIND => Self::DigitalPwm {
-                shadow: digital_pwm::Settings::read(id, part)?.initial_duty,
+                shadow: DigitalSettings::read(id, part)?.initial_duty,
                 outputs: usize::MAX,
             },
             "carrier" => {
@@ -723,91 +726,6 @@ impl<const N: usize> TransferFactors<N> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct TickClock {
-    period: f64,
-    frequency: Option<f64>,
-    pub(super) position: f64,
-    /// A delay after each PWM tick, as for a digital PWM's ISR.
-    delay: f64,
-}
-
-impl TickClock {
-    pub(super) fn fixed(period: f64, position: f64) -> Self {
-        Self {
-            period,
-            frequency: None,
-            position,
-            delay: 0.0,
-        }
-    }
-
-    fn pwm(frequency: f64, position: f64) -> Self {
-        Self {
-            period: 1.0 / frequency,
-            frequency: Some(frequency),
-            position,
-            delay: 0.0,
-        }
-    }
-
-    fn digital(settings: digital_pwm::Settings, isr: bool) -> Self {
-        Self {
-            delay: if isr { settings.isr_delay } else { 0.0 },
-            ..Self::pwm(settings.frequency, settings.soc_position)
-        }
-    }
-
-    pub(super) fn time(self, tick: u64) -> f64 {
-        let cycle = tick as f64 + self.position;
-        let time = self
-            .frequency
-            .map_or_else(|| cycle * self.period, |frequency| cycle / frequency);
-        if self.delay == 0.0 {
-            time
-        } else {
-            time + self.delay
-        }
-    }
-
-    pub(super) fn period(self) -> f64 {
-        self.period
-    }
-}
-
-fn pwm_frequency(document: &Document, id: &str) -> Result<f64, Error> {
-    let frequency = document.circuit().parts[id].parameters["frequency_Hz"]
-        .as_f64()
-        .expect("validated parameter");
-    if frequency <= 0.0 || !(1.0 / frequency).is_finite() {
-        return Err(Error::invalid(
-            id,
-            "PWM frequency must have a positive, finite period",
-        ));
-    }
-    Ok(frequency)
-}
-
-pub(super) fn periodic_clock(
-    document: &Document,
-    timing: &SampleTiming,
-) -> Result<TickClock, Error> {
-    Ok(match timing {
-        SampleTiming::Fixed {
-            frequency_hz,
-            phase_deg,
-        } => TickClock::fixed(1.0 / frequency_hz, phase_deg / 360.0),
-        SampleTiming::Pwm { pwm, position } => {
-            TickClock::pwm(pwm_frequency(document, pwm)?, *position)
-        }
-        SampleTiming::PwmSoc { pwm } | SampleTiming::PwmIsr { pwm } => TickClock::digital(
-            digital_pwm::Settings::of(document, pwm)?,
-            matches!(timing, SampleTiming::PwmIsr { .. }),
-        ),
-        _ => unreachable!("center timing uses the current duty"),
-    })
-}
-
 #[derive(Clone)]
 enum LocalClock {
     Periodic {
@@ -824,34 +742,15 @@ enum LocalClock {
 
 impl LocalClock {
     fn new(document: &Document, timing: &SampleTiming) -> Result<Self, Error> {
-        let (pwm, on) = match timing {
-            SampleTiming::OnCenter { pwm } => (pwm, true),
-            SampleTiming::OffCenter { pwm } => (pwm, false),
-            _ => {
-                return Ok(Self::Periodic {
-                    clock: periodic_clock(document, timing)?,
-                    tick: 0,
-                });
-            }
-        };
-        let part = &document.circuit().parts[pwm];
-        let frequency = pwm_frequency(document, pwm)?;
-        if part.kind == "dutyPwm" {
-            Ok(Self::PwmCenter {
-                pwm: pwm.clone(),
+        Ok(match schedule(document, timing)? {
+            Schedule::Periodic(clock) => Self::Periodic { clock, tick: 0 },
+            Schedule::PwmCenter { pwm, on, period } => Self::PwmCenter {
+                pwm,
                 on,
+                period,
                 next: f64::INFINITY,
-                period: 1.0 / frequency,
-            })
-        } else {
-            let duty = part.parameters["duty"]
-                .as_f64()
-                .expect("validated parameter");
-            Ok(Self::Periodic {
-                clock: TickClock::pwm(frequency, midpoint(on, duty)),
-                tick: 0,
-            })
-        }
+            },
+        })
     }
 
     fn period(&self) -> f64 {
@@ -865,7 +764,7 @@ impl LocalClock {
         if let Self::PwmCenter { pwm, on, next, .. } = self
             && pwm == id
         {
-            *next = TickClock::pwm(frequency, midpoint(*on, duty)).time(cycle);
+            *next = TickClock::center(frequency, *on, duty).time(cycle);
         }
     }
 
@@ -908,10 +807,6 @@ enum Evaluation {
         preparing: bool,
         output: usize,
     },
-}
-
-fn midpoint(on: bool, duty: f64) -> f64 {
-    if on { duty / 2.0 } else { (1.0 + duty) / 2.0 }
 }
 
 fn resistance_error(id: &str, value: f64, time: f64) -> Error {
@@ -1443,19 +1338,13 @@ impl<'a> Control<'a> {
             let timing = resolve_timing(index, block.id, part, &block.inputs, &mut timings)?;
             let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
                 || block.inputs.iter().any(|&driver| blocks[driver].deferred);
-            if let Some(timing) = timing {
-                if !matches!(block.equation, Equation::Sampler) {
-                    blocks[index].clock = Some(LocalClock::new(document, &timing)?);
-                }
-            }
             if part.kind == DIGITAL_PWM_KIND {
                 check_isr_inputs(&blocks, &parts, &indices, index)?;
-                blocks[index].clock = Some(LocalClock::new(
-                    document,
-                    &SampleTiming::PwmIsr {
-                        pwm: parts[index].0.to_owned(),
-                    },
-                )?);
+            }
+            if let Some(timing) = timing
+                && !matches!(block.equation, Equation::Sampler)
+            {
+                blocks[index].clock = Some(LocalClock::new(document, &timing)?);
             }
             blocks[index].deferred = deferred;
         }
@@ -1464,16 +1353,9 @@ impl<'a> Control<'a> {
         // clock source can affect the power stage on a later step.
         let mut clock_inputs = vec![None; blocks.len()];
         for (i, (id, part)) in parts.iter().enumerate() {
-            clock_inputs[i] = match part.sample_timing(id)? {
-                Some(
-                    SampleTiming::Pwm { pwm, .. }
-                    | SampleTiming::OnCenter { pwm }
-                    | SampleTiming::OffCenter { pwm }
-                    | SampleTiming::PwmSoc { pwm }
-                    | SampleTiming::PwmIsr { pwm },
-                ) => Some(indices[pwm.as_str()]),
-                _ => None,
-            };
+            clock_inputs[i] = part
+                .sample_timing(id)?
+                .and_then(|t| t.pwm().map(|pwm| indices[pwm]));
         }
         let include_inputs = |ancestors: &mut [bool], through_clocks: bool| {
             let mut pending: Vec<_> = (0..blocks.len()).filter(|&i| ancestors[i]).collect();
@@ -3146,173 +3028,6 @@ fn check_isr_inputs(
     Ok(())
 }
 
-fn inherits_clock(part: &Part) -> bool {
-    matches!(part.kind.as_str(), "pi" | "integrator")
-}
-
-/// Signal clocks propagate through combinational blocks. Samplers and explicit
-/// clocks replace them. PWM, comparator and continuous transfer function
-/// outputs carry no sample clock.
-fn resolve_timing(
-    index: usize,
-    id: &str,
-    part: &Part,
-    inputs: &[usize],
-    timings: &mut [Vec<SampleTiming>],
-) -> Result<Option<SampleTiming>, Error> {
-    let explicit = part.sample_timing(id)?;
-    if let Some(timing) = explicit {
-        timings[index].push(timing.clone());
-        return Ok(Some(timing));
-    }
-    if matches!(
-        part.kind.as_str(),
-        "pwm"
-            | "dutyPwm"
-            | "comparator"
-            | DIGITAL_PWM_KIND
-            | PHASE_SHIFT_PWM_KIND
-            | TRANSFER_FUNCTION_KIND
-    ) {
-        return Ok(None);
-    }
-    let mut inherited = Vec::new();
-    // Digital PWM gates carry no sample clock.
-    for driver in inputs.iter().filter_map(|&driver| timings.get(driver)) {
-        for timing in driver {
-            if !inherited.contains(timing) {
-                inherited.push(timing.clone());
-            }
-        }
-    }
-    let timing = if inherits_clock(part) {
-        match inherited.as_slice() {
-            [] => Ok(None),
-            [timing] => Ok(Some(timing.clone())),
-            _ => Err(Error::invalid(
-                id,
-                format!(
-                    "Conflicting input clocks: {}; set sampleClock on this block",
-                    describe_clocks(&inherited),
-                ),
-            )),
-        }
-    } else {
-        Ok(None)
-    };
-    timings[index] = inherited;
-    timing
-}
-
-fn describe_clocks(clocks: &[SampleTiming]) -> String {
-    clocks
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub(crate) enum InheritedClock {
-    Continuous,
-    Sampled {
-        clock: SampleTiming,
-        description: String,
-    },
-    Conflict {
-        clocks: Vec<SampleTiming>,
-        description: String,
-    },
-}
-
-/// Best-effort inspection of an editable sheet. Open inputs contribute no
-/// clock. Cyclic branches are left unresolved while other branches can be read.
-pub(crate) fn inherited_clocks<'a>(
-    document: &'a Document,
-    connections: &Connections<'a>,
-) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
-    if !document
-        .control_parts()
-        .any(|(_, part)| inherits_clock(part) && !part.parameters.contains_key("sampleClock"))
-    {
-        return Ok(BTreeMap::new());
-    }
-    match document.flatten_for_layout()? {
-        std::borrow::Cow::Borrowed(_) => inherited_clocks_on_sheet(document, connections),
-        std::borrow::Cow::Owned(flat) => {
-            let connections = flat.circuit().connections();
-            let clocks = inherited_clocks_on_sheet(&flat, &connections)?;
-            let visible = &document.circuit().parts;
-            Ok(clocks
-                .into_iter()
-                .filter_map(|(id, clock)| {
-                    visible
-                        .get_key_value(id)
-                        .map(|(id, _)| (id.as_str(), clock))
-                })
-                .collect())
-        }
-    }
-}
-
-fn inherited_clocks_on_sheet<'a>(
-    document: &'a Document,
-    connections: &Connections<'a>,
-) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
-    let parts: Vec<_> = document.control_parts().collect();
-    let indices: BTreeMap<_, _> = parts
-        .iter()
-        .enumerate()
-        .map(|(index, (id, _))| (*id, index))
-        .collect();
-    let inputs: Vec<Vec<_>> = parts
-        .iter()
-        .map(|&(id, part)| {
-            part.pins()
-                .into_iter()
-                .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
-                .filter_map(|(pin, _, _)| {
-                    let output = connections.driver(&format!("{id}.{pin}"))?;
-                    let (source, _) = output.split_once('.')?;
-                    indices.get(source).copied()
-                })
-                .collect()
-        })
-        .collect();
-    let graph: Vec<_> = parts
-        .iter()
-        .zip(&inputs)
-        .map(|(&(id, part), inputs)| (id, immediate_inputs(part, inputs)))
-        .collect();
-    let mut timings = vec![Vec::new(); parts.len()];
-    let mut result = BTreeMap::new();
-    for index in evaluation_order(&graph, false)? {
-        let (id, part) = parts[index];
-        let timing = resolve_timing(index, id, part, &inputs[index], &mut timings);
-        if !inherits_clock(part) || part.parameters.contains_key("sampleClock") {
-            continue;
-        }
-        let inherited = match timing {
-            Ok(Some(clock)) => InheritedClock::Sampled {
-                description: clock.to_string(),
-                clock,
-            },
-            Ok(None) => InheritedClock::Continuous,
-            Err(_) => InheritedClock::Conflict {
-                clocks: timings[index].clone(),
-                description: describe_clocks(&timings[index]),
-            },
-        };
-        result.insert(id, inherited);
-    }
-    Ok(result)
-}
-
-fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
-    if part.kind == "sampler" { &[] } else { inputs }
-}
-
 struct FeedbackOrder {
     blocks: Vec<usize>,
     components: Vec<Vec<usize>>,
@@ -3460,55 +3175,6 @@ fn strongly_connected_components(graph: &[(&str, &[usize])]) -> Vec<Vec<usize>> 
     }
     components.reverse();
     components
-}
-
-fn evaluation_order(
-    graph: &[(&str, &[usize])],
-    require_acyclic: bool,
-) -> Result<Vec<usize>, Error> {
-    let mut remaining: Vec<_> = graph.iter().map(|(_, inputs)| inputs.len()).collect();
-    let mut consumers = vec![Vec::new(); graph.len()];
-    let mut ready = VecDeque::new();
-    for (index, &(_, inputs)) in graph.iter().enumerate() {
-        if inputs.is_empty() {
-            ready.push_back(index);
-        }
-        for &driver in inputs {
-            consumers[driver].push(index);
-        }
-    }
-    let mut order = Vec::with_capacity(graph.len());
-    while let Some(index) = ready.pop_front() {
-        order.push(index);
-        for &consumer in &consumers[index] {
-            remaining[consumer] -= 1;
-            if remaining[consumer] == 0 {
-                ready.push_back(consumer);
-            }
-        }
-    }
-    if require_acyclic && let Some(mut index) = remaining.iter().position(|&count| count > 0) {
-        // Walk the remaining dependencies until a block repeats. Report the
-        // cycle itself even when the first blocked node is downstream of it.
-        let mut path = Vec::new();
-        let mut seen = BTreeMap::new();
-        loop {
-            if let Some(start) = seen.insert(index, path.len()) {
-                let ids: Vec<_> = path[start..].iter().map(|&i: &usize| graph[i].0).collect();
-                return Err(Error::invalid(
-                    graph[index].0,
-                    format!("Algebraic loop: {}", ids.join(", ")),
-                ));
-            }
-            path.push(index);
-            index = *graph[index]
-                .1
-                .iter()
-                .find(|&&driver| remaining[driver] > 0)
-                .expect("unresolved dependency");
-        }
-    }
-    Ok(order)
 }
 
 #[cfg(test)]

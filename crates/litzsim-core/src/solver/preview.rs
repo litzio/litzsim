@@ -1,5 +1,6 @@
-use super::control::{Equation, TickClock, periodic_clock};
+use super::control::Equation;
 use super::{Clock, Kind, checked_series_resistance, device_kind, same_clock_time, sine_voltage};
+use crate::circuit::timing::{TickClock, periodic_clock};
 use crate::circuit::{Document, Error};
 use serde::Serialize;
 

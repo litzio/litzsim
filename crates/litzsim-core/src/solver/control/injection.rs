@@ -1,8 +1,10 @@
 use super::{
-    Block, Control, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, SampleTiming, TAU,
-    pwm_frequency, same_clock_time,
+    Block, Control, DIGITAL_PWM_KIND, Document, Error, SampleTiming, TAU, same_clock_time,
 };
-use crate::circuit::{AC_INJECTION_KIND, signal_path};
+use crate::circuit::{
+    AC_INJECTION_KIND, signal_path,
+    timing::{Rate, switching_rate},
+};
 
 /// A single run's perturbation. Use the expanded instance path for a nested block.
 #[derive(Clone, Copy, Debug)]
@@ -98,11 +100,13 @@ pub(crate) fn sweep_sample_periods<'a>(
     for block in &control.blocks {
         if let Some(clock) = &block.clock {
             periods.insert(block.id, clock.period());
-        } else if matches!(block.equation, super::Equation::DutyPwm { .. }) {
-            periods.insert(block.id, 1. / pwm_frequency(document, block.id)?);
-        } else if matches!(block.equation, super::Equation::PhaseShiftPwm { .. }) {
-            let params = &document.circuit().parts[block.id].parameters;
-            periods.insert(block.id, 1. / params["minFrequency_Hz"].as_f64().unwrap());
+        } else if matches!(
+            block.equation,
+            super::Equation::DutyPwm { .. } | super::Equation::PhaseShiftPwm { .. }
+        ) {
+            let rate =
+                switching_rate(block.id, &document.circuit().parts[block.id])?.expect("PWM clock");
+            periods.insert(block.id, rate.longest_period());
         }
     }
     Ok(periods)
@@ -140,6 +144,8 @@ pub(super) fn reference(
     let id = blocks[target].id;
     let unsupported = |reason| problem(id, "unsupportedClock", reason);
     let parts = &document.circuit().parts;
+    // Injection validation also runs before inheritance. Follow the sources
+    // and their explicit clocks without requiring a compiled period table.
     let path = signal_path(target, blocks, |block| &block.inputs);
     let mut rates = Vec::new();
     let mut variable = None;
@@ -159,31 +165,17 @@ pub(super) fn reference(
                 }
             }
         }
-        match part.kind.as_str() {
-            "pwm" | "dutyPwm" | DIGITAL_PWM_KIND | "carrier" => {
-                rates.push(pwm_frequency(document, block.id)?)
-            }
-            PHASE_SHIFT_PWM_KIND => {
-                let params = &part.parameters;
-                let lower = params["minFrequency_Hz"].as_f64().unwrap();
-                if params["maxFrequency_Hz"].as_f64() == Some(lower) {
-                    rates.push(lower);
-                } else if variable.replace(lower).is_some() {
+        match switching_rate(block.id, part)? {
+            Some(Rate::Fixed(hz)) => rates.push(hz),
+            Some(Rate::Variable { min_hz }) => {
+                if variable.replace(min_hz).is_some() {
                     return Err(unsupported("multiple variable PWM clocks"));
                 }
             }
-            _ => {}
-        }
-        match timing {
-            Some(SampleTiming::Fixed { frequency_hz, .. }) => rates.push(frequency_hz),
-            Some(
-                SampleTiming::Pwm { pwm, .. }
-                | SampleTiming::OnCenter { pwm }
-                | SampleTiming::OffCenter { pwm }
-                | SampleTiming::PwmSoc { pwm }
-                | SampleTiming::PwmIsr { pwm },
-            ) => rates.push(pwm_frequency(document, &pwm)?),
             None => {}
+        }
+        if let Some(timing) = timing {
+            rates.push(timing.frequency(document)?);
         }
     }
     if let Some(hz) = variable {
