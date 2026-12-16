@@ -5,8 +5,8 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
-pub(crate) use control::injection::sweep_sample_periods;
 pub use control::injection::{AcInjection, injection_reference_hz};
+pub(crate) use control::injection::{SweepControl, sweep_control};
 mod digital_pwm;
 mod factor;
 mod finite_switch;
@@ -19,8 +19,8 @@ pub(crate) use finite_switch::branch_tick;
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
-    DIGITAL_PWM_KIND, Document, Error, IntegrationMethod, PHASE_SHIFT_PWM_KIND, Part, Record,
-    RecordQuantity, part_definition,
+    Connections, DIGITAL_PWM_KIND, Document, Error, IntegrationMethod, PHASE_SHIFT_PWM_KIND, Part,
+    Record, RecordQuantity, part_definition,
 };
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
@@ -115,8 +115,15 @@ impl IntegrationStep {
 pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
     let document = document.numeric();
     let connections = document.circuit().connections();
+    integration_step_for(document, &connections)
+}
+
+pub(crate) fn integration_step_for<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
+) -> Result<IntegrationStep, Error> {
     let probes = connections.signal_probes();
-    let control = Control::compile(document, &connections, &probes)?;
+    let control = Control::compile(document, connections, &probes)?;
     Ok(
         IntegrationStep::from_control(document.circuit().simulation.time_step_s, control.as_ref())
             .0,
@@ -885,17 +892,36 @@ fn unique_channel_names<'a>(channels: impl IntoIterator<Item = &'a str>) -> Resu
 
 /// Check the original, flattened recording before a sweep can hide a
 /// collision by dropping one of the two signals. No time steps are needed.
-pub(crate) fn validate_sweep_channels(
-    document: &Document,
+pub(crate) fn validate_sweep_channels<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
     additional: BTreeSet<String>,
 ) -> Result<(), Error> {
-    let connections = document.circuit().connections();
     let probes = connections.signal_probes();
     if probes.is_empty() {
         return Ok(());
     }
-    let control = Control::compile(document, &connections, &probes)?;
-    let assembly = assemble(document, &connections, &probes, control.as_ref())?;
+    validate_recording(document, connections, &probes, additional)
+}
+
+/// A prepared step must also compile without probes. A sweep recording
+/// only checks for probe collisions, and can still be an incomplete circuit.
+pub(crate) fn validate_step_copy(document: &Document) -> Result<(), Error> {
+    let nets = document.circuit().connections();
+    validate_recording(document, &nets, &nets.signal_probes(), BTreeSet::new())
+}
+
+fn validate_recording<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
+    probes: &BTreeMap<&'a str, &'a str>,
+    additional: BTreeSet<String>,
+) -> Result<(), Error> {
+    let control = Control::compile(document, connections, probes)?;
+    if probes.is_empty() {
+        return Ok(());
+    }
+    let assembly = assemble(document, connections, probes, control.as_ref())?;
     let mut names = vec!["time".to_owned()];
     for device in assembly.devices {
         for quantity in [RecordQuantity::Voltage, RecordQuantity::Current] {
