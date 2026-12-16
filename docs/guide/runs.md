@@ -186,6 +186,8 @@ $saved.rows[0]
 
 보상기 조회와 예상에는 `file`, `sweepId`, 현재 작업본의 `expectedRevision`을 보냅니다. 저장 전 편집이 있으면 같은 리비전의 `document`를 함께 보냅니다. 생략하면 파일을 읽습니다. 리비전이 다르면 `revisionConflict`입니다.
 
+`settings.target`으로 실행한 스윕도 같은 요청을 씁니다. `tuningCandidates`와 `tuningPreview`는 저장된 루프 이득 쌍을 사용하며, `acResponse`에서 본 응답과 관계없이 저장 파일을 그대로 둡니다. 안쪽 PI의 지령과 이후에 예정된 계단은 저장된 `operatingPoint`로 고정하며 기동을 다시 실행하지 않습니다.
+
 ```jsonl
 {"op":"tuningCandidates","file":"buck.litzsim","sweepId":"…","expectedRevision":"…"}
 {"op":"tuningPreview","file":"buck.litzsim","sweepId":"…","expectedRevision":"…","blockId":"PI","goal":{"frequency_Hz":120,"phaseMargin_deg":94},"only":"summary,warnings,advisory,advisoryMessage,ops,in"}

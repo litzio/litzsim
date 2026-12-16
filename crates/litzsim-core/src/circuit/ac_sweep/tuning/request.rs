@@ -1,8 +1,13 @@
-use super::{Analysis, Candidate, Document, Goal, Point, check_change, goal, predict_change};
+use super::{
+    Analysis, Candidate, Document, Goal, Point, candidates_for, check_change, goal, predict_change,
+};
 use crate::circuit::{
-    Operation, edit,
-    facts::{AnalysisView, split_id},
+    Operation,
+    ac_sweep::measurement,
+    edit,
+    facts::{AnalysisView, Network, split_id},
     preview_in,
+    step::{ac_target, tuning_copy::OperatingPoint},
     variables::{parameter_path, pointer_token, variable_path},
 };
 use serde_json::{Value, json};
@@ -111,6 +116,81 @@ fn circuit_changed(changes: &[String]) -> Value {
     json!({"code":"circuitChanged","message":instruction("circuitChanged"),"paths":changes})
 }
 
+fn unavailable() -> Value {
+    failure(
+        "responseUnavailable",
+        "측정 당시의 교란 조건을 확인할 수 없습니다. 다시 측정하세요.",
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTarget {
+    target: ac_target::Request,
+    operating_point: Option<OperatingPoint>,
+}
+
+impl SavedTarget {
+    /// Select the loop on the in-memory table only. Keep its warnings and gaps
+    /// together with the projected gain and phase, even for an initial plant pair.
+    pub fn load(table: &mut Value) -> Result<Self, Value> {
+        let saved = serde::Deserialize::deserialize(&*table).map_err(|_| unavailable())?;
+        let pair = table["selection"]["responses"]
+            .as_array()
+            .and_then(|pairs| pairs.iter().find(|p| p["loopGain"] == true))
+            .ok_or_else(|| {
+                failure(
+                    "loopGainRequired",
+                    "이 스윕에는 루프 이득 쌍이 없습니다. 폐루프의 귀환 쪽에서 측정하세요.",
+                )
+            })?;
+        if table["settings"]["mode"] != "loop" {
+            let pair = measurement::Pair {
+                output: pair["output"].as_str().ok_or_else(unavailable)?.into(),
+                reference: pair["reference"].as_str().ok_or_else(unavailable)?.into(),
+                sign: None,
+            };
+            measurement::select(table, pair)?;
+        }
+        Ok(saved)
+    }
+
+    fn analyze<'a>(&self, source: &'a Document, injection: &str) -> Result<Analysis<'a>, Value> {
+        let mut copy = ac_target::preview(source, &self.target).map_err(|e| json!(e))?;
+        if copy.selection.injection != injection {
+            return Err(unavailable());
+        }
+        let view = AnalysisView::new(source).map_err(|e| json!(e))?;
+        match (&copy.selection.held_channel, &self.operating_point) {
+            (Some(channel), Some(op)) => {
+                let fixed = channel.strip_suffix("_out").ok_or_else(unavailable)?;
+                let path = Network::new(&view).map_err(|e| json!(e))?;
+                op.apply(&path, &mut copy.sweep, fixed)
+                    .map_err(|e| json!(e))?;
+            }
+            (None, None) => {}
+            _ => return Err(unavailable()),
+        }
+        // Follow the cut loop, but resolve variables and their uses before
+        // the outer command and any future load steps were held.
+        let sweep = AnalysisView::new(&copy.sweep).map_err(|e| json!(e))?;
+        let mut network = Network::new(&sweep).map_err(|e| json!(e))?;
+        network.origins = &view.origins;
+        let (mut list, reference_hz) = candidates_for(&network, injection).map_err(|e| json!(e))?;
+        let parts = &view.numeric().0.parts;
+        for c in &mut list.eligible {
+            c.before.retain(|id| parts.contains_key(id));
+            c.after.retain(|id| parts.contains_key(id));
+        }
+        Ok(Analysis {
+            view,
+            injection: None,
+            reference_hz,
+            list,
+        })
+    }
+}
+
 /// Always compare the working copy and the final draft to the original sweep.
 pub fn request(
     measured: &Document,
@@ -120,8 +200,26 @@ pub fn request(
     points: &[Option<Point>],
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
+    request_with_target(
+        measured, current, expected, injection, None, points, preview,
+    )
+}
+
+pub fn request_with_target(
+    measured: &Document,
+    current: &Document,
+    expected: &str,
+    injection: &str,
+    target: Option<&SavedTarget>,
+    points: &[Option<Point>],
+    preview: Option<(&str, Preview)>,
+) -> Result<Value, Value> {
+    let analyze = |source| match target {
+        Some(target) => target.analyze(source, injection),
+        None => Analysis::new(source, injection).map_err(|e| json!(e)),
+    };
     let revision = edit::check_revision(current, expected).map_err(|e| json!(e))?;
-    let original = Analysis::new(measured, injection).map_err(|e| json!(e))?;
+    let original = analyze(measured)?;
     if std::ptr::eq(measured, current) {
         return reply(&original, &original, &revision, points, preview, &[]);
     }
@@ -134,13 +232,8 @@ pub fn request(
         &mut changes,
     );
     let changed = || circuit_changed(&changes);
-    let mut analysis = Analysis::new(current, injection).map_err(|e| {
-        if changes.is_empty() {
-            json!(e)
-        } else {
-            changed()
-        }
-    })?;
+    let mut analysis =
+        analyze(current).map_err(|e| if changes.is_empty() { e } else { changed() })?;
     let list = &mut analysis.list;
     if !changes.is_empty() {
         list.eligible.retain(|c| {
