@@ -271,6 +271,32 @@ fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
     let list = candidates(&source).unwrap();
     let path = &list.loops[0];
     assert_eq!(path.sum, "X1/ERR");
+    let selection = tuning_copy::check(&source, "X1/PI_V").unwrap();
+    assert_eq!(selection.sum, path.sum);
+    assert_eq!(selection.kp.definition.as_deref(), Some("Regulator"));
+    assert_eq!(selection.kp.path, "/variables/kp");
+    assert_eq!(selection.ki.path, "/parts/PI_V/parameters/ki");
+    assert!(tuning_copy::check(&source, "PI_V").is_err());
+    let mut overridden = json!(source);
+    overridden["parts"]["X1"]["parameters"] = json!({"kp":0.08,"ki":80});
+    let regulator = &mut overridden["subcircuits"]["Regulator"];
+    regulator["variables"]["ki"] = json!(80);
+    regulator["parts"]["PI_V"]["parameters"]["ki"] = json!("ki");
+    assert_eq!(
+        tuning_copy::check(&read(&overridden), "X1/PI_V")
+            .unwrap()
+            .kp
+            .path,
+        "/parts/X1/parameters/kp"
+    );
+    overridden["subcircuits"]["Regulator"]["parts"]["REF"]["parameters"]["value"] =
+        json!("kp*62.5");
+    assert_eq!(
+        tuning_copy::check(&read(&overridden), "X1/PI_V")
+            .unwrap_err()
+            .reason,
+        Some("sharedEdit")
+    );
     let block = &path.compensators[0];
     assert_eq!(block.id, "X1/PI_V");
     assert!(
@@ -330,6 +356,9 @@ fn parallel_paths_keep_separate_choices_and_prefer_only_a_unique_injection() {
     v["nets"]["duty"] = json!(["PI.out", "ADD.in2"]);
     v["nets"]["total"] = json!(["ADD.out", "PWM.duty"]);
     let list = candidates(&read(&v)).unwrap();
+    let err = tuning_copy::check(&read(&v), "PI").unwrap_err();
+    assert_eq!(err.reason, Some("ambiguousLoop"));
+    assert_eq!(err.target_id.as_deref(), Some("VS"));
     assert_eq!(list.default_sum.as_deref(), Some("ERR"));
     let [first, second] = list.loops.as_slice() else {
         panic!("{list:?}")
@@ -478,4 +507,136 @@ fn load_holds_the_step_value_without_losing_the_inherited_pwm_clock() {
         assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "sampled");
         assert_eq!(drawing["inheritedClocks"]["PI"]["clock"], clock);
     }
+}
+
+#[test]
+fn tuning_copy_reuses_only_the_injection_immediately_after_the_sensor() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let source = read(&v);
+    let plan = tuning_copy::prepare(&source, "PI", || panic!()).unwrap();
+    assert!(plan.selection.reused);
+    assert_eq!(plan.selection.injection, "INJ");
+    assert_eq!(plan.sweep, source);
+    assert_eq!(plan.step, source);
+
+    // Leave a different injection after the sampler. It must be passive.
+    v["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    v["nets"]["injected"] = json!(["ZOH_V.out", "INJ.in"]);
+    v["nets"]["feedback"] = json!(["INJ.out", "ERR.in2"]);
+    v["parts"]["REF"] =
+        json!({"type":"step","parameters":{"stepTime_s":0.005,"before":2.5,"after":2.9}});
+    let source = read(&v);
+    let plan = tuning_copy::prepare(&source, "PI", || panic!()).unwrap();
+    assert!(!plan.selection.reused);
+    assert_eq!(plan.control.default_stimulus().unwrap().after, Some(2.9));
+    assert_eq!(plan.step, source);
+    let ac = &plan.selection.injection;
+    let flat = plan.sweep.flat_json().unwrap();
+    assert_eq!(flat["nets"][ac], json!(["VS.out", format!("{ac}.in")]));
+    assert_eq!(
+        flat["nets"]["voltage_sense"],
+        json!([format!("{ac}.out"), "ZOH_V.in"])
+    );
+    assert_eq!(flat["parts"]["INJ"]["type"], "acInjection");
+    assert_eq!(
+        Document::from_bytes(&plan.sweep.to_bytes()).unwrap(),
+        plan.sweep
+    );
+}
+
+#[test]
+fn tuning_copy_uses_the_settled_post_limit_command_and_preserves_the_outer_loop() {
+    use tuning_copy::{Role, check, prepare};
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    let source = read(&v);
+    let original = source.to_bytes();
+    let outer = prepare(&source, "PI_V", || panic!()).unwrap();
+    assert_eq!(outer.selection.role, Role::Outer);
+    assert_eq!(outer.control.sensor, "VS");
+    assert_eq!(outer.control.default_stimulus().unwrap().id, "VR1");
+    assert_eq!(outer.step, source);
+    assert!(outer.operating_point.is_none());
+    assert_eq!(check(&source, "PI_I").unwrap().role, Role::Inner);
+    let plan = prepare(&source, "PI_I", || false).unwrap();
+    assert_eq!(plan.control.sum, "ERR_I");
+    assert_eq!(plan.selection.sampling.unwrap()["mode"], "onCenter");
+    assert_eq!(plan.selection.advisory, Some("sampledRipple"));
+    let op = plan.operating_point.unwrap();
+    assert!(op.saturated.is_empty());
+    let stimulus = plan.control.default_stimulus().unwrap();
+    assert_eq!(stimulus.before, op.value);
+    let names = ["L1_A".to_owned(), "C1_V".to_owned()];
+    let averages = |doc: &Document| {
+        let wave = solver::simulate(doc, || false).unwrap();
+        wave.measure(&names, op.from_s, op.to_s)
+            .unwrap()
+            .channels
+            .iter()
+            .map(|s| s.average.unwrap())
+            .collect::<Vec<_>>()
+    };
+    let baseline = averages(&source);
+    for (a, b) in baseline.iter().zip(averages(&plan.step)) {
+        assert!((b / a - 1.).abs() < 0.02);
+    }
+    assert_eq!(source.to_bytes(), original);
+
+    let mut late = v.clone();
+    late["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(0.0118);
+    assert_eq!(
+        prepare(&read(&late), "PI_I", || false).unwrap_err().reason,
+        Some("unsettledCommand")
+    );
+
+    // The outer PI can still demand 4, but the separate limiter delivers 2.
+    v["parts"]["I_REF"]["parameters"]["max"] = json!(2.);
+    let limited = prepare(&read(&v), "PI_I", || false).unwrap();
+    let op = limited.operating_point.unwrap();
+    assert!((op.value - 2.).abs() < 1e-9);
+    assert!(op.saturated.iter().any(|id| id == "I_REF"));
+    v["simulation"]["stopTime_s"] = json!(0.001);
+    let short = read(&v);
+    assert!(check(&short, "PI_I").is_ok());
+    assert_eq!(
+        prepare(&short, "PI_I", || false).unwrap_err().reason,
+        Some("unsettledCommand")
+    );
+}
+
+#[test]
+fn tuning_copy_never_falls_back_to_another_pi() {
+    for (name, id, reason) in [
+        ("clllc-current-loop", "PI", "variablePwm"),
+        ("pfc", "PI1", "sinusoidalSource"),
+        ("pfc-dq-switch", "X1/Ud", "sinusoidalSource"),
+        ("interleaved-buck", "PI", "feedbackPwm"),
+    ] {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../examples/{name}.litzsim"));
+        let source = Document::from_bytes(&std::fs::read(file).unwrap()).unwrap();
+        let err = tuning_copy::check(&source, id).unwrap_err();
+        assert_eq!(err.reason, Some(reason), "{name}");
+        assert!(err.target_id.is_some());
+    }
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["parts"]["Observer"] = v["parts"]["PI"].clone();
+    v["nets"]["error"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Observer.in"));
+    for reason in ["outsideLoop", "inactivePi"] {
+        let e = tuning_copy::check(&read(&v), "Observer").unwrap_err();
+        assert_eq!(e.reason, Some(reason));
+        assert_eq!(e.target_id.as_deref(), Some("Observer"));
+        v["parts"]["Observer"]["state"] = json!("disabled");
+    }
+    v["variables"]["common"] = json!(0.025);
+    for id in ["Observer", "PI"] {
+        v["parts"][id]["parameters"]["kp"] = json!("common");
+    }
+    assert_eq!(
+        tuning_copy::check(&read(&v), "PI").unwrap_err().reason,
+        Some("sharedEdit")
+    );
 }

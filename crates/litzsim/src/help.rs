@@ -147,6 +147,11 @@ Only completed runs have metrics. Peak and settling times are relative to the ac
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
+        "tuning-map",
+        "FILE --block PI (--check | --preview | --copies)",
+        "Select an active PI by instance path. --check does not simulate. --preview includes step choices and measures the inner command if needed. --copies also returns both circuits.",
+    ),
+    (
         "tuning-candidates",
         "FILE --sweep ID --expect REV [--only FIELDS]",
         "List series compensators, neighbors and editable targets from a loop sweep. Use the current revision from inspect.",

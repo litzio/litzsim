@@ -65,7 +65,13 @@ fn invalid() -> Value {
 
 // Resolve a scalar slot or an exact variable reference, following instance
 // overrides towards the root. Never replace an arbitrary subexpression.
-fn slot<'a>(doc: &Document, c: &'a Candidate, key: &str, source: &Value) -> Option<&'a Target> {
+fn inspect_slot<'a>(
+    doc: &Document,
+    c: &'a Candidate,
+    key: &str,
+    source: &Value,
+    mut visit_override: impl FnMut(&str, &str),
+) -> Option<&'a Target> {
     let instances = doc.instance_info();
     let mut id = c.id.as_str();
     let local = id.rsplit('/').next()?;
@@ -99,9 +105,24 @@ fn slot<'a>(doc: &Document, c: &'a Candidate, key: &str, source: &Value) -> Opti
             None => &doc.0.parts,
         };
         source = parts.get(block)?.parameters.get(name)?;
+        visit_override(definition?, name);
         path = parameter_path(block, name);
         id = scope;
     }
+}
+
+pub(in crate::circuit) fn pi_targets<'a>(
+    doc: &Document,
+    c: &'a Candidate,
+    mut visit_override: impl FnMut(&str, &str),
+) -> Option<[&'a Target; 2]> {
+    let p = inspect_slot(doc, c, "kp", c.source.get("kp")?, &mut visit_override)?;
+    let i = inspect_slot(doc, c, "ki", c.source.get("ki")?, visit_override)?;
+    (p.definition == i.definition && p.path != i.path).then_some([p, i])
+}
+
+fn slot<'a>(doc: &Document, c: &'a Candidate, key: &str, source: &Value) -> Option<&'a Target> {
+    inspect_slot(doc, c, key, source, |_, _| {})
 }
 
 fn scale<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
@@ -235,11 +256,7 @@ pub(super) fn solve(
         if kp < 0. || ki < 0. {
             return Err(invalid());
         }
-        let p = slot(doc, c, "kp", &c.source["kp"]).ok_or_else(independent)?;
-        let i = slot(doc, c, "ki", &c.source["ki"]).ok_or_else(independent)?;
-        if p.definition != i.definition || p.path == i.path {
-            return Err(independent());
-        }
+        let [p, i] = pi_targets(doc, c, |_, _| {}).ok_or_else(independent)?;
         Ok(Some((
             vec![operation(p, kp)?, operation(i, ki)?],
             p.definition.clone(),

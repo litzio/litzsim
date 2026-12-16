@@ -74,33 +74,31 @@ fn default_block(path: &step::ControlLoop) -> Option<&str> {
     }
 }
 
-pub fn preview(source: &Document) -> Response {
-    let choices = step::candidates(source).map_err(|e| json!(e))?;
-    let loops: Vec<_> = choices
-        .loops
+pub(crate) fn loop_info(path: &step::ControlLoop) -> Value {
+    let outputs: Vec<_> = path
+        .outputs
         .iter()
-        .map(|path| {
-            let outputs: Vec<_> = path
-                .outputs
-                .iter()
-                .map(|o| {
-                    json!({
-                        "channel":o.channel, "unit":o.unit, "recorded":o.recorded,
-                        "before":o.before,"perReference":o.per_reference
-                    })
-                })
-                .collect();
+        .map(|o| {
             json!({
-                "sum":path.sum,"sensor":path.sensor,"reference":path.reference,
-                "injections":path.injections,"outputs":outputs,"heldReference":path.held_reference,
-                "compensators":path.compensators.iter().map(compensator).collect::<Vec<_>>(),
-                "defaultBlockId":default_block(path),
-                "stimuli":path.stimuli.iter().map(stimulus).collect::<Vec<_>>(),
-                "defaultChannel":path.default_channel,
-                "defaultStimulus":path.default_stimulus().map(stimulus),
+                "channel":o.channel, "unit":o.unit, "recorded":o.recorded,
+                "before":o.before,"perReference":o.per_reference
             })
         })
         .collect();
+    json!({
+        "sum":path.sum,"sensor":path.sensor,"reference":path.reference,
+        "injections":path.injections,"outputs":outputs,"heldReference":path.held_reference,
+        "compensators":path.compensators.iter().map(compensator).collect::<Vec<_>>(),
+        "defaultBlockId":default_block(path),
+        "stimuli":path.stimuli.iter().map(stimulus).collect::<Vec<_>>(),
+        "defaultChannel":path.default_channel,
+        "defaultStimulus":path.default_stimulus().map(stimulus),
+    })
+}
+
+pub fn preview(source: &Document) -> Response {
+    let choices = step::candidates(source).map_err(|e| json!(e))?;
+    let loops: Vec<_> = choices.loops.iter().map(loop_info).collect();
     Ok(
         json!({"ok":true,"revision":source.revision(),"pwm":choices.pwm,
         "period_s":choices.period_s,"loops":loops,"excluded":choices.excluded,

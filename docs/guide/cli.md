@@ -422,6 +422,22 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
 
+### PI 튜닝 사본
+
+고정 주파수 PWM 회로에서 PI 하나를 지정하면 원본을 저장하지 않고 스윕과 계단 응답에 쓸 사본을 준비합니다. 서브회로 안에서는 `X1/PI`처럼 사용처 경로를 줍니다.
+
+```powershell
+litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I --check
+litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I --preview
+litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
+```
+
+- `--check`는 시뮬레이션 없이 `selection`에 루프 구분(`single`, `inner`, `outer`), 합산·센서·원래 지령, 표본 위치, 주입 ID와 재사용 여부, 원본의 Kp·Ki 편집 경로와 정의를 반환합니다. 센서 출력 바로 뒤, 첫 샘플러 앞에 주입합니다. 그 위치의 기존 주입은 재사용하며 다른 주입은 신호를 그대로 통과시킵니다. 스윕에는 `selection.injection` 하나만 지정하세요.
+- `--preview`는 `loop`에 계단용 지령·부하와 출력 후보를 함께 줍니다. 바깥 PI를 고르면 안쪽 제어는 그대로입니다. 안쪽 PI를 고르면 원래 폐루프를 회로의 종료 시각까지 실행하고, 마지막 40개 PWM 주기 동안 제한기를 지난 지령의 시간 평균을 두 사본에서 상수로 씁니다. `operatingPoint`에 구간과 값, 이 구간에서 한계에 닿은 PI·제한기 ID(`saturated`)가 나옵니다. 예제는 6 ms의 부하 변경 이후 약 3.0001 A입니다.
+- 40주기가 확보되지 않거나 기동 램프와 겹치면 `unsettledCommand`로 중단합니다. 지령 최댓값과 최솟값 차이가 평균 절댓값의 1%를 넘거나, 어느 한 센서의 앞뒤 20주기 평균 차이가 뒤쪽 평균 절댓값의 1%를 넘어도 중단합니다. 종료 시각을 조정해 안정된 구간에서 확인하세요.
+- `--copies`는 `sweep`과 `step`에 두 회로 문서도 반환합니다. 각각 별도 파일에 저장하면 기존 `ac-sweep`과 `step-response`로 실행할 수 있습니다. 계단 응답의 합산 ID는 `loop.sum`입니다. 이 명령 자체는 격자 계산이나 계단 시험을 실행하지 않습니다.
+- 가변 주파수, 교류 전원, 여러 PWM이나 공유 이득, 주입 경로를 하나로 정할 수 없는 경우에는 오류의 `targetId`와 `reason`을 확인하세요. 예를 들어 `sharedEdit`이면 이 PI만 쓰는 변수 또는 독립된 정의가 필요합니다.
+
 ### 보상기 조정
 
 루프 이득을 한 번 측정한 뒤 `tuning-candidates`에서 보상기를 고르고 `tuning-preview`로 변경 결과를 **추정**합니다. 미리보기는 파일을 고치지 않습니다. 다음은 폐루프 벅 사본의 예입니다. `$file`에는 사본의 경로를 넣습니다.

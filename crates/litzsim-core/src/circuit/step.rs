@@ -1,6 +1,7 @@
 //! Fixed PWM, DC step experiments. Select by expanded error sum, stimulus
-//! and channel. Discovery and preparation never run the solver.
+//! and channel. Only tuning_copy::prepare for an inner PI runs the solver.
 mod prepare;
+pub mod tuning_copy;
 pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 
 use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
@@ -88,6 +89,21 @@ impl ControlLoop {
             .find(|s| s.kind == Kind::Reference)
             .or_else(|| (self.stimuli.len() == 1).then(|| &self.stimuli[0]))
     }
+}
+
+struct Input<'a> {
+    source: &'a str,
+    scale: f64,
+    sampler: Option<&'a str>,
+    injection: Option<&'a str>,
+}
+
+struct Feedback<'a> {
+    reference: &'a str,
+    sense: &'a str,
+    ratio: f64,
+    sampler: Option<&'a str>,
+    injection: Option<&'a str>,
 }
 
 struct Path<'a> {
@@ -182,16 +198,28 @@ impl<'a> Path<'a> {
 
     // Only transparent signal paths with a known DC scale can establish
     // targets. In particular the inner command of a cascade is not a source.
-    fn input(&self, sum: &str, pin: &str, mut scale: f64) -> Result<(&'a str, f64), Error> {
+    fn input(&self, sum: &str, pin: &str, mut scale: f64) -> Result<Input<'a>, Error> {
+        let mut sampler = None;
+        let mut injection = None;
         let mut id = self.driver(sum, pin)?;
         let mut visited = BTreeSet::new();
         while visited.insert(id) {
             let part = &self.circuit.parts[id];
             match part.kind.as_str() {
                 "gain" => scale *= number(part, "gain"),
-                AC_INJECTION_KIND | "sampler" => (),
-                _ => return Ok((id, scale)),
+                "sampler" => sampler = Some(id),
+                AC_INJECTION_KIND => (),
+                _ => {
+                    return Ok(Input {
+                        source: id,
+                        scale,
+                        sampler,
+                        injection,
+                    });
+                }
             }
+            // Only a block immediately downstream of the source can be reused.
+            injection = (part.kind == AC_INJECTION_KIND).then_some(id);
             id = self.driver(id, "in")?;
         }
         Err(refusal(id, "cyclicInput", "Cyclic error input"))
@@ -219,7 +247,7 @@ impl<'a> Path<'a> {
 
     // Follow the entire command branch up to the chosen input: even
     // an unshared constant may feed a gain whose output fans out.
-    fn replace(&self, id: &str, sink: &str, pwm: &str, digital: bool) -> Result<Change, Error> {
+    fn check_branch(&self, id: &str, sink: &str) -> Result<(), Error> {
         self.check_instance(id)?;
         let mut current = id;
         while current != sink {
@@ -232,6 +260,11 @@ impl<'a> Path<'a> {
             };
             current = next;
         }
+        Ok(())
+    }
+
+    fn replace(&self, id: &str, sink: &str, pwm: &str, digital: bool) -> Result<Change, Error> {
+        self.check_branch(id, sink)?;
         let source = &self.circuit.parts[id];
         match source.sample_timing(id)? {
             None => (),
@@ -268,14 +301,19 @@ impl<'a> Path<'a> {
         })
     }
 
-    fn find_loop(
-        &self,
-        doc: &Document,
-        sum: &'a str,
-        drive: &'a str,
-        clock: &str,
-        excluded: &mut Vec<Error>,
-    ) -> Result<ControlLoop, Error> {
+    fn new(source: &'a Document, circuit: &'a Circuit) -> Result<Self, Error> {
+        let nets = circuit.connections();
+        let nodes = nets.electrical_nodes(circuit);
+        Ok(Self {
+            circuit,
+            links: tuning::links(circuit, &nets, &nodes)?,
+            nets,
+            nodes,
+            instances: source.instance_info(),
+        })
+    }
+
+    fn feedback(&self, sum: &str, drive: &'a str) -> Result<Feedback<'a>, Error> {
         let parts = &self.circuit.parts;
         let signs: Vec<_> = parts[sum].sum().unwrap().signs().collect();
         let &[a, b] = signs.as_slice() else {
@@ -285,10 +323,10 @@ impl<'a> Path<'a> {
         let mut f = self.input(sum, "in2", b)?;
         let sensor =
             |id: &str| matches!(parts[id].kind.as_str(), "voltageSensor" | "currentSensor");
-        if sensor(r.0) {
+        if sensor(r.source) {
             std::mem::swap(&mut r, &mut f);
         }
-        let ((reference, kr), (sense, kf)) = (r, f);
+        let sense = f.source;
         if !sensor(sense) || !reaches(&self.links.edges, drive, sense, None) {
             return Err(refusal(
                 sum,
@@ -296,6 +334,30 @@ impl<'a> Path<'a> {
                 "No feedback sensor on the switched stage",
             ));
         }
+        Ok(Feedback {
+            reference: r.source,
+            sense,
+            ratio: -r.scale / f.scale,
+            sampler: f.sampler,
+            injection: f.injection,
+        })
+    }
+
+    fn find_loop(
+        &self,
+        doc: &Document,
+        sum: &'a str,
+        drive: &'a str,
+        clock: &str,
+        excluded: &mut Vec<Error>,
+    ) -> Result<ControlLoop, Error> {
+        let parts = &self.circuit.parts;
+        let Feedback {
+            reference,
+            sense,
+            ratio,
+            ..
+        } = self.feedback(sum, drive)?;
         let source = &parts[reference];
         let held_reference = (source.kind == "step").then(|| number(source, "after"));
         let value = match source.kind.as_str() {
@@ -310,7 +372,6 @@ impl<'a> Path<'a> {
                 ));
             }
         };
-        let ratio = -kr / kf;
         let gain = number(&parts[sense], "gain");
         if [value, held_reference.unwrap_or(value)]
             .iter()
@@ -579,15 +640,7 @@ fn align(time: f64, period: f64) -> Result<f64, Error> {
 pub fn candidates(source: &Document) -> Result<Candidates, Error> {
     let flat = source.flatten()?;
     let circuit = flat.numeric().circuit();
-    let nets = circuit.connections();
-    let nodes = nets.electrical_nodes(circuit);
-    let path = Path {
-        circuit,
-        links: tuning::links(circuit, &nets, &nodes)?,
-        nets,
-        nodes,
-        instances: source.instance_info(),
-    };
+    let path = Path::new(source, circuit)?;
     let (drive, pwm) = path.clock()?;
     let period_s = 1. / number(&circuit.parts[pwm], "frequency_Hz");
     let step = integration_step(&flat)?.applied_s;
