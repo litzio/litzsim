@@ -7,7 +7,7 @@ pub use grid::map_grid;
 mod request;
 pub use goal::Goal;
 pub(in crate::circuit) use goal::pi_targets;
-pub use request::{Preview, request};
+pub use request::{Preview, SavedTarget, request, request_with_target};
 
 use super::{Point, Response, response};
 pub use crate::circuit::facts::Target;
@@ -359,7 +359,7 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
 /// Measurements stay fixed across the grid and every goal in a tuning map.
 pub struct Analysis<'a> {
     view: AnalysisView<'a>,
-    injection: &'a str,
+    injection: Option<&'a str>,
     reference_hz: f64,
     list: Candidates,
 }
@@ -370,7 +370,7 @@ impl<'a> Analysis<'a> {
         let (list, reference_hz) = candidates_for(&Network::new(&view)?, injection)?;
         Ok(Self {
             view,
-            injection,
+            injection: Some(injection),
             reference_hz,
             list,
         })
@@ -479,7 +479,7 @@ pub fn predict(
         &before,
         paths.advisory,
         new.numeric(),
-        injection,
+        Some(injection),
         id,
         points,
     )
@@ -490,14 +490,26 @@ fn predict_change(
     before: &Compensator,
     advisory: Option<&'static str>,
     draft: &Document,
-    injection: &str,
+    injection: Option<&str>,
     id: &str,
     points: impl IntoIterator<Item = Option<Point>>,
 ) -> Result<Prediction, Error> {
     let b = draft.simulation_inputs();
     let part = check_change(a, &b, id)?;
-    let periods = sweep_control(draft, None, injection)?.periods()?;
-    let after = Compensator::read(id, part, periods.get(id).copied())?;
+    let period = if let Some(injection) = injection {
+        sweep_control(draft, None, injection)?
+            .periods()?
+            .get(id)
+            .copied()
+    } else {
+        // The target cut exists only in the sweep copy. check_change above
+        // rules out changes to the clock or to any other block.
+        match before {
+            Compensator::Pi { period_s, .. } => *period_s,
+            _ => None,
+        }
+    };
+    let after = Compensator::read(id, part, period)?;
     let points: Vec<_> = points
         .into_iter()
         .map(|p| estimate(before, &after, p.ok_or("missingMeasurement")?))
