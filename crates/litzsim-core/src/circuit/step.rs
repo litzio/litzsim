@@ -638,6 +638,11 @@ fn align(time: f64, period: f64) -> Result<f64, Error> {
 /// A single injected path takes precedence. Multiple equally suitable
 /// choices have no default, and are selected explicitly by sum ID.
 pub fn candidates(source: &Document) -> Result<Candidates, Error> {
+    candidates_for(source, None)
+}
+
+// Restrict diagnostics as well as successful loops when the caller selected a PI.
+fn candidates_for(source: &Document, sum: Option<&str>) -> Result<Candidates, Error> {
     let flat = source.flatten()?;
     let circuit = flat.numeric().circuit();
     let path = Path::new(source, circuit)?;
@@ -655,7 +660,7 @@ pub fn candidates(source: &Document) -> Result<Candidates, Error> {
     let mut loops = Vec::new();
     let mut excluded = Vec::new();
     for (id, part) in &circuit.parts {
-        if part.kind == "sum" && path.signal(id, drive) {
+        if sum.is_none_or(|s| s == id) && part.kind == "sum" && path.signal(id, drive) {
             match path.find_loop(source, id, drive, pwm, &mut excluded) {
                 Ok(found) => loops.push(found),
                 Err(e) => excluded.push(e),

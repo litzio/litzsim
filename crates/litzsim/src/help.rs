@@ -149,7 +149,7 @@ Only completed runs have metrics. Peak and settling times are relative to the ac
     (
         "tuning-map",
         "FILE --block PI (--check | --preview | --copies)",
-        "Select an active PI by instance path. --check does not simulate. --preview includes step choices and measures the inner command if needed. --copies also returns both circuits.",
+        "Select an active PI by instance path. --check verifies loop isolation without simulation. --preview lists step choices and measures the inner command over the final 40 PWM cycles. Extend the stop time if a change overlaps this window or has not settled. --copies also returns both circuits with later load and supply steps held at their measured levels for inner tuning.",
     ),
     (
         "tuning-candidates",

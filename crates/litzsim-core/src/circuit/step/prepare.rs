@@ -229,6 +229,30 @@ pub fn draft(
     Ok(draft)
 }
 
+pub(super) fn part_at<'a>(
+    doc: &'a mut Circuit,
+    path: &str,
+    instances: &std::collections::BTreeMap<String, super::InstanceInfo<'_>>,
+) -> &'a mut Part {
+    match path.rsplit_once('/') {
+        Some((scope, id)) => doc
+            .subcircuits
+            .get_mut(instances[scope].definition)
+            .unwrap()
+            .parts
+            .get_mut(id),
+        None => doc.parts.get_mut(path),
+    }
+    .unwrap()
+}
+
+pub(super) fn hold_step(part: &mut Part, value: f64) {
+    // Keep the clock, including inheritance by downstream control blocks.
+    part.parameters.insert("stepTime_s".into(), 0.0.into());
+    part.parameters.insert("before".into(), value.into());
+    part.parameters.insert("after".into(), value.into());
+}
+
 fn copy(
     source: &Document,
     path: &ControlLoop,
@@ -256,33 +280,13 @@ fn copy(
         ));
     }
     let instances = source.instance_info();
-    fn part_at<'a>(
-        doc: &'a mut Circuit,
-        path: &str,
-        instances: &std::collections::BTreeMap<String, super::InstanceInfo<'_>>,
-    ) -> &'a mut Part {
-        match path.rsplit_once('/') {
-            Some((scope, id)) => doc
-                .subcircuits
-                .get_mut(instances[scope].definition)
-                .unwrap()
-                .parts
-                .get_mut(id),
-            None => doc.parts.get_mut(path),
-        }
-        .unwrap()
-    }
     if !output.recorded {
         part_at(&mut doc.0, &path.sensor, &instances).record.output = true;
     }
     if stimulus.kind == Kind::Resistance
         && let Some(value) = path.held_reference
     {
-        // Hold the final value from t=0 without changing the clock inherited by the PI.
-        let part = part_at(&mut doc.0, &path.reference, &instances);
-        part.parameters.insert("stepTime_s".into(), 0.0.into());
-        part.parameters.insert("before".into(), value.into());
-        part.parameters.insert("after".into(), value.into());
+        hold_step(part_at(&mut doc.0, &path.reference, &instances), value);
     }
     let target = match &stimulus.change {
         Change::Replace { source, .. } => source,

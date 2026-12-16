@@ -1,9 +1,12 @@
 //! Pick a loop by expanded PI ID. The authored scopes survive in both copies
 //! so the same edits work in tuning::request, step::prepare and the original.
 use super::{
-    AC_INJECTION_KIND, Circuit, ControlLoop, Document, Error, Part, Path, Target, candidates,
-    first_signals, number, refusal, tuning,
+    AC_INJECTION_KIND, Circuit, ControlLoop, Document, Error, Part, Path, Target, candidates_for,
+    first_signals, number,
+    prepare::{hold_step, part_at},
+    refusal, tuning,
 };
+use crate::circuit::{SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND};
 use crate::{
     solver,
     waves::{self, Channel},
@@ -44,6 +47,8 @@ pub struct OperatingPoint {
     pub to_s: f64,
     pub value: f64,
     pub saturated: Vec<String>,
+    /// Future steps fixed at their measured levels in both copies.
+    pub held: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug)]
@@ -210,7 +215,7 @@ fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Err
 }
 
 fn selected(doc: &Document, sum: &str) -> Result<ControlLoop, Error> {
-    let list = candidates(doc)?;
+    let list = candidates_for(doc, Some(sum))?;
     let path = list.loops.into_iter().find(|l| l.sum == sum);
     if let Some(path) = path
         && !path.stimuli.is_empty()
@@ -289,51 +294,101 @@ fn build_checked(
         let outer_loop = path.find_loop(source, outer_sum, drive, pwm, &mut vec![])?;
         let cmd = feedback.reference;
         path.check_branch(cmd, sum)?;
-        // A nominal value tests connectivity and clocks only. It is never
-        // returned as a stimulus, nor used for measurement or a run.
-        if let Some(stop) = stop {
-            operating_point = Some(measure(
-                numeric,
-                &path,
-                drive,
-                pwm,
-                &feedback,
-                &outer_loop,
-                stop,
-            )?);
+        // Disconnect first, even during the menu check. A branch before
+        // the limiter can still feed the duty command or another actuator.
+        let fixed = path.substitute(&mut step, cmd, Some(1.))?;
+        {
+            let opened = step.flatten()?;
+            let opened = opened.numeric();
+            let after = Path::new(&step, &opened.0)?;
+            if after.signal(outer, drive)
+                || opened
+                    .0
+                    .parts
+                    .iter()
+                    .any(|(id, p)| power_input(p) && after.signal(outer, id))
+            {
+                return Err(refusal(
+                    outer,
+                    "outerFeedback",
+                    "Outer PI still drives the power stage after disconnection",
+                ));
+            }
+            if pi_clock(opened, pi)? != clock {
+                return Err(refusal(
+                    pi,
+                    "sourceClock",
+                    "Opening the outer loop changes the PI clock",
+                ));
+            }
         }
-        path.substitute(
-            &mut step,
-            cmd,
-            Some(operating_point.as_ref().map_or(1., |op| op.value)),
-        )?;
-        if pi_clock(step.flatten()?.numeric(), pi)? != clock {
-            return Err(refusal(
-                pi,
-                "sourceClock",
-                "Opening the outer loop changes the PI clock",
-            ));
+        if let Some(stop) = stop {
+            let op = measure(numeric, &path, drive, pwm, &feedback, &outer_loop, stop)?;
+            part_at(&mut step.0, &fixed, &path.instances)
+                .parameters
+                .insert("value".into(), op.value.into());
+            for (id, value) in &op.held {
+                hold_step(part_at(&mut step.0, id, &path.instances), *value);
+            }
+            step.refresh_projection()?;
+            operating_point = Some(op);
         }
     }
-    let control = selected(&step, sum)?;
+    let mut control = selected(&step, sum)?;
     let mut sweep = step.clone();
+    // A load stimulus replaces the old step from t=0. When the inner
+    // sensor measures voltage, base that stimulus on the settled load.
+    if let Some(op) = &operating_point {
+        let mut changed = false;
+        for stimulus in &control.stimuli {
+            if stimulus.kind == super::Kind::Resistance
+                && let super::Change::Replace { source: id, .. } = &stimulus.change
+                && circuit.parts[id].kind == "step"
+                && !op.held.contains_key(id)
+                && number(&circuit.parts[id], "before") != number(&circuit.parts[id], "after")
+            {
+                hold_step(
+                    part_at(&mut step.0, id, &path.instances),
+                    number(&circuit.parts[id], "after"),
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            step.refresh_projection()?;
+            control = selected(&step, sum)?;
+        }
+    }
     let reused = existing.is_some();
     let injection = match existing {
         Some(id) => id,
         None => path.substitute(&mut sweep, feedback.sense, None)?,
     };
     let list = tuning::candidates(&sweep, &injection)?;
-    let candidate = list.eligible.iter().find(|c| c.id == pi).ok_or_else(|| {
-        refusal(
-            pi,
-            list.excluded.get(pi).copied().unwrap_or("outsideLoop"),
-            "Not a series PI",
-        )
-    })?;
+    let mut candidate = list
+        .eligible
+        .into_iter()
+        .find(|c| c.id == pi)
+        .ok_or_else(|| {
+            refusal(
+                pi,
+                list.excluded.get(pi).copied().unwrap_or("outsideLoop"),
+                "Not a series PI",
+            )
+        })?;
+    // Holding a future step can erase a shared variable use in the copy.
+    // Editing must still be safe on the original document.
+    if operating_point
+        .as_ref()
+        .is_some_and(|op| !op.held.is_empty())
+    {
+        candidate.targets =
+            tuning::targets::collect(source, &path.instances, id, &circuit.parts[id])?.0;
+    }
     // A literal override has no uses in its parent. Its parameter can
     // still feed several blocks inside the child definition.
     let mut shared_override = false;
-    let [kp, ki] = tuning::pi_targets(source, candidate, |definition, name| {
+    let [kp, ki] = tuning::pi_targets(source, &candidate, |definition, name| {
         shared_override |= source
             .0
             .body(definition)
@@ -388,6 +443,108 @@ fn build_checked(
     })
 }
 
+fn power_input(part: &Part) -> bool {
+    matches!(
+        part.kind.as_str(),
+        "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+    )
+}
+
+fn unsettled(id: &str) -> Error {
+    refusal(
+        id,
+        "unsettledCommand",
+        "Allow 40 stationary PWM cycles after the last change; extend the stop time",
+    )
+}
+
+fn unsupported(id: &str) -> Error {
+    refusal(
+        id,
+        "varyingOperatingPoint",
+        "Cannot hold this time-dependent power input for inner tuning",
+    )
+}
+
+// Account for scheduled changes independently of the measured drift. In
+// particular, a last-cycle load edge can precede the next PI update.
+fn conditions<'a>(
+    doc: &'a Document,
+    path: &Path<'a>,
+    drive: &str,
+    startup: &str,
+    from: f64,
+    to: f64,
+) -> Result<(Option<&'a str>, std::collections::BTreeMap<String, f64>), Error> {
+    let parts = &doc.0.parts;
+    let mut sources = std::collections::BTreeSet::new();
+    let mut latest: Option<(f64, &str)> = None;
+    let mut held = std::collections::BTreeMap::new();
+    for (id, part) in parts {
+        if power_input(part) {
+            // Static gains and inactive injections cannot delay an edge.
+            let drivers = first_signals(&path.links.upstream, id, |s| {
+                !matches!(parts[s].kind.as_str(), "gain" | AC_INJECTION_KIND)
+            });
+            for source in drivers {
+                match parts[source].kind.as_str() {
+                    "constant" => (),
+                    "step" => {
+                        sources.insert(source);
+                    }
+                    _ => return Err(unsupported(source)),
+                }
+            }
+        } else if part.kind == "ramp" && id != startup && path.signal(id, drive) {
+            return Err(unsupported(id));
+        } else if part.kind == "timedSwitch" || part.kind == "step" && path.signal(id, drive) {
+            sources.insert(id.as_str());
+        }
+    }
+    for id in sources {
+        let part = &parts[id];
+        let at = if part.kind == "timedSwitch" {
+            number(part, "switchTime_s")
+        } else {
+            let before = number(part, "before");
+            let after = number(part, "after");
+            if before == after {
+                continue;
+            }
+            if let Some(clock) = part.sample_timing(id)? {
+                // Use the solver's source-only clock evaluation. A step
+                // between ticks changes at the next tick, not its nominal time.
+                if !matches!(
+                    clock,
+                    super::SampleTiming::Pwm { position: 0., .. }
+                        | super::SampleTiming::Fixed { phase_deg: 0., .. }
+                ) {
+                    return Err(unsupported(id));
+                }
+                solver::source_preview(doc, id)?
+                    .points
+                    .into_iter()
+                    .find(|p| p[1] == after)
+                    .map_or(f64::INFINITY, |p| p[0])
+            } else {
+                number(part, "stepTime_s")
+            }
+        };
+        if at > to && !solver::same_clock_time(at, to) {
+            if part.kind == "timedSwitch" {
+                return Err(unsupported(id));
+            }
+            path.check_instance(id)?;
+            held.insert(id.to_owned(), number(part, "before"));
+        } else if at >= from || solver::same_clock_time(at, from) {
+            return Err(unsettled(id));
+        } else if latest.is_none_or(|(t, _)| at > t) {
+            latest = Some((at, id));
+        }
+    }
+    Ok((latest.map(|(_, id)| id), held))
+}
+
 // Read the actual command after limiting. A cycle mean of the sensor is
 // not the command when current is sampled at the start of the period.
 fn measure(
@@ -403,23 +560,18 @@ fn measure(
     let period = 1. / number(&numeric.0.parts[pwm], "frequency_Hz");
     let to_s = numeric.stop_time_s();
     let from_s = to_s - 40. * period;
-    let invalid = |id: &str| {
-        refusal(
-            id,
-            "unsettledCommand",
-            "Expected a stationary command and feedback over the final 40 PWM cycles",
-        )
-    };
     if from_s < 0. {
-        return Err(invalid(command));
+        return Err(unsettled(command));
     }
+    let (last_change, held) = conditions(numeric, path, drive, &outer.reference, from_s, to_s)?;
+    let invalid = |id: &str| unsettled(last_change.unwrap_or(id));
     let startup = &numeric.0.parts[&outer.reference];
     if startup.kind == "ramp"
         && from_s
             < number(startup, "startTime_s")
                 + number(startup, "finalValue") / number(startup, "slope_per_s")
     {
-        return Err(invalid(&outer.reference));
+        return Err(unsettled(&outer.reference));
     }
     let mut doc = numeric.clone();
     let sim = &mut doc.0.simulation;
@@ -478,5 +630,6 @@ fn measure(
         to_s,
         value,
         saturated,
+        held,
     })
 }

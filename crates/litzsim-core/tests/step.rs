@@ -583,11 +583,34 @@ fn tuning_copy_uses_the_settled_post_limit_command_and_preserves_the_outer_loop(
     assert_eq!(source.to_bytes(), original);
 
     let mut late = v.clone();
-    late["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(0.0118);
-    assert_eq!(
-        prepare(&read(&late), "PI_I", || false).unwrap_err().reason,
-        Some("unsettledCommand")
-    );
+    // Before the window but unsettled, clocked onto its first boundary,
+    // inside it, one tick before stop, and at stop itself.
+    for time in [0.01159, 0.011599, 0.0118, 0.01199, 0.012] {
+        late["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(time);
+        let e = prepare(&read(&late), "PI_I", || false).unwrap_err();
+        assert_eq!(e.reason, Some("unsettledCommand"), "{time}");
+        assert_eq!(e.target_id.as_deref(), Some("LOAD"));
+    }
+
+    let mut early = v.clone();
+    early["simulation"]["stopTime_s"] = json!(0.005);
+    let early = read(&early);
+    let plan = prepare(&early, "PI_I", || false).unwrap();
+    assert_eq!(plan.operating_point.unwrap().held["LOAD"], 2.5);
+    for doc in [&plan.step, &plan.sweep] {
+        let flat = doc.flat_json().unwrap();
+        let load = &flat["parts"]["LOAD"]["parameters"];
+        assert_eq!(load["sampleClock"]["pwm"], "PWM");
+        assert_eq!(load["before"], 2.5);
+        assert_eq!(load["after"], 2.5);
+    }
+    let mut extended = json!(plan.step);
+    extended["simulation"]["stopTime_s"] = json!(0.04);
+    let wave = solver::simulate(&read(&extended), || false).unwrap();
+    let m = wave.measure(&names, 0.0396, 0.04).unwrap();
+    for (s, target) in m.channels.iter().zip([2., 5.]) {
+        assert!((s.average.unwrap() / target - 1.).abs() < 0.02);
+    }
 
     // The outer PI can still demand 4, but the separate limiter delivers 2.
     v["parts"]["I_REF"]["parameters"]["max"] = json!(2.);
@@ -639,4 +662,129 @@ fn tuning_copy_never_falls_back_to_another_pi() {
         tuning_copy::check(&read(&v), "PI").unwrap_err().reason,
         Some("sharedEdit")
     );
+}
+
+#[test]
+fn tuning_copy_checks_the_opened_graph_and_only_the_selected_sum() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["LOAD"] = json!({"type":"gain","parameters":{"gain":1}});
+    v["parts"]["DC"] = json!({"type":"constant","parameters":{"value":2.5}});
+    v["nets"]["dc"] = json!(["DC.out", "LOAD.in"]);
+    let e = tuning_copy::check(&read(&v), "PI_V").unwrap_err();
+    assert_eq!(e.reason, Some("loadSource"));
+    assert_eq!(e.target_id.as_deref(), Some("VR1"));
+
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["REF"] = json!({"type":"constant","parameters":{"value":5}});
+    v["parts"]["FF"] = json!({"type":"gain","parameters":{"gain":0.05}});
+    v["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    v["nets"]["current_command"] = json!(["PI_V.out", "I_REF.in", "FF.in"]);
+    v["nets"]["duty"] = json!(["PI_I.out", "ADD.in1"]);
+    v["nets"]["ff"] = json!(["FF.out", "ADD.in2"]);
+    v["nets"]["add"] = json!(["ADD.out", "PWM.duty"]);
+    for (id, key, value) in [
+        ("LOAD", "before", 5. / 3.),
+        ("LOAD", "after", 5. / 3.),
+        ("C1", "initialVoltage_V", 5.),
+        ("L1", "initialCurrent_A", 2.85425),
+        ("PI_V", "initialIntegral", 3.),
+        ("PI_I", "initialIntegral", 0.2666666666666667),
+    ] {
+        v["parts"][id]["parameters"][key] = json!(value);
+    }
+    let doc = read(&v);
+    for err in [
+        tuning_copy::check(&doc, "PI_I").unwrap_err(),
+        tuning_copy::prepare(&doc, "PI_I", || panic!("must reject before simulation")).unwrap_err(),
+    ] {
+        assert_eq!(err.reason, Some("outerFeedback"));
+        assert_eq!(err.target_id.as_deref(), Some("PI_V"));
+    }
+}
+
+#[test]
+fn tuning_copy_holds_supply_and_current_steps_with_the_measured_load() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["V1"] = json!({"type":"signalVoltage","parameters":{}});
+    v["parts"]["Sink"] = json!({"type":"signalCurrent","parameters":{}});
+    v["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Sink.n"));
+    v["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Sink.p"));
+    for (id, pin, before, after) in [
+        ("Supply", "V1.in", 12., 10.),
+        ("Demand", "Sink.in", 0., 0.5),
+    ] {
+        v["parts"][id] =
+            json!({"type":"step","parameters":{"stepTime_s":0.02,"before":before,"after":after}});
+        v["nets"][id] = json!([format!("{id}.out"), pin]);
+    }
+    let plan = tuning_copy::prepare(&read(&v), "PI_I", || false).unwrap();
+    for (id, expected) in [("Supply", 12.), ("Demand", 0.)] {
+        for copy in [&plan.step, &plan.sweep] {
+            let flat = copy.flat_json().unwrap();
+            assert_eq!(flat["parts"][id]["parameters"]["after"], expected);
+        }
+        let mut late = v.clone();
+        late["parts"][id]["parameters"]["stepTime_s"] = json!(0.01199);
+        let e = tuning_copy::prepare(&read(&late), "PI_I", || false).unwrap_err();
+        assert_eq!(e.reason, Some("unsettledCommand"));
+        assert_eq!(e.target_id.as_deref(), Some(id));
+    }
+}
+
+#[test]
+fn tuning_copy_bases_an_inner_voltage_load_stimulus_on_the_operating_load() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    v["parts"]["REF"] = json!({"type":"constant","parameters":{"value":5}});
+    v["parts"]["VS2"] = v["parts"]["VS"].clone();
+    v["nets"]["current_sample"][0] = json!("VS2.out");
+    v["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS2.p"));
+    v["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS2.n"));
+    v["parts"]["ZOH_I"] = v["parts"]["ZOH_V"].clone();
+    v["parts"]["PI_V"]["parameters"] = json!({"kp":0,"ki":0,"initialIntegral":5,"min":0,"max":10});
+    v["parts"]["I_REF"]["parameters"] = json!({"min":0,"max":10});
+    v["parts"]["PI_I"]["parameters"] = json!({"kp":0.025,"ki":125,"initialIntegral":5./12.,"min":0,"max":0.9,"sampleClock":{"mode":"pwm","pwm":"PWM","position":0}});
+    v["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(5.);
+    v["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.85425);
+    for (end, before) in [(0.005, 2.5), (0.04, 5. / 3.)] {
+        v["simulation"]["stopTime_s"] = json!(end);
+        let plan = tuning_copy::prepare(&read(&v), "PI_I", || false).unwrap();
+        let load = plan.control.stimuli.iter().find(|s| s.id == "VR1").unwrap();
+        assert_eq!((load.before, load.after), (before, Some(before / 2.)));
+        let run = prepare(
+            &plan.step,
+            &Request {
+                sum: "ERR_I",
+                id: "VR1",
+                channel: "C1_V",
+                after: before / 2.,
+                ..request(Kind::Resistance)
+            },
+            None,
+        )
+        .unwrap();
+        let flat = run.original.flat_json().unwrap();
+        let actual = &flat["parts"]["LOAD"]["parameters"];
+        assert_eq!(actual["before"], before);
+        assert_eq!(actual["after"], before / 2.);
+    }
 }
