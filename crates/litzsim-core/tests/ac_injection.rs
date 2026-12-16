@@ -808,6 +808,74 @@ fn tuning_series_candidates_resolve_labels_and_reject_both_kinds_of_bypass() {
 }
 
 #[test]
+fn tuning_center_sampled_current_pi_keeps_ripple_advice_and_solves_goals() {
+    use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
+    let dual = include_str!("../../../examples/buck-dual-loop.litzsim");
+    // Opening only the outer loop leaves the duty-dependent SOC in place.
+    let mut single = split(dual, "current_sample");
+    single["parts"]["I_REF"] = json!({"type":"constant","parameters":{"value":2}});
+    single["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("current_command");
+    for (mode, gain, phase) in [
+        ("onCenter", 2.75198989, -113.25505779),
+        ("offCenter", 2.76592033, -105.81999881),
+    ] {
+        single["parts"]["ZOH_I"]["parameters"]["soc"]["mode"] = json!(mode);
+        let base = read(&single);
+        let list = candidates(&base, "AC1").unwrap();
+        assert_eq!(list.eligible.len(), 1);
+        assert_eq!(list.eligible[0].id, "PI_I");
+        assert_eq!(list.advisory, Some("sampledRipple"));
+        // Measured at 4 kHz after 12 ms warmup, 40 mA peak.
+        let goal = Goal {
+            hz: 4000.,
+            margin: Some(60.),
+        };
+        let reply = request(
+            &base,
+            &base,
+            &base.revision(),
+            "AC1",
+            &[sample(4000., gain, phase)],
+            Some(("PI_I", Preview::Goal(goal))),
+        )
+        .unwrap();
+        assert_eq!(reply["advisory"], "sampledRipple");
+        assert_eq!(reply["ops"].as_array().unwrap().len(), 2);
+        assert!(reply["rows"][0]["gain_dB"].as_f64().unwrap().abs() < 1e-10);
+        assert!((reply["rows"][0]["phase_deg"].as_f64().unwrap() + 120.).abs() < 1e-10);
+    }
+
+    // At onCenter the 0..2 sawtooth contributes D even with AC1 cut.
+    single["parts"]["ZOH_I"]["parameters"]["soc"]["mode"] = json!("onCenter");
+    single["parts"]["MIX"] =
+        json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    single["parts"]["CAR"] = json!({"type":"carrier","parameters":{
+        "frequency_Hz":100000,"waveform":1,"amplitude_pp":2,"offset":1,"phase_deg":0}});
+    single["nets"]["added"] = json!(["AC1.out", "MIX.in1"]);
+    single["nets"]["carrier"] = json!(["CAR.out", "MIX.in2"]);
+    single["nets"]["mixed"] = json!(["MIX.out", "Tag_iL_1.p"]);
+    assert_excluded(&single, "PI_I", "feedback");
+
+    // A merge can be upstream of a single-input filter.
+    single["parts"]["LP"] =
+        json!({"type":"transferFunction","parameters":{"expression":"10000/(s+10000)"}});
+    single["nets"]["mixed"] = json!(["MIX.out", "LP.in"]);
+    single["nets"]["filtered"] = json!(["LP.out", "Tag_iL_1.p"]);
+    assert_excluded(&single, "PI_I", "feedback");
+    single["parts"]["CAR"] = json!({"type":"constant","parameters":{"value":0.2}});
+    let list = candidates(&read(&single), "AC1").unwrap();
+    assert!(list.eligible.iter().any(|c| c.id == "PI_I"));
+
+    // A center clock alone doesn't establish a measured current return.
+    let mut voltage = split(BUCK, "voltage_sense");
+    voltage["parts"]["ZOH_V"]["parameters"]["soc"] = json!({"mode":"onCenter","pwm":"PWM"});
+    assert_excluded(&voltage, "PI", "feedback");
+}
+
+#[test]
 fn tuning_traces_rational_variables_coefficients_and_shared_values() {
     let mut doc = split(
         include_str!("../../../examples/buck-s-variables.litzsim"),
