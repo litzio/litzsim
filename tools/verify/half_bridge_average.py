@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -15,13 +16,25 @@ from pwm_average import add, flatten, ids, node, one, par, prepare, read, requir
 def example(name):
     path = Path("examples") / (name+".litzsim")
     raw = read(path)
-    result = subprocess.check_output([Path("tmp/bin/litzsim.exe").resolve(), "inspect", path, "--json", "--only", "flat"])
-    doc = json.loads(result)["flat"]  # Let the core expand instances and evaluate parameters.
+    cli = Path("tmp/bin/litzsim.exe").resolve()
+    result = subprocess.check_output([cli, "inspect", path, "--json", "--only",
+                                      "flat,instances,variables"])
+    info = json.loads(result)
+    doc = info["flat"]  # The core expands instances and evaluates static parameters.
+    scopes = {k: v["variables"] for k, v in info.get("instances", {}).items()}
+    scopes[""] = {k: x["value"] for k, x in info.get("variables", {}).items()
+                  if x["kind"] == "number"}
     doc.update(version=raw["version"], simulation=raw["simulation"], layout={})
     for i, (k, part) in enumerate(doc["parts"].items()):
         doc["layout"][k] = dict(x=6*i, y=0)
+        scope = k.rpartition("/")[0]
+        if part["type"] == "mathFunction":
+            # Runtime expressions retain references to local numeric variables.
+            params = part["parameters"]
+            for key, value in scopes[scope].items():
+                params["expression"] = re.sub(rf"\b{re.escape(key)}\b", f"({value})",
+                                              params["expression"])
         if part["type"] == "label":
-            scope = k.rpartition("/")[0]
             params = part["parameters"]
             params["text"] = scope + "/" + params["text"].strip()
     flatten(doc)
@@ -191,30 +204,41 @@ def average(source, fault=None):
             require(len({groups[top], mid, groups[bottom]}) == 3, "shorted rails")
             drive = gate(doc, hi, lo)
             if drive[0] <= 1000:
-                reports.append((hi, lo, "keep", drive[-1]))
+                detail = f"low frequency {drive[0]:g} Hz" if drive[0] else drive[-1]
+                reports.append((hi, lo, "keep", detail))
                 continue
-            require(len(nets[mid]) == 3 and hi+".s" in nets[mid] and lo+".d" in nets[mid],
+            mid = node(doc, hi+".s")
+            require(len(nets[mid]) == 3 and lo+".d" in nets[mid],
                     "meter between switches or extra midpoint branch")
             plans.append((hi, lo, mid, top, bottom, drive))
         except ValueError as exc:
             reports.append((hi, lo, "reject", str(exc)))
+    gate_logic = set()
     for plan in plans:
         hi, lo, *_, drive = plan
         if any(set((hi, lo)).intersection(other[:2]) for other in plans if other != plan):
             reports.append((hi, lo, "reject", "shared switch"))
             continue
         reports.append((hi, lo, "replace", f"{drive[0]} Hz {drive[-1]}"))
+        for k in (hi, lo):
+            key = driver(doc, k+".g")
+            gate_logic.add(key)
+            if p[key]["type"] == "comparator":
+                for side in (".plus", ".minus"):
+                    src = driver(doc, key+side)
+                    if p[src]["type"] == "carrier":
+                        gate_logic.add(src)
         replace(doc, *plan, fault)
     # Remove only unused gate logic. A PWM may still supply a sampling clock.
     clocks = {x["parameters"].get(key, {}).get("pwm") for x in p.values()
               for key in ("soc", "sampleClock")}
     while True:
-        unused = {k for k in ids(doc, "pwm", "dutyPwm", "comparator", "not", "carrier")
-                  if k not in clocks and all(k+".out" not in pins or len(pins) < 2
-                                             for pins in nets.values())}
+        unused = {k for k in gate_logic-clocks
+                  if all(k+".out" not in pins or len(pins) < 2 for pins in nets.values())}
         if not unused:
             break
         drop(doc, unused)
+        gate_logic -= unused
     doc["nets"] = {n: pins for n, pins in nets.items() if len(pins) > 1}
     return doc, reports
 
@@ -251,7 +275,8 @@ class Case:
             partial = delta*(x[j-1]+np.interp(edges, t, x))/2
             return np.diff(area[j-1]+partial)/self.period
 
-        currents = [cycles(w[k+"_A"]) for k in ids(doc, "inductor")]
+        w = {k.replace("/", "_"): v for k, v in w.items()}
+        currents = [cycles(w[k+"_A"]) for k in ids(self.source, "inductor")]
         if self.ac:
             currents = [sum(currents)]  # Both phase inductors point from line to bridge.
         return np.array([cycles(w[self.voltage+"_V"]), *currents])
@@ -318,18 +343,24 @@ def development():
     yield Case("pfc", d, 16e-6, one(d, "capacitor"), .04, True)
 
 
-def sweep(case, folder):
+def sweep(case, folder, counts):
     avg, reports = average(case.source)
     print(case.name, reports, flush=True)
+    require(any(row[2] == "replace" for row in reports), "no replacement")
     base = case.trace(case.source, folder, case.h)
     print(case.name, "SW", case.metrics(base), flush=True)
+    verify_source(case, base, folder)
+    if case.ac:
+        n = round(.02/case.period)
+        print("previous line cycle SW", case.levels(base[:, -2*n:-n]))
     short = case.trace(case.source, folder, case.h, True)
-    results = {}
+    traces = {"switch": base}
     for fault, model in [("normal", avg), ("invert", average(case.source, "invert")[0]),
                          ("omit", average(case.source, "omit")[0])]:
         steps = [case.h]
         if fault == "normal":
             steps += [case.period/m for m in (20, 8, 4, 2, 1, .5, .25) if case.period/m > case.h]
+            steps += [case.period*m for m in (8, 16, 32, 64)]
         for dt in steps:
             print(case.name, fault, dt*1e6, "us", end=" ", flush=True)
             prediction = passed = False
@@ -343,12 +374,17 @@ def sweep(case, folder):
             try:
                 y = case.trace(model, folder, dt)
                 passed = case.assess(base, y)
-                if fault == "normal":
-                    results[dt] = (passed, y)
+                if fault == "normal" and dt == case.period/2:
+                    traces["average"] = y
+                if fault == "omit":
+                    traces["omit"] = y
             except ValueError as exc:
                 print("full failure", exc, flush=True)
+            counts[int(prediction), int(passed)] += 1
             print("verdict", case.name, fault, dt*1e6, bool(prediction), bool(passed), flush=True)
-    return base, results
+            if dt >= 4*case.period and not passed:
+                break
+    return traces
 
 
 def two_stage():
@@ -394,14 +430,197 @@ def rejection():
         require(reports and all(row[2] == "reject" for row in reports), name)
 
 
+def benchmark(case, folder):
+    avg, reports = average(case.source)
+    coarse = case.period/2
+    times = []
+    print(case.name, reports, flush=True)
+    for _ in range(5):
+        row = []
+        for doc, dt in [(case.source, case.h), (avg, case.h), (avg, coarse)]:
+            model = deepcopy(doc)
+            model["simulation"].update(timeStep_s=dt, outputStep_s=coarse)
+            _, ms = run(model, folder)
+            row.append(ms[0])
+        print("ms", np.array(row), flush=True)
+        times.append(row)
+    a, b, c = np.median(times, axis=0)
+    print("median", a, b, c, "ratios", a/b, b/c, a/c, "range/median %",
+          100*np.ptp(times, axis=0)/[a, b, c], flush=True)
+
+
+def sampled(folder, counts):
+    # Diagnostic fixture only. Replace fixed gating in the test bench with current control.
+    case = next(development())
+    doc = case.source
+    pwm = one(doc, "pwm")
+    cmp = one(doc, "comparator")
+    low = node(doc, cmp+".out")
+    high = node(doc, pwm+".out")
+    drop(doc, {cmp, one(doc, "constant"), one(doc, "carrier")})
+    nets = doc["nets"]
+    inv = add(doc, "not")
+    nets[low].append(inv+".out")
+    nets[high].append(inv+".in")
+    freq = 1/case.period
+    doc["parts"][pwm].update(type="dutyPwm", parameters=dict(frequency_Hz=freq))
+    pin = one(doc, "inductor")+".n"
+    out = node(doc, pin)
+    sensor = add(doc, "currentSensor", gain=1)
+    nets[out].remove(pin)
+    nets[out].append(sensor+".n")
+    wire(doc, pin, sensor+".p")
+    clock = dict(mode="fixed", frequency_Hz=freq, phase_deg=0)
+    signal = wire(doc, sensor+".out")
+    sample = block(doc, "sampler", signal, soc=clock)
+    error = calc(doc, "2.7-x", sample)
+    pi = block(doc, "pi", error, kp=.04, ki=1000, initialIntegral=.275, min=0, max=.95,
+               sampleClock=clock)
+    nets[pi].append(pwm+".duty")
+    doc["nets"] = {n: pins for n, pins in nets.items() if pins}
+    plain, reports = average(doc)
+    print("sampled", reports)
+    corrected = deepcopy(plain)
+    v = add(corrected, "voltageSensor", gain=1)
+    corrected["nets"][out].append(v+".p")
+    corrected["nets"][node(doc, one(doc, "ground")+".ref")].append(v+".n")
+    # Approximate D = Vo/Vin, then subtract half the current rise.
+    scale = 2*freq*par(doc, "inductor")["inductance_H"]
+    vin = par(doc, "dc")["voltage_V"]
+    valley = calc(corrected, f"x1-({vin}-x2)*x2/({vin}*{scale})", signal, wire(corrected, v+".out"))
+    pin = one(doc, "sampler")+".in"
+    corrected["nets"][signal].remove(pin)
+    corrected["nets"][valley].append(pin)
+    predictions = []
+    for short in (True, False):
+        base = case.trace(doc, folder, case.h, short)
+        print("sampled SW", case.levels(base[:, -50:]) if short else case.metrics(base))
+        for model in (plain, corrected):
+            y = case.trace(model, folder, case.h, short)
+            if short:
+                diff = relative(case.levels(y[:, -50:]), case.levels(base[:, -50:]))
+                predictions.append(np.all(diff <= 1))
+                print("short errors", diff)
+            else:
+                counts[int(predictions.pop(0)), int(case.assess(base, y))] += 1
+
+
+def reverse_current(folder):
+    case = next(development())
+    doc = case.source
+    supply = add(doc, "signalCurrent", gain=1)
+    for pin, end in [(".n", ".p"), (".p", ".n")]:
+        doc["nets"][node(doc, case.voltage+pin)].append(supply+end)
+    wire(doc, add(doc, "constant", value=6)+".out", supply+".in")
+    for gap in (50e-9, 0):
+        par(doc, "carrier")["phase_deg"] = gap*360/case.period
+        cmd = driver(doc, one(doc, "comparator")+".minus")
+        doc["parts"][cmd]["parameters"]["value"] = .275+2*gap/case.period
+        avg, reports = average(doc)
+        print("reverse", reports)
+        for model in (doc, avg):
+            y = case.trace(model, folder, case.h)
+            print("reverse last 50", case.levels(y[:, -50:]))
+
+
+def phase(folder):
+    case = list(development())[1]
+    for angle in (180, 0):
+        doc = case.source
+        doc["parts"][ids(doc, "carrier")[1]]["parameters"]["phase_deg"] = angle
+        doc["simulation"].pop("outputStep_s", None)
+        wave, _ = run(doc, folder)
+        line = sum(wave[k+"_A"] for k in ids(doc, "inductor"))
+        t = np.arange(32*1250)*case.h+.22
+        tail = np.interp(t, wave["time"], line).reshape(-1, 32)
+        print("phase", angle, "within-period rms A", rms(tail-tail.mean(axis=1, keepdims=True)),
+              "line rms A", rms(tail.mean(axis=1)))
+
+
+def delay(folder):
+    doc = average(two_stage().source)[0]
+    source = ids(doc, "signalVoltage")[0]
+    doc["parts"][source]["record"] = dict(voltage=True)
+    command = driver(doc, source+".in")
+    doc["parts"][command]["record"] = dict(output=True)
+    doc["simulation"].update(stopTime_s=20e-6, timeStep_s=5e-6)
+    wave, _ = run(doc, folder)
+    print("cascade: time, command, first pole", wave["time"], wave[command+"_out"],
+          wave[source+"_V"])
+
+
+def verify_source(case, base, folder):
+    # Check that expansion and renaming preserved the original switched waveforms.
+    paths = {"pfc": "pfc", "dq": "pfc-dq-switch", "buck": "synchronous-buck"}
+    if case.name not in paths:
+        return
+    raw = prepare(read("examples/"+paths[case.name]+".litzsim"))
+    for key, sub in raw.get("subcircuits", {}).items():
+        raw["subcircuits"][key] = prepare(sub)
+    if case.name == "buck":
+        load_step(raw, 1, .75, .003)
+    raw["simulation"] = case.source["simulation"]
+    original = case.trace(raw, folder, case.h)
+    print("max abs cycle delta after expansion", case.name, abs(original-base).max(axis=1))
+
+
+def draw(traces, path):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4), layout="constrained")
+    for ax, (name, title, row, start, end) in zip(axes, [
+            ("pfc", "Two-phase PFC  /  load step", 0, 30, 120),
+            ("cascade", "Boost + buck  /  load step", 0, 9.8, 11.6),
+            ("dq", "DQ PFC  /  final line cycle", 1, 220, 240)]):
+        case, curves = traces[name]
+        for key, color, style, label in [
+                ("switch", "#143c67", "-", "Switching"),
+                ("average", "#e17614", "--", "Average"),
+                ("omit", "#9b3176", ":", "Missing rail current")]:
+            if key == "omit" and name != "dq":
+                continue
+            y = curves[key][row]
+            ax.plot((np.arange(y.size)+.5)*case.period*1000, y, style,
+                    lw=2.8 if key == "switch" else 1.8, label=label, color=color)
+        if start < 1000*case.step:
+            ax.axvline(case.step*1000, color="#657888", lw=1, ls=":")
+        ax.set_xlim(start, end)
+        ax.set_xlabel("Time (ms)")
+        ax.set_ylabel("Line current (A)" if row else "Output voltage (V)")
+        ax.set_title(title, loc="left", weight="bold", color="#143c67", pad=12)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.grid(alpha=.2)
+    fig.legend(*axes[-1].get_legend_handles_labels(), loc="outside lower center",
+               frameon=False, ncol=3)
+    fig.savefig(path, dpi=145)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=["dev", "holdout", "reject"])
+    parser.add_argument("group", choices=["dev", "holdout", "reject", "time", "diagnostics", "all"])
+    parser.add_argument("--plot", type=Path, help="write the summary plot with all")
     args = parser.parse_args()
     np.set_printoptions(precision=6, linewidth=160)
     with TemporaryDirectory(dir="tmp") as work:
-        if args.group == "reject":
+        folder = Path(work)
+        if args.group in ("all", "reject"):
             rejection()
-        else:
-            for case in development() if args.group == "dev" else holdout():
-                sweep(case, Path(work))
+        if args.group == "time":
+            for case in (*development(), *holdout()):
+                benchmark(case, folder)
+        traces = {}
+        counts = np.zeros((2, 2), dtype=int)
+        for group, cases in [("dev", development), ("holdout", holdout)]:
+            if args.group in ("all", group):
+                for case in cases():
+                    traces[case.name] = (case, sweep(case, folder, counts))
+        if args.group in ("all", "diagnostics"):
+            sampled(folder, counts)
+            reverse_current(folder)
+            phase(folder)
+            delay(folder)
+        if counts.sum():
+            print("short x full (fail, pass)", counts)
+        if args.plot:
+            require(args.group == "all", "plot requires all")
+            draw(traces, args.plot)
