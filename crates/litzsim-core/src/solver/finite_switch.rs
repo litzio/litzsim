@@ -1750,7 +1750,9 @@ fn advance<'a>(
     let mut changes = None;
     let mut wave = if let Some((prefix, values)) = resume {
         changes = Some(values);
-        prefix.branch()
+        prefix
+            .branch()
+            .map_err(|e| Error::new("ioError", e.to_string()))?
     } else {
         let channels = probes.iter().map(|&(i, q)| {
             let unit = q.unit();

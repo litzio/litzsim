@@ -58,6 +58,7 @@ impl StreamHandle {
 
 struct PendingStream {
     path: PathBuf,
+    private: bool,
     shared: Arc<SharedStream>,
 }
 
@@ -81,9 +82,26 @@ pub fn record_only<T>(names: &[String], body: impl FnOnce() -> T) -> T {
 
 /// Scope a streaming waveform target for the simulation created inside `body`.
 /// The waveform constructed on this thread will incrementally flush complete
-/// rows to `path` whenever [`StreamHandle::request_flush`] is called.
+/// rows to `path` on request or when the sample buffer fills.
 pub fn stream_staged<T>(
     path: &Path,
+    body: impl FnOnce(&StreamHandle) -> T,
+) -> (T, Option<io::Error>) {
+    stream_to(path, false, body)
+}
+
+/// Keep the file private until published with [`finish_staged`] or dropped
+/// (a common prefix shared by several branches).
+pub fn stream_private<T>(
+    path: &Path,
+    body: impl FnOnce(&StreamHandle) -> T,
+) -> (T, Option<io::Error>) {
+    stream_to(path, true, body)
+}
+
+fn stream_to<T>(
+    path: &Path,
+    private: bool,
     body: impl FnOnce(&StreamHandle) -> T,
 ) -> (T, Option<io::Error>) {
     struct Reset(Option<PendingStream>);
@@ -102,6 +120,7 @@ pub fn stream_staged<T>(
     let previous = PENDING_STREAM.with(|slot| {
         slot.borrow_mut().replace(PendingStream {
             path: path.to_path_buf(),
+            private,
             shared: Arc::clone(&shared),
         })
     });
@@ -118,9 +137,39 @@ struct WaveStream {
     path: PathBuf,
     shared: Arc<SharedStream>,
     file: Option<File>,
-    flushed_rows: usize,
+    private: bool,
+    temporary: Option<StagedFile>,
     buffer: Vec<u8>,
     failed: bool,
+}
+
+impl WaveStream {
+    fn start_private(&mut self, channels: &[Channel]) -> io::Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_DELETE_ON_CLOSE also removes the private name if killed.
+            options.custom_flags(0x04000000);
+        }
+        loop {
+            let count = NEXT.fetch_add(1, Ordering::Relaxed);
+            let mut name = self.path.as_os_str().to_owned();
+            name.push(format!(".{}.{count}.tmp", std::process::id()));
+            match options.open(&name) {
+                Ok(mut file) => {
+                    self.temporary = Some(StagedFile(name.into()));
+                    write_header(&mut file, 0, channels)?;
+                    self.file = Some(file);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for WaveStream {
@@ -128,7 +177,6 @@ impl std::fmt::Debug for WaveStream {
         formatter
             .debug_struct("WaveStream")
             .field("path", &self.path)
-            .field("flushed_rows", &self.flushed_rows)
             .field("failed", &self.failed)
             .finish()
     }
@@ -163,6 +211,7 @@ pub struct Waveform {
     selected: Option<Vec<bool>>,
     channels: Vec<Channel>,
     samples: Vec<f64>,
+    flushed_rows: usize,
     stream: Option<Box<WaveStream>>,
     // Only file readers cache summaries. The solver's in-memory writer can
     // replace its last row as successive events arrive at the same time.
@@ -182,7 +231,8 @@ impl Waveform {
                     path: pending.path,
                     shared: pending.shared,
                     file: None,
-                    flushed_rows: 0,
+                    private: pending.private,
+                    temporary: None,
                     buffer: Vec::new(),
                     failed: false,
                 })
@@ -204,24 +254,64 @@ impl Waveform {
             channels,
             selected,
             samples: Vec::new(),
+            flushed_rows: 0,
             stream,
             summaries: None,
         }
     }
 
     /// Copy a common prefix into this thread's own (possibly staged) writer.
-    pub(crate) fn branch(&self) -> Self {
+    pub(crate) fn branch(&self) -> io::Result<Self> {
         let mut wave = Self::new(self.channels[1..].iter().cloned());
+        if self.flushed_rows != 0 {
+            let prefix = self
+                .stream
+                .as_ref()
+                .ok_or_else(|| invalid("missing prefix stream"))?;
+            let source = prefix
+                .temporary
+                .as_ref()
+                .ok_or_else(|| invalid("missing private prefix"))?;
+            // Each worker reads the immutable prefix with its own file cursor.
+            // No writtenTime is published until the branch itself flushes.
+            let stream = wave
+                .stream
+                .as_mut()
+                .ok_or_else(|| invalid("missing branch stream"))?;
+            let mut input = open_shared_read(&source.0)?;
+            let mut output = open_shared_write(&stream.path, true)?;
+            if io::copy(&mut input, &mut output)? != prefix.file.as_ref().unwrap().metadata()?.len()
+            {
+                return Err(invalid("incomplete branch prefix"));
+            }
+            stream.file = Some(output);
+            wave.flushed_rows = self.flushed_rows;
+        }
         wave.samples.clone_from(&self.samples);
-        wave
+        Ok(wave)
     }
 
     pub fn channels(&self) -> &[Channel] {
         &self.channels
     }
 
+    /// Resident rows only. Streaming writers retain just the unflushed tail.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[f64]> + DoubleEndedIterator {
         self.samples.chunks_exact(self.channels.len())
+    }
+
+    fn require_resident_prefix(&self) -> io::Result<()> {
+        if self.flushed_rows != 0 {
+            return Err(invalid(
+                "Only the last part of the waveform remains in memory. Reopen the completed file with waves::read.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Includes the prefix already on disk while streaming.
+    pub fn row_count(&self) -> usize {
+        self.flushed_rows + self.rows().len()
     }
 
     pub fn last_time(&self) -> Option<f64> {
@@ -230,7 +320,7 @@ impl Waveform {
 
     pub(crate) fn reserve_rows(&mut self, rows: usize) {
         // Bound the upfront allocation for long runs and canceled simulations.
-        let max_values = (1024 * 1024) / size_of::<f64>();
+        let max_values = FILE_BATCH_BYTES / size_of::<f64>();
         self.samples
             .reserve(rows.saturating_mul(self.channels.len()).min(max_values));
     }
@@ -260,16 +350,17 @@ impl Waveform {
             self.samples.truncate(start);
         }
         if let Some(stream) = &mut self.stream
-            && stream.shared.flush_requested.load(Ordering::Relaxed)
+            && (self.samples.len() >= FILE_BATCH_BYTES / size_of::<f64>()
+                || stream.shared.flush_requested.load(Ordering::Relaxed))
         {
-            self.flush_stream_safe();
+            return self.flush_stream_safe();
         }
         true
     }
 
     #[cold]
     #[inline(never)]
-    fn flush_stream_safe(&mut self) {
+    fn flush_stream_safe(&mut self) -> bool {
         let width = self.channels.len();
         let total_rows = self.samples.len() / width;
         // Only flush timestamps strictly earlier than the current last row so that
@@ -285,17 +376,17 @@ impl Waveform {
             }
         };
         let Some(stream) = &mut self.stream else {
-            return;
+            return true;
         };
         if stream.failed {
             stream
                 .shared
                 .flush_requested
                 .store(false, Ordering::Relaxed);
-            return;
+            return false;
         }
-        if safe_rows <= stream.flushed_rows {
-            return;
+        if safe_rows == 0 {
+            return true;
         }
         stream
             .shared
@@ -303,6 +394,9 @@ impl Waveform {
             .store(false, Ordering::Relaxed);
         let flush_start = crate::solver::thread_cycles();
         let result = (|| -> io::Result<()> {
+            if stream.private && stream.file.is_none() {
+                stream.start_private(&self.channels)?;
+            }
             if stream.file.is_none() {
                 // Write the header and initial batch to a sibling temp file, then
                 // rename into place so concurrent readers never observe a partial header.
@@ -332,14 +426,15 @@ impl Waveform {
             } else if let Some(file) = &mut stream.file {
                 write_rows(
                     file,
-                    &self.samples[stream.flushed_rows * width..safe_rows * width],
+                    &self.samples[..safe_rows * width],
                     width,
                     &mut stream.buffer,
                 )?;
                 file.flush()?;
             }
-            stream.flushed_rows = safe_rows;
+            self.flushed_rows += safe_rows;
             let written = self.samples[(safe_rows - 1) * width];
+            self.samples.drain(..safe_rows * width);
             *stream.shared.written_time.lock().expect("stream lock") = Some(written);
             Ok(())
         })();
@@ -355,7 +450,9 @@ impl Waveform {
             stream.failed = true;
             *stream.shared.error.lock().expect("stream lock") = Some(err);
             stream.shared.has_error.store(true, Ordering::Release);
+            return false;
         }
+        true
     }
 }
 
@@ -656,6 +753,7 @@ mod tests {
             samples: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0],
             selected: None,
             stream: None,
+            flushed_rows: 0,
             summaries: None,
         };
         stage(&path, &triple).unwrap();
@@ -792,6 +890,123 @@ mod tests {
     }
 
     #[test]
+    fn streaming_bounds_resident_rows_without_requests_and_branches_at_a_pair() {
+        let dir = std::env::temp_dir().join(format!("litzsim-prefix-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let limit = FILE_BATCH_BYTES / size_of::<[f64; 2]>();
+        let end = (limit - 1) * 3;
+        let (common, error) = stream_private(&dir.join("common"), |_| {
+            let mut w = wave(|_| 0., 0);
+            for i in 0..end {
+                assert!(w.push(i as f64, [i as f64].into_iter()));
+                assert!(w.rows().len() < limit);
+            }
+            // Hit the byte threshold on the provisional right limit.
+            assert!(w.push((end - 1) as f64, [-1.].into_iter()));
+            assert_eq!(w.rows().len(), 2);
+            w
+        });
+        assert!(error.is_none());
+        for value in [5., 9.] {
+            let path = dir.join(format!("branch-{value}"));
+            let (mut branch, error) = stream_staged(&path, |handle| {
+                let mut w = common.branch().unwrap();
+                assert_eq!(w.rows().len(), 2);
+                assert!(w.push((end - 1) as f64, [value].into_iter()));
+                handle.request_flush();
+                assert!(w.push(end as f64, [0.].into_iter()));
+                assert_eq!(handle.written_time(), Some((end - 1) as f64));
+                assert_eq!(w.rows().len(), 1);
+                w
+            });
+            assert!(error.is_none());
+            finish_staged(&path, &mut branch).unwrap();
+            assert_eq!(branch.row_count(), end + 2);
+            let result = read(&path).unwrap();
+            let mut rows = result.rows();
+            for i in 0..end {
+                assert_eq!(rows.next().unwrap(), &[i as f64, i as f64]);
+            }
+            assert_eq!(rows.next().unwrap(), &[(end - 1) as f64, value]);
+            assert_eq!(rows.next().unwrap(), &[end as f64, 0.]);
+            assert!(rows.next().is_none());
+            fs::remove_file(path).unwrap();
+        }
+        drop(common);
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn streaming_queries_require_reopening_only_after_the_first_flush() {
+        let path = std::env::temp_dir().join(format!("litzsim-query-{}", std::process::id()));
+        let channels = ["probe".to_string()];
+        let limit = FILE_BATCH_BYTES / size_of::<[f64; 2]>();
+        let end = (limit - 1) as f64;
+        let (mut w, error) = stream_staged(&path, |_| {
+            let mut w = wave(|i| i as f64, limit - 1);
+            let before = end - 1.;
+            assert_eq!(
+                w.view(&channels, 0., before, 128).unwrap().channels[0].minimum,
+                Some(0.)
+            );
+            assert_eq!(
+                w.measure(&channels, 0., before).unwrap().channels[0].average,
+                Some(before / 2.)
+            );
+            assert!(w.push(end, [end].into_iter()));
+            assert_eq!(w.rows().len(), 1);
+            assert!(w.view(&channels, 0., end, 128).is_err());
+            w
+        });
+        assert!(error.is_none());
+        finish_staged(&path, &mut w).unwrap();
+        for err in [
+            w.view(&channels, 0., end, 128).err().unwrap(),
+            w.measure(&channels, 0., end).err().unwrap(),
+            w.measure_with_frequency(&channels, 0., end, Some(1. / end))
+                .err()
+                .unwrap(),
+            extend_partial(&mut w, &path).unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("waves::read"));
+        }
+        let full = read(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            full.view(&channels, 0., end, 128).unwrap().channels[0].points[0].t_s,
+            0.
+        );
+        assert_eq!(
+            full.measure(&channels, 0., end).unwrap().channels[0].average,
+            Some(end / 2.)
+        );
+    }
+
+    #[test]
+    fn streaming_write_error_keeps_the_published_prefix_and_rejects_finish() {
+        let path = std::env::temp_dir().join(format!("litzsim-failed-{}", std::process::id()));
+        let (mut w, error) = stream_staged(&path, |handle| {
+            handle.request_flush();
+            let mut w = wave(|i| i as f64, 2);
+            assert_eq!(handle.written_time(), Some(0.));
+            // Force the next write_all to fail without exhausting the disk.
+            w.stream.as_mut().unwrap().file = Some(File::open(&path).unwrap());
+            handle.request_flush();
+            assert!(!w.push(2., [2.].into_iter()));
+            assert!(handle.has_error());
+            assert_eq!(handle.written_time(), Some(0.));
+            assert_eq!(w.rows().len(), 2);
+            w
+        });
+        assert!(error.is_some());
+        assert!(finish_staged(&path, &mut w).is_err());
+        finish_staged_until(&path, 0.).unwrap();
+        assert_eq!(read(&path).unwrap().rows().len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn streaming_writer_and_partial_reader_skip_incomplete_rows_and_match_staged_bytes() {
         let dir = std::env::temp_dir().join(format!("litzsim-stream-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -858,7 +1073,11 @@ mod tests {
         assert!(mid_snapshots[0].0 < mid_snapshots[1].0);
 
         finish_staged(&streamed_path, &mut wave).unwrap();
-        stage(&staged_path, &wave).unwrap();
+        let mut expected = Waveform::new(wave.channels()[1..].iter().cloned());
+        for (t, v) in [(0., 0.), (1., 1.), (2., 2.), (2., 5.), (3., 6.)] {
+            expected.push(t, [v].into_iter());
+        }
+        stage(&staged_path, &expected).unwrap();
         assert_eq!(
             fs::read(&streamed_path).unwrap(),
             fs::read(&staged_path).unwrap()
@@ -1031,7 +1250,8 @@ pub fn stage(path: &Path, wave: &Waveform) -> io::Result<()> {
 
 /// Finalize a staged waveform file. If rows were already streamed to `path`,
 /// appends the remaining rows, writes the final row count in the header, and
-/// syncs the file; otherwise writes the complete file at once.
+/// syncs the file; otherwise writes the complete file at once. Private streams
+/// publish by hard link only after sync, preserving any existing destination.
 pub fn finish_staged(path: &Path, wave: &mut Waveform) -> io::Result<()> {
     let Some(mut stream) = wave.stream.take() else {
         return stage(path, wave);
@@ -1047,22 +1267,23 @@ pub fn finish_staged(path: &Path, wave: &mut Waveform) -> io::Result<()> {
         return Err(err);
     }
     let Some(mut file) = stream.file.take() else {
-        return stage(path, wave);
+        return if stream.private {
+            write(path, wave)
+        } else {
+            stage(path, wave)
+        };
     };
     let width = wave.channels.len();
-    let total_rows = wave.samples.len() / width;
-    if total_rows > stream.flushed_rows {
-        write_rows(
-            &mut file,
-            &wave.samples[stream.flushed_rows * width..],
-            width,
-            &mut stream.buffer,
-        )?;
-    }
+    let total_rows = wave.row_count();
+    write_rows(&mut file, &wave.samples, width, &mut stream.buffer)?;
     file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
     file.write_all(&(total_rows as u64).to_le_bytes())?;
     file.flush()?;
-    file.sync_all()
+    file.sync_all()?;
+    if let Some(temporary) = &stream.temporary {
+        fs::hard_link(&temporary.0, path)?;
+    }
+    Ok(())
 }
 
 /// Seal the published prefix after the writer exits. The published time is
@@ -1188,6 +1409,7 @@ fn write_row_batches(
 }
 
 fn encode(file: &mut File, wave: &Waveform) -> io::Result<()> {
+    wave.require_resident_prefix()?;
     let rows = wave.rows().len() as u64;
     write_header(file, rows, wave.channels())?;
     let mut buffer = Vec::new();
@@ -1364,6 +1586,7 @@ pub fn read(path: &Path) -> io::Result<Waveform> {
         samples,
         selected: None,
         stream: None,
+        flushed_rows: 0,
         summaries: Some(Mutex::default()),
     })
 }
@@ -1450,6 +1673,7 @@ fn read_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Wavefo
         samples,
         selected: None,
         stream: None,
+        flushed_rows: 0,
         summaries: Some(Mutex::default()),
     })
 }
@@ -1471,6 +1695,7 @@ fn extend_partial_bounded(
     path: &Path,
     max_time: Option<f64>,
 ) -> io::Result<()> {
+    wave.require_resident_prefix()?;
     let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
     let mut input = BufReader::new(&mut file);
@@ -1907,6 +2132,7 @@ impl Waveform {
         to: f64,
         pixels: u32,
     ) -> io::Result<View<'_>> {
+        self.require_resident_prefix()?;
         let width = to - from;
         if !width.is_finite() || width < 0.0 || pixels == 0 || channels.is_empty() {
             return Err(invalid(
@@ -2038,6 +2264,7 @@ impl Waveform {
         to: f64,
         frequency_hz: Option<f64>,
     ) -> io::Result<Measurement<'_>> {
+        self.require_resident_prefix()?;
         if !from.is_finite() || !to.is_finite() || channels.is_empty() {
             return Err(invalid("Expected finite cursor times and channels"));
         }
