@@ -8,8 +8,10 @@ pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
 use super::connections::ElectricalNodes;
 use super::{
-    AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error, InstanceInfo,
-    PHASE_SHIFT_PWM_KIND, Part, PinKind, SampleTiming, TRANSFER_FUNCTION_KIND, part_catalog,
+    AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error,
+    PHASE_SHIFT_PWM_KIND, Part, PinKind, SampleTiming, TRANSFER_FUNCTION_KIND,
+    facts::{AnalysisView, OriginIndex, split_id},
+    part_catalog,
 };
 use crate::solver::{integration_step, same_clock_time};
 use crate::waves::Channel;
@@ -113,7 +115,7 @@ struct Path<'a> {
     nets: Connections<'a>,
     nodes: ElectricalNodes<'a>,
     links: Links<'a>,
-    instances: BTreeMap<String, InstanceInfo<'a>>,
+    origins: &'a OriginIndex<'a>,
 }
 
 impl<'a> Path<'a> {
@@ -242,21 +244,14 @@ impl<'a> Path<'a> {
     }
 
     fn check_instance(&self, id: &str) -> Result<(), Error> {
-        if let Some((scope, _)) = id.rsplit_once('/') {
-            let definition = self.instances[scope].definition;
-            if self
-                .instances
-                .values()
-                .filter(|i| i.definition == definition)
-                .count()
-                != 1
-            {
-                return Err(refusal(
-                    id,
-                    "sharedDefinition",
-                    "Shared definition: detach the instance first",
-                ));
-            }
+        if let Some(info) = self.origins.locate(id).instance
+            && self.origins.shared(info.definition)
+        {
+            return Err(refusal(
+                id,
+                "sharedDefinition",
+                "Shared definition: detach the instance first",
+            ));
         }
         Ok(())
     }
@@ -297,17 +292,15 @@ impl<'a> Path<'a> {
             }
         }
         let soc = if digital {
-            fn split(name: &str) -> &str {
-                name.rsplit_once('/').map_or("", |pair| pair.0)
-            }
-            if split(id) != split(pwm) || self.circuit.parts[pwm].parameters["socEvent"] != "zero" {
+            let (scope, local) = split_id(pwm);
+            if split_id(id).0 != scope || self.circuit.parts[pwm].parameters["socEvent"] != "zero" {
                 return Err(refusal(
                     id,
                     "digitalSoc",
                     "Digital reference requires local ZERO SOC",
                 ));
             }
-            Some(pwm.rsplit('/').next().unwrap().to_owned())
+            Some(local.to_owned())
         } else {
             None
         };
@@ -317,7 +310,8 @@ impl<'a> Path<'a> {
         })
     }
 
-    fn new(source: &'a Document, circuit: &'a Circuit) -> Result<Self, Error> {
+    fn new(view: &'a AnalysisView<'_>) -> Result<Self, Error> {
+        let circuit = view.numeric().circuit();
         let nets = circuit.connections();
         let nodes = nets.electrical_nodes(circuit);
         Ok(Self {
@@ -325,7 +319,7 @@ impl<'a> Path<'a> {
             links: tuning::links(circuit, &nets, &nodes)?,
             nets,
             nodes,
-            instances: source.instance_info(),
+            origins: &view.origins,
         })
     }
 
@@ -370,7 +364,6 @@ impl<'a> Path<'a> {
 
     fn find_loop(
         &self,
-        doc: &Document,
         sum: &'a str,
         drive: &'a str,
         clock: &str,
@@ -470,7 +463,7 @@ impl<'a> Path<'a> {
                 path.injections.push(id.clone());
                 continue;
             }
-            let (targets, source) = tuning::targets::collect(doc, &self.instances, id, part)?;
+            let (targets, source) = tuning::targets::collect(self.origins, id, part)?;
             path.compensators.push(Compensator {
                 id: id.clone(),
                 kind: part.kind.clone(),
@@ -668,12 +661,12 @@ pub fn candidates(source: &Document) -> Result<Candidates, Error> {
 
 // Restrict diagnostics as well as successful loops when the caller selected a PI.
 fn candidates_for(source: &Document, sum: Option<&str>) -> Result<Candidates, Error> {
-    let flat = source.flatten()?;
-    let circuit = flat.numeric().circuit();
-    let path = Path::new(source, circuit)?;
+    let view = AnalysisView::new(source)?;
+    let path = Path::new(&view)?;
+    let circuit = path.circuit;
     let (drive, pwm) = path.clock()?;
     let period_s = 1. / number(&circuit.parts[pwm], "frequency_Hz");
-    let step = integration_step(&flat)?.applied_s;
+    let step = integration_step(view.numeric())?.applied_s;
     if period_s <= 0. || !same_clock_time(period_s, (period_s / step).round() * step) {
         return Err(refusal(
             pwm,
@@ -686,7 +679,7 @@ fn candidates_for(source: &Document, sum: Option<&str>) -> Result<Candidates, Er
     let mut excluded = Vec::new();
     for (id, part) in &circuit.parts {
         if sum.is_none_or(|s| s == id) && part.kind == "sum" && path.signal(id, drive) {
-            match path.find_loop(source, id, drive, pwm, &mut excluded) {
+            match path.find_loop(id, drive, pwm, &mut excluded) {
                 Ok(found) => loops.push(found),
                 Err(e) => excluded.push(e),
             }

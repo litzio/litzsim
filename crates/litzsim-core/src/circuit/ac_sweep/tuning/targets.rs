@@ -1,5 +1,5 @@
 use crate::circuit::variables::{COEFFICIENT_KEYS, EXPRESSION, parameter_path, variable_path};
-use crate::circuit::{Document, Error, InstanceInfo, Part};
+use crate::circuit::{Error, Part, facts::OriginIndex};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -14,38 +14,29 @@ pub struct Target {
     pub uses: Vec<String>,
 }
 
-fn split(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
 /// Follow expressions in their defining scope. At an override, stop following
 /// the default and continue at the parent block's parameter instead.
 pub(in crate::circuit) fn collect(
-    doc: &Document,
-    instances: &BTreeMap<String, InstanceInfo<'_>>,
+    origins: &OriginIndex<'_>,
     id: &str,
     numeric: &Part,
 ) -> Result<(Vec<Target>, BTreeMap<String, Value>), Error> {
-    collect_values(doc, instances, id, numeric, false)
+    collect_values(origins, id, numeric, false)
 }
 
 pub(super) fn collect_values(
-    doc: &Document,
-    instances: &BTreeMap<String, InstanceInfo<'_>>,
+    origins: &OriginIndex<'_>,
     id: &str,
     numeric: &Part,
     // A draft can introduce a reference into a previously literal slot.
     include_referenced_values: bool,
 ) -> Result<(Vec<Target>, BTreeMap<String, Value>), Error> {
-    let (mut scope, local) = split(id);
-    let parts = |scope: &str| match instances.get(scope) {
-        Some(info) => &doc.0.definitions()[info.definition].parts,
-        None => &doc.0.parts,
-    };
-    let original = &parts(scope)[local].parameters;
+    let doc = origins.source;
+    let mut origin = origins.locate(id);
+    let original = &origins.part(&origin).parameters;
     let mut slots = Vec::new();
     for (key, source) in original {
-        let path = parameter_path(local, key);
+        let path = parameter_path(origin.local, key);
         match key.as_str() {
             "kp" | "ki" | "gain" => slots.push((path, source, numeric.parameters[key].as_f64())),
             k if COEFFICIENT_KEYS.contains(&k) => {
@@ -65,10 +56,10 @@ pub(super) fn collect_values(
 
     let mut targets = Vec::new();
     while !slots.is_empty() {
-        let instance = instances.get(scope);
+        let instance = origin.instance;
         let definition = instance.map(|i| i.definition.to_owned());
-        let (parent, block) = split(scope);
-        let overrides = instance.map(|_| &parts(parent)[block].parameters);
+        let parent = origins.locate(origin.scope);
+        let overrides = instance.map(|_| &origins.part(&parent).parameters);
         let mut body;
         let circuit = if let Some(info) = instance {
             body = doc.0.body(info.definition)?;
@@ -106,7 +97,7 @@ pub(super) fn collect_values(
                     .and_then(|p| p.variables.get(&name)?.number()),
             };
             if let Some(source) = overrides.and_then(|p| p.get(&name)) {
-                slots.push((parameter_path(block, &name), source, value));
+                slots.push((parameter_path(parent.local, &name), source, value));
             } else if let Some(value) = value {
                 // Include indirect uses such as Kp -> Gc -> TF1.expression.
                 let mut uses = std::collections::BTreeSet::new();
@@ -129,7 +120,7 @@ pub(super) fn collect_values(
                 });
             }
         }
-        scope = parent;
+        origin = parent;
     }
     Ok((targets, original.clone()))
 }

@@ -1,6 +1,8 @@
 use super::{Candidate, Document, Goal, Point, candidates, goal, predict};
 use crate::circuit::{
-    Operation, edit, preview_in,
+    Operation, edit,
+    facts::{AnalysisView, split_id},
+    preview_in,
     variables::{parameter_path, pointer_token, variable_path},
 };
 use serde_json::{Value, json};
@@ -168,7 +170,7 @@ pub fn request(
             .iter()
             .map(|c| {
                 let base = original.eligible.iter().find(|a| a.id == c.id).unwrap();
-                json!({"blockId":c.id,"instancePath":c.id.rsplit_once('/').map_or("",|p|p.0),
+                json!({"blockId":c.id,"instancePath":split_id(&c.id).0,
                 "before":c.before,"after":c.after,"block":c.block,"source":c.source,
                 "measuredBlock":base.block,"measuredSource":base.source,
                 "measuredTargets":base.targets,"targets":c.targets})
@@ -226,11 +228,10 @@ pub fn request(
             error
         })?;
     let response = prediction.response;
-    let flat = draft.flatten().map_err(|e| json!(e))?;
-    let part = flat.numeric().0.require_part(id).map_err(|e| json!(e))?;
+    let view = AnalysisView::new(&draft).map_err(|e| json!(e))?;
+    let part = view.numeric().0.require_part(id).map_err(|e| json!(e))?;
     let (values, _) =
-        super::targets::collect_values(&draft, &draft.instance_info(), id, part, true)
-            .map_err(|e| json!(e))?;
+        super::targets::collect_values(&view.origins, id, part, true).map_err(|e| json!(e))?;
     reply["draftRevision"] = json!(draft.revision());
     reply["draftTargets"] = json!(values);
     let mut warnings = Vec::new();

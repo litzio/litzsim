@@ -1,4 +1,6 @@
-use super::{Change, ControlLoop, Kind, Output, Stimulus, align, candidates, number, refusal};
+use super::{
+    AnalysisView, Change, ControlLoop, Kind, Output, Stimulus, align, candidates, number, refusal,
+};
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
 use crate::waves::StepWindow;
 use serde_json::json;
@@ -229,23 +231,6 @@ pub fn draft(
     Ok(draft)
 }
 
-pub(super) fn part_at<'a>(
-    doc: &'a mut Circuit,
-    path: &str,
-    instances: &std::collections::BTreeMap<String, super::InstanceInfo<'_>>,
-) -> &'a mut Part {
-    match path.rsplit_once('/') {
-        Some((scope, id)) => doc
-            .subcircuits
-            .get_mut(instances[scope].definition)
-            .unwrap()
-            .parts
-            .get_mut(id),
-        None => doc.parts.get_mut(path),
-    }
-    .unwrap()
-}
-
 pub(super) fn hold_step(part: &mut Part, value: f64) {
     // Keep the clock, including inheritance by downstream control blocks.
     part.parameters.insert("stepTime_s".into(), 0.0.into());
@@ -266,8 +251,8 @@ fn copy(
     simulation.stop_time_s = window.end_s;
     simulation.output_start_s = None;
     simulation.output_step_s = None;
-    let flat = source.flatten()?;
-    let reference = &flat.numeric().0.parts[&path.reference];
+    let view = AnalysisView::new(source)?;
+    let reference = &view.numeric().0.parts[&path.reference];
     if reference.kind == "ramp"
         && window.step_s
             < number(reference, "startTime_s")
@@ -279,27 +264,23 @@ fn copy(
             "Load step precedes end of startup ramp",
         ));
     }
-    let instances = source.instance_info();
+    let origins = &view.origins;
     if !output.recorded {
-        part_at(&mut doc.0, &path.sensor, &instances).record.output = true;
+        origins.part_mut(&mut doc.0, &path.sensor).record.output = true;
     }
     if stimulus.kind == Kind::Resistance
         && let Some(value) = path.held_reference
     {
-        hold_step(part_at(&mut doc.0, &path.reference, &instances), value);
+        hold_step(origins.part_mut(&mut doc.0, &path.reference), value);
     }
     let target = match &stimulus.change {
         Change::Replace { source, .. } => source,
         Change::Resistor => &stimulus.id,
     };
-    if let Some((scope, id)) = target.rsplit_once('/') {
-        let name = instances[scope].definition;
-        let mut body = doc.0.body(name)?;
-        insert(&mut body, id, stimulus, request, window.step_s);
-        doc.0.store_body(name, body);
-    } else {
-        insert(&mut doc.0, target, stimulus, request, window.step_s);
-    }
+    origins.locate(target).edit(&mut doc.0, |sheet, id| {
+        insert(sheet, id, stimulus, request, window.step_s);
+        Ok(())
+    })?;
     doc.refresh_projection()?;
     doc.numeric().0.validate()?;
     let flat = doc.flatten()?;
