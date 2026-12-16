@@ -9,8 +9,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
@@ -323,6 +324,13 @@ test("AC settings omit automatic overrides and only select an enabled injection"
     "기준 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
   assert.match(pointWarnings({ warnings: ["continuousCommand"] }), /PWM/);
   assert.equal(pointState({ status: "failed", error: { code: "noReference" } }), "실패 · 기준의 기본파가 없음");
+  assert.equal(acMessage({ reason: "ambiguousLoop", message: "Expected a unique error sum and feedback branch" }),
+    "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
+  const multi = { reason: "feedbackPwm", message: "여러 변조기로 이어집니다. 신호선을 선택하세요." };
+  assert.equal(acMessage(multi), multi.message);
+  assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
+  assert.equal(pointState({ status: "failed", error: { message: "Unknown diagnostic" } }),
+    "실패 · AC 스윕 위치와 설정을 확인하세요.");
   const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };
   assert.equal(heldValue(held, { value: 3 }), "3");
   assert.equal(heldValue(held, { value: 3, unit: "A" }), "3 A");
@@ -484,6 +492,32 @@ test("map operations share the working document and cancel through the owning co
   assert.equal(result.state, "canceled");
   assert.equal(result.mapOk, false);
   assert.equal(result.cells.completed, 0);
+
+  // A tab can disappear while serve is returning the last frame.
+  const started = await call("startMap", { ...base,
+    settings: { frequencies_Hz: [100], phaseMargins_deg: [90], sweep: { to_Hz: 100 } } });
+  const read = () => call("readMap", { file });
+  const map = await waitFor(async () => {
+    const { map } = await read();
+    return map.result.done && map;
+  });
+  assert.deepEqual((await read()).map, map);
+  assert.equal(map.mapId, started.mapId);
+  const measured = map.result;
+  const cell = measured.rows[0];
+  assert.equal(cell.status, "completed");
+  assert.deepEqual(mapTrace(cell, "sample").averages, cell.samples);
+  assert.deepEqual(mapTrace(cell, "average").averages, cell.averages);
+  assert.notDeepEqual(cell.samples, cell.averages);
+  const plan = { file, mapId: map.mapId, revision, caseId: cell.caseId };
+  assert.deepEqual((await call("mapPlan", plan)).ops, cell.applyOps);
+  await assert.rejects(call("mapPlan", { ...plan, revision: "stale" }));
+  const grid = { sweepId: measured.sweepId, frequencies_Hz: [100, 200, 400], phaseMargins_deg: [90, 105, 120] };
+  assert.deepEqual(nearby(grid, cell), { sweepId: measured.sweepId, frequencies_Hz: [50, 100, 150], phaseMargins_deg: [82.5, 90, 97.5] });
+  assert.deepEqual(longerStep({ ...measured, error: { code: "unsettledBaseline" },
+    before: { status: "completed", preStepInBand: true, settled_s: null } }), { duration_s: 0.08 });
+  await call("leaveMap", plan);
+  assert.equal((await read()).map, undefined);
 });
 
 test("step tab keeps one-shot results by file and validates unmeasured drafts", async t => {

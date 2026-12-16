@@ -6,6 +6,7 @@ import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fileKey, moveWaveView } from "./rules.js";
+import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 
 /**
@@ -413,6 +414,7 @@ export async function activate({ storage } = {}) {
     return entry.preview;
   }
 
+  const maps = mapSessions(owner, interactive, tuningState);
   const steps = new Map();
   async function stepPreview({ file, expectedRevision, editor }) {
     const state = tuningState(file);
@@ -626,6 +628,10 @@ export async function activate({ storage } = {}) {
       },
       readTuningDraft: payload => respond(readTuningDraft(payload)),
       writeTuningDraft: payload => respond(writeDraft(payload)),
+      startMap: payload => respond(maps.start(payload)),
+      readMap: payload => respond(maps.read(payload)),
+      leaveMap: payload => respond(maps.leave(payload)),
+      mapPlan: payload => respond(maps.plan(payload)),
       tuningMapCheck: payload => respond(interactive.invoke("tuningMapCheck", payload)),
       tuningMapStart: payload => respond(invoke("tuningMapStart", payload)),
       tuningMapStatus: payload => respond(invoke("tuningMapStatus", payload)),

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { postSignal, sameFile } from "./rules.js";
 import { observeRun, RUN_POLL_MS } from "./run-progress.js";
-import { drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
+import { acMessage, drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 const row = { display: "flex", alignItems: "center", gap: "var(--space-2)" };
@@ -152,7 +152,7 @@ export function useAcDrawing(adapter, file, sheet, ac, visible, open) {
     setContext({ target, sheet });
     if (!target) return;
     adapter.call("acTarget", { document, target }).then(
-      () => finish({ ready: true }), e => finish({ reason: e.message }));
+      () => finish({ ready: true }), e => finish({ reason: acMessage(e) }));
     function finish(state) {
       setContext(prev => prev.target === target ? { ...prev, ...state } : prev);
     }
@@ -218,7 +218,7 @@ export function Signals({ ui, selection, draft, choose, pick, startPick, canPick
 
 export function PairError({ ui, error, pair, choose }) {
   return <div style={{ ...danger, ...row, flexWrap: "wrap" }} role="alert">
-    <span>{error.message}</span>
+    <span>{acMessage(error)}</span>
     {error.reason === "injectionBetween" && error.expected && <ui.Button size="sm"
       onClick={() => choose({ ...pair, reference: error.expected })}>교란 직후를 기준으로</ui.Button>}
   </div>;
@@ -289,8 +289,7 @@ export function AcPanel({ ui, adapter, sheet, file, ac, drawing, disabled, start
       }}>피크 입력</ui.Button>
     </> : failed.code === "revisionConflict" ? "회로가 바뀌었습니다. 미리보기를 확인하고 다시 실행하세요."
       : failed.code === "runInProgress" ? "이 회로에서 실행 중인 작업을 먼저 마치거나 중지하세요."
-      : failed === plan.error && /^[a-z]/i.test(failed.message) ? "주파수 범위와 측정점 수, 고급 설정을 확인하세요."
-      : failed.message}</div>}
+      : acMessage(failed, failed === plan.error ? "주파수 범위와 측정점 수, 고급 설정을 확인하세요." : undefined)}</div>}
     {active && <>
       <strong>{ac.label}</strong>
       <span>{ac.hint}</span>
