@@ -2382,6 +2382,13 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
         .as_object_mut()
         .unwrap()
         .remove("thetaOutput");
+    // A hand-edited file can hide the output while leaving its wire in place.
+    let error = Document::from_bytes(&serde_json::to_vec(&fixture).unwrap()).unwrap_err();
+    assert_eq!(error.code, "invalidCircuit");
+    assert_eq!(error.target_id.as_deref(), Some("Va.theta"));
+    for detail in ["Va.theta", "thetaOutput", "zeroToTwoPi", "minusPiToPi"] {
+        assert!(error.message.contains(detail), "{}", error.message);
+    }
     fixture["layout"]["Va"]
         .as_object_mut()
         .unwrap()

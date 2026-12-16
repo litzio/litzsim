@@ -1512,7 +1512,7 @@ impl Circuit {
             if matches!(
                 part.kind.as_str(),
                 "sum" | math_block::KIND | SUBCIRCUIT_KIND
-            ) || pin == "zero"
+            ) || matches!(pin, "zero" | "theta")
             {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
                 {
@@ -1524,13 +1524,18 @@ impl Circuit {
                     return Ok(definition.pin_kind(pin));
                 }
             }
-            return Err(
-                Error::invalid(terminal, "unknown terminal").with_candidates(
-                    Candidates::Terminals {
-                        valid_terminals: part.pins().into_iter().map(|(pin, _, _)| pin).collect(),
-                    },
-                ),
-            );
+            let error = if part.kind == "sine" && pin == "theta" {
+                let condition = part_catalog::THETA_ENABLED_WHEN;
+                Error::invalid(
+                    terminal,
+                    format!("Cannot connect hidden terminal {terminal} unless {condition}"),
+                )
+            } else {
+                Error::invalid(terminal, "unknown terminal")
+            };
+            return Err(error.with_candidates(Candidates::Terminals {
+                valid_terminals: part.pins().into_iter().map(|(pin, _, _)| pin).collect(),
+            }));
         }
         Err(
             Error::invalid(terminal, "unknown terminal").with_candidates(

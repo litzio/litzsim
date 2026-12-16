@@ -12,6 +12,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap};
 
+pub(super) const THETA_ENABLED_WHEN: &str = "thetaOutput is zeroToTwoPi or minusPiToPi";
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformerConvention {
@@ -366,7 +368,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         .collect();
     for &name in definition.pins {
         let enabled_when = match (kind, name) {
-            ("sine", "theta") => "thetaOutput is zeroToTwoPi or minusPiToPi",
+            ("sine", "theta") => THETA_ENABLED_WHEN,
             (_, "zero") => "zeroSequence is on",
             _ => continue,
         };
