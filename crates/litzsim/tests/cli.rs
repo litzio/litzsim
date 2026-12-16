@@ -7038,3 +7038,39 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     std::fs::write(&file, original.to_string()).unwrap();
     assert_eq!(preview(rev, true), r);
 }
+
+#[test]
+fn tuning_map_preview_returns_reusable_copies_without_touching_the_input() {
+    let dir = TestDirectory::new("tuning-map");
+    let file = dir.0.join("input.litzsim");
+    let bytes = include_bytes!("../../../examples/buck-voltage-loop.litzsim");
+    std::fs::write(&file, bytes).unwrap();
+    let call = |mode| {
+        dir.run(
+            &["tuning-map", "input.litzsim", "--block", "PI", mode],
+            true,
+        )
+    };
+    let check = call("--check");
+    let preview = call("--preview");
+    let copies = call("--copies");
+    assert_eq!(check["selection"], copies["selection"]);
+    assert!(check.get("loop").is_none());
+    assert!(preview.get("step").is_none());
+    assert_eq!(preview["loop"], copies["loop"]);
+    assert_eq!(copies["selection"]["sum"], "ERR");
+    assert_eq!(copies["selection"]["kp"]["path"], "/parts/PI/parameters/kp");
+    for name in ["step", "sweep"] {
+        std::fs::write(dir.0.join("copy.litzsim"), copies[name].to_string()).unwrap();
+        let result = dir.run(&["step-response", "copy.litzsim", "--preview"], true);
+        if name == "step" {
+            assert_eq!(result["loops"][0], copies["loop"]);
+        } else {
+            assert_eq!(
+                result["loops"][0]["injections"][0],
+                copies["selection"]["injection"]
+            );
+        }
+    }
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+}

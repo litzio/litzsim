@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 /// JSON pointer within the top-level circuit or the named definition.
 /// An array index selects one coefficient, never the entire polynomial.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Target {
     pub definition: Option<String>,
     pub path: String,

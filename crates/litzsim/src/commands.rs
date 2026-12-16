@@ -276,6 +276,27 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 crate::schematic::export(drawing, out, issues)
             });
         }
+        [cmd, file, flag, id, mode] if cmd == "tuning-map" && flag == "--block" => {
+            use circuit::step::tuning_copy;
+            let opened = circuit::open(Path::new(file)).map_err(core_error)?;
+            let doc = &opened.document;
+            let pi = text_arg(id)?;
+            if mode == "--check" {
+                let selection = tuning_copy::check(doc, pi).map_err(core_error)?;
+                return Ok(json!({"ok":true,"revision":opened.revision,"selection":selection}));
+            }
+            if mode != "--preview" && mode != "--copies" {
+                return Err(usage());
+            }
+            let plan = tuning_copy::prepare(doc, pi, || false).map_err(core_error)?;
+            let mut reply = json!({"ok":true,"revision":opened.revision,"selection":plan.selection,
+                "operatingPoint":plan.operating_point,"loop":runs::batch::step::loop_info(&plan.control)});
+            if mode == "--copies" {
+                reply["step"] = json!(plan.step);
+                reply["sweep"] = json!(plan.sweep);
+            }
+            return Ok(reply);
+        }
         [cmd, file, options @ ..] if cmd == "step-response" => {
             let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
             let opened = circuit::open(&file).map_err(core_error)?;

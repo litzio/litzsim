@@ -1,0 +1,635 @@
+//! Pick a loop by expanded PI ID. The authored scopes survive in both copies
+//! so the same edits work in tuning::request, step::prepare and the original.
+use super::{
+    AC_INJECTION_KIND, Circuit, ControlLoop, Document, Error, Part, Path, Target, candidates_for,
+    first_signals, number,
+    prepare::{hold_step, part_at},
+    refusal, tuning,
+};
+use crate::circuit::{SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND};
+use crate::{
+    solver,
+    waves::{self, Channel},
+};
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Single,
+    Inner,
+    Outer,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selection {
+    pub block_id: String,
+    pub role: Role,
+    pub pwm: String,
+    pub sensor: String,
+    pub sum: String,
+    /// Original command source, before substituting the inner DC command.
+    pub reference: String,
+    pub sampler: Option<String>,
+    pub sampling: Option<Value>,
+    pub injection: String,
+    pub reused: bool,
+    pub advisory: Option<&'static str>,
+    pub kp: Target,
+    pub ki: Target,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperatingPoint {
+    pub from_s: f64,
+    pub to_s: f64,
+    pub value: f64,
+    pub saturated: Vec<String>,
+    /// Future steps fixed at their measured levels in both copies.
+    pub held: std::collections::BTreeMap<String, f64>,
+}
+
+#[derive(Debug)]
+pub struct Prepared {
+    pub selection: Selection,
+    pub operating_point: Option<OperatingPoint>,
+    pub sweep: Document,
+    pub step: Document,
+    pub control: ControlLoop,
+}
+
+fn ambiguous(id: &str) -> Error {
+    refusal(
+        id,
+        "ambiguousLoop",
+        "Expected a unique error sum and feedback branch",
+    )
+}
+
+// Follow the selected PI to its own error sum. In a cascade both PIs are
+// forward compensators of the outer sum, so membership alone is insufficient.
+impl<'a> Path<'a> {
+    fn error_sum(&self, pi: &'a str) -> Result<&'a str, Error> {
+        let sums = first_signals(&self.links.upstream, pi, |id| {
+            self.circuit.parts[id].kind == "sum"
+        });
+        match sums.as_slice() {
+            [sum] => Ok(sum),
+            [] => Err(refusal(pi, "missingSum", "Expected a PI error sum")),
+            _ => Err(ambiguous(pi)),
+        }
+    }
+
+    fn cascade(&self, pi: &'a str, drive: &'a str) -> Result<(Role, Option<&'a str>), Error> {
+        if !self.signal(pi, drive) {
+            return Err(refusal(pi, "outsideLoop", "PI does not drive the PWM"));
+        }
+        let others: Vec<_> = self
+            .circuit
+            .parts
+            .iter()
+            .filter(|(id, p)| id.as_str() != pi && p.kind == "pi" && self.signal(id, drive))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let (role, outer, inner) = match others.as_slice() {
+            [] => return Ok((Role::Single, None)),
+            &[other] if self.signal(other, pi) => (Role::Inner, other, pi),
+            &[other] if self.signal(pi, other) => (Role::Outer, pi, other),
+            _ => return Err(ambiguous(pi)),
+        };
+        let sum = self.error_sum(inner)?;
+        let command = self.feedback(sum, drive)?.reference;
+        let mut current = command;
+        let mut seen = std::collections::BTreeSet::new();
+        while current != outer {
+            if !seen.insert(current) {
+                return Err(ambiguous(current));
+            }
+            if !matches!(
+                self.circuit.parts[current].kind.as_str(),
+                "limiter" | "gain" | AC_INJECTION_KIND
+            ) {
+                return Err(ambiguous(current));
+            }
+            current = self.driver(current, "in")?;
+        }
+        Ok((role, Some(outer)))
+    }
+
+    fn check_site(&self, feedback: &super::Feedback<'a>, drive: &'a str) -> Result<(), Error> {
+        let node = feedback.sense;
+        let branches = self
+            .links
+            .downstream
+            .get(node)
+            .into_iter()
+            .flatten()
+            .filter(|&&id| id == drive || self.signal(id, drive))
+            .count();
+        if branches != 1
+            || matches!(
+                self.circuit.parts[feedback.reference].kind.as_str(),
+                "currentSensor" | "voltageSensor"
+            )
+        {
+            return Err(ambiguous(node));
+        }
+        Ok(())
+    }
+
+    // Substitute an output in its own sheet, preserving labels, ports and
+    // net IDs. A disconnected outer regulator remains observation-only.
+    fn substitute(
+        &self,
+        doc: &mut Document,
+        id: &str,
+        value: Option<f64>,
+    ) -> Result<String, Error> {
+        self.check_instance(id)?;
+        let insert = |sheet: &mut Circuit, local: &str| -> Result<String, Error> {
+            let (kind, prefix) = if value.is_some() {
+                ("constant", "TuneRef")
+            } else {
+                (AC_INJECTION_KIND, "TuneAc")
+            };
+            let fresh = (1..)
+                .map(|n| format!("{prefix}{n}"))
+                .find(|s| !sheet.parts.contains_key(s) && !sheet.nets.contains_key(s))
+                .unwrap();
+            let out = format!("{local}.out");
+            let (net, pin) = sheet
+                .nets
+                .iter_mut()
+                .find_map(|(name, pins)| pins.iter_mut().find(|p| **p == out).map(|p| (name, p)))
+                .ok_or_else(|| ambiguous(id))?;
+            *pin = format!("{fresh}.out");
+            sheet.routes.remove(net);
+            let mut part = Part {
+                kind: kind.into(),
+                parameters: Default::default(),
+                record: Default::default(),
+                definition: None,
+                state: None,
+                show_name: None,
+                block: None,
+            };
+            if let Some(v) = value {
+                part.parameters.insert("value".into(), v.into());
+            } else {
+                sheet
+                    .nets
+                    .insert(fresh.clone(), vec![out, format!("{fresh}.in")]);
+            }
+            sheet.parts.insert(fresh.clone(), part);
+            Ok(fresh)
+        };
+        let result = if let Some((scope, local)) = id.rsplit_once('/') {
+            let name = self.instances[scope].definition;
+            let mut body = doc.0.body(name)?;
+            let fresh = insert(&mut body, local)?;
+            doc.0.store_body(name, body);
+            format!("{scope}/{fresh}")
+        } else {
+            insert(&mut doc.0, id)?
+        };
+        doc.refresh_projection()?;
+        doc.numeric().0.validate()?;
+        Ok(result)
+    }
+}
+
+fn pi_clock(doc: &Document, pi: &str) -> Result<Option<super::SampleTiming>, Error> {
+    let part = &doc.0.parts[pi];
+    if let Some(timing) = part.sample_timing(pi)? {
+        return Ok(Some(timing));
+    }
+    match solver::inherited_clocks(doc, &doc.0.connections())?.remove(pi) {
+        Some(solver::InheritedClock::Sampled { clock, .. }) => Ok(Some(clock)),
+        Some(solver::InheritedClock::Conflict { .. }) => {
+            Err(refusal(pi, "sourceClock", "Conflicting PI clocks"))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn selected(doc: &Document, sum: &str) -> Result<ControlLoop, Error> {
+    let list = candidates_for(doc, Some(sum))?;
+    let path = list.loops.into_iter().find(|l| l.sum == sum);
+    if let Some(path) = path
+        && !path.stimuli.is_empty()
+    {
+        return Ok(path);
+    }
+    Err(list
+        .excluded
+        .into_iter()
+        .find(|e| e.reason != Some("startupRamp"))
+        .unwrap_or_else(|| refusal(sum, "unsupportedStimulus", "No usable step stimulus")))
+}
+
+/// Structural eligibility for the context menu. Never integrates the circuit.
+pub fn check(source: &Document, pi: &str) -> Result<Selection, Error> {
+    build(source, pi, None).map(|p| p.selection)
+}
+
+/// Only an inner selection needs a run. Check cancellation during that run.
+pub fn prepare(
+    source: &Document,
+    pi: &str,
+    mut stop: impl FnMut() -> bool,
+) -> Result<Prepared, Error> {
+    build(source, pi, Some(&mut stop))
+}
+
+fn build(
+    source: &Document,
+    pi: &str,
+    stop: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Prepared, Error> {
+    build_checked(source, pi, stop).map_err(|mut e| {
+        e.target_id.get_or_insert_with(|| pi.into());
+        e.reason.get_or_insert("invalidTuningCircuit");
+        e
+    })
+}
+
+fn build_checked(
+    source: &Document,
+    pi: &str,
+    stop: Option<&mut dyn FnMut() -> bool>,
+) -> Result<Prepared, Error> {
+    let flat = source.flatten()?;
+    let numeric = flat.numeric();
+    let circuit = &numeric.0;
+    let path = Path::new(source, circuit)?;
+    let (drive, pwm) = path.clock()?;
+    let Some((id, _)) = circuit
+        .parts
+        .get_key_value(pi)
+        .filter(|(_, p)| p.kind == "pi")
+    else {
+        return Err(refusal(
+            pi,
+            "inactivePi",
+            "Expected an active PI at this instance path",
+        ));
+    };
+    let (role, outer) = path.cascade(id, drive)?;
+    let sum = path.error_sum(id)?;
+    let feedback = path.feedback(sum, drive)?;
+    path.check_site(&feedback, drive)?;
+    let existing = feedback.injection.map(str::to_owned);
+    let sampler = feedback.sampler.map(str::to_owned);
+    let clock = pi_clock(numeric, pi)?;
+    let sampling = sampler
+        .as_ref()
+        .map(|s| circuit.parts[s].parameters["soc"].clone())
+        .or_else(|| clock.as_ref().map(|t| serde_json::json!(t)));
+    let mut step = source.clone();
+    let mut operating_point = None;
+    if let (Role::Inner, Some(outer)) = (role, outer) {
+        let outer_sum = path.error_sum(outer)?;
+        let outer_loop = path.find_loop(source, outer_sum, drive, pwm, &mut vec![])?;
+        let cmd = feedback.reference;
+        path.check_branch(cmd, sum)?;
+        // Disconnect first, even during the menu check. A branch before
+        // the limiter can still feed the duty command or another actuator.
+        let fixed = path.substitute(&mut step, cmd, Some(1.))?;
+        {
+            let opened = step.flatten()?;
+            let opened = opened.numeric();
+            let after = Path::new(&step, &opened.0)?;
+            if after.signal(outer, drive)
+                || opened
+                    .0
+                    .parts
+                    .iter()
+                    .any(|(id, p)| power_input(p) && after.signal(outer, id))
+            {
+                return Err(refusal(
+                    outer,
+                    "outerFeedback",
+                    "Outer PI still drives the power stage after disconnection",
+                ));
+            }
+            if pi_clock(opened, pi)? != clock {
+                return Err(refusal(
+                    pi,
+                    "sourceClock",
+                    "Opening the outer loop changes the PI clock",
+                ));
+            }
+        }
+        if let Some(stop) = stop {
+            let op = measure(numeric, &path, drive, pwm, &feedback, &outer_loop, stop)?;
+            part_at(&mut step.0, &fixed, &path.instances)
+                .parameters
+                .insert("value".into(), op.value.into());
+            for (id, value) in &op.held {
+                hold_step(part_at(&mut step.0, id, &path.instances), *value);
+            }
+            step.refresh_projection()?;
+            operating_point = Some(op);
+        }
+    }
+    let mut control = selected(&step, sum)?;
+    let mut sweep = step.clone();
+    // A load stimulus replaces the old step from t=0. When the inner
+    // sensor measures voltage, base that stimulus on the settled load.
+    if let Some(op) = &operating_point {
+        let mut changed = false;
+        for stimulus in &control.stimuli {
+            if stimulus.kind == super::Kind::Resistance
+                && let super::Change::Replace { source: id, .. } = &stimulus.change
+                && circuit.parts[id].kind == "step"
+                && !op.held.contains_key(id)
+                && number(&circuit.parts[id], "before") != number(&circuit.parts[id], "after")
+            {
+                hold_step(
+                    part_at(&mut step.0, id, &path.instances),
+                    number(&circuit.parts[id], "after"),
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            step.refresh_projection()?;
+            control = selected(&step, sum)?;
+        }
+    }
+    let reused = existing.is_some();
+    let injection = match existing {
+        Some(id) => id,
+        None => path.substitute(&mut sweep, feedback.sense, None)?,
+    };
+    let list = tuning::candidates(&sweep, &injection)?;
+    let mut candidate = list
+        .eligible
+        .into_iter()
+        .find(|c| c.id == pi)
+        .ok_or_else(|| {
+            refusal(
+                pi,
+                list.excluded.get(pi).copied().unwrap_or("outsideLoop"),
+                "Not a series PI",
+            )
+        })?;
+    // Holding a future step can erase a shared variable use in the copy.
+    // Editing must still be safe on the original document.
+    if operating_point
+        .as_ref()
+        .is_some_and(|op| !op.held.is_empty())
+    {
+        candidate.targets =
+            tuning::targets::collect(source, &path.instances, id, &circuit.parts[id])?.0;
+    }
+    // A literal override has no uses in its parent. Its parameter can
+    // still feed several blocks inside the child definition.
+    let mut shared_override = false;
+    let [kp, ki] = tuning::pi_targets(source, &candidate, |definition, name| {
+        shared_override |= source
+            .0
+            .body(definition)
+            .map_or(true, |body| body.references().uses(name).count() > 1);
+    })
+    .ok_or_else(|| {
+        refusal(
+            pi,
+            "notIndependent",
+            "Expected independent PI gains in one scope",
+        )
+    })?;
+    for t in [kp, ki] {
+        if shared_override
+            || t.uses.len() > 1
+            || t.definition.as_ref().is_some_and(|name| {
+                path.instances
+                    .values()
+                    .filter(|i| i.definition == name)
+                    .count()
+                    > 1
+            })
+        {
+            return Err(refusal(
+                pi,
+                "sharedEdit",
+                "PI edit would affect another block",
+            ));
+        }
+    }
+    let selection = Selection {
+        block_id: pi.into(),
+        role,
+        pwm: pwm.into(),
+        sensor: feedback.sense.into(),
+        sum: sum.into(),
+        reference: feedback.reference.into(),
+        sampler,
+        sampling,
+        injection,
+        reused,
+        advisory: list.advisory,
+        kp: kp.clone(),
+        ki: ki.clone(),
+    };
+    Ok(Prepared {
+        selection,
+        operating_point,
+        sweep,
+        step,
+        control,
+    })
+}
+
+fn power_input(part: &Part) -> bool {
+    matches!(
+        part.kind.as_str(),
+        "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+    )
+}
+
+fn unsettled(id: &str) -> Error {
+    refusal(
+        id,
+        "unsettledCommand",
+        "Allow 40 stationary PWM cycles after the last change; extend the stop time",
+    )
+}
+
+fn unsupported(id: &str) -> Error {
+    refusal(
+        id,
+        "varyingOperatingPoint",
+        "Cannot hold this time-dependent power input for inner tuning",
+    )
+}
+
+// Account for scheduled changes independently of the measured drift. In
+// particular, a last-cycle load edge can precede the next PI update.
+fn conditions<'a>(
+    doc: &'a Document,
+    path: &Path<'a>,
+    drive: &str,
+    startup: &str,
+    from: f64,
+    to: f64,
+) -> Result<(Option<&'a str>, std::collections::BTreeMap<String, f64>), Error> {
+    let parts = &doc.0.parts;
+    let mut sources = std::collections::BTreeSet::new();
+    let mut latest: Option<(f64, &str)> = None;
+    let mut held = std::collections::BTreeMap::new();
+    for (id, part) in parts {
+        if power_input(part) {
+            // Static gains and inactive injections cannot delay an edge.
+            let drivers = first_signals(&path.links.upstream, id, |s| {
+                !matches!(parts[s].kind.as_str(), "gain" | AC_INJECTION_KIND)
+            });
+            for source in drivers {
+                match parts[source].kind.as_str() {
+                    "constant" => (),
+                    "step" => {
+                        sources.insert(source);
+                    }
+                    _ => return Err(unsupported(source)),
+                }
+            }
+        } else if part.kind == "ramp" && id != startup && path.signal(id, drive) {
+            return Err(unsupported(id));
+        } else if part.kind == "timedSwitch" || part.kind == "step" && path.signal(id, drive) {
+            sources.insert(id.as_str());
+        }
+    }
+    for id in sources {
+        let part = &parts[id];
+        let at = if part.kind == "timedSwitch" {
+            number(part, "switchTime_s")
+        } else {
+            let before = number(part, "before");
+            let after = number(part, "after");
+            if before == after {
+                continue;
+            }
+            if let Some(clock) = part.sample_timing(id)? {
+                // Use the solver's source-only clock evaluation. A step
+                // between ticks changes at the next tick, not its nominal time.
+                if !matches!(
+                    clock,
+                    super::SampleTiming::Pwm { position: 0., .. }
+                        | super::SampleTiming::Fixed { phase_deg: 0., .. }
+                ) {
+                    return Err(unsupported(id));
+                }
+                solver::source_preview(doc, id)?
+                    .points
+                    .into_iter()
+                    .find(|p| p[1] == after)
+                    .map_or(f64::INFINITY, |p| p[0])
+            } else {
+                number(part, "stepTime_s")
+            }
+        };
+        if at > to && !solver::same_clock_time(at, to) {
+            if part.kind == "timedSwitch" {
+                return Err(unsupported(id));
+            }
+            path.check_instance(id)?;
+            held.insert(id.to_owned(), number(part, "before"));
+        } else if at >= from || solver::same_clock_time(at, from) {
+            return Err(unsettled(id));
+        } else if latest.is_none_or(|(t, _)| at > t) {
+            latest = Some((at, id));
+        }
+    }
+    Ok((latest.map(|(_, id)| id), held))
+}
+
+// Read the actual command after limiting. A cycle mean of the sensor is
+// not the command when current is sampled at the start of the period.
+fn measure(
+    numeric: &Document,
+    path: &Path<'_>,
+    drive: &str,
+    pwm: &str,
+    feedback: &super::Feedback<'_>,
+    outer: &ControlLoop,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<OperatingPoint, Error> {
+    let command = feedback.reference;
+    let period = 1. / number(&numeric.0.parts[pwm], "frequency_Hz");
+    let to_s = numeric.stop_time_s();
+    let from_s = to_s - 40. * period;
+    if from_s < 0. {
+        return Err(unsettled(command));
+    }
+    let (last_change, held) = conditions(numeric, path, drive, &outer.reference, from_s, to_s)?;
+    let invalid = |id: &str| unsettled(last_change.unwrap_or(id));
+    let startup = &numeric.0.parts[&outer.reference];
+    if startup.kind == "ramp"
+        && from_s
+            < number(startup, "startTime_s")
+                + number(startup, "finalValue") / number(startup, "slope_per_s")
+    {
+        return Err(unsettled(&outer.reference));
+    }
+    let mut doc = numeric.clone();
+    let sim = &mut doc.0.simulation;
+    sim.output_step_s = None;
+    sim.output_start_s = Some((from_s - 2. * sim.time_step_s).max(0.));
+    let mut ids = vec![command, feedback.sense, outer.sensor.as_str()];
+    for (id, part) in &path.circuit.parts {
+        if matches!(part.kind.as_str(), "pi" | "limiter") && id != command && path.signal(id, drive)
+        {
+            ids.push(id.as_str());
+        }
+    }
+    let names: Vec<_> = ids
+        .iter()
+        .map(|&id| Channel::part_name(id, "out"))
+        .collect();
+    for &id in &ids {
+        doc.0.parts.get_mut(id).unwrap().record.output = true;
+    }
+    solver::validate_sweep_channels(&doc, Default::default())?;
+    let wave = waves::record_only(&names, || solver::simulate(&doc, stop))?;
+    let stats = |a, b| {
+        wave.measure(&names, a, b)
+            .map_err(|e| refusal(command, "invalidTuningCircuit", e.to_string()))
+    };
+    let mid = (from_s + to_s) / 2.;
+    let early = stats(from_s, mid)?;
+    let late = stats(mid, to_s)?;
+    let whole = stats(from_s, to_s)?;
+    let cmd = &whole.channels[0];
+    let value = cmd.average.ok_or_else(|| invalid(command))?;
+    if cmd.maximum.unwrap() - cmd.minimum.unwrap() > 0.01 * value.abs() {
+        return Err(invalid(command));
+    }
+    for (i, &id) in ids.iter().enumerate().take(3).skip(1) {
+        let a = early.channels[i].average.ok_or_else(|| invalid(id))?;
+        let b = late.channels[i].average.ok_or_else(|| invalid(id))?;
+        if (a - b).abs() > 0.01 * b.abs() {
+            return Err(invalid(id));
+        }
+    }
+    let mut saturated = Vec::new();
+    for (id, stats) in ids.into_iter().zip(&whole.channels) {
+        let part = &numeric.0.parts[id];
+        if !matches!(part.kind.as_str(), "pi" | "limiter") {
+            continue;
+        }
+        if stats.minimum.unwrap() <= number(part, "min")
+            || stats.maximum.unwrap() >= number(part, "max")
+        {
+            saturated.push(id.into());
+        }
+    }
+    Ok(OperatingPoint {
+        from_s,
+        to_s,
+        value,
+        saturated,
+        held,
+    })
+}

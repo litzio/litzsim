@@ -5,6 +5,7 @@ mod goal;
 mod request;
 pub(in crate::circuit) mod targets;
 pub use goal::Goal;
+pub(in crate::circuit) use goal::pi_targets;
 pub use request::{Preview, request};
 
 use super::{Point, Response, response};

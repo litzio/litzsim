@@ -1,6 +1,21 @@
 import { runFailureText } from "./rules.js";
 
 const stepReasons = {
+  inactivePi: "선택한 경로에 활성 PI가 없습니다. 소자 상태와 사용처를 확인하세요.",
+  ambiguousLoop: "주입할 경로를 하나로 정할 수 없습니다. PI의 오차 합산과 센서 분기를 확인하세요.",
+  outsideLoop: "선택한 PI가 PWM을 구동하는 루프에 연결되어 있지 않습니다.",
+  bypass: "PI를 거치지 않는 귀환 경로가 있습니다. 센서 분기를 확인하세요.",
+  feedback: "주입점을 끊어도 PI에 되먹임이 남습니다. 루프 연결과 표본 시점을 확인하세요.",
+  injectionAfterSampler: "센서와 첫 샘플러 사이에 주입할 수 있도록 연결을 확인하세요.",
+  sampledLoop: "표본 루프에서 이 PI의 계산 시점을 정할 수 없습니다. PI 시계를 확인하세요.",
+  fastPi: "PI 계산 주기가 입력 표본이나 출력 갱신 주기보다 짧습니다. 계산 시점을 확인하세요.",
+  unknownCarrier: "비교기 반송파 주기를 확인하세요.",
+  notIndependent: "같은 편집 범위에서 Kp와 Ki를 따로 바꿀 수 있어야 합니다.",
+  sharedEdit: "이득을 바꾸면 다른 소자도 바뀝니다. PI 전용 변수나 독립된 정의를 사용하세요.",
+  outerFeedback: "안쪽 지령을 고정해도 바깥 PI가 전력단을 구동합니다. 바깥 PI에서 구동부로 이어지는 다른 신호 경로를 확인하세요.",
+  unsettledCommand: "마지막 40개 PWM 주기에서 동작점을 확인할 수 없습니다. 부하·전원·지령이 바뀐 뒤 충분히 안정되도록 종료 시각을 늦추세요.",
+  varyingOperatingPoint: "사본에서 이 입력의 동작점을 유지할 수 없습니다. 부하나 전원을 상수 또는 주기 시작에 갱신하는 계단으로 설정하거나 시간 스위치 전환 뒤로 종료 시각을 늦추세요.",
+  invalidTuningCircuit: "튜닝 사본을 준비할 수 없습니다. 해당 소자의 연결과 실행 조건을 확인하세요.",
   missingDriver: "입력 신호가 없습니다. 연결되지 않은 입력에 신호 출력을 연결하세요.",
   variablePwm: "가변 주파수 PWM은 지원하지 않습니다. 고정 주파수 PWM을 사용하세요.",
   sinusoidalSource: "교류 전원이 있는 회로는 지원하지 않습니다. 직류 전원 회로에서 실행하세요.",
