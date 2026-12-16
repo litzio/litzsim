@@ -975,6 +975,7 @@ export function coreCall(invoke) {
       error.sceneArea = response?.error?.sceneArea;
       error.hint = response?.error?.hint;
       error.reason = response?.error?.reason;
+      error.expected = response?.error?.expected;
       error.relatedIds = response?.error?.relatedIds;
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;

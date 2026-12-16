@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { coreCall, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { coreCall, postSignal, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
-import { acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
+import { Location, Signals, PairError } from "./ac-sweep.jsx";
+import { directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { CompensatorRow, useCompensator } from "./compensator.jsx";
 
@@ -78,14 +79,103 @@ function Bode({ ui, adapter, file, request }) {
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
     {error && <span role="alert" style={{ color: danger }}>{failureText(error)}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
-    {result && <Result key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
+    {result && <ResponseView key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
       stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}
   </ui.ScreenLayout>;
 }
 
+function ResponseView({ ui, result: original, adapter, file, revision, stale, ...rest }) {
+  const [projection, setProjection] = useState();
+  const [custom, setCustom] = useState(false);
+  const [pick, setPick] = useState();
+  const [draft, setDraft] = useState();
+  const [error, setError] = useState();
+  const seq = useRef(0);
+  const result = projection ?? original;
+  const { sweepId, selection, done } = result;
+  const selected = selection?.selected;
+  const available = !!selection && original.rows.some(r => r.spectrum?.signals) &&
+    original.rows.every(r => r.status !== "completed" || r.spectrum?.signals);
+  const enabled = done && available;
+  const canPick = enabled && revision.editor && !stale;
+  const send = payload => postSignal(adapter.channel, { file, sweepId, ...payload });
+  const publish = (response, role, focus) => send({ type: "acDisplay", selected: response, role, focus, enabled: canPick });
+
+  // Send only the pair. The circuit already owns the selection catalog for this sweep.
+  useEffect(() => {
+    if (!selected) return;
+    publish(selected, canPick && pick?.role, false);
+    return () => publish(null);
+  }, [adapter.channel, file, sweepId, selected, pick, canPick]);
+  useEffect(() => () => { ++seq.current; }, []);
+  useEffect(() => adapter.channel?.subscribe(m => {
+    if (!m || !sameFile(m.file, file) || m.sweepId !== sweepId) return;
+    if (m.type === "acQuery" && selected) publish(selected, canPick && pick?.role, false);
+    if (!canPick) return;
+    if (m.type === "acPick") { setCustom(true); startPick(m.role); }
+    if (m.type === "acPicked" && m.role === pick?.role) {
+      if (m.options.length === 1) choose({ ...pairOf(selected), ...draft, [m.role]: m.options[0] });
+      else setPick({ role: m.role, options: m.options });
+    }
+  }), [adapter.channel, file, sweepId, selected, pick, draft, canPick]);
+
+  function startPick(role) {
+    setPick(role && { role });
+    publish(selected, role, true);
+  }
+  async function choose(pair, direct = true) {
+    const id = ++seq.current;
+    setPick(null);
+    setCustom(direct);
+    setDraft(pair);
+    setError(null);
+    try {
+      const { sweep } = await adapter.call("acResponse", { file, sweepId, pair });
+      if (id !== seq.current) return;
+      setProjection({ ...sweep, done: true, comparison: sweep.selection.selected.loopGain ? original.comparison : null });
+      setDraft(null);
+      publish(sweep.selection.selected, null, true);
+    } catch (e) { if (id === seq.current) setError(e); }
+  }
+  const kinds = ["loopGain", selection?.defaultResponse === "output" ? "output" : "plant", "compensator", "custom"];
+  const direct = result.rows.some(r => r.warnings.includes("weakReference")) && directTarget(result);
+  return <Result {...{ ...rest, ui, result, adapter, file, revision, stale }}>
+    <div style={{ ...rowStyle, marginBottom: "var(--space-2)" }}>
+      {kinds.map(kind => {
+        const preset = selection?.responses.find(r => r.kind === kind);
+        const pressed = (custom ? "custom" : selected?.kind) === kind;
+        const disabled = !enabled || !preset && kind !== "custom";
+        return <ui.Button key={kind} size="sm" variant={pressed ? "default" : "ghost"} aria-pressed={pressed}
+          disabled={disabled} title={enabled && disabled ? "이 위치에서 제공되지 않는 응답입니다." : undefined}
+          onClick={() => {
+            if (kind !== "custom") return choose(pairOf(preset), false);
+            setCustom(true);
+            startPick(canPick ? "output" : null);
+          }}>{responseNames[kind]}</ui.Button>;
+      })}
+      {done && !available && <span>신호별 측정값이 없어 응답을 바꿀 수 없습니다.</span>}
+    </div>
+    {selection && <>
+      <div style={{ ...rowStyle, marginBottom: "var(--space-2)" }}>
+        {selected.sign < 0 && "−"}
+        <b style={{ color: colors[0] }}>{signalName(selection, selected.output)}</b> ÷
+        <b style={{ color: "var(--id-color-success)" }}>{signalName(selection, selected.reference)}</b>
+        <Location selection={selection} operatingPoint={result.operatingPoint} />
+      </div>
+      {custom && <Signals {...{ ui, selection, draft, choose, pick, startPick, canPick }} />}
+      {error && <PairError {...{ ui, error, choose }} pair={draft} />}
+      {direct && canPick && <div style={{ ...rowStyle, color: warning }}>
+        기준이 약한 점이 있습니다.
+        <ui.Button size="sm" onClick={() => send({ type: "acSetup", target: direct })}>
+          조작량에 직접 교란해 다시 측정하기…</ui.Button>
+      </div>}
+    </>}
+  </Result>;
+}
+
 const readable = run => run?.channels?.length && run.rows > 0;
 
-function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) {
+function Result({ children, ui, result, runs, showWave, stale, adapter, file, revision }) {
   const { settings, peakSelection, rows, counts } = result;
   const [cursor, setCursor] = useState(null);
   const [folded, setFolded] = useState(false);
@@ -100,8 +190,8 @@ function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) 
   const loop = settings.mode === "loop";
   const canTune = loop && result.done && rows.some(r => r.status === "completed");
   const tuning = useCompensator(adapter, file, revision, canTune ? result.sweepId : null);
-  const prediction = tuning.open && tuning.preview?.summary ? tuning.preview : null;
-  const prior = prediction ? result : result.comparison;
+  const prediction = canTune && tuning.open && tuning.preview?.summary ? tuning.preview : null;
+  const prior = prediction ? result : loop && result.comparison;
   const shown = prediction ?? result;
   const metrics = [
     ["0 dB 교차", "gainCrossover_Hz", " Hz", shown.gainCrossingStatus],
@@ -109,20 +199,23 @@ function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) 
     ["이득 여유", "gainMargin_dB", " dB", shown.summary.gainMarginStatus],
   ];
   const failed = rows.filter(r => r.status === "failed").length;
-  const warned = rows.filter(r => r.status === "completed" && pointWarnings(r)).length;
+  const warned = rows.filter(r => pointWarnings(r)).length;
   return <div style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1, overflow: "auto",
     fontSize: "var(--font-size-xs)", fontVariantNumeric: "tabular-nums", color: muted }}>
+    {children}
     <div style={{ ...rowStyle, paddingBottom: "var(--space-2)" }}>
-      <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
-      {!loop && <span>{settings.input} → {settings.output}</span>}
+      {!result.selection && <>
+        <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
+        {!loop && <span>{settings.input} → {settings.output}</span>}
+      </>}
       <span>{acState(result)}{result.state !== "failed" && <> · {!result.done && counts.completed + " / "}{rows.length}점</>}</span>
       {stale && !(prediction && tuning.applied) && <strong style={{ color: warning }}>이전 결과</strong>}
       <span style={{ marginLeft: "auto" }}>교란 피크 <b>{result.peak == null ? "—" : Number(result.peak.toPrecision(6))}</b>
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
           " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>
     </div>
-    {canTune && <CompensatorRow ui={ui} tuning={tuning} />}
-    <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
+    {canTune && !!tuning.candidates.length && <CompensatorRow ui={ui} tuning={tuning} />}
+    {loop && <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
       {metrics.map(([label, key, unit, status], i) => <div key={key} style={{ flex: "1 0 auto" }}>
         {label}{!i && shown.gainCrossings.length > 1 && " · " + shown.gainCrossings.length + "곳"}
         {i === 2 && shown.phaseCrossings.length > 1 && " · " + shown.phaseCrossings.length + "곳"}
@@ -131,7 +224,7 @@ function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) 
         <b style={{ color: prediction ? colors[0] : "var(--id-color-text)", fontSize: "var(--font-size-sm)" }}>
           {numberOrStatus(shown.summary[key], unit, status)}</b>
       </div>)}
-    </div>
+    </div>}
     {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : failureText(result.error)}</div>}
     <Charts {...{ result, cursor, setCursor, shown, prior, prediction }} />
     <div style={{ ...rowStyle, borderTop: border }}>
@@ -160,7 +253,7 @@ function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) 
           const pruned = r.runDirectoryReason === "pruned" || result.done && runs && r.runId && !run;
           return <tr key={i} data-selected={selected === i || undefined}>
             <td>{number(r.frequency_Hz)}</td><td>{number(r.gain_dB)}</td><td>{number(r.unwrappedPhase_deg)}</td>
-            <td style={{ color: bad ? danger : warnings ? warning : muted }} title={r.error?.message}>
+            <td style={{ color: bad ? danger : warnings ? warning : muted }} title={bad ? pointState(r) : undefined}>
               {[pointState(r), warnings && "△ " + warnings].filter(Boolean).join(" · ") || "—"}</td>
             <td>{!pruned && readable(run) ? <ui.Button size="sm" variant="ghost" onClick={() => showWave(r)}>파형</ui.Button>
               : pruned ? "실행 정리됨" : run ? "기록 없음" : "—"}</td>
@@ -218,7 +311,7 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
     const top = panel * index + 26, end = panel * (index + 1) - 8;
     const hz = index ? summary.gainCrossover_Hz : summary.phaseCrossover_Hz;
     const margin = index ? summary.phaseMargin_deg : summary.gainMargin_dB;
-    const arrow = Number.isFinite(hz) && Number.isFinite(margin);
+    const arrow = result.settings.mode === "loop" && Number.isFinite(hz) && Number.isFinite(margin);
     const range = [...shown.rows, ...(prior?.rows ?? [])].map(r => [r[key], r[key]]);
     if (arrow) range.push([reference, reference]);
     const [low, high] = autoRange(range);
@@ -247,7 +340,10 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
       {prior && <path d={path(prior.rows)} stroke={muted} strokeWidth={prediction ? 1.4 : 3.6}
         opacity={prediction ? .55 : .8} strokeDasharray="5 4" fill="none" />}
       <g opacity={prediction ? .45 : 1}>
-      {rows.map((r, i) => r[key] != null && <g key={i} transform={`translate(${x(r.frequency_Hz)} ${y(r[key])})`}>
+      {rows.map((r, i) => r[key] == null && pointWarnings(r) ?
+        <path key={i} d="M0 -5L5 4H-5Z" transform={`translate(${x(r.frequency_Hz)} ${end})`}
+          stroke={warning} fill={surface}><title>{pointWarnings(r)}</title></path>
+        : r[key] != null && <g key={i} transform={`translate(${x(r.frequency_Hz)} ${y(r[key])})`}>
         {pointWarnings(r) ? <path d="M0 -5L5 4H-5Z" stroke={warning} fill={surface} strokeWidth="1.5" />
           : <circle r={r === selected ? 4 : 2.7} stroke={color} strokeWidth="1.4" fill={r === selected ? color : surface} />}
       </g>)}
@@ -259,7 +355,7 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
         <text x={ax + (flip ? -8 : 8)} textAnchor={flip ? "end" : "start"} y={(ay + by) / 2 + 4}
           stroke={surface} strokeWidth={4} paintOrder="stroke" fontWeight="bold">{number(margin, index ? "°" : " dB")}</text>
       </g>}
-      {crossings.map((c, i) => <path key={i} d="M0 -5L5 0L0 5L-5 0Z" stroke={surface}
+      {result.settings.mode === "loop" && crossings.map((c, i) => <path key={i} d="M0 -5L5 0L0 5L-5 0Z" stroke={surface}
         fill={c.warned.some(Boolean) ? warning : "var(--id-color-text)"} transform={`translate(${x(c.frequency_Hz)} ${y(reference)})`} />)}
       {selected && <line x1={guide} x2={guide} y1={top} y2={end} stroke={muted} strokeDasharray="3 3" />}
     </g>;
@@ -270,7 +366,7 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
       {graph("gain_dB", "이득 (dB)", 0, gainCrossings, 0)}
       {graph("unwrappedPhase_deg", "위상 (°)", -180, phaseCrossings, 1)}
       {labels.map(hz => <text key={hz} x={x(hz)} y={bottom + 10} textAnchor="middle">{formatValue(hz, "", 4)}</text>)}
-      <text x={left} y={height - 8}>{prediction ? "○ 측정 → ━ 예상" : prior ? "┄ 예상 → ○ 재측정" : "○ 측정점"}　◆ 교차</text>
+      <text x={left} y={height - 8}>{prediction ? "○ 측정 → ━ 예상" : prior ? "┄ 예상 → ○ 재측정" : "○ 측정점"}{result.settings.mode === "loop" && "　◆ 교차"}</text>
       {band < right && <text x={right} y={16} textAnchor="end" fill={warning}>△ 권장 대역 초과</text>}
       <text x={right} y={height - 8} textAnchor="end">주파수 (Hz) · 로그</text>
     </svg>}

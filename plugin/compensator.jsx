@@ -215,7 +215,7 @@ export function CompensatorRow({ ui, tuning }) {
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} />
-        </svg>보상기
+        </svg>{tuning.stepLoop ? "보상기" : "보상기 조정"}
       </ui.Button>
       {open && tuning.active && draft.blockId && !candidate && <ui.Button variant="ghost" size="sm" onClick={() => change({ blockId: undefined, values: {} })}>
         {draft.blockId} 사용 불가 · 원래대로</ui.Button>}
