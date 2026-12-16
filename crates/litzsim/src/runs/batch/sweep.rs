@@ -6,7 +6,7 @@ use litzsim_core::{
         ac_sweep::{self, Limit},
     },
     solver::{self, AcInjection},
-    waves::{FrequencyRatio, Waveform},
+    waves::{FrequencyRatio, Recording, WaveIndex},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -508,7 +508,8 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
                                 solver::simulate_with_injections(&candidate, &[tone], observe)
                             })
                         })?;
-                        measured = litzsim_core::waves::read(&path.join(runs::STAGED))
+                        measured = WaveIndex::default()
+                            .for_measurement(&path.join(runs::STAGED))
                             .map_err(io_error)
                             .and_then(|wave| {
                                 analysis.measure(&wave, tone, start, end, &mut attempt)
@@ -867,7 +868,9 @@ fn automatic_peak(
         solver::simulate(&candidate, || progress.stopping())
     })
     .map_err(|e| json!(e))?;
-    let m = measure_waveform(&wave, &output, start, warm, None)?;
+    let m = wave
+        .measure(&output, start, warm)
+        .map_err(|e| runs::wave_request_error(wave.channels(), e))?;
     let stats = &m.channels[0];
     let avg = stats
         .average
@@ -910,7 +913,7 @@ struct Analysis<'a> {
 impl Analysis<'_> {
     fn measure(
         &self,
-        wave: &Waveform,
+        wave: &Recording,
         tone: AcInjection<'_>,
         start: f64,
         end: f64,
@@ -962,9 +965,8 @@ impl Analysis<'_> {
         // A complete window can still span a half-period between two
         // recorded samples. Interpolation cannot recover the missing tone.
         let sparse = wave
-            .rows()
-            .zip(wave.rows().skip(1))
-            .any(|(a, b)| b[0] > start && a[0] < end && (b[0] - a[0]) * tone.frequency_hz >= 0.5);
+            .has_sparse_interval(start, end, tone.frequency_hz)
+            .map_err(io_error)?;
         let mut weak = sparse || (self.loop_gain && output < 0.001 * tone.peak);
         if self.cycles.is_multiple_of(2) {
             let mid = start + (end - start) / 2.;

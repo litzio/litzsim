@@ -1,0 +1,576 @@
+use super::*;
+
+const INDEX_BYTES: usize = 96 * 1024 * 1024;
+
+#[derive(PartialEq)]
+struct Stamp {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// One recording per cache. Check the stamp on the same handle used for reads.
+/// No handle survives between requests. Blocks include the time column, so a
+/// whole block can be located and merged without reading any original rows.
+#[derive(Default)]
+pub struct WaveIndex {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    channels: Vec<Channel>,
+    offset: u64,
+    rows: usize,
+    first: f64,
+    last: (f64, bool),
+    block_rows: usize,
+    blocks: Vec<Extremes>,
+    full: Vec<Interval>,
+}
+
+impl WaveIndex {
+    pub fn open(&mut self, path: &Path) -> io::Result<Recording<'_>> {
+        self.load(path, INDEX_BYTES)
+    }
+
+    /// Batch workers validate the recording but do not need a display index.
+    pub fn for_measurement(&mut self, path: &Path) -> io::Result<Recording<'_>> {
+        self.load(path, 0)
+    }
+
+    fn load(&mut self, path: &Path, budget: usize) -> io::Result<Recording<'_>> {
+        let mut file = open_shared_read(path)?;
+        let metadata = file.metadata()?;
+        let stamp = Stamp {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        };
+        if self.path != path || self.stamp.as_ref() != Some(&stamp) {
+            *self = Self::default();
+            let mut input = BufReader::new(&mut file);
+            let Header { rows, channels } = read_header(&mut input, stamp.length)?;
+            let offset = stamp.length - rows * channels.len() as u64 * 8;
+            self.extend(&mut file, channels, offset, rows, true, budget)?;
+            self.path = path.into();
+            self.stamp = Some(stamp);
+        }
+        Ok(Recording { index: self, file })
+    }
+
+    /// Take the previous index out of the cache while extending it. On failure
+    /// the caller can recover the run without keeping a partially updated index.
+    pub fn open_partial(self, path: &Path, limit: f64) -> io::Result<Published> {
+        self.partial(path, limit, INDEX_BYTES)
+    }
+
+    fn partial(mut self, path: &Path, limit: f64, budget: usize) -> io::Result<Published> {
+        let mut file = open_shared_read(path)?;
+        let size = file.metadata()?.len();
+        let PartialHeader {
+            rows,
+            channels,
+            header_size,
+        } = read_header_partial(&mut BufReader::new(&mut file), size)?;
+        let rows = bounded_row_count(
+            &mut file,
+            header_size,
+            rows,
+            channels.len() as u64 * 8,
+            limit,
+        )?;
+        if self.path != path || self.stamp.is_some() {
+            self = Self::default();
+        }
+        self.extend(&mut file, channels, header_size, rows, false, budget)?;
+        self.path = path.into();
+        Ok(Published { index: self, file })
+    }
+
+    fn prepare_blocks(&mut self, rows: usize, max_blocks: usize) {
+        let width = self.channels.len();
+        // Merge adjacent blocks in place as a live recording grows.
+        while rows.div_ceil(self.block_rows) > max_blocks {
+            self.block_rows *= 2;
+            for i in 0..self.rows.div_ceil(self.block_rows) {
+                for col in 0..width {
+                    let src = 2 * i * width + col;
+                    let mut pair = self.blocks[src];
+                    if let Some(&next) = self.blocks.get(src + width) {
+                        pair.merge(next)
+                    }
+                    self.blocks[i * width + col] = pair;
+                }
+            }
+            self.blocks
+                .truncate(self.rows.div_ceil(self.block_rows) * width);
+        }
+        let total = rows.div_ceil(self.block_rows) * width;
+        if total > self.blocks.capacity() {
+            let capacity = total.max((self.blocks.capacity() * 2).min(max_blocks * width));
+            self.blocks.reserve_exact(capacity - self.blocks.len());
+        }
+    }
+
+    fn extend(
+        &mut self,
+        file: &mut File,
+        channels: Vec<Channel>,
+        offset: u64,
+        rows: u64,
+        complete: bool,
+        budget: usize,
+    ) -> io::Result<()> {
+        let rows =
+            usize::try_from(rows).map_err(|_| invalid("waveform too large to read into memory"))?;
+        let width = channels.len();
+        if self.channels != channels || self.offset != offset || rows < self.rows {
+            *self = Self {
+                channels,
+                offset,
+                last: (f64::NEG_INFINITY, false),
+                block_rows: BLOCK_ROWS / 2,
+                ..Self::default()
+            };
+        }
+        if self.rows == rows {
+            return Ok(());
+        }
+        let stride = width * 8;
+        file.seek(SeekFrom::Start(offset + (self.rows * stride) as u64))?;
+        let batch = (FILE_BATCH_BYTES / stride).max(1);
+        let stats_bytes = size_of::<Interval>() * width;
+        let precompute = complete && rows >= 8 * batch && budget >= stats_bytes;
+        let available = if precompute {
+            budget - stats_bytes
+        } else {
+            budget
+        };
+        let max_blocks = available / size_of::<Extremes>() / width;
+        if max_blocks > 0 {
+            self.prepare_blocks(rows, max_blocks);
+        }
+        let block_rows = self.block_rows;
+        let blocks = &mut self.blocks;
+        let mut next = self.rows;
+        let mut summarize = |samples: &[f64]| {
+            if max_blocks == 0 {
+                return;
+            }
+            for row in samples.chunks_exact(width) {
+                if next.is_multiple_of(block_rows) {
+                    blocks.extend(row.iter().map(|&v| Extremes::at(next, v)));
+                } else {
+                    let start = blocks.len() - width;
+                    for (extreme, &v) in blocks[start..].iter_mut().zip(row) {
+                        extreme.merge(Extremes::at(next, v));
+                    }
+                }
+                next += 1;
+            }
+        };
+        let mut read = |samples: &mut Vec<f64>| -> io::Result<bool> {
+            if self.rows == rows {
+                return Ok(false);
+            }
+            let n = (rows - self.rows).min(batch);
+            samples.clear();
+            self.last = read_rows_into(file, samples, width, n as u64, self.last)?;
+            if self.rows == 0 {
+                self.first = samples[0];
+            }
+            self.rows += n;
+            Ok(true)
+        };
+        if !precompute {
+            let mut samples = Vec::new();
+            while read(&mut samples)? {
+                summarize(&samples);
+            }
+            return Ok(());
+        }
+
+        // Pipeline validation, block extrema and whole-record statistics. Reuse
+        // four buffers. Each stage observes rows in exactly their original order.
+        std::thread::scope(|scope| {
+            let (input, raw) = std::sync::mpsc::channel::<Vec<f64>>();
+            let (output, ready) = std::sync::mpsc::channel::<Vec<f64>>();
+            let (recycle, free) = std::sync::mpsc::channel();
+            for _ in 0..4 {
+                recycle.send(Vec::new()).unwrap();
+            }
+            scope.spawn(move || {
+                for samples in raw {
+                    summarize(&samples);
+                    if output.send(samples).is_err() {
+                        break;
+                    }
+                }
+            });
+            let full = &mut self.full;
+            full.reserve_exact(width);
+            scope.spawn(move || {
+                let mut previous = Vec::new();
+                let mut i = 0;
+                for samples in ready {
+                    for row in samples.chunks_exact(width) {
+                        if i == 0 || (full.is_empty() && row[0] == previous[0]) {
+                            previous.clear();
+                            previous.extend_from_slice(row);
+                        } else {
+                            if full.is_empty() {
+                                // Same right limit and interpolation as value_at(low, true).
+                                full.extend(previous.iter().zip(row).map(|(&a, &b)| {
+                                    Interval::new(interpolate(
+                                        (previous[0], a),
+                                        (row[0], b),
+                                        previous[0],
+                                    ))
+                                }));
+                            }
+                            let h = row[0] - previous[0];
+                            // Stop at the left limit of the final timestamp.
+                            if i + 1 < rows || h != 0. {
+                                for (stat, &value) in full.iter_mut().zip(row) {
+                                    stat.add(h, value, None)
+                                }
+                            }
+                            previous[0] = row[0];
+                        }
+                        i += 1;
+                    }
+                    let _ = recycle.send(samples);
+                }
+            });
+            // Drop the input before joining, also on a read failure.
+            let mut pump = move || -> io::Result<()> {
+                while let Ok(mut samples) = free.recv() {
+                    if !read(&mut samples)? {
+                        break;
+                    }
+                    input.send(samples).unwrap();
+                }
+                Ok(())
+            };
+            pump()
+        })
+    }
+}
+
+/// The staged file may be renamed before the query. Keep using the same handle.
+pub struct Published {
+    index: WaveIndex,
+    file: File,
+}
+
+impl Published {
+    pub fn cache_in(self, index: &mut WaveIndex) -> Recording<'_> {
+        *index = self.index;
+        Recording {
+            index,
+            file: self.file,
+        }
+    }
+}
+
+/// A snapshot of the validated prefix, with one open handle for the request.
+pub struct Recording<'a> {
+    index: &'a WaveIndex,
+    file: File,
+}
+
+impl<'a> Recording<'a> {
+    pub fn channels(&self) -> &'a [Channel] {
+        &self.index.channels
+    }
+    pub fn first_time(&self) -> f64 {
+        self.index.first
+    }
+    pub fn last_time(&self) -> f64 {
+        self.index.last.0
+    }
+
+    fn query(&self) -> Query<'a, '_> {
+        Query {
+            channels: self.channels(),
+            count: self.index.rows,
+            source: Source::File(self, Window::default(), Window::default()),
+        }
+    }
+
+    pub fn view(
+        &self,
+        channels: &[String],
+        from: f64,
+        to: f64,
+        pixels: u32,
+    ) -> io::Result<View<'a>> {
+        let query = self.query();
+        query.view(channels, from, to, pixels)
+    }
+
+    pub fn measure_with_frequency(
+        &self,
+        channels: &[String],
+        from: f64,
+        to: f64,
+        hz: Option<f64>,
+    ) -> io::Result<Measurement<'a>> {
+        self.query().measure_with_frequency(channels, from, to, hz)
+    }
+
+    pub fn has_sparse_interval(&self, start: f64, end: f64, hz: f64) -> io::Result<bool> {
+        let mut q = self.query();
+        let mut i = q.time_bound(|t| t <= start)?.max(1);
+        q.window(FILE_BATCH_BYTES);
+        let mut a = q.row(i - 1)?[0];
+        while i < q.count && a < end {
+            let b = q.row(i)?[0];
+            if (b - a) * hz >= 0.5 {
+                return Ok(true);
+            }
+            a = b;
+            i += 1;
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Default)]
+struct Window {
+    start: usize,
+    bytes: usize,
+    samples: Vec<f64>,
+}
+
+enum Source<'a> {
+    Memory(&'a Waveform),
+    File(&'a Recording<'a>, Window, Window),
+}
+
+pub(super) struct Query<'a, 'b> {
+    pub(super) channels: &'a [Channel],
+    pub(super) count: usize,
+    source: Source<'b>,
+}
+
+impl<'a, 'b> Query<'a, 'b> {
+    pub(super) fn resident(wave: &'a Waveform) -> Self
+    where
+        'a: 'b,
+    {
+        Self {
+            channels: wave.channels(),
+            count: wave.rows().len(),
+            source: Source::Memory(wave),
+        }
+    }
+
+    pub(super) fn memory(&self) -> Option<&'b Waveform> {
+        match self.source {
+            Source::Memory(wave) => Some(wave),
+            _ => None,
+        }
+    }
+
+    pub(super) fn full(&self, low: f64, high: f64) -> Option<&[Interval]> {
+        let Source::File(r, ..) = &self.source else {
+            return None;
+        };
+        (r.first_time() == low && r.last_time() == high && !r.index.full.is_empty())
+            .then_some(&r.index.full)
+    }
+    pub(super) fn window(&mut self, bytes: usize) {
+        if let Source::File(_, w, _) = &mut self.source {
+            *w = Window {
+                bytes,
+                ..Window::default()
+            };
+        }
+    }
+
+    pub(super) fn view_window(&mut self, rows: usize, pixels: u32) {
+        if let Source::File(r, w, _) = &mut self.source {
+            // At high zoom scan sequentially. Otherwise fetch a pixel boundary
+            // block at a time, with room for adjacent discontinuity pairs.
+            let n = r.index.block_rows;
+            *w = Window::default();
+            w.bytes = if rows / pixels as usize <= 2 * n {
+                128 * 1024
+            } else {
+                (n + 6)
+                    .saturating_mul(8 * self.channels.len())
+                    .min(FILE_BATCH_BYTES)
+            };
+        }
+    }
+
+    pub(super) fn search_range(&self, before: &impl Fn(f64) -> bool) -> (usize, usize) {
+        if let Source::File(r, ..) = self.source
+            && !r.index.blocks.is_empty()
+        {
+            let index = r.index;
+            let width = self.channels.len();
+            let mut low = 0;
+            let mut high = index.blocks.len() / width;
+            while low < high {
+                let mid = (low + high) / 2;
+                if before(index.blocks[mid * width].high.1) {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            let start = (low * index.block_rows).min(self.count);
+            return (start, (start + index.block_rows).min(self.count));
+        }
+        (0, self.count)
+    }
+
+    pub(super) fn block_rows(&self) -> usize {
+        match self.source {
+            Source::File(r, ..) => r.index.block_rows,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn block(&self, row: usize, end: usize) -> Option<&'b [Extremes]> {
+        let Source::File(r, ..) = self.source else {
+            return None;
+        };
+        let n = r.index.block_rows;
+        if !row.is_multiple_of(n) || end - row < n {
+            return None;
+        }
+        let start = row / n * self.channels.len();
+        r.index.blocks.get(start..start + self.channels.len())
+    }
+
+    pub(super) fn row(&mut self, row: usize) -> io::Result<&[f64]> {
+        let (recording, main, neighbor) = match &mut self.source {
+            Source::Memory(wave) => return Ok(wave.row(row)),
+            Source::File(r, w, other) => (r, w, other),
+        };
+        let width = self.channels.len();
+        let stride = width * 8;
+        // Looking back at a peak must not evict the boundary being scanned.
+        let window = if row < main.start { neighbor } else { main };
+        if row < window.start || row - window.start >= window.samples.len() / width {
+            let bytes = if window.bytes == 0 {
+                7 * stride
+            } else {
+                window.bytes
+            };
+            window.start = row.saturating_sub(3.min(bytes / stride / 2));
+            let n = (bytes / stride).max(1).min(self.count - window.start);
+            window.samples.resize(n * width, 0.);
+            let offset = recording.index.offset + (window.start * stride) as u64;
+            read_values(&mut window.samples, |bytes| {
+                read_at(&recording.file, offset, bytes)
+            })?;
+        }
+        Ok(&window.samples[(row - window.start) * width..][..width])
+    }
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, mut offset: u64, mut bytes: &mut [u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        let n = file.seek_read(bytes, offset)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(bytes, offset)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at(mut file: &File, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_file_queries_match_original_rows_across_batches_and_discontinuities() {
+        let names = ["a", "b"].map(String::from);
+        let mut wave = Waveform::new(names.iter().map(|name| Channel {
+            name: name.clone(),
+            unit: "V".into(),
+        }));
+        let batch = FILE_BATCH_BYTES / 24;
+        let rows = 8 * batch + 1;
+        for i in 0..rows {
+            let twin = i == 1 || i == batch || i == rows - 1 || i == BLOCK_ROWS;
+            let time = (i - usize::from(twin)) as f64 * 1e-7;
+            let v = if twin { 1234. } else { (i % 151) as f64 };
+            wave.push(time, [v, (time * 1e4).sin()].into_iter());
+        }
+        let dir = std::env::temp_dir().join(format!("litzsim-file-query-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wave");
+        stage(&path, &wave).unwrap();
+        let end = wave.last_time().unwrap();
+        let jump = wave.row(batch)[0];
+        let mut index = WaveIndex::default();
+        let file = index.open(&path).unwrap();
+        assert_eq!(file.index.full.len(), 3);
+        for (a, b) in [
+            (0., end),
+            (0., 0.),
+            (jump, jump),
+            (jump - 1.1e-5, jump + 1.7e-5),
+            (jump, end),
+            (end + 1., end + 2.),
+        ] {
+            let view = serde_json::to_vec(&file.view(&names, a, b, 73).unwrap()).unwrap();
+            assert_eq!(
+                view,
+                serde_json::to_vec(&wave.view(&names, a, b, 73).unwrap()).unwrap()
+            );
+            for hz in [None, Some(123.)] {
+                let measured =
+                    serde_json::to_vec(&file.measure_with_frequency(&names, b, a, hz).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    measured,
+                    serde_json::to_vec(&wave.measure_with_frequency(&names, b, a, hz).unwrap())
+                        .unwrap()
+                );
+            }
+        }
+        assert!(
+            file.index.blocks.capacity() * size_of::<Extremes>()
+                + file.index.full.capacity() * size_of::<Interval>()
+                <= INDEX_BYTES
+        );
+        drop(file);
+        // Make the live prefix cross the limit several times with a partial
+        // block at the join, then rewind it. The file need not be gigabytes.
+        const LIMIT: usize = 128 * 3 * size_of::<Extremes>();
+        let mut index = WaveIndex::default();
+        for limit in [jump, end, jump] {
+            let published = index.partial(&path, limit, LIMIT).unwrap();
+            index = WaveIndex::default();
+            let recording = published.cache_in(&mut index);
+            assert!(recording.index.blocks.capacity() * size_of::<Extremes>() <= LIMIT);
+            assert!(recording.index.block_rows > BLOCK_ROWS);
+            let original = read_partial_until(&path, limit).unwrap();
+            let view = serde_json::to_vec(&recording.view(&names, 0., end, 17).unwrap()).unwrap();
+            assert_eq!(
+                view,
+                serde_json::to_vec(&original.view(&names, 0., end, 17).unwrap()).unwrap()
+            );
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}

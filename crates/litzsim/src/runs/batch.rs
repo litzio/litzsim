@@ -417,7 +417,10 @@ fn run_case<'a>(
             .unwrap_or_else(|| error("runNotCompleted", "Simulation did not complete")));
     }
     row.stage = Some("measurement");
-    let wave = waves::read(&path.join(RESULT)).map_err(io_error)?;
+    let mut index = waves::WaveIndex::default();
+    let wave = index
+        .for_measurement(&path.join(RESULT))
+        .map_err(io_error)?;
     for m in &batch.measures {
         let value = measure(&wave, m).map_err(|mut e| {
             e["measure"] = json!(m.id);
@@ -428,11 +431,8 @@ fn run_case<'a>(
     Ok(())
 }
 
-fn measure(wave: &waves::Waveform, m: &Measure) -> Result<f64, Value> {
-    let mut rows = wave.rows();
-    if rows.next().is_none_or(|r| r[0] > m.from.min(m.to))
-        || wave.last_time().is_none_or(|t| t < m.from.max(m.to))
-    {
+fn measure(wave: &waves::Recording, m: &Measure) -> Result<f64, Value> {
+    if wave.first_time() > m.from.min(m.to) || wave.last_time() < m.from.max(m.to) {
         return Err(error(
             "incompleteInterval",
             "Recording does not cover the whole measurement interval",
