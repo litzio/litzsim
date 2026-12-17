@@ -157,6 +157,16 @@ impl PartDefinition {
             .find(|(key, _)| key.ends_with("_ohm"))
     }
 
+    pub(super) fn optional_numbers(self, kind: &str) -> impl Iterator<Item = (&'static str, f64)> {
+        self.optional_nonnegative()
+            .chain(self.defaults.iter().copied().filter(move |&(key, _)| {
+                matches!(
+                    (kind, key),
+                    ("sine", "phase_deg") | (SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND, "gain")
+                )
+            }))
+    }
+
     pub(super) fn optional_nonnegative(self) -> impl Iterator<Item = (&'static str, f64)> {
         self.defaults.iter().copied().filter(|(key, _)| {
             matches!(

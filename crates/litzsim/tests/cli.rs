@@ -2553,6 +2553,23 @@ fn serves_json_lines_until_stdin_closes() {
         response
     };
     let bundled_catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let buck = bundled_catalog.join("synchronous-buck.litzsim");
+    let mut broken: Value = serde_json::from_slice(&std::fs::read(&buck).unwrap()).unwrap();
+    broken["parts"]["CAR1"]["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("phase_deg")
+        .unwrap();
+    let missing = directory.temporary_root().join("missing-phase.litzsim");
+    std::fs::write(&missing, broken.to_string()).unwrap();
+    let inspect = json!({"op":"inspect", "file":buck});
+    let before = request(inspect.clone(), true);
+    let rejected = request(json!({"op":"inspect", "file":missing}), false);
+    assert_eq!(rejected["error"]["code"], "invalidCircuit");
+    assert_eq!(rejected["error"]["targetId"], "CAR1");
+    assert_eq!(rejected["error"]["message"], "missing parameter: phase_deg");
+    assert_eq!(request(inspect, true)["revision"], before["revision"]);
+
     let bundled = request(
         json!({ "op": "listExamples", "directory": bundled_catalog }),
         true,

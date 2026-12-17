@@ -371,21 +371,10 @@ impl Part {
                     .or_insert_with(|| allowed[0].into());
             }
         }
-        for (key, default) in definition.optional_nonnegative() {
+        for (key, default) in definition.optional_numbers(&self.kind) {
             self.parameters
                 .entry(key.into())
                 .or_insert_with(|| default.into());
-        }
-        if self.kind == "sine" {
-            self.parameters
-                .entry("phase_deg".into())
-                .or_insert(0.0.into());
-        }
-        if matches!(
-            self.kind.as_str(),
-            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
-        ) {
-            self.parameters.entry("gain".into()).or_insert(1.0.into());
         }
         let numbers = self.parameters.values_mut().flat_map(|value| match value {
             Value::Array(items) => items.iter_mut().collect(),
@@ -1377,16 +1366,10 @@ impl Circuit {
                     (!matches!(*key, "zeroSequence" | "alignment" | "thetaOutput")).then_some(key)
                 }),
             ) {
-                if !definition
-                    .optional_nonnegative()
-                    .any(|(name, _)| name == *key)
-                    && *key != "phase_deg"
-                    && !(*key == "gain"
-                        && matches!(
-                            part.kind.as_str(),
-                            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
-                        ))
-                    && !part.parameters.contains_key(*key)
+                if !part.parameters.contains_key(*key)
+                    && !definition
+                        .optional_numbers(&part.kind)
+                        .any(|(name, _)| name == *key)
                 {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
