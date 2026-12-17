@@ -16,6 +16,8 @@ const git = (args, options) => run('git', args, options);
 
 // The provider is the model's maker, not the agent tool ("codex/…" is a recurring slip).
 export const MODEL_ID = /^(openai|anthropic|google)\/[a-z0-9][a-z0-9._/-]*$/;
+// The agent tool's own spelling, so history stays searchable ("codex" is a recurring slip).
+export const AGENTS = ['Codex', 'Claude Code', 'Antigravity'];
 
 // Git owns trailer parsing; the source scan only catches duplicated or misplaced AI trailers.
 export function trailerProblem(message, cwd = process.cwd()) {
@@ -29,6 +31,10 @@ export function trailerProblem(message, cwd = process.cwd()) {
     const value = entries[0].slice(key.length + 1).trim();
     if (!value || !finalBlock.includes(`${key}: ${value}`)) return `${key} must have a value in the final contiguous trailer block`;
     if (key === 'AI-Model' && !MODEL_ID.test(value)) return 'AI-Model must be a canonical <provider>/<model> id';
+    if (key === 'AI-Agent' && !AGENTS.includes(value)) {
+      const known = AGENTS.find(agent => agent.toLowerCase() === value.toLowerCase());
+      return known ? `AI-Agent must be spelled "${known}"` : `AI-Agent must be one of ${AGENTS.join(', ')}`;
+    }
   }
   return null;
 }
@@ -135,6 +141,7 @@ async function main() {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error('Usage: pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]');
   if (merge && (!noteFile || !aiAgent || !aiModel)) throw new Error('--merge requires --note-file, --ai-agent and --ai-model');
   if (merge && !MODEL_ID.test(aiModel)) throw new Error('--ai-model must be a canonical <provider>/<model> id');
+  if (merge && !AGENTS.includes(aiAgent)) throw new Error(`--ai-agent must be one of ${AGENTS.join(', ')}`);
 
   if (!/github\.com[/:]litzio\/litzsim(\.git)?$/.test(git(['remote', 'get-url', 'origin']))) {
     throw new Error('This script only runs inside the litzio/litzsim repository');

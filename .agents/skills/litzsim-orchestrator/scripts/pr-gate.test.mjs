@@ -11,7 +11,11 @@ test('accepts exactly one canonical AI trailer pair in the final block', () => {
   assert.equal(gate.trailerProblem('제목\n\n본문\n\nAI-Agent: Codex\nAI-Model: openai/gpt-6.2-sol\n'), null);
   assert.match(gate.trailerProblem('제목\n\nAI-Agent: Codex\n'), /AI-Model/);
   assert.match(gate.trailerProblem('제목\n\nAI-Agent: Codex\nAI-Model: GPT-6\n'), /canonical/);
-  assert.match(gate.trailerProblem('제목\n\nAI-Agent: codex\nAI-Model: codex/gpt-6.2-sol\n'), /canonical/);
+  assert.match(gate.trailerProblem('제목\n\nAI-Agent: Codex\nAI-Model: codex/gpt-6.2-sol\n'), /canonical/);
+  for (const agent of gate.AGENTS) assert.equal(gate.trailerProblem(`제목\n\nAI-Agent: ${agent}\nAI-Model: openai/x\n`), null);
+  assert.match(gate.trailerProblem('제목\n\nAI-Agent: codex\nAI-Model: openai/x\n'), /spelled "Codex"/);
+  assert.match(gate.trailerProblem('제목\n\nAI-Agent: claude code\nAI-Model: anthropic/x\n'), /spelled "Claude Code"/);
+  assert.match(gate.trailerProblem('제목\n\nAI-Agent: Cursor\nAI-Model: openai/x\n'), /one of Codex, Claude Code, Antigravity/);
   assert.match(gate.trailerProblem('제목\n\nAI-Agent: A\nAI-Agent: B\nAI-Model: openai/x\n'), /exactly once/);
   assert.match(gate.trailerProblem('제목\n\nAI-Agent: Codex\n\n본문\n\nAI-Model: openai/x\n'), /AI-Agent/);
 });
