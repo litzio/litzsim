@@ -2,10 +2,8 @@
 //! flat circuit the solver runs.
 
 use super::variables::{VariableValue, VariableValues, parameter_path, variable_values};
-use super::{
-    Circuit, Document, Error, FILE_VERSION, PORT_KINDS, PORT_SIDES, Part, PinKind, Placement,
-    Point, SUBCIRCUIT_KIND,
-};
+use super::{Circuit, Document, Error, FILE_VERSION, PORT_SIDES, Part, PinKind, Placement, Point};
+use crate::circuit::PartKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,8 +11,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(crate) fn is_port(kind: &str) -> bool {
-    PORT_KINDS.contains(&kind)
+pub(crate) fn is_port(kind: &super::library::PartType) -> bool {
+    kind.known().is_some_and(PartKind::is_port)
 }
 
 /// A definition's body has the same fields and rules as the top-level circuit.
@@ -86,10 +84,10 @@ pub(crate) struct BlockPin {
 }
 
 /// The block terminal kind of a port part, seen from outside the block.
-pub(crate) fn block_pin_kind(port_kind: &str) -> PinKind {
-    match port_kind {
-        "inputPort" => PinKind::SignalInput,
-        "outputPort" => PinKind::SignalOutput,
+pub(crate) fn block_pin_kind(port_kind: &super::library::PartType) -> PinKind {
+    match port_kind.known() {
+        Some(PartKind::InputPort) => PinKind::SignalInput,
+        Some(PartKind::OutputPort) => PinKind::SignalOutput,
         _ => PinKind::Electrical,
     }
 }
@@ -252,7 +250,7 @@ impl Circuit {
             .collect();
         let attach = |parts: &mut BTreeMap<String, Part>| {
             for part in parts.values_mut() {
-                if part.kind == SUBCIRCUIT_KIND {
+                if part.kind.known() == Some(PartKind::Subcircuit) {
                     part.block = part
                         .definition
                         .as_ref()
@@ -345,7 +343,7 @@ impl Circuit {
         // Check after cycle detection, without requiring fully connected nets.
         if self.subcircuits.values().any(|definition| {
             definition.parts.values().any(|part| {
-                part.kind == super::TRANSFER_FUNCTION_KIND
+                part.kind.known() == Some(PartKind::TransferFunction)
                     && part.parameters.contains_key(super::variables::EXPRESSION)
             })
         }) {
@@ -358,7 +356,8 @@ impl Circuit {
     /// instance checks must stop at the same block, including in nested bodies.
     fn expanded_blocks(&self, allow_open_ports: bool) -> impl Iterator<Item = (&String, &Part)> {
         self.parts.iter().filter(move |(_, part)| {
-            part.kind == SUBCIRCUIT_KIND && (allow_open_ports || part.state.is_none())
+            part.kind.known() == Some(PartKind::Subcircuit)
+                && (allow_open_ports || part.state.is_none())
         })
     }
 
@@ -370,7 +369,7 @@ impl Circuit {
             // v22 checks an inactive transfer's instance parameters only when
             // flattening for a run. Keep its definition defaults checked above.
             body.parts.retain(|_, part| {
-                part.kind != super::TRANSFER_FUNCTION_KIND || part.state.is_none()
+                part.kind.known() != Some(PartKind::TransferFunction) || part.state.is_none()
             });
             // The numeric projection contains only scalar parameters, including defaults.
             body.variables.extend(part.parameters.clone());
@@ -683,12 +682,10 @@ impl Document {
 
     fn flatten_with_open_ports(&self, allow_open_ports: bool) -> Result<Cow<'_, Self>, Error> {
         let numeric = self.numeric();
-        if !numeric
-            .0
-            .parts
-            .values()
-            .any(|part| part.kind == SUBCIRCUIT_KIND || !allow_open_ports && part.state.is_some())
-        {
+        if !numeric.0.parts.values().any(|part| {
+            part.kind.known() == Some(PartKind::Subcircuit)
+                || !allow_open_ports && part.state.is_some()
+        }) {
             return Ok(Cow::Borrowed(self));
         }
         let mut circuit = numeric.0.clone();
@@ -800,7 +797,10 @@ fn collect_instances<'a>(
     instances: &mut BTreeMap<String, InstanceInfo<'a>>,
 ) {
     for (id, part) in parts {
-        let (Some(name), true) = (part.definition.as_deref(), part.kind == SUBCIRCUIT_KIND) else {
+        let (Some(name), true) = (
+            part.definition.as_deref(),
+            part.kind.known() == Some(PartKind::Subcircuit),
+        ) else {
             continue;
         };
         let path = format!("{prefix}{id}");
@@ -1078,16 +1078,18 @@ fn inline(
         .iter()
         .filter(|(_, part)| {
             is_port(&part.kind)
-                && (allow_open_ports || part.state.is_none() || part.kind != "inputPort")
+                && (allow_open_ports
+                    || part.state.is_none()
+                    || part.kind.known() != Some(PartKind::InputPort))
         })
-        .map(|(id, part)| (id.clone(), part.kind == "inputPort"))
+        .map(|(id, part)| (id.clone(), part.kind.known() == Some(PartKind::InputPort)))
         .collect();
     let unconnected: Vec<_> = body
         .parts
         .iter()
         .filter(|(port, part)| {
             !allow_open_ports
-                && part.kind == "port"
+                && part.kind.known() == Some(PartKind::Port)
                 && part.state.is_none()
                 && !outer.contains_key(*port)
         })
@@ -1104,15 +1106,15 @@ fn inline(
             if allow_open_ports || part.state.is_none() {
                 continue;
             }
-            match part.kind.as_str() {
+            match part.kind.known() {
                 // Retain a disabled driver on the side it used to drive until
                 // the final graph can identify any remaining consumers.
-                "inputPort" => {}
-                "outputPort" => {
+                Some(PartKind::InputPort) => {}
+                Some(PartKind::OutputPort) => {
                     let Some(net) = outer.remove(&part_id) else {
                         continue;
                     };
-                    part.kind = "inputPort".into();
+                    part.kind = PartKind::InputPort.into();
                     circuit
                         .nets
                         .get_mut(&net)

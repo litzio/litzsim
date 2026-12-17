@@ -3,9 +3,9 @@ use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
-    RecordQuantity, SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, choice_parameter,
-    numeric_parameter, part_definition, transfer,
+    RecordQuantity, Sum, choice_parameter, numeric_parameter, part_definition, transfer,
 };
+use crate::circuit::PartKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1177,7 +1177,9 @@ impl EditPaths {
             };
             let part = circuit.parts.get_mut(id).expect("edited part");
             // An explicit state belongs to the final denominator regardless of edit order.
-            if part.kind != TRANSFER_FUNCTION_KIND || edits.contains_key(transfer::INITIAL_STATE) {
+            if part.kind.known() != Some(PartKind::TransferFunction)
+                || edits.contains_key(transfer::INITIAL_STATE)
+            {
                 continue;
             }
             let parameters = &mut part.parameters;
@@ -1343,7 +1345,7 @@ impl Circuit {
             } => {
                 let definition =
                     part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
-                let block = match (kind == SUBCIRCUIT_KIND, block_definition) {
+                let block = match (definition.kind == PartKind::Subcircuit, block_definition) {
                     (true, Some(name)) => {
                         self.check_nesting(name)?;
                         Some(self.block(name)?)
@@ -1364,7 +1366,7 @@ impl Circuit {
                 };
                 let id = next_id(definition.id_prefix, &self.parts);
                 let mut parameters = definition.new_parameters(&id);
-                if kind == "label" {
+                if definition.kind == PartKind::Label {
                     let text = (0..)
                         .map(|suffix| {
                             if suffix == 0 {
@@ -1375,7 +1377,7 @@ impl Circuit {
                         })
                         .find(|candidate| {
                             !self.parts.values().any(|part| {
-                                part.kind == "label"
+                                part.kind.known() == Some(PartKind::Label)
                                     && part.parameters["text"]
                                         .as_str()
                                         .unwrap()
@@ -1433,7 +1435,11 @@ impl Circuit {
                 let source = label_name(self.label_text(id)?);
                 let value = Value::from(text.as_str());
                 read_text(id, Some(&value))?;
-                for part in self.parts.values_mut().filter(|part| part.kind == "label") {
+                for part in self
+                    .parts
+                    .values_mut()
+                    .filter(|part| part.kind.known() == Some(PartKind::Label))
+                {
                     let label = part.parameters.get_mut("text").expect("validated label");
                     if label_name(label.as_str().expect("validated label")) == source {
                         *label = value.clone();
@@ -1443,7 +1449,7 @@ impl Circuit {
             }
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
-                if part.kind == SUBCIRCUIT_KIND {
+                if part.kind.known() == Some(PartKind::Subcircuit) {
                     let name = part.definition.clone().expect("validated block");
                     let definition = self.require_definition(&name)?;
                     if !definition.variables.contains_key(key) {
@@ -1473,7 +1479,7 @@ impl Circuit {
                     self.parts.insert(id.clone(), revised);
                     return Ok(());
                 }
-                if part.kind == TRANSFER_FUNCTION_KIND {
+                if part.kind.known() == Some(PartKind::TransferFunction) {
                     let revised = transfer_parameter(id, part, key, value)?;
                     self.parts.insert(id.clone(), revised);
                     return Ok(());
@@ -1481,11 +1487,11 @@ impl Circuit {
                 if !part.parameters.contains_key(key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
-                let is_label = part.kind == "label";
+                let is_label = part.kind.known() == Some(PartKind::Label);
                 let value = if is_label {
                     read_text(id, Some(value))?;
                     value.clone()
-                } else if part.kind == "sum" {
+                } else if part.kind.known() == Some(PartKind::Sum) {
                     let mut parameters = part.parameters.clone();
                     parameters.insert(key.clone(), value.clone());
                     let revised = Sum::read(id, &parameters)?;
@@ -1503,7 +1509,7 @@ impl Circuit {
                     } else {
                         value.clone()
                     }
-                } else if part.kind == "sampler" {
+                } else if part.kind.known() == Some(PartKind::Sampler) {
                     let mut revised = part.clone();
                     revised.parameters.insert(key.clone(), value.clone());
                     self.validate_part_clock(id, &revised)?;
@@ -1576,16 +1582,12 @@ impl Circuit {
             }
             Operation::SetState { id, state } => {
                 let part = self.require_part(id)?;
-                super::part_catalog::validate_state(
-                    id,
-                    part.kind.known().expect("validated part"),
-                    *state,
-                )?;
+                super::part_catalog::validate_state(id, part.kind(), *state)?;
                 self.parts.get_mut(id).unwrap().state = *state;
             }
             Operation::SetShowName { id, show } => {
                 let part = self.require_part(id)?;
-                if part.kind == "label" {
+                if part.kind.known() == Some(PartKind::Label) {
                     return Err(Error::invalid(id, "Network labels do not support showName"));
                 }
                 self.parts.get_mut(id).unwrap().show_name = (!show).then_some(false);
@@ -1743,7 +1745,7 @@ impl Circuit {
             }
         }
         for (old, entry) in &fragment.parts {
-            if entry.part.kind == SUBCIRCUIT_KIND {
+            if entry.part.kind.known() == Some(PartKind::Subcircuit) {
                 let name =
                     entry.part.definition.as_deref().ok_or_else(|| {
                         Error::invalid(old, "subcircuit part requires a definition")
@@ -2107,14 +2109,14 @@ fn insert_in_branch(
     to: [i64; 2],
 ) -> Result<String, Error> {
     let definition = part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
-    if definition.is_control() && kind != "currentSensor" {
+    if definition.is_control() && definition.kind != PartKind::CurrentSensor {
         return Err(Error::invalid(
             kind,
             "expected a part for electrical series insertion",
         ));
     }
     let (first, second) = match definition.pins {
-        &[first, second, "out"] if kind == "currentSensor" => (first, second),
+        &[first, second, "out"] if definition.kind == PartKind::CurrentSensor => (first, second),
         &[first, second] => (first, second),
         _ => return Err(Error::invalid(kind, "expected a two-terminal part")),
     };
@@ -2155,7 +2157,7 @@ fn insert_in_branch(
         })
         .filter(|&rotation| rotation != 0);
     let length = from[0].abs_diff(to[0]) + from[1].abs_diff(to[1]);
-    if matches!(kind, "ammeter" | "currentSensor")
+    if matches!(definition.kind, PartKind::Ammeter | PartKind::CurrentSensor)
         && length <= (3 * pitch) as u64
         && let Some(neighbor) =
             crate::layout::series_part_overlap(routing, definition.kind, placement, [from, to])
@@ -2170,7 +2172,7 @@ fn insert_in_branch(
     circuit.parts.insert(
         id.clone(),
         Part {
-            kind: kind.into(),
+            kind: definition.kind.into(),
             definition: None,
             record: Default::default(),
             show_name: None,

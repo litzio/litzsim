@@ -1,5 +1,5 @@
 use super::variables::parameter_path;
-use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
+use super::{Error, PartKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ impl TransferFunction {
         let domain = |key: &str, message: String| {
             Error::invalid(id, message).at("domain", parameter_path(id, key))
         };
-        let definition = part_definition(TRANSFER_FUNCTION_KIND).expect("defined part");
+        let definition = PartKind::TransferFunction.definition();
         if let Some(key) = parameters
             .keys()
             .find(|key| !definition.arrays.iter().any(|(name, _)| name == key))

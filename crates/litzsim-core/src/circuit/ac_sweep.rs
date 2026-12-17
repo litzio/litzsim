@@ -3,7 +3,8 @@
 pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
-use super::{DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, part_catalog};
+use super::{Document, Error, part_catalog};
+use crate::circuit::PartKind;
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,22 +67,23 @@ pub fn recording_for(
         let name = name.as_str();
         let value = |key: &str| part.parameters[key].as_f64().unwrap();
         let driver = |pin: &str| nets.driver(&format!("{name}.{pin}"))?.rsplit_once('.');
-        match part.kind.as_str() {
-            "pi" | "limiter" | "integrator" => limit((name, "out"), value("min"), value("max")),
-            "dutyPwm" | DIGITAL_PWM_KIND => {
+        use PartKind::*;
+        match part.kind() {
+            Pi | Limiter | Integrator => limit((name, "out"), value("min"), value("max")),
+            DutyPwm | DigitalPwm => {
                 if let Some(driver) = driver("duty") {
                     limit(driver, 0., 1.);
                 }
             }
-            PHASE_SHIFT_PWM_KIND => {
+            PhaseShiftPwm => {
                 if let Some(driver) = driver("frequency") {
                     limit(driver, value("minFrequency_Hz"), value("maxFrequency_Hz"));
                 }
             }
-            "comparator" => {
+            Comparator => {
                 for (a, b) in [("plus", "minus"), ("minus", "plus")] {
                     if let (Some((carrier, _)), Some(driver)) = (driver(a), driver(b))
-                        && parts[carrier].kind == "carrier"
+                        && parts[carrier].kind() == Carrier
                     {
                         let p = &parts[carrier].parameters;
                         let center = p["offset"].as_f64().unwrap();
@@ -90,7 +92,13 @@ pub fn recording_for(
                     }
                 }
             }
-            _ => {}
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+            | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
+            | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum
+            | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
+            | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => {}
         }
     }
     if !parts[id].record.output {

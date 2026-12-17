@@ -1,18 +1,61 @@
 //! Static timing of a numeric circuit. Sample updates and switching rates
 //! are separate: a carrier can limit a sweep without clocking its consumers.
-use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind,
-    SampleTiming, TRANSFER_FUNCTION_KIND,
-};
+use crate::circuit::PartKind;
+use crate::circuit::{Connections, Document, Error, Part, PinKind, SampleTiming};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
+// With no local timing, Pass and Explicit forward input clocks. Inherit
+// also uses the input clock for its own update. Samplers break dependencies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClockRole {
+    Pass,
+    Inherit,
+    Explicit,
+    Sampler,
+    DigitalPwm,
+    CommandLatch,
+    Stop,
+}
+
+fn clock_role(part: &Part) -> ClockRole {
+    use PartKind::*;
+    match part.kind.known() {
+        Some(Pi | Integrator) => ClockRole::Inherit,
+        Some(Step | Ramp) => ClockRole::Explicit,
+        Some(Sampler) => ClockRole::Sampler,
+        Some(DigitalPwm) => ClockRole::DigitalPwm,
+        Some(DutyPwm | PhaseShiftPwm) => ClockRole::CommandLatch,
+        Some(Pwm | Comparator | TransferFunction) => ClockRole::Stop,
+        Some(
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier
+            | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
+            | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+            | DqToAlphaBeta | Gain | Limiter | MathFunction | AcInjection | Not | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit,
+        )
+        | None => ClockRole::Pass,
+    }
+}
+
+pub(in crate::circuit) fn supports_sample_clock(part: &Part) -> bool {
+    matches!(clock_role(part), ClockRole::Inherit | ClockRole::Explicit)
+}
+
+pub(in crate::circuit) fn latches_command(part: &Part) -> bool {
+    matches!(
+        clock_role(part),
+        ClockRole::CommandLatch | ClockRole::DigitalPwm
+    )
+}
+
 fn inherits_clock(part: &Part) -> bool {
-    matches!(part.kind.as_str(), "pi" | "integrator")
+    clock_role(part) == ClockRole::Inherit
 }
 
 fn local_timing(id: &str, part: &Part) -> Result<Option<SampleTiming>, Error> {
-    if part.kind == DIGITAL_PWM_KIND {
+    if clock_role(part) == ClockRole::DigitalPwm {
         // The shadow duty is written at ISR completion, independently of shadow load.
         Ok(Some(SampleTiming::PwmIsr { pwm: id.to_owned() }))
     } else {
@@ -32,15 +75,12 @@ pub(crate) fn resolve_timing(
 ) -> Result<Option<SampleTiming>, Error> {
     if let Some(timing) = local_timing(id, part)? {
         // Digital PWM gates carry no sample clock.
-        if part.kind != DIGITAL_PWM_KIND {
+        if clock_role(part) != ClockRole::DigitalPwm {
             timings[index].push(timing.clone());
         }
         return Ok(Some(timing));
     }
-    if matches!(
-        part.kind.as_str(),
-        "pwm" | "dutyPwm" | "comparator" | PHASE_SHIFT_PWM_KIND | TRANSFER_FUNCTION_KIND
-    ) {
+    if matches!(clock_role(part), ClockRole::Stop | ClockRole::CommandLatch) {
         return Ok(None);
     }
     let mut inherited = Vec::new();
@@ -199,7 +239,11 @@ fn inherited_clocks_on_sheet<'a>(
 }
 
 pub(crate) fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
-    if part.kind == "sampler" { &[] } else { inputs }
+    if clock_role(part) == ClockRole::Sampler {
+        &[]
+    } else {
+        inputs
+    }
 }
 
 /// The compiler needs a complete order. An editable sheet can still show
@@ -281,11 +325,10 @@ impl Rate {
 }
 
 pub(crate) fn switching_rate(id: &str, part: &Part) -> Result<Option<Rate>, Error> {
-    Ok(match part.kind.as_str() {
-        "pwm" | "dutyPwm" | DIGITAL_PWM_KIND | "carrier" => {
-            Some(Rate::Fixed(pwm_frequency(id, part)?))
-        }
-        PHASE_SHIFT_PWM_KIND => {
+    use PartKind::*;
+    Ok(match part.kind() {
+        Pwm | DutyPwm | DigitalPwm | Carrier => Some(Rate::Fixed(pwm_frequency(id, part)?)),
+        PhaseShiftPwm => {
             let params = &part.parameters;
             let min_hz = params["minFrequency_Hz"].as_f64().unwrap();
             Some(if params["maxFrequency_Hz"].as_f64() == Some(min_hz) {
@@ -294,7 +337,13 @@ pub(crate) fn switching_rate(id: &str, part: &Part) -> Result<Option<Rate>, Erro
                 Rate::Variable { min_hz }
             })
         }
-        _ => None,
+        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Comparator
+        | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
+        | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+        | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => None,
     })
 }
 
@@ -473,7 +522,7 @@ pub(crate) fn schedule(document: &Document, timing: &SampleTiming) -> Result<Sch
     };
     let part = &document.circuit().parts[pwm];
     let frequency = pwm_frequency(pwm, part)?;
-    if part.kind == "dutyPwm" {
+    if part.kind() == PartKind::DutyPwm {
         Ok(Schedule::PwmCenter {
             pwm: pwm.clone(),
             on,

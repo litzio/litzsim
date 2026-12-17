@@ -2,6 +2,7 @@ use super::{
     Analysis, AnalysisView, Change, Compensator, ControlLoop, Kind, Output, Stimulus, align,
     number, refusal,
 };
+use crate::circuit::PartKind;
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
 use crate::waves::StepWindow;
 use serde_json::json;
@@ -250,7 +251,7 @@ fn check_comparison(
             }
         }
     }
-    if block.kind == "gain" {
+    if a.parts[&block.id].kind() == PartKind::Gain {
         let updated = super::candidates_for(&super::Network::new(new)?, None)?;
         if !updated.loops.iter().any(|l| {
             l.sum == path.sum
@@ -290,7 +291,7 @@ fn copy(
     simulation.output_start_s = None;
     simulation.output_step_s = None;
     let reference = &view.numeric().0.parts[&path.reference];
-    if reference.kind == "ramp"
+    if reference.kind() == PartKind::Ramp
         && window.step_s
             < number(reference, "startTime_s")
                 + number(reference, "finalValue") / number(reference, "slope_per_s")
@@ -328,7 +329,7 @@ fn copy(
 fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Request<'_>, time: f64) {
     let part = circuit.parts.get_mut(id).unwrap();
     let step = Part {
-        kind: "step".into(),
+        kind: PartKind::Step.into(),
         parameters: [
             ("stepTime_s".into(), time.into()),
             (
@@ -354,12 +355,12 @@ fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Reques
         Change::Replace { soc: Some(pwm), .. } => {
             // An ISR cannot read a step directly. Keep the command on the
             // same ZERO event as the original feedback's ADC sample.
-            part.kind = "sampler".into();
+            part.kind = PartKind::Sampler.into();
             part.parameters = [("soc".into(), json!({"mode":"pwmSoc","pwm":pwm}))].into();
             "in"
         }
         Change::Resistor => {
-            part.kind = "variableResistor".into();
+            part.kind = PartKind::VariableResistor.into();
             part.parameters.clear();
             "r"
         }
