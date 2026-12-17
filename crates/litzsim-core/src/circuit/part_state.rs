@@ -1,7 +1,7 @@
 use super::{
-    Circuit, Error, PartState, PinKind, SIGNAL_VOLTAGE_KIND,
+    Circuit, Error, PartState, PinKind,
+    library::PartKind,
     part_catalog::{self, Bypass},
-    part_definition,
 };
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 
@@ -33,7 +33,7 @@ pub(super) fn apply(
     let disabled_grounds = circuit
         .parts
         .iter()
-        .filter(|(_, part)| part.kind == "ground")
+        .filter(|(_, part)| part.kind.known() == Some(PartKind::Ground))
         .map(|(id, part)| (part.state == Some(PartState::Disabled)).then(|| id.clone()))
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default();
@@ -67,7 +67,8 @@ pub(super) fn apply(
             }
             continue;
         }
-        let bypass = part_catalog::bypass(&part.kind).expect("validated bypass");
+        let bypass = part_catalog::bypass(part.kind.known().expect("validated part"))
+            .expect("validated bypass");
         let [a, b] = bypass.pins().map(net_of);
         if bypass == Bypass::SignalThrough
             && let Some(output) = b
@@ -176,17 +177,18 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
         edges.entry(b).or_default().push((a, id.as_str()));
     }
     for (id, part) in &circuit.parts {
-        let protected = match part.kind.as_str() {
-            "capacitor" => "capacitor",
-            "dc" | "sine" | SIGNAL_VOLTAGE_KIND => {
-                if let Some((key, _)) = part_definition(&part.kind).unwrap().series_resistance()
-                    && part.parameters[key].as_f64() != Some(0.0)
-                {
-                    continue;
-                }
-                "ideal voltage source"
+        let definition = part.kind.definition().expect("validated part");
+        let protected = if definition.kind == PartKind::Capacitor {
+            "capacitor"
+        } else if definition.voltage_source {
+            if let Some((key, _)) = definition.series_resistance()
+                && part.parameters[key].as_f64() != Some(0.0)
+            {
+                continue;
             }
-            _ => continue,
+            "ideal voltage source"
+        } else {
+            continue;
         };
         let [Some(p), Some(n)] =
             ["p", "n"].map(|pin| connections.net_of(&format!("{id}.{pin}")).map(node_of_net))

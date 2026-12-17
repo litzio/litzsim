@@ -2,10 +2,7 @@ use super::expression::{self, Expression, Problem, Syntax, Term};
 use super::math_block;
 use super::part_catalog::parameter_unit;
 use super::subcircuit::{in_definition, instance_variables};
-use super::{
-    Circuit, Document, Error, Part, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND, TransferFunction,
-    part_definition,
-};
+use super::{Circuit, Document, Error, Part, PartKind, TransferFunction};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,13 +201,13 @@ pub(super) fn resolve_variables(
 }
 
 /// True only for fields that can carry an expression.
-fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
-    if kind == math_block::KIND {
+fn has_formulas(kind: &super::library::PartType, parameters: &BTreeMap<String, Value>) -> bool {
+    if kind.known() == Some(PartKind::MathFunction) {
         true
-    } else if kind == SUBCIRCUIT_KIND {
+    } else if kind.known() == Some(PartKind::Subcircuit) {
         // The numeric block lists every definition variable's value.
         true
-    } else if kind == TRANSFER_FUNCTION_KIND {
+    } else if kind.known() == Some(PartKind::TransferFunction) {
         parameters.contains_key(EXPRESSION)
             || COEFFICIENT_KEYS.iter().any(|key| {
                 parameters
@@ -219,7 +216,7 @@ fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
                     .is_some_and(|items| items.iter().any(Value::is_string))
             })
     } else {
-        part_definition(kind).is_some_and(|definition| {
+        kind.definition().is_some_and(|definition| {
             definition
                 .defaults
                 .iter()
@@ -262,8 +259,8 @@ impl Circuit {
         previous: Option<&Part>,
         values: &BTreeMap<&str, f64>,
     ) {
-        let definition = part_definition(&part.kind).expect("known part");
-        if part.kind == TRANSFER_FUNCTION_KIND {
+        let definition = part.kind.definition().expect("known part");
+        if part.kind.known() == Some(PartKind::TransferFunction) {
             // Transfer coefficients have no effect on symbol geometry.
             part.parameters = definition
                 .arrays
@@ -299,14 +296,14 @@ impl Circuit {
         let mut numeric = self.clone();
         numeric.variables.clear();
         for (id, part) in &mut numeric.parts {
-            if part.kind == math_block::KIND {
+            if part.kind.known() == Some(PartKind::MathFunction) {
                 let program = math_block::compile(id, &part.parameters, values)?;
                 numeric
                     .math_programs
                     .insert(id.clone(), std::sync::Arc::new(program));
-            } else if part.kind == TRANSFER_FUNCTION_KIND {
+            } else if part.kind.known() == Some(PartKind::TransferFunction) {
                 resolve_transfer(id, &mut part.parameters, values)?;
-            } else if part.kind == SUBCIRCUIT_KIND {
+            } else if part.kind.known() == Some(PartKind::Subcircuit) {
                 // A block's parameters use the variables where the block is placed.
                 for (key, parameter) in &mut part.parameters {
                     if parameter.is_string() {
@@ -336,7 +333,7 @@ impl Circuit {
                         .filter_map(|(key, value)| Some((key, value.number()?.into())))
                         .collect();
                 }
-            } else if let Some(definition) = part_definition(&part.kind) {
+            } else if let Some(definition) = part.kind.definition() {
                 for &(key, _) in definition.defaults {
                     if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
                         let source = parameter.as_str().expect("string parameter");
@@ -586,8 +583,8 @@ impl Circuit {
             read(Source::Variable(name), value, true, false);
         }
         for (id, part) in &self.parts {
-            let math = part.kind == math_block::KIND;
-            let transfer = part.kind == TRANSFER_FUNCTION_KIND;
+            let math = part.kind.known() == Some(PartKind::MathFunction);
+            let transfer = part.kind.known() == Some(PartKind::TransferFunction);
             if math || transfer {
                 if let Some(value) = part.parameters.get(EXPRESSION) {
                     read(Source::Parameter(id, EXPRESSION), value, transfer, math);
@@ -601,11 +598,11 @@ impl Circuit {
                         }
                     }
                 }
-            } else if part.kind == SUBCIRCUIT_KIND {
+            } else if part.kind.known() == Some(PartKind::Subcircuit) {
                 for (key, value) in &part.parameters {
                     read(Source::Parameter(id, key), value, false, false);
                 }
-            } else if let Some(definition) = part_definition(&part.kind) {
+            } else if let Some(definition) = part.kind.definition() {
                 for &(key, _) in definition.defaults {
                     if let Some(value) = part.parameters.get(key) {
                         read(Source::Parameter(id, key), value, false, false);
@@ -746,7 +743,7 @@ impl Document {
                 .collect::<BTreeMap<_, _>>();
             resolved_parameters.insert(id.as_str(), numbers);
 
-            if part.kind == TRANSFER_FUNCTION_KIND {
+            if part.kind.known() == Some(PartKind::TransferFunction) {
                 let original = &self.0.parts[id].parameters;
                 let source: BTreeMap<_, _> = [EXPRESSION, "numerator", "denominator"]
                     .into_iter()
