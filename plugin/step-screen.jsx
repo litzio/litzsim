@@ -43,16 +43,15 @@ function useStepRun(adapter, file) {
       const n = ++generation;
       clearTimeout(timer);
       try {
-        const result = await adapter.call("readStep", { file });
+        const result = await adapter.call("readStep", { file }, () => n === generation);
         if (n !== generation) return;
         setSession(result);
         setError(result.interrupted ? Error(interrupted) : commandError);
         if (result.step && !result.step.done) timer = setTimeout(read, RUN_POLL_MS);
       } catch (e) {
         if (n !== generation) return;
+        setSession({ step: null });
         setError(e);
-        // A broken connection alone cannot tell us whether the run survived.
-        if (!e.code) timer = setTimeout(read, RUN_POLL_MS);
       }
     }
     owner.current = async (operation, input) => {

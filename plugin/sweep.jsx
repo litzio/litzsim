@@ -95,16 +95,16 @@ export function useSweep(adapter, file, setError) {
   const call = useRef(adapter.call);
   call.current = adapter.call;
   useEffect(() => {
-    const screen = {};
+    const screen = { attached: false };
     session.current = screen;
     setForm(initial);
     setResult(null);
-    if (file) call.current("readSweep", { file }).then(reply => {
-      if (session.current !== screen || !reply.snapshot) return;
+    if (file) call.current("readSweep", { file }, () => session.current === screen && !screen.attached).then(reply => {
+      if (session.current !== screen || screen.attached || !reply.snapshot) return;
       setForm(reply.snapshot.form);
       attach(reply.snapshot, reply.batchId, reply);
     }, error => {
-      if (session.current === screen) setError(failureText(error));
+      if (session.current === screen && !screen.attached) setError(failureText(error));
     });
     return () => {
       session.current = null;
@@ -136,6 +136,7 @@ export function useSweep(adapter, file, setError) {
   }
 
   function attach(snapshot, batchId, status) {
+    session.current.attached = true;
     const revealAt = Date.now() + RUN_REVEAL_MS;
     const state = { batchId };
     job.current = status.done ? null : state;
@@ -153,7 +154,7 @@ export function useSweep(adapter, file, setError) {
     async function poll() {
       if (job.current !== state) return;
       try {
-        const reply = await call.current("batchStatus", { batchId });
+        const reply = await call.current("batchStatus", { batchId }, () => job.current === state);
         if (job.current !== state) return;
         publish(reply);
         if (reply.done) { job.current = null; return; }

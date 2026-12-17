@@ -1389,3 +1389,50 @@ test("an empty attempt restores the exact prior run, a stopped recording stays s
   assert.equal(chooseWaveformRun([{ ...next, state: "canceled", writtenTime: 0 }, ...history],
     { ...options, current }).runId, "3");
 });
+
+test("status reads recover after an aborted request and deliver terminal results", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const operation of ["batchStatus", "status", "readSweep", "readAcSweep", "readStep", "readMap"]) {
+    let calls = 0;
+    const done = { ok: true, done: true, state: "completed" };
+    const call = coreCall(async () => {
+      if (++calls === 1) throw Error("request aborted");
+      return done;
+    });
+    const result = call(operation);
+    await Promise.resolve();
+    t.mock.timers.tick(249);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    t.mock.timers.tick(1);
+    assert.equal(await result, done, operation);
+    assert.equal(calls, 2);
+  }
+});
+
+test("status reads stop at three transport failures, stale sessions and actual failures", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const call = coreCall(async () => { ++calls; throw Error("offline"); });
+  const failed = assert.rejects(call("batchStatus"), /offline/);
+  for (let i = 1; i <= 2; i++) {
+    await Promise.resolve();
+    t.mock.timers.tick(250);
+    await Promise.resolve();
+    assert.equal(calls, i + 1);
+  }
+  await failed;
+  let live = true;
+  const stale = assert.rejects(call("status", {}, () => live), /offline/);
+  await Promise.resolve();
+  live = false;
+  t.mock.timers.tick(250);
+  await stale;
+  assert.equal(calls, 4);
+  await assert.rejects(call("batchStart"), /offline/);
+  assert.equal(calls, 5);
+  const refused = coreCall(async () => ({ ok: false, error: { code: "unknownBatch" } }));
+  await assert.rejects(refused("batchStatus"), { code: "unknownBatch" });
+  const terminal = coreCall(async (_, input) => ({ ok: true, ...input }));
+  for (const state of ["failed", "canceled"]) assert.equal((await terminal("status", { state })).state, state);
+});

@@ -1,6 +1,6 @@
 import { formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
-import { activeRun } from "./run-progress.js";
+import { activeRun, RUN_POLL_MS } from "./run-progress.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
@@ -957,12 +957,27 @@ export const OPEN_CIRCUIT_ACTION = "open-circuit";
 
 const text = value => typeof value === "string" && value.length > 0;
 
+// Only repeat status reads. A lost reply to a command does not mean it was rejected.
+const statusReads = new Set(["status", "batchStatus", "readSweep", "readAcSweep", "readStep", "readMap"]);
+const STATUS_ATTEMPTS = 3;
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 /** A core operation through the plugin invoke channel; a refusal is thrown with the core's code and hint. */
 export function coreCall(invoke) {
-  return async function call(operation, input = {}) {
-    let response = await invoke(operation, input);
-    while (response?.pendingId) {
-      response = await invoke("pollResult", { pendingId: response.pendingId });
+  return async function call(operation, input = {}, current = () => true) {
+    let response;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        response = await invoke(operation, input);
+        while (response?.pendingId) {
+          response = await invoke("pollResult", { pendingId: response.pendingId });
+        }
+        break;
+      } catch (error) {
+        if (!statusReads.has(operation) || attempt >= STATUS_ATTEMPTS || !current()) throw error;
+        await delay(RUN_POLL_MS);
+        if (!current()) throw error;
+      }
     }
     if (response?.ok !== true) {
       const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
@@ -1409,7 +1424,7 @@ export function resultSession(storage, onAccepted, file) {
       initial = window;
       void readStored(RESULT_KEY).then(stored => offer(stored, "storage"));
       if (file) void readStored(circuitStorageKey(RESULT_KEY, file)).then(stored => offer(stored, "storage"));
-      await new Promise(resolve => setTimeout(resolve, wait));
+      await delay(wait);
       initial = null;
       return accept(window.best);
     },

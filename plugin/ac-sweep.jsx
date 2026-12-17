@@ -21,13 +21,16 @@ export function useAcSweep(adapter, file) {
     setData({});
     setError(null);
     if (!file) return;
-    let timer, progress;
+    let timer, progress, generation = 0;
     const screen = { read };
     session.current = screen;
     async function read(initial = false) {
+      const seq = ++generation;
+      const current = () => screen === session.current && seq === generation;
+      clearTimeout(timer);
       try {
-        const reply = await latest.current.call("readAcSweep", { file, editor: true });
-        if (screen !== session.current) return;
+        const reply = await latest.current.call("readAcSweep", { file, editor: true }, current);
+        if (!current()) return;
         if (initial && reply.snapshot) setForm(reply.snapshot);
         const result = reply.sweep;
         if (!result) return;
@@ -43,7 +46,7 @@ export function useAcSweep(adapter, file) {
         if (!result.done) timer = setTimeout(read, RUN_POLL_MS);
         if (reply.open) latest.current.openBode(file, true);
       } catch (e) {
-        if (screen === session.current) { setError(e); setData({}); }
+        if (current()) { setError(e); setData({}); }
       }
     }
     read(true);

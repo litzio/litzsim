@@ -44,12 +44,16 @@ function Bode({ ui, adapter, file, request }) {
       const seq = ++generation;
       clearTimeout(timer);
       try {
-        const { sweep, comparison } = await adapter.call("readAcSweep", { file });
+        const { sweep, comparison } = await adapter.call("readAcSweep", { file }, () => seq === generation);
         if (seq !== generation) return;
         setResult(sweep && { ...sweep, comparison });
         setError(null);
         if (sweep && !sweep.done) timer = setTimeout(read, published ? 2 * RUN_POLL_MS : RUN_POLL_MS);
-      } catch (e) { if (seq === generation) setError(e); }
+      } catch (e) {
+        if (seq !== generation) return;
+        setResult(undefined);
+        setError(e);
+      }
     }
     const unsubscribe = adapter.channel?.subscribe(message => {
       if (message?.type === "acUpdated" && sameFile(message.file, file)) read(true);

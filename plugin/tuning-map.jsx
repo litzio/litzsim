@@ -51,7 +51,7 @@ export function MapOrStep(props) {
     let live = true, timer;
     async function read() {
       try {
-        const result = await adapter.call("readMap", { file });
+        const result = await adapter.call("readMap", { file }, () => live);
         if (!live) return;
         setError(null);
         setMap(result.map ?? null);
