@@ -1,0 +1,622 @@
+//! The current boundary determines the right limit and local restarts.
+//! All positive-width solves, including rejected roots, read that state.
+//! Only acceptance publishes the endpoint after observation.
+use super::*;
+use events::Boundary;
+
+pub(super) struct Integration<'a> {
+    blocks: Blocks,
+    dirty: Vec<bool>,
+    modes: Vec<bool>,
+    switches: Vec<TimedSwitch>,
+    method: IntegrationMethod,
+    rows: Rows,
+    probe_rows: Rows,
+    probe_devices: Vec<Device<'a>>,
+    junction_search: JunctionSearch,
+    trial_control: Option<Control<'a>>,
+    reuse_trial: bool,
+    differences: Vec<f64>,
+    candidates: Vec<ComparatorCandidate>,
+    crossings: Vec<ComparatorEdge>,
+    observe_rows: Option<Rows>,
+}
+
+// The matching solution, history and pending crossings stay in Integration
+// through observation. Acceptance consumes this decision and swaps the buffers.
+pub(super) struct Endpoint {
+    at: f64,
+    boundary: Boundary,
+    reuse_trial: bool,
+}
+
+impl<'a> Integration<'a> {
+    pub(super) fn new(
+        electrical: &mut Electrical<'a>,
+        updates: &mut ControlRun<'a, '_, '_>,
+        time: f64,
+        step: f64,
+        method: IntegrationMethod,
+    ) -> Result<Self, Error> {
+        let devices = &electrical.devices;
+        let size = electrical.x.len();
+        let switches = devices
+            .iter()
+            .filter_map(|d| match d.kind {
+                Kind::TimedSwitch(switch) => Some(switch),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut rows = Rows::new(size, step, devices);
+        rows.gauges.clone_from(&electrical.gauges);
+        let mut probe_rows = Rows::new(size, step, devices);
+        probe_rows.gauges.clone_from(&rows.gauges);
+        let probe_devices = devices.clone();
+        let blocks = Blocks::new(devices, size);
+        // Each block integrates with backward Euler until its restart time.
+        electrical.restart_until.resize(blocks.count, 0.);
+        let dirty = vec![false; blocks.count];
+        if time == 0. {
+            updates.prepare_initial(&mut electrical.devices)?;
+            resolve_modes(
+                &mut rows,
+                &mut electrical.devices,
+                Sample::step(0., 0.),
+                step,
+                updates.state.graph.as_ref(),
+            )?;
+            std::mem::swap(&mut electrical.x, &mut rows.x);
+        }
+        // Only diodes and MOSFET body diodes can produce a passive margin.
+        // Their order is fixed; margin_residual still checks the current drive.
+        let junction_search = JunctionSearch {
+            junctions: electrical
+                .devices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| matches!(d.kind, Kind::Diode(_) | Kind::Nmos(_)).then_some(i))
+                .collect(),
+            candidates: Vec::new(),
+        };
+        let trial = updates
+            .state
+            .graph
+            .as_ref()
+            .filter(|c| !c.comparator_outputs().is_empty())
+            .cloned();
+        let differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
+
+        Ok(Self {
+            blocks,
+            dirty,
+            modes: Vec::new(),
+            switches,
+            method,
+            rows,
+            probe_rows,
+            probe_devices,
+            junction_search,
+            trial_control: trial,
+            reuse_trial: false,
+            differences,
+            candidates: Vec::new(),
+            crossings: Vec::new(),
+            observe_rows: None,
+        })
+    }
+
+    pub(super) fn update_control(
+        &mut self,
+        electrical: &mut Electrical<'a>,
+        events: &Events,
+        grid: f64,
+        updates: &mut ControlRun<'a, '_, '_>,
+    ) -> Result<bool, Error> {
+        self.dirty.fill(events.time == 0.);
+        if events.boundary.closes()
+            && let Some(output) = updates.update(
+                events,
+                grid,
+                &mut electrical.devices,
+                &electrical.x,
+                &mut self.probe_rows,
+                self.trial_control.as_ref().filter(|_| self.reuse_trial),
+            )?
+        {
+            output.mark_dirty(&self.blocks, &mut self.dirty);
+            return Ok(output.control_changed);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn right_limit(
+        &mut self,
+        electrical: &mut Electrical,
+        events: &Events,
+        grid: f64,
+        stop: f64,
+        updates: &ControlRun,
+        changes: Option<&BTreeMap<String, f64>>,
+    ) -> Result<(Interval, bool), Error> {
+        let time = events.time;
+        let boundary = events.boundary;
+        let controls = &updates.state;
+        let Electrical {
+            devices,
+            x: left,
+            restart_until,
+            source_warning,
+            ..
+        } = electrical;
+        let Self {
+            blocks,
+            dirty,
+            rows,
+            probe_rows,
+            modes,
+            switches,
+            ..
+        } = self;
+        let step = rows.step;
+        if let Some(values) = changes {
+            for (i, d) in devices.iter_mut().enumerate() {
+                if let Kind::Resistance { ohms, input: None } = &mut d.kind
+                    && let Some(&next) = values.get(d.id)
+                    && *ohms != next
+                {
+                    *ohms = next;
+                    dirty[blocks.of_device[i]] = true;
+                }
+            }
+            // A right-comparator probe above may already have factored the
+            // old load. Fixed resistances are absent from the cache key.
+            *probe_rows = Rows::new(left.len(), step, devices);
+            probe_rows.gauges.clone_from(&rows.gauges);
+        }
+        if let Some(i) = boundary.natural() {
+            devices[i].conducting ^= true;
+            dirty[blocks.of_device[i]] = true;
+        }
+        let interval = Interval::new(
+            grid,
+            stop,
+            next_discontinuity(
+                time,
+                &controls.clocks,
+                &updates.physical,
+                switches,
+                controls.graph.as_ref(),
+            ),
+            &controls.phase_shift,
+        );
+        if boundary.updates_drives() {
+            let right = interval.right_sample(time);
+            update_drives(
+                devices,
+                &controls.clocks,
+                Sample {
+                    interior: right,
+                    ..Sample::step(time, time)
+                },
+                |i| dirty[blocks.of_device[i]] = true,
+            );
+        }
+        let switching = dirty.contains(&true);
+        if switching {
+            // A control boundary has committed its right-side values. A
+            // natural edge inside that interval still uses the endpoint
+            // inputs from the advancing solve.
+            let sample = Sample {
+                interval_start: if boundary.closes() {
+                    time
+                } else {
+                    controls.control_time
+                },
+                ..Sample::step(time, time)
+            };
+            // The instantaneous solve gives the right limit and the modes
+            // of the blocks with a discontinuity. The others continue from
+            // their left limits, so their states and slopes stay as they are.
+            let fallback = loop {
+                if time > 0. {
+                    rows.pin(blocks, dirty, left);
+                }
+                modes.clear();
+                modes.extend(devices.iter().map(|d| d.conducting));
+                let fallback = resolve_modes(rows, devices, sample, step, controls.graph.as_ref())?;
+                let mut grown = false;
+                for (i, (d, &was)) in devices.iter().zip(modes.iter()).enumerate() {
+                    let block = blocks.of_device[i];
+                    if d.conducting != was && !dirty[block] {
+                        dirty[block] = true;
+                        grown = true;
+                    }
+                }
+                if !grown {
+                    break fallback;
+                }
+            };
+            if fallback && !rows.sources.is_empty() {
+                probe_rows.pinned.clone_from(&rows.pinned);
+                probe_rows.pin_values.clone_from(&rows.pin_values);
+                if probe_rows
+                    .solve_instant(
+                        devices,
+                        sample,
+                        step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
+                        controls.graph.as_ref(),
+                    )
+                    .is_ok()
+                {
+                    accept_source_conflicts(
+                        devices,
+                        [&rows.x, &probe_rows.x],
+                        time,
+                        step,
+                        source_warning,
+                    );
+                }
+                probe_rows.unpin();
+            }
+            rows.unpin();
+            std::mem::swap(left, &mut rows.x);
+            for (until, _) in restart_until
+                .iter_mut()
+                .zip(dirty.iter())
+                .filter(|(_, d)| **d)
+            {
+                *until = time + step;
+            }
+        }
+
+        Ok((interval, switching))
+    }
+
+    pub(super) fn prepare_interval(
+        &self,
+        electrical: &mut Electrical,
+        time: f64,
+        interval: &Interval,
+    ) -> Result<f64, Error> {
+        let target = interval.target(time, self.method, &electrical.restart_until)?;
+        // Grid or control boundaries may split a restart into smaller
+        // intervals.
+        for (d, &block) in electrical.devices.iter_mut().zip(&self.blocks.of_device) {
+            if let Kind::Storage(storage) = &mut d.kind {
+                let until = electrical.restart_until[block];
+                storage.restart = time < until && !same_clock_time(time, until);
+            }
+        }
+        Ok(target)
+    }
+
+    // Only scratch is writable here. A rejected trial cannot advance the
+    // accepted controller, devices, solution or event queue.
+    pub(super) fn trial(
+        &mut self,
+        electrical: &Electrical<'a>,
+        updates: &ControlRun<'a, '_, '_>,
+        time: f64,
+        interval: &Interval,
+        target: f64,
+    ) -> Result<Endpoint, Error> {
+        let Electrical {
+            devices,
+            x: left,
+            restart_until,
+            ..
+        } = electrical;
+        let controls = &updates.state;
+        let Self {
+            rows,
+            probe_rows,
+            probe_devices,
+            junction_search,
+            trial_control: trial,
+            differences,
+            candidates,
+            crossings,
+            ..
+        } = self;
+        let method = self.method;
+        let step = rows.step;
+        rows.solve(
+            devices,
+            Sample::step(target, time),
+            method,
+            controls.graph.as_ref(),
+        )?;
+        let mut solved_at = Some(target.to_bits());
+        let right_margin = |rows: &mut Rows, at, i: usize| {
+            let sample = normalized_sample(Sample::step(at, time), step);
+            probe_devices.clone_from_slice(devices);
+            rows.commit(probe_devices);
+            // An unsolvable old mode cannot veto a transition. The
+            // resolver still checks the proposed mode after the edge.
+            Ok(instant(
+                probe_rows,
+                probe_devices,
+                sample,
+                step,
+                controls.graph.as_ref(),
+            )
+            .map_or(f64::NEG_INFINITY, |_| {
+                margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
+            }))
+        };
+        let crossing = crossing(
+            junction_search,
+            rows,
+            devices,
+            left,
+            time,
+            target,
+            method,
+            controls.graph.as_ref(),
+            &mut solved_at,
+            right_margin,
+        )?;
+        let mut at = crossing.map_or(target, |(at, _)| at);
+        if crossing.is_some() {
+            rows.solve_trial(
+                devices,
+                Sample::step(at, time),
+                method,
+                controls.graph.as_ref(),
+                &mut solved_at,
+            )?;
+        }
+        let prior_endpoint = at;
+        crossings.clear();
+        if let (Some(c), Some(trial)) = (&controls.graph, trial.as_mut()) {
+            at = comparator_edges(
+                c,
+                trial,
+                controls.control_time,
+                devices,
+                rows,
+                left,
+                time,
+                time,
+                at,
+                method,
+                true,
+                crossings,
+                differences,
+                candidates,
+                &mut solved_at,
+            )?;
+        }
+        if at != prior_endpoint
+            || !crossings.is_empty()
+                && controls
+                    .graph
+                    .as_ref()
+                    .is_some_and(Control::has_electrical_sensors)
+        {
+            rows.solve_trial(
+                devices,
+                Sample::step(at, time),
+                method,
+                controls.graph.as_ref(),
+                &mut solved_at,
+            )?;
+        }
+        let next = interval.boundary(at, crossing, crossings);
+        // Only an untouched endpoint trial can serve the next acceptance.
+        // Exclude discontinuous time sources, samplers, local clocks, PWM
+        // and switch events, and intervals with any active local restart.
+        let reuse_trial = trial.is_some()
+            && next.closes()
+            && !updates.observing
+            && at == prior_endpoint
+            && crossing.is_none()
+            && crossings.is_empty()
+            && interval.before_reservation(at)
+            && !restart_until
+                .iter()
+                .any(|&until| time < until && !same_clock_time(time, until))
+            && controls
+                .graph
+                .as_ref()
+                .is_some_and(|c| !c.has_trial_boundary(at));
+
+        Ok(Endpoint {
+            at,
+            boundary: next,
+            reuse_trial,
+        })
+    }
+
+    /// Evaluate observation events in `(time, end]` from the accepted storage at
+    /// `time`. Each event solves the electrical trial and the cloned controller at
+    /// its own instant, then keeps only what that event changed. Observer
+    /// comparator crossings are found the same way. Events at a closing control
+    /// boundary are left to that boundary, with their comparator edges.
+    pub(super) fn observe_interval(
+        &mut self,
+        electrical: &Electrical<'a>,
+        updates: &mut ControlRun<'a, '_, '_>,
+        time: f64,
+        endpoint: &Endpoint,
+        recorder: &mut Recorder,
+    ) -> Result<(), Error> {
+        let controls = &mut updates.state;
+        let Some(control) = &mut controls.graph else {
+            return Ok(());
+        };
+        let devices = &electrical.devices;
+        let clocks = &mut controls.clocks;
+        let control_time = controls.control_time;
+        let physical = &updates.physical;
+        let mut command = updates.command.as_deref_mut();
+        let end = endpoint.at;
+        let closes = endpoint.boundary.closes();
+        let method = self.method;
+        let left = &electrical.x;
+        let endpoint_x = &self.rows.x;
+        let mut search = self.trial_control.as_mut();
+        let differences = &mut self.differences;
+        let candidates = &mut self.candidates;
+        let endpoint_edges = &mut self.crossings;
+        let probe_rows = &mut self.probe_rows;
+        let rows = self.observe_rows.get_or_insert_with(|| {
+            let mut scratch = Rows::new(left.len(), self.rows.step, devices);
+            scratch.gauges.clone_from(&electrical.gauges);
+            scratch
+        });
+        let monitor = control.has_monitor();
+        let mut cursor = time;
+        let mut cursor_x = left.to_vec();
+        let mut edges = Vec::new();
+        loop {
+            let event = clocks
+                .iter()
+                .zip(physical)
+                .filter(|(_, physical)| !**physical)
+                .map(|(clock, _)| clock.next_edge(cursor))
+                .fold(control.next_event(cursor, false), f64::min);
+            let due = event < end || same_clock_time(event, end);
+            if !due && !monitor {
+                return Ok(());
+            }
+            let mut next = if due && !same_clock_time(event, end) {
+                event
+            } else {
+                end
+            };
+            if next <= cursor {
+                return Err(
+                    Error::new("simulationFailed", "Observation below clock resolution").with_hint(
+                        "Check the sample frequencies and offsets on recorded control paths.",
+                    ),
+                );
+            }
+            // Copying the trial endpoint does not install its stage history.
+            // Observer updates can also change the input between iterations.
+            let mut solved_at = None;
+            if next == end {
+                rows.x.copy_from_slice(endpoint_x);
+            } else {
+                rows.solve_trial(
+                    devices,
+                    Sample::step(next, time),
+                    method,
+                    Some(control),
+                    &mut solved_at,
+                )?;
+            }
+            edges.clear();
+            if monitor {
+                let search = search.as_deref_mut().expect("observer comparator search");
+                let found = comparator_edges(
+                    control,
+                    search,
+                    control_time,
+                    devices,
+                    rows,
+                    &cursor_x,
+                    time,
+                    cursor,
+                    next,
+                    method,
+                    false,
+                    &mut edges,
+                    differences,
+                    candidates,
+                    &mut solved_at,
+                )?;
+                if edges.is_empty() && !due {
+                    return Ok(());
+                }
+                if found != next || !edges.is_empty() && control.has_electrical_sensors() {
+                    next = found;
+                    rows.solve_trial(
+                        devices,
+                        Sample::step(next, time),
+                        method,
+                        Some(control),
+                        &mut solved_at,
+                    )?;
+                }
+            }
+            let last = same_clock_time(next, end);
+            if last && closes {
+                endpoint_edges.append(&mut edges);
+                return Ok(());
+            }
+            let limits = recorder.observer(next);
+            let read = read_for_devices(devices, &rows.x);
+            if limits.left() {
+                recorder.push_row(devices, Some(control), next, &rows.x)?;
+            }
+            let mut trial = control.clone();
+            trial.take_scratch(control);
+            for (clock, &physical) in clocks.iter().zip(physical) {
+                if !physical && clock.sampled.is_some() && clock.cycle_starts_at(next) {
+                    trial.preserve_pwm_inputs(clock.id, next, next - control_time, &read)?;
+                }
+            }
+            trial.capture(next, next - control_time, false, &read)?;
+            let mut probe = |c: &Control<'_>, output, at| {
+                c.right_comparator_level(output, at, end, clocks, |t| {
+                    probe_rows.solve(devices, Sample::step(t, time), method, Some(c))?;
+                    c.probe_comparator(
+                        output,
+                        at,
+                        t,
+                        false,
+                        &mut read_for_devices(devices, &probe_rows.x),
+                    )
+                })
+            };
+            trial.observe(next, next - control_time, &edges, clocks, &mut probe, &read)?;
+            let mut latched = false;
+            for (clock, &physical) in clocks.iter_mut().zip(physical) {
+                if physical || clock.sampled.is_none() {
+                    continue;
+                }
+                let duty = trial.duty(clock.output);
+                let (_, cycle) = clock.advance(next, duty);
+                if let Some(cycle) = cycle {
+                    trial.latch_pwm(clock.id, cycle, clock.pulse.frequency, duty);
+                    observe_duty(command.as_deref_mut(), clock.id, next, duty);
+                    latched = true;
+                }
+            }
+            if latched {
+                trial.capture_after_latch(next, false, &read)?;
+            }
+            // Only the event's own observer outputs carry forward, and the row
+            // shows those. Other controls stay at their accepted values, so a
+            // continuous signal does not step back at the next boundary.
+            control.take_scratch(&mut trial);
+            let held = limits
+                .left()
+                .then(|| control.recorded_values(next).collect::<Vec<_>>());
+            control.retain_observation_event(&trial, cursor, next);
+            if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
+                recorder.push_row(devices, Some(control), next, &rows.x)?;
+            }
+            if last {
+                return Ok(());
+            }
+            cursor = next;
+            cursor_x.copy_from_slice(&rows.x);
+        }
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        electrical: &mut Electrical,
+        events: &mut Events,
+        grid: f64,
+        endpoint: Endpoint,
+    ) {
+        self.rows.commit(&mut electrical.devices);
+        std::mem::swap(&mut electrical.x, &mut self.rows.x);
+        std::mem::swap(&mut events.crossings, &mut self.crossings);
+        events.accept(endpoint.at, grid, endpoint.boundary);
+        self.reuse_trial = endpoint.reuse_trial;
+    }
+}

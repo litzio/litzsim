@@ -39,19 +39,6 @@ pub(super) struct ControlChanges {
     sources: Vec<usize>,
 }
 
-impl ControlChanges {
-    pub fn mark_dirty(&self, blocks: &Blocks, dirty: &mut [bool]) {
-        for &i in &self.resistors {
-            dirty[blocks.of_device[i]] = true;
-        }
-        for &i in &self.sources {
-            for &block in &blocks.of_command[i] {
-                dirty[block] = true;
-            }
-        }
-    }
-}
-
 impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
     pub fn new(
         state: ControlState<'a>,
@@ -147,13 +134,14 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
 
     // Read only the accepted left solution. Comparator probes use separate
     // rows. Device writes are limited to gate, resistance and source commands.
+    // #902: removing this raised median digital PWM buck CLI cycles by 4.42% with fat LTO.
     #[inline(always)]
     pub fn update(
         &mut self,
         events: &Events,
         grid: f64,
         devices: &mut [Device],
-        left: &Rows,
+        left: &[f64],
         probe_rows: &mut Rows,
         trial: Option<&Control<'a>>,
     ) -> Result<Option<&ControlChanges>, Error> {
@@ -167,7 +155,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         let mut control_changed = false;
         self.held.clear();
         self.held.extend_from_slice(c.values());
-        let read = read_for_devices(devices, &left.x);
+        let read = read_for_devices(devices, left);
         let mut probe = |c: &Control<'_>, output, start| {
             c.right_comparator_level(output, start, grid, clocks, |at| {
                 probe_rows.solve(devices, Sample::step(at, start), self.method, Some(c))?;
@@ -239,7 +227,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         }
         if latched {
             control_changed |=
-                c.capture_after_latch(time, time == self.stop, read_for_devices(devices, &left.x))?;
+                c.capture_after_latch(time, time == self.stop, read_for_devices(devices, left))?;
         }
         if let Some(trace) = &mut self.command
             && let Some(value) = c.take_command_read()
@@ -255,9 +243,10 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             changes.resistors.push(i)
         })?;
         if time > 0. {
+            // All row sets index the same signal sources in device order.
             changes.update_commands(
                 devices,
-                &left.sources,
+                &probe_rows.sources,
                 c,
                 &self.held,
                 (time, grid),
@@ -280,6 +269,17 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
 }
 
 impl ControlChanges {
+    pub fn mark_dirty(&self, blocks: &Blocks, dirty: &mut [bool]) {
+        for &i in &self.resistors {
+            dirty[blocks.of_device[i]] = true;
+        }
+        for &i in &self.sources {
+            for &block in &blocks.of_command[i] {
+                dirty[block] = true;
+            }
+        }
+    }
+
     /// Apply the commands that a control boundary at `time` computed to the
     /// signal sources. A change made by time functions and by outputs that
     /// change at their own instants (PWM, comparator, sampler, clocked blocks,

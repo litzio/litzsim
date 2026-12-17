@@ -30,7 +30,7 @@ impl Limits {
 impl Recorder {
     pub(super) fn new(state: &State<'_>, prefix: Option<&Waveform>) -> Result<Self, Error> {
         let settings = &state.document.circuit().simulation;
-        let devices = &state.devices;
+        let devices = &state.electrical.devices;
         let start = state.document.output_start_s();
         let stop = settings.stop_time_s;
         let stride = settings.output_step_s.map(|output| {
