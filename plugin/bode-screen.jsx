@@ -287,7 +287,7 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
   // The upper edge of the recommended band is one decade below the reference.
   const band = from === to ? (rows[0].warnings.includes("aboveRecommendedBand") ? left : Infinity) : x(result.reference_Hz / 10);
   const labels = [from];
-  for (let base = 10 ** Math.floor(Math.log10(from)); base <= to && base > 0; base *= 10) {
+  for (let base = Number(`1e${Math.floor(Math.log10(from))}`); base <= to && base > 0; base *= 10) {
     for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9]) {
       const hz = base * m;
       if (x(hz) - x(labels.at(-1)) > 56 && x(to) - x(hz) > 56) labels.push(hz);
