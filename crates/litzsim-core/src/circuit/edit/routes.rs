@@ -825,7 +825,7 @@ pub(super) fn place_insert(
     id: &str,
     yielded: &mut Yielded,
 ) -> Result<(), Error> {
-    let Operation::InsertInBranch { kind, from, to, .. } = op else {
+    let Operation::InsertInBranch { from, to, .. } = op else {
         unreachable!()
     };
     let check = |sheet: &mut Document| {
@@ -841,6 +841,7 @@ pub(super) fn place_insert(
     let low = from[axis].min(to[axis]) / layout::GRID_PITCH;
     let high = from[axis].max(to[axis]) / layout::GRID_PITCH;
     let center = after.0.layout[id];
+    let kind = after.0.parts[id].kind.known().expect("inserted part");
     let mid = i64::from(if axis == 0 { center.x } else { center.y });
     // The original midpoint rounds up, so try the lower coordinate first
     // at each distance. Both pins must fit inside the selected segment.
