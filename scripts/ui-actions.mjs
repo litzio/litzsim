@@ -1,0 +1,104 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+export const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+export async function start(page, work, action) {
+  await button(page.getByRole("navigation", { name: "앱" }), "폴더 열기…").click();
+  const dialog = page.getByRole("dialog");
+  await button(dialog, "경로 입력").click();
+  await dialog.getByRole("combobox", { name: "폴더 경로" }).fill(work + "\\");
+  await button(dialog, "“work” 열기").click();
+  await button(page, "탐색기 접기").click();
+  await button(page, "LitzSim").click();
+  if (action === "새 회로…") {
+    await button(page, "개루프 벅 컨버터 사본 만들기").locator("[data-background]").waitFor();
+  }
+  await button(page, action).click();
+  await button(dialog, "만들기").click();
+  const canvas = page.getByRole("application", { name: "회로도 편집 영역" });
+  await canvas.waitFor();
+  return canvas;
+}
+
+// Observe only this canvas, after the empty plot and before selecting a signal.
+// Grid lines start a new subpath each time. A trace joins successive samples.
+function observeTrace(canvas) {
+  const ctx = canvas.getContext("2d");
+  const { clearRect, moveTo, lineTo, stroke } = ctx;
+  let points = 0, firstX, firstY, varying;
+  ctx.clearRect = function (...args) {
+    canvas.tracePoints = 0;
+    return clearRect.apply(this, args);
+  };
+  ctx.moveTo = function (x, y) {
+    points = 1;
+    firstX = x;
+    firstY = y;
+    varying = false;
+    return moveTo.call(this, x, y);
+  };
+  ctx.lineTo = function (x, y) {
+    if (x > firstX && Number.isFinite(x) && Number.isFinite(y)) {
+      points++;
+      if (y !== firstY) varying = true;
+    }
+    return lineTo.call(this, x, y);
+  };
+  ctx.stroke = function (...args) {
+    stroke.apply(this, args);
+    if (points >= 3 && varying) canvas.tracePoints = points;
+    points = 0;
+  };
+}
+
+export async function waitForRun(circuit) {
+  const status = circuit.getByRole("status").filter({ hasText: /^(완료|실행 실패|중지됨)/ });
+  const progress = circuit.getByRole("progressbar", { name: "해석 진행", exact: true });
+  const started = performance.now();
+  let lastProgress = started, highest = 0;
+  do {
+    if (await status.count()) {
+      const result = await status.textContent();
+      if (!result.startsWith("완료")) throw new Error(result);
+      return;
+    }
+    // The progress element appears only for longer runs. Its value retains
+    // advances too small to change the rounded percentage on the button.
+    const value = await progress.evaluateAll(elements => elements[0]?.value);
+    if (value > highest) {
+      highest = value;
+      lastProgress = performance.now();
+    }
+    await delay(250);
+  } while (performance.now() - lastProgress < 10_000 && performance.now() - started < 120_000);
+  throw new Error(`Run timed out at ${highest * 100}% after ${Math.round(performance.now() - started)} ms`);
+}
+
+export async function checkTrace(page, wave, log, signal = "VC_V", checkChannels) {
+  const graph = wave.getByLabel(/^그래프 1:/);
+  await graph.evaluate(observeTrace);
+  await button(wave, "그래프 1에 신호 추가").click();
+  const channel = name => page.getByRole("checkbox", { name, exact: true });
+  await checkChannels?.(channel);
+  await channel(signal).check();
+  await page.keyboard.press("Escape");
+  const canvas = await graph.elementHandle();
+  log(`Checking ${signal} stroke in graph 1`);
+  const points = await page.waitForFunction(([el, name]) =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    el.getAttribute("aria-label").includes(name) && el.tracePoints, [canvas, signal]);
+  return `${signal} stroke points ${await points.jsonValue()}`;
+}
+
+export async function submit(input, value) {
+  await input.fill(value);
+  await input.press("Enter");
+}
+
+export async function placeResistor(page, work) {
+  await start(page, work, "새 회로…");
+  await button(page, "저항 R").press("Enter");
+  const resistance = page.getByRole("textbox", { name: /^저항 / });
+  await resistance.waitFor();
+  return resistance;
+}
