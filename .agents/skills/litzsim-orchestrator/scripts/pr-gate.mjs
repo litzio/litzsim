@@ -2,13 +2,14 @@
 // Check that a LitzSim PR may be merged into main; optionally record the note and merge it.
 // In addition to CI, the note must carry a local verification line
 // (from pr-verify.mjs) that names the current PR head and the current origin/main.
-// Usage: node pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]
+// Usage: node pr-gate.mjs --pr <N> [--merge (--note-file <file> | --low-risk) --ai-agent <agent> --ai-model <provider/model>]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const REPO = 'litzio/litzsim';
 const BASE = 'main';
+const REQUIRED_CHECK = 'LitzSim Windows';
 const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
 const gh = args => run('gh', args);
 const git = (args, options) => run('git', args, options);
@@ -56,6 +57,23 @@ export function verificationProblems(note, head, main) {
   return problems;
 }
 
+// Explanatory documents only. Rules, product decisions and the file format are read by every
+// later agent, so a mistake there spreads. README is public copy, and captures need a look.
+export const isLowRisk = file => file === 'docs/README.md'
+  || (/^docs\/(guide|reviews|spikes)\//.test(file) && file !== 'docs/guide/file-format.md' && file.endsWith('.md'));
+
+export function lowRiskProblems(files, checks) {
+  const blocked = files.filter(file => !isLowRisk(file));
+  const problems = [];
+  if (!files.length) problems.push('no changed files');
+  if (blocked.length) problems.push(`not low risk, needs the orchestrator: ${blocked.join(', ')}`);
+  // No one verifies these locally, so the required check must have actually passed.
+  if (!checks.some(check => check.name === REQUIRED_CHECK && check.conclusion === 'SUCCESS')) {
+    problems.push(`${REQUIRED_CHECK} has not passed`);
+  }
+  return problems;
+}
+
 export function checkProblems(checks) {
   const state = check => check.conclusion || check.state || check.status || '';
   const pending = checks.filter(check => !state(check) || ['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED'].includes(state(check)));
@@ -72,10 +90,12 @@ async function main() {
   const pr = Number(option('--pr'));
   const merge = argv.includes('--merge');
   const noteFile = option('--note-file');
+  const lowRisk = argv.includes('--low-risk');
   const aiAgent = option('--ai-agent');
   const aiModel = option('--ai-model');
-  if (!Number.isInteger(pr) || pr <= 0) throw new Error('Usage: pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]');
-  if (merge && (!noteFile || !aiAgent || !aiModel)) throw new Error('--merge requires --note-file, --ai-agent and --ai-model');
+  if (!Number.isInteger(pr) || pr <= 0) throw new Error('Usage: pr-gate.mjs --pr <N> [--merge (--note-file <file> | --low-risk) --ai-agent <agent> --ai-model <provider/model>]');
+  if (noteFile && lowRisk) throw new Error('Use either --note-file or --low-risk');
+  if (merge && (!(noteFile || lowRisk) || !aiAgent || !aiModel)) throw new Error('--merge requires --note-file or --low-risk, --ai-agent and --ai-model');
   if (merge && !MODEL_ID.test(aiModel)) throw new Error('--ai-model must be a canonical <provider>/<model> id');
 
   if (!/github\.com[/:]litzio\/litzsim(\.git)?$/.test(git(['remote', 'get-url', 'origin']))) {
@@ -106,9 +126,12 @@ async function main() {
   git(['fetch', '-q', 'origin', BASE, view.headRefName], { cwd: root });
   const main = git(['rev-parse', `refs/remotes/origin/${BASE}`], { cwd: root });
   const fetched = git(['rev-parse', `refs/remotes/origin/${view.headRefName}`], { cwd: root });
+  let changed = [];
   if (fetched !== view.headRefOid) problems.push(`remote branch ${fetched} differs from PR head ${view.headRefOid}`);
   else {
     const base = git(['merge-base', main, view.headRefOid], { cwd: root });
+    // Without rename detection a move out of a blocked path still lists that path.
+    changed = git(['diff', '--name-only', '-z', '--no-renames', base, view.headRefOid], { cwd: root }).split('\0').filter(Boolean);
     const commits = git(['rev-list', `${base}..${view.headRefOid}`], { cwd: root }).split('\n').filter(Boolean);
     for (const sha of commits) {
       const problem = trailerProblem(git(['show', '-s', '--format=%B', sha], { cwd: root }), root);
@@ -120,13 +143,16 @@ async function main() {
     const note = readFileSync(noteFile, 'utf8');
     if (!reviewDecision(note)) problems.push('note must start with "독립 리뷰: APPROVE <head>" or "독립 리뷰: 생략 — <사유>"');
     problems.push(...verificationProblems(note, view.headRefOid, main));
-  } else if (merge) problems.push('missing note file');
+  } else if (lowRisk) problems.push(...lowRiskProblems(changed, view.statusCheckRollup ?? []));
 
   console.log(JSON.stringify({ pr, head: view.headRefOid, main, unresolved, problems }, null, 2));
   if (problems.length) process.exit(1);
   if (!merge) process.exit(0);
 
-  gh(['pr', 'comment', String(pr), '--repo', REPO, '--body-file', noteFile]);
+  if (lowRisk) {
+    gh(['pr', 'comment', String(pr), '--repo', REPO, '--body',
+      `독립 리뷰: 생략 — 설명 문서만 변경\n자동 병합: head ${view.headRefOid}, 문서 ${changed.length}개, ${REQUIRED_CHECK} 통과`]);
+  } else gh(['pr', 'comment', String(pr), '--repo', REPO, '--body-file', noteFile]);
   gh(['pr', 'merge', String(pr), '--repo', REPO, '--merge', '--match-head-commit', view.headRefOid,
     '--body', `${view.title}\n\nAI-Agent: ${aiAgent}\nAI-Model: ${aiModel}`]);
   const after = JSON.parse(gh(['pr', 'view', String(pr), '--repo', REPO, '--json', 'state,mergeCommit']));
