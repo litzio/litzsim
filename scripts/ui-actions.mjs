@@ -102,3 +102,13 @@ export async function placeResistor(page, work) {
   await resistance.waitFor();
   return resistance;
 }
+
+// Both plots draw sample series as SVG polylines, with markers and guides alongside.
+export async function checkCurves(plot, expect, label) {
+  const curves = plot.locator('path[fill="none"][stroke]:visible');
+  await expect.poll(() => curves.evaluateAll(paths => paths.filter(path => {
+    const box = path.getBBox();
+    return path.getAttribute("d").split("L").length >= 3 && box.width > 0 && box.height > 0
+      && getComputedStyle(path).stroke !== "none";
+  }).length), { message: label }).toBe(2);
+}
