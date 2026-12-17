@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{
-    Arc, LazyLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread;
@@ -22,15 +22,6 @@ mod compute;
 pub mod sweeps;
 
 type Response = Result<Value, Value>;
-
-// Keep the file open so a later replacement at the same path cannot change
-// the identity of this process. Only hash it when a run needs it.
-static EXECUTABLE: LazyLock<io::Result<File>> =
-    LazyLock::new(|| std::env::current_exe().and_then(File::open));
-
-pub fn capture_executable() {
-    LazyLock::force(&EXECUTABLE);
-}
 
 const SNAPSHOT: &str = "circuit.litzsim";
 const RESULT: &str = "result.litzwave";
@@ -1431,7 +1422,6 @@ pub fn solve(path: &Path) -> bool {
     // worker, in parallel with solving, before the supervisor publishes exit.
     let result = thread::scope(|scope| {
         if !path.join("case.json").exists() {
-            capture_executable();
             let _ = thread::Builder::new().spawn_scoped(scope, || record_build(path));
         }
         solve_staged(path)

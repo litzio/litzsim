@@ -38,7 +38,11 @@ impl TestDirectory {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_litzsim"));
+        self.command_for(Path::new(env!("CARGO_BIN_EXE_litzsim")))
+    }
+
+    fn command_for(&self, exe: &Path) -> Command {
+        let mut command = Command::new(exe);
         command
             .env("TMP", self.temporary_root())
             .env("TEMP", self.temporary_root())
@@ -4839,8 +4843,15 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
     std::fs::write(&file, source).unwrap();
     let doc: Value = serde_json::from_slice(source).unwrap();
     let cli = folder.run(&["step-response", "buck.litzsim"], true);
+    let exe = if cfg!(windows) {
+        let copy = folder.0.join("engine.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_litzsim"), &copy).unwrap();
+        copy
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_litzsim"))
+    };
     let mut serve = folder
-        .command()
+        .command_for(&exe)
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -4867,13 +4878,28 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
     start["settings"] = json!([]);
     assert_eq!(request(start.clone())["error"]["code"], "invalidRequest");
     let mut before = Value::Null;
-    for case in ["single", "compare", "invalid", "stop"] {
+    for case in [
+        "single",
+        "compare",
+        "invalid",
+        #[cfg(windows)]
+        "replace",
+        "stop",
+    ] {
         let mut settings =
             json!({"compareOps":[{"op":"setParameter","id":"PI","key":"ki","value":62.5}]});
         match case {
             "single" => settings = json!({}),
             "compare" => settings["averages"] = json!(true),
             "invalid" => settings["compareOps"][0]["key"] = json!("initialIntegral"),
+            #[cfg(windows)]
+            "replace" => {
+                // Windows keeps returning the original path for the running serve process.
+                std::fs::rename(&exe, folder.0.join("old.exe")).unwrap();
+                let mut bytes = std::fs::read(env!("CARGO_BIN_EXE_litzsim")).unwrap();
+                bytes.extend_from_slice(b"build B");
+                std::fs::write(&exe, bytes).unwrap();
+            }
             "stop" => settings["duration_s"] = json!(100),
             _ => unreachable!(),
         }
@@ -4931,6 +4957,21 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
                     assert!(a.get("averages").is_none() && b.get("peak").is_none());
                     assert_eq!(b["stage"], "candidate");
                     assert_eq!(result["applyOps"], json!([]));
+                }
+            }
+            #[cfg(windows)]
+            "replace" => {
+                use sha2::{Digest, Sha256};
+                assert_eq!(result["stepOk"], true);
+                assert_ne!(a["runId"], before["runId"]);
+                let hash = Sha256::digest(std::fs::read(&exe).unwrap());
+                for row in [a, b] {
+                    assert_ne!(row["reused"], true);
+                    let dir = Path::new(row["runDirectory"].as_str().unwrap());
+                    let record: Value =
+                        serde_json::from_slice(&std::fs::read(dir.join("case.json")).unwrap())
+                            .unwrap();
+                    assert_eq!(record["build"]["sha256"], format!("{hash:x}"));
                 }
             }
             "stop" => {
