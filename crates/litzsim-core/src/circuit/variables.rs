@@ -341,9 +341,11 @@ impl Circuit {
                             |problem| parameter_error(id, parameter_path(id, key), problem);
                         let expression = Expression::parse(source, false).map_err(failure)?;
                         let value = expression.scalar(values).map_err(failure)?;
-                        if let Some(expected) = parameter_unit(&part.kind, key).filter(|unit| {
-                            expression::is_literal_unit(unit) || matches!(*unit, "s" | "deg")
-                        }) && let Some(unit) = expression.literal_unit(source)
+                        if let Some(expected) =
+                            parameter_unit(definition.kind, key).filter(|unit| {
+                                expression::is_literal_unit(unit) || matches!(*unit, "s" | "deg")
+                            })
+                            && let Some(unit) = expression.literal_unit(source)
                             && !unit.eq_ignore_ascii_case(expected)
                         {
                             return Err(Error::parameter_domain(

@@ -1,7 +1,7 @@
 use super::control::Equation;
 use super::{Clock, Kind, checked_series_resistance, device_kind, same_clock_time, sine_voltage};
 use crate::circuit::timing::{TickClock, periodic_clock};
-use crate::circuit::{Document, Error};
+use crate::circuit::{Document, Error, PartKind};
 use serde::Serialize;
 
 const MAX_POINTS: usize = 256;
@@ -40,9 +40,10 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
         hold_samples: false,
         decimated: false,
     };
-    match part.kind.as_str() {
-        "constant" | "step" | "ramp" => {
-            let equation = Equation::from_part(id, part)?;
+    use PartKind::*;
+    match part.kind() {
+        Constant | Step | Ramp => {
+            let equation = Equation::from_part(document, id, part, "out")?;
             let clock = part.sample_timing(id)?.as_ref().map_or_else(
                 || {
                     Ok(TickClock::fixed(
@@ -74,7 +75,7 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
             preview.points = points;
             preview.decimated = decimated;
         }
-        "pwm" => {
+        Pwm => {
             preview.unit = "1";
             let clock = Clock::from_part(id, part, 0)?;
             let state = |time| u8::from(clock.is_high(time)) as f64;
@@ -101,7 +102,7 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
             }
             preview.points = points;
         }
-        "dc" | "sine" | "timedSwitch" => {
+        Dc | Sine | TimedSwitch => {
             checked_series_resistance(id, part)?;
             preview.points = match device_kind(id, part)? {
                 Kind::Dc(voltage) => vec![[0.0, voltage], [stop, voltage]],

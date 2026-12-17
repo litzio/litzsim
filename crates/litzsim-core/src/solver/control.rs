@@ -6,10 +6,8 @@ use crate::circuit::timing::{
     schedule,
 };
 use crate::circuit::{
-    CLARKE_KINDS, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND, PARK_KINDS,
-    PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity, SIGNAL_CURRENT_KIND,
-    SIGNAL_VOLTAGE_KIND, SampleTiming, ScalarEvaluator, TRANSFER_FUNCTION_KIND, TransferFunction,
-    math_block, part_definition, zero_pin_enabled,
+    Document, Error, MAX_TRANSFER_ORDER, PHASE_SHIFT_GATES, Part, PartKind, PinKind,
+    RecordQuantity, SampleTiming, ScalarEvaluator, TransferFunction, math_block, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
@@ -37,17 +35,18 @@ impl TransformOutput {
             .get("alignment")
             .and_then(serde_json::Value::as_str)
             == Some("sin");
-        match (part.kind.as_str(), pin) {
-            ("abcToAlphaBeta", "alpha") => Self::ClarkeAlpha,
-            ("abcToAlphaBeta", "beta") => Self::ClarkeBeta,
-            ("abcToAlphaBeta", "zero") => Self::ClarkeZero,
-            ("alphaBetaToAbc", "a") => Self::PhaseA,
-            ("alphaBetaToAbc", "b") => Self::PhaseB,
-            ("alphaBetaToAbc", "c") => Self::PhaseC,
-            ("alphaBetaToDq", "d") => Self::ParkD { sin_aligned },
-            ("alphaBetaToDq", "q") => Self::ParkQ { sin_aligned },
-            ("dqToAlphaBeta", "alpha") => Self::InverseParkAlpha { sin_aligned },
-            ("dqToAlphaBeta", "beta") => Self::InverseParkBeta { sin_aligned },
+        use PartKind::*;
+        match (part.kind(), pin) {
+            (AbcToAlphaBeta, "alpha") => Self::ClarkeAlpha,
+            (AbcToAlphaBeta, "beta") => Self::ClarkeBeta,
+            (AbcToAlphaBeta, "zero") => Self::ClarkeZero,
+            (AlphaBetaToAbc, "a") => Self::PhaseA,
+            (AlphaBetaToAbc, "b") => Self::PhaseB,
+            (AlphaBetaToAbc, "c") => Self::PhaseC,
+            (AlphaBetaToDq, "d") => Self::ParkD { sin_aligned },
+            (AlphaBetaToDq, "q") => Self::ParkQ { sin_aligned },
+            (DqToAlphaBeta, "alpha") => Self::InverseParkAlpha { sin_aligned },
+            (DqToAlphaBeta, "beta") => Self::InverseParkBeta { sin_aligned },
             _ => unreachable!("transform output pin"),
         }
     }
@@ -178,10 +177,16 @@ impl Equation {
             || matches!(self, Self::TransferFunction(space) if space.feedthrough() == 0.0)
     }
 
-    pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
+    pub(super) fn from_part(
+        document: &Document,
+        id: &str,
+        part: &Part,
+        pin: &str,
+    ) -> Result<Self, Error> {
+        use PartKind::*;
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
-        Ok(match part.kind.as_str() {
-            "sine" => {
+        Ok(match part.kind() {
+            Sine => {
                 let signed = part.parameters["thetaOutput"].as_str() == Some("minusPiToPi");
                 let degrees = param("phase_deg") % 360.0;
                 let phase = if signed {
@@ -197,10 +202,10 @@ impl Equation {
                     signed,
                 }
             }
-            "voltageSensor" => Self::Sensor(RecordQuantity::Voltage, param("gain")),
-            "currentSensor" => Self::Sensor(RecordQuantity::Current, param("gain")),
-            "constant" => Self::Constant(param("value")),
-            "step" => {
+            VoltageSensor => Self::Sensor(RecordQuantity::Voltage, param("gain")),
+            CurrentSensor => Self::Sensor(RecordQuantity::Current, param("gain")),
+            Constant => Self::Constant(param("value")),
+            Step => {
                 let at = param("stepTime_s");
                 if at < 0.0 {
                     return Err(Error::invalid(id, "stepTime_s must be nonnegative"));
@@ -211,7 +216,7 @@ impl Equation {
                     after: param("after"),
                 }
             }
-            "ramp" => {
+            Ramp => {
                 let start = param("startTime_s");
                 let slope = param("slope_per_s");
                 let final_value = param("finalValue");
@@ -224,20 +229,20 @@ impl Equation {
                     final_value,
                 }
             }
-            "sum" => Self::Sum(part.sum().expect("validated sum").signs().collect()),
-            "multiply" => Self::Multiply,
-            "divide" => Self::Divide,
-            "sin" => Self::Sin,
-            "cos" => Self::Cos,
-            "atan2" => Self::Atan2,
-            crate::circuit::AC_INJECTION_KIND => Self::Gain(1.0),
-            "gain" => Self::Gain(param("gain")),
-            "limiter" | "integrator" | "pi" => {
+            Sum => Self::Sum(part.sum().expect("validated sum").signs().collect()),
+            Multiply => Self::Multiply,
+            Divide => Self::Divide,
+            Sin => Self::Sin,
+            Cos => Self::Cos,
+            Atan2 => Self::Atan2,
+            AcInjection => Self::Gain(1.0),
+            Gain => Self::Gain(param("gain")),
+            Limiter | Integrator | Pi => {
                 let (min, max) = (param("min"), param("max"));
                 if min > max {
-                    let name = match part.kind.as_str() {
-                        "limiter" => "Limiter",
-                        "integrator" => "Integrator",
+                    let name = match part.kind() {
+                        Limiter => "Limiter",
+                        Integrator => "Integrator",
                         _ => "PI",
                     };
                     return Err(Error::invalid(
@@ -245,13 +250,13 @@ impl Equation {
                         format!("{name} min must not exceed max"),
                     ));
                 }
-                match part.kind.as_str() {
-                    "integrator" => Self::Integrator {
+                match part.kind() {
+                    Integrator => Self::Integrator {
                         state: param("initialValue").clamp(min, max),
                         min,
                         max,
                     },
-                    "pi" => Self::Pi {
+                    Pi => Self::Pi {
                         state: param("initialIntegral"),
                         kp: param("kp"),
                         ki: param("ki"),
@@ -261,14 +266,14 @@ impl Equation {
                     _ => Self::Limiter { min, max },
                 }
             }
-            "pwm" => Self::Pwm,
-            "dutyPwm" => Self::DutyPwm { duty: 0.0 },
-            PHASE_SHIFT_PWM_KIND => Self::PhaseShiftPwm { outputs: 0 },
-            DIGITAL_PWM_KIND => Self::DigitalPwm {
+            Pwm => Self::Pwm,
+            DutyPwm => Self::DutyPwm { duty: 0.0 },
+            PhaseShiftPwm => Self::PhaseShiftPwm { outputs: 0 },
+            DigitalPwm => Self::DigitalPwm {
                 shadow: DigitalSettings::read(id, part)?.initial_duty,
                 outputs: usize::MAX,
             },
-            "carrier" => {
+            Carrier => {
                 let waveform = param("waveform");
                 let frequency = param("frequency_Hz");
                 let amplitude = param("amplitude_pp");
@@ -293,13 +298,26 @@ impl Equation {
                     phase: phase_deg / 360.0,
                 }
             }
-            "comparator" => Self::Comparator,
-            "sampler" => Self::Sampler,
-            NOT_KIND => Self::Not { digital: false },
-            TRANSFER_FUNCTION_KIND => Self::TransferFunction(TransferState::new(
-                &TransferFunction::read(id, &part.parameters)?,
+            Comparator => Self::Comparator,
+            Sampler => Self::Sampler,
+            Not => Self::Not { digital: false },
+            TransferFunction => Self::TransferFunction(TransferState::new(
+                &crate::circuit::TransferFunction::read(id, &part.parameters)?,
             )),
-            _ => unreachable!("control library and equations use the same block types"),
+            MathFunction => {
+                let program = document.circuit().math_programs.get(id).ok_or_else(|| {
+                    Error::invalid(id, "Math function requires a compiled expression")
+                })?;
+                Self::MathFunction(Box::new(ScalarEvaluator::new(program.clone())))
+            }
+            AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
+                Self::Transform(TransformOutput::new(part, pin))
+            }
+            Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
+            | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => {
+                unreachable!("control library and equations use the same block types")
+            }
         })
     }
 
@@ -985,31 +1003,41 @@ impl<'a> Control<'a> {
         let mut extra_outputs = BTreeMap::new();
         let mut extras = Vec::new();
         for (owner, &(id, part)) in parts.iter().enumerate() {
-            let kind = part.kind.as_str();
-            if matches!(kind, DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND) {
-                primary_pins[owner] = "shadow";
-                let outputs: &[_] = if kind == DIGITAL_PWM_KIND {
-                    &digital_pwm::OUTPUTS
-                } else {
-                    &PHASE_SHIFT_GATES
-                };
-                for &name in outputs {
-                    extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
-                    extras.push((owner, name));
+            use PartKind::*;
+            let kind = part.kind();
+            match kind {
+                DigitalPwm | PhaseShiftPwm => {
+                    primary_pins[owner] = "shadow";
+                    let outputs: &[_] = if kind == DigitalPwm {
+                        &digital_pwm::OUTPUTS
+                    } else {
+                        &PHASE_SHIFT_GATES
+                    };
+                    for &name in outputs {
+                        extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
+                        extras.push((owner, name));
+                    }
                 }
-            } else if kind == "sine" {
-                primary_pins[owner] = "theta";
-            } else if CLARKE_KINDS.contains(&kind) || PARK_KINDS.contains(&kind) {
-                let definition = part_definition(kind).expect("transform definition");
-                let mut pins = definition.pins.iter().copied().filter(|&pin| {
-                    definition.pin_kind(pin) == PinKind::SignalOutput
-                        && (pin != "zero" || zero_pin_enabled(&part.parameters))
-                });
-                primary_pins[owner] = pins.next().expect("transform output");
-                for name in pins {
-                    extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
-                    extras.push((owner, name));
+                Sine => primary_pins[owner] = "theta",
+                AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
+                    let definition = kind.definition();
+                    let mut pins = definition.pins.iter().copied().filter(|&pin| {
+                        definition.pin_kind(pin) == PinKind::SignalOutput
+                            && (pin != "zero" || zero_pin_enabled(&part.parameters))
+                    });
+                    primary_pins[owner] = pins.next().expect("transform output");
+                    for name in pins {
+                        extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
+                        extras.push((owner, name));
+                    }
                 }
+                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+                | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
+                | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {}
             }
         }
         // Scoped input ports are sources on the drawing but have no compiled slot.
@@ -1023,8 +1051,8 @@ impl<'a> Control<'a> {
         let extra = |slot: usize| slot.checked_sub(parts.len()).map(|i| extras[i]);
         let scheduled_kind = |slot| {
             extra(slot).and_then(|(owner, _)| {
-                let kind = parts[owner].1.kind.as_str();
-                matches!(kind, DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND).then_some(kind)
+                let kind = parts[owner].1.kind();
+                matches!(kind, PartKind::DigitalPwm | PartKind::PhaseShiftPwm).then_some(kind)
             })
         };
         let is_scheduled_output = |slot| scheduled_kind(slot).is_some();
@@ -1049,10 +1077,21 @@ impl<'a> Control<'a> {
             })
         };
         for (id, part) in &circuit.parts {
-            let power_pin = match part.kind.as_str() {
-                "variableResistor" => Some("r"),
-                SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => Some("in"),
-                _ => None,
+            let power_pin = {
+                use PartKind::*;
+                match part.kind() {
+                    VariableResistor => Some("r"),
+                    SignalVoltage | SignalCurrent => Some("in"),
+                    Nmos => None,
+                    Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground
+                    | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
+                    | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+                    | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
+                    | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+                    | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                    | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+                    | OutputPort | Subcircuit => continue,
+                }
             };
             if let Some(input) = power_pin {
                 let driver = signal_input(id, input, "a signal output")?;
@@ -1071,14 +1110,11 @@ impl<'a> Control<'a> {
                 }
                 continue;
             }
-            if part.kind != "nmos" {
-                continue;
-            }
             let terminal = format!("{id}.g");
             let mut driver = signal_input(id, "g", "a gate driver")?;
             // A NOT chain switches the gate at its source's own transitions.
             let mut inverters: Vec<usize> = Vec::new();
-            while driver < parts.len() && parts[driver].1.kind == NOT_KIND {
+            while driver < parts.len() && parts[driver].1.kind() == PartKind::Not {
                 if let Some(start) = inverters.iter().position(|&i| i == driver) {
                     let ids: Vec<_> = inverters[start..].iter().map(|&i| parts[i].0).collect();
                     return Err(Error::invalid(
@@ -1089,7 +1125,7 @@ impl<'a> Control<'a> {
                 inverters.push(driver);
                 driver = signal_input(parts[driver].0, "in", "a signal output")?;
             }
-            let source = if scheduled_kind(driver) == Some(PHASE_SHIFT_PWM_KIND) {
+            let source = if scheduled_kind(driver) == Some(PartKind::PhaseShiftPwm) {
                 GateSource::PhaseShift {
                     pwm: output_name(driver).0,
                     output: driver,
@@ -1105,9 +1141,9 @@ impl<'a> Control<'a> {
                 }
             } else {
                 let (source_id, pin) = output_name(driver);
-                match parts[indices[source_id]].1.kind.as_str() {
-                    "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
-                    "comparator" => GateSource::Comparator { output: driver },
+                match parts[indices[source_id]].1.kind() {
+                    PartKind::Pwm | PartKind::DutyPwm => GateSource::Pwm(source_id),
+                    PartKind::Comparator => GateSource::Comparator { output: driver },
                     _ => {
                         let Some(&not) = inverters.last() else {
                             return Err(Error::invalid(
@@ -1147,7 +1183,7 @@ impl<'a> Control<'a> {
             {
                 let driver = signal_input(id, &pin, "a signal output")?;
                 if let Some(kind) = scheduled_kind(driver)
-                    && part.kind != NOT_KIND
+                    && part.kind() != PartKind::Not
                 {
                     let (source, output) = output_name(driver);
                     return Err(gate_consumer_error(
@@ -1159,10 +1195,10 @@ impl<'a> Control<'a> {
                 }
                 inputs.push(driver);
             }
-            if part.record.output && part.kind != PHASE_SHIFT_PWM_KIND {
+            if part.record.output && part.kind() != PartKind::PhaseShiftPwm {
                 recorded.push(blocks.len());
             }
-            if part.kind == "sampler" {
+            if part.kind() == PartKind::Sampler {
                 samplers.push(Sampler {
                     index: blocks.len(),
                     clock: LocalClock::new(
@@ -1174,24 +1210,12 @@ impl<'a> Control<'a> {
                 });
             }
             let name = primary_pins[owner];
-            let equation = if part.kind == math_block::KIND {
-                let program = circuit.math_programs.get(id).ok_or_else(|| {
-                    Error::invalid(id, "Math function requires a compiled expression")
-                })?;
-                Equation::MathFunction(Box::new(ScalarEvaluator::new(program.clone())))
-            } else if CLARKE_KINDS.contains(&part.kind.as_str())
-                || PARK_KINDS.contains(&part.kind.as_str())
-            {
-                Equation::Transform(TransformOutput::new(part, name))
-            } else {
-                let mut equation = Equation::from_part(id, part)?;
-                if let Equation::DigitalPwm { outputs, .. } = &mut equation {
-                    *outputs = extra_outputs[&format!("{id}.{}", digital_pwm::OUTPUTS[0])];
-                } else if let Equation::PhaseShiftPwm { outputs } = &mut equation {
-                    *outputs = extra_outputs[&format!("{id}.{}", PHASE_SHIFT_GATES[0])];
-                }
-                equation
-            };
+            let mut equation = Equation::from_part(document, id, part, name)?;
+            if let Equation::DigitalPwm { outputs, .. } = &mut equation {
+                *outputs = extra_outputs[&format!("{id}.{}", digital_pwm::OUTPUTS[0])];
+            } else if let Equation::PhaseShiftPwm { outputs } = &mut equation {
+                *outputs = extra_outputs[&format!("{id}.{}", PHASE_SHIFT_GATES[0])];
+            }
             blocks.push(Block {
                 id,
                 name,
@@ -1210,7 +1234,7 @@ impl<'a> Control<'a> {
                 recorded.push(blocks.len());
             }
             let (equation, inputs) =
-                if matches!(part.kind.as_str(), DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND) {
+                if matches!(part.kind(), PartKind::DigitalPwm | PartKind::PhaseShiftPwm) {
                     (Equation::ScheduledOutput, Vec::new())
                 } else {
                     (
@@ -1224,7 +1248,7 @@ impl<'a> Control<'a> {
                 equation,
                 sensor_device: usize::MAX,
                 inputs,
-                deferred: part.kind == PHASE_SHIFT_PWM_KIND,
+                deferred: part.kind() == PartKind::PhaseShiftPwm,
                 clock: None,
                 observed: part.record.output,
                 sample_input: false,
@@ -1346,7 +1370,7 @@ impl<'a> Control<'a> {
             let timing = resolve_timing(index, block.id, part, &block.inputs, &mut timings)?;
             let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
                 || block.inputs.iter().any(|&driver| blocks[driver].deferred);
-            if part.kind == DIGITAL_PWM_KIND {
+            if part.kind() == PartKind::DigitalPwm {
                 check_isr_inputs(&blocks, &parts, &indices, index)?;
             }
             if let Some(timing) = timing
@@ -2972,15 +2996,15 @@ fn not(input: f64) -> f64 {
     f64::from(input == 0.0)
 }
 
-fn scheduled_pwm_name(kind: &str) -> &str {
-    if kind == DIGITAL_PWM_KIND {
+fn scheduled_pwm_name(kind: PartKind) -> &'static str {
+    if kind == PartKind::DigitalPwm {
         "digital PWM"
     } else {
         "phase-shift PWM"
     }
 }
 
-fn digital_not_consumer_error(id: &str, pin: &str, source: &str, kind: &str) -> Error {
+fn digital_not_consumer_error(id: &str, pin: &str, source: &str, kind: PartKind) -> Error {
     let name = scheduled_pwm_name(kind);
     Error::invalid(
         id,
@@ -2991,7 +3015,7 @@ fn digital_not_consumer_error(id: &str, pin: &str, source: &str, kind: &str) -> 
     )
 }
 
-fn gate_consumer_error(id: &str, pin: &str, source: &str, kind: &str) -> Error {
+fn gate_consumer_error(id: &str, pin: &str, source: &str, kind: PartKind) -> Error {
     let name = scheduled_pwm_name(kind);
     Error::invalid(
         id,

@@ -1,8 +1,6 @@
-use super::{
-    Block, Control, DIGITAL_PWM_KIND, Document, Error, SampleTiming, TAU, same_clock_time,
-};
+use super::{Block, Control, Document, Error, SampleTiming, TAU, same_clock_time};
 use crate::circuit::{
-    AC_INJECTION_KIND, Connections, signal_path,
+    Connections, PartKind, signal_path,
     timing::{Rate, switching_rate},
 };
 
@@ -145,7 +143,7 @@ pub(in crate::solver) fn require_block(document: &Document, id: &str) -> Result<
         .circuit()
         .parts
         .get(id)
-        .is_some_and(|p| p.kind == AC_INJECTION_KIND)
+        .is_some_and(|p| p.kind() == PartKind::AcInjection)
     {
         Ok(())
     } else {
@@ -173,7 +171,9 @@ pub(super) fn reference(
     for (i, block) in blocks.iter().enumerate().filter(|(i, _)| path[*i]) {
         let part = &parts[block.id];
         let timing = part.sample_timing(block.id)?;
-        if part.kind == DIGITAL_PWM_KIND || matches!(timing, Some(SampleTiming::PwmIsr { .. })) {
+        if part.kind() == PartKind::DigitalPwm
+            || matches!(timing, Some(SampleTiming::PwmIsr { .. }))
+        {
             // Only a sampler separates the external signal from the ISR.
             let mut seen = vec![false; blocks.len()];
             let mut pending = vec![i];
@@ -181,7 +181,9 @@ pub(super) fn reference(
                 if j == target {
                     return Err(unsupported("cannot inject directly inside a PWM ISR"));
                 }
-                if !std::mem::replace(&mut seen[j], true) && parts[blocks[j].id].kind != "sampler" {
+                if !std::mem::replace(&mut seen[j], true)
+                    && parts[blocks[j].id].kind() != PartKind::Sampler
+                {
                     pending.extend(&blocks[j].inputs);
                 }
             }

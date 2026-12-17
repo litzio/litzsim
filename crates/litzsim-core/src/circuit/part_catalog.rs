@@ -404,7 +404,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             (
                 name.clone(),
                 ParameterInfo {
-                    unit: parameter_unit(kind.as_str(), name),
+                    unit: parameter_unit(kind, name),
                     default: value.clone(),
                     choices,
                     used_when: None,
@@ -545,7 +545,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     })
 }
 
-pub(crate) fn parameter_unit(kind: &str, key: &str) -> Option<&'static str> {
+pub(crate) fn parameter_unit(kind: PartKind, key: &str) -> Option<&'static str> {
     match key.rsplit_once('_').map(|(_, suffix)| suffix) {
         Some("V") => return Some("V"),
         Some("A") => return Some("A"),
@@ -559,8 +559,8 @@ pub(crate) fn parameter_unit(kind: &str, key: &str) -> Option<&'static str> {
     Some(match key {
         "slope_per_s" => "signal/s",
         key if key.ends_with("_s") => "s",
-        "gain" if PartKind::parse(kind) == Some(SignalVoltage) => "V/signal",
-        "gain" if PartKind::parse(kind) == Some(SignalCurrent) => "A/signal",
+        "gain" if kind == SignalVoltage => "V/signal",
+        "gain" if kind == SignalCurrent => "A/signal",
         TURNS_RATIO | "duty" | "initialDuty" | "initiallyClosed" | "gain" | "inputCount"
         | "waveform" | "kp" => "1",
         "ki" => "1/s",

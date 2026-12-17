@@ -6,9 +6,8 @@ use super::{
     component_root, device_kind,
 };
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, PinKind, Record, RecordQuantity,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
-    part_definition,
+    Connections, Document, Error, PartKind, PinKind, Record, RecordQuantity, TRANSFORMER_PINS,
+    TURNS_RATIO,
 };
 use std::collections::BTreeMap;
 
@@ -56,11 +55,11 @@ pub(super) fn assemble<'a>(
     let mut modeled_parts = circuit
         .parts
         .iter()
-        .filter(|(_, part)| part.kind != "label")
+        .filter(|(_, part)| part.kind() != PartKind::Label)
         .peekable();
     let signal_only = modeled_parts.peek().is_some()
         && modeled_parts.all(|(id, part)| {
-            let definition = part_definition(&part.kind).expect("validated part");
+            let definition = part.kind().definition();
             signal_probes.contains_key(id.as_str())
                 || definition.is_control() && definition.measurement.is_none()
         });
@@ -89,46 +88,58 @@ pub(super) fn assemble<'a>(
     let mut clocks = Vec::new();
     let mut clock_indices = BTreeMap::new();
     for (id, part) in &circuit.parts {
-        if matches!(part.kind.as_str(), "pwm" | "dutyPwm" | DIGITAL_PWM_KIND) {
-            let output = control.expect("PWM is a control block").output_index(id);
-            clock_indices.insert(id.as_str(), clocks.len());
-            clocks.push(Clock::from_part(id, part, output)?);
+        use PartKind::*;
+        match part.kind() {
+            Pwm | DutyPwm | DigitalPwm => {
+                let output = control.expect("PWM is a control block").output_index(id);
+                clock_indices.insert(id.as_str(), clocks.len());
+                clocks.push(Clock::from_part(id, part, output)?);
+            }
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+            | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+            | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
+            | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+            | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
+            | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
         }
     }
     for (id, part) in &circuit.parts {
-        if matches!(part.kind.as_str(), "ground" | "label" | TRANSFORMER_KIND)
-            || signal_probes.contains_key(id.as_str())
+        if matches!(
+            part.kind(),
+            PartKind::Ground | PartKind::Label | PartKind::IdealTransformer
+        ) || signal_probes.contains_key(id.as_str())
         {
             continue;
         }
-        let definition = part_definition(&part.kind).expect("validated part");
-        let is_control = definition.is_control();
-        if is_control && definition.measurement.is_none() {
+        let definition = part.kind().definition();
+        if definition.is_control() && definition.measurement.is_none() {
             continue;
         }
         let series_resistance = checked_series_resistance(id, part)?;
-        let kind = if part.kind == "nmos" {
-            let (source, inverted) = control.expect("NMOS has a control output").gate(id);
-            let gate = match source {
-                GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
-                GateSource::Digital { pwm, b } => Gate::Digital {
-                    clock: clock_indices[pwm],
-                    b,
-                },
-                GateSource::Comparator { output } | GateSource::PhaseShift { output, .. } => {
-                    Gate::Comparator {
-                        output,
-                        high: false,
+        let kind = match part.kind() {
+            PartKind::Nmos => {
+                let (source, inverted) = control.expect("NMOS has a control output").gate(id);
+                let gate = match source {
+                    GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
+                    GateSource::Digital { pwm, b } => Gate::Digital {
+                        clock: clock_indices[pwm],
+                        b,
+                    },
+                    GateSource::Comparator { output } | GateSource::PhaseShift { output, .. } => {
+                        Gate::Comparator {
+                            output,
+                            high: false,
+                        }
                     }
-                }
-            };
-            Kind::Nmos(Drive {
-                gate,
-                inverted,
-                held: false,
-            })
-        } else if part.kind == "variableResistor" {
-            Kind::Resistance {
+                };
+                Kind::Nmos(Drive {
+                    gate,
+                    inverted,
+                    held: false,
+                })
+            }
+            PartKind::VariableResistor => Kind::Resistance {
                 // Sensor-dependent commands start open for the initial sensor read.
                 ohms: f64::INFINITY,
                 input: Some(
@@ -136,21 +147,16 @@ pub(super) fn assemble<'a>(
                         .expect("resistor has a control output")
                         .power_input(id),
                 ),
-            }
-        } else if matches!(
-            part.kind.as_str(),
-            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
-        ) {
-            Kind::SignalSource {
+            },
+            PartKind::SignalVoltage | PartKind::SignalCurrent => Kind::SignalSource {
                 input: control
                     .expect("source has a control output")
                     .power_input(id),
                 gain: part.parameters["gain"].as_f64().expect("validated gain"),
-                voltage: part.kind == SIGNAL_VOLTAGE_KIND,
+                voltage: part.kind() == PartKind::SignalVoltage,
                 ramp: Default::default(),
-            }
-        } else {
-            device_kind(id, part)?
+            },
+            _ => device_kind(id, part)?,
         };
         let (p, n) = match definition.measurement {
             Some(probe) => (probe.from_pin, probe.to_pin),
@@ -189,7 +195,7 @@ pub(super) fn assemble<'a>(
     }
     // Preserve branch order and keep two-ports after the single-port devices.
     for (id, part) in &circuit.parts {
-        if part.kind != TRANSFORMER_KIND {
+        if part.kind() != PartKind::IdealTransformer {
             continue;
         }
         let [p, n, p2, n2] = TRANSFORMER_PINS.map(|pin| pin_node(id.as_str(), pin));

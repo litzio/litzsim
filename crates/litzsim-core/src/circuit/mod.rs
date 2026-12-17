@@ -31,7 +31,6 @@ pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
 pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot, write_export};
 pub(crate) use library::PinKind;
-pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{
     Measurement, PART_KINDS, PartDefinition, PartKind, RecordQuantity, part_definition,
 };
@@ -55,11 +54,7 @@ use std::{fmt, sync::Arc};
 #[cfg(test)]
 use library::PORT_KINDS;
 use library::PORT_SIDES;
-pub(crate) use library::{
-    AC_INJECTION_KIND, DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
-    TRANSFORMER_PINS, TURNS_RATIO,
-};
+pub(crate) use library::{PHASE_SHIFT_GATES, TRANSFORMER_PINS, TURNS_RATIO};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -362,7 +357,7 @@ fn name_is_visible(show_name: &Option<bool>) -> bool {
 }
 
 impl Part {
-    fn kind(&self) -> PartKind {
+    pub(crate) fn kind(&self) -> PartKind {
         self.kind.known().expect("validated part")
     }
 
@@ -506,7 +501,7 @@ impl Part {
     pub(crate) fn math_input_count(&self) -> Option<usize> {
         (self.kind.known() == Some(PartKind::MathFunction)).then(|| {
             math_block::input_count(
-                math_block::KIND,
+                PartKind::MathFunction.as_str(),
                 self.parameters.get(math_block::INPUT_COUNT),
             )
             .expect("validated input count")
