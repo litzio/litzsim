@@ -1,5 +1,7 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod recording;
 use super::*;
+use recording::Recorder;
 use std::collections::BTreeSet;
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
@@ -1287,10 +1289,8 @@ fn observe_interval<'a>(
     closes: bool,
     method: IntegrationMethod,
     endpoint_edges: &mut Vec<ComparatorEdge>,
-    probes: &[(usize, RecordQuantity)],
-    record_from: Option<f64>,
     mut command: Option<&mut CommandTrace<'_>>,
-    wave: &mut Waveform,
+    recorder: &mut Recorder,
 ) -> Result<(), Error> {
     let monitor = control.has_monitor();
     let mut cursor = time;
@@ -1372,10 +1372,10 @@ fn observe_interval<'a>(
             endpoint_edges.append(&mut edges);
             return Ok(());
         }
-        let record = record_from.is_some_and(|start| next >= start);
+        let limits = recorder.observer(next);
         let read = read_for_devices(devices, &rows.x);
-        if record {
-            push_row(wave, devices, probes, Some(control), next, &rows.x)?;
+        if limits.left() {
+            recorder.push_row(devices, Some(control), next, &rows.x)?;
         }
         let mut trial = control.clone();
         trial.take_scratch(control);
@@ -1418,12 +1418,12 @@ fn observe_interval<'a>(
         // shows those. Other controls stay at their accepted values, so a
         // continuous signal does not step back at the next boundary.
         control.take_scratch(&mut trial);
-        let held = record.then(|| control.recorded_values(next).collect::<Vec<_>>());
+        let held = limits
+            .left()
+            .then(|| control.recorded_values(next).collect::<Vec<_>>());
         control.retain_observation_event(&trial, cursor, next);
-        if let Some(held) = held
-            && control.recorded_values(next).ne(held)
-        {
-            push_row(wave, devices, probes, Some(control), next, &rows.x)?;
+        if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
+            recorder.push_row(devices, Some(control), next, &rows.x)?;
         }
         if last {
             return Ok(());
@@ -1672,6 +1672,8 @@ fn advance<'a>(
     mut command: Option<&mut CommandTrace<'_>>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
+    let (prefix, mut changes) = resume.unzip();
+    let mut recorder = Recorder::new(&state, prefix)?;
     let State {
         document,
         has_signal_probes,
@@ -1700,7 +1702,6 @@ fn advance<'a>(
     let settings = &document.circuit().simulation;
     let base_method = settings.integration_method;
     let stop = settings.stop_time_s;
-    let output_start = document.output_start_s();
     let grid_time = |tick: u64| {
         if tick % divisions == 0 {
             (tick / divisions) as f64 * settings.time_step_s
@@ -1708,26 +1709,6 @@ fn advance<'a>(
             tick as f64 * step
         }
     };
-    let stride = settings
-        .output_step_s
-        .map(|output| ((output / settings.time_step_s).round() as u64).saturating_mul(divisions));
-    let record = |tick, at| {
-        at >= output_start
-            && (at == stop
-                || stride.is_none_or(|stride| {
-                    same_clock_time(at, grid_time(tick)) && tick % stride == 0
-                }))
-    };
-    let probes = devices
-        .iter()
-        .enumerate()
-        .flat_map(|(i, d)| {
-            [RecordQuantity::Voltage, RecordQuantity::Current]
-                .into_iter()
-                .filter(move |&q| d.record.enabled(q))
-                .map(move |q| (i, q))
-        })
-        .collect::<Vec<_>>();
     let switches = devices
         .iter()
         .filter_map(|d| match d.kind {
@@ -1770,27 +1751,6 @@ fn advance<'a>(
         .as_ref()
         .is_some_and(Control::has_observation_events);
 
-    let mut changes = None;
-    let mut wave = if let Some((prefix, values)) = resume {
-        changes = Some(values);
-        prefix
-            .branch()
-            .map_err(|e| Error::new("ioError", e.to_string()))?
-    } else {
-        let channels = probes.iter().map(|&(i, q)| {
-            let unit = q.unit();
-            Channel {
-                name: Channel::part_name(devices[i].id, unit),
-                unit: unit.into(),
-            }
-        });
-        let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
-        check_channel_names(&wave, has_signal_probes)?;
-        let output_step = step * stride.unwrap_or(1).max(1) as f64;
-        wave.reserve_rows((((stop - output_start) / output_step) as usize).saturating_add(1));
-
-        wave
-    };
     let mut rows = Rows::new(size, step, &devices);
     rows.x = x;
     rows.gauges = gauges;
@@ -1870,16 +1830,9 @@ fn advance<'a>(
         if until == Some(tick) && on_grid {
             break;
         }
-        let left_recorded = time != 0. && (boundary || natural.is_some()) && record(tick, time);
-        if left_recorded {
-            push_row(
-                &mut wave,
-                &devices,
-                &probes,
-                control.as_ref(),
-                time,
-                &rows.x,
-            )?;
+        let limits = recorder.boundary(time, tick, on_grid, boundary || natural.is_some());
+        if limits.left() {
+            recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
         }
         dirty.fill(time == 0.);
         let mut control_changed = false;
@@ -2085,15 +2038,8 @@ fn advance<'a>(
                 *until = time + step;
             }
         }
-        if (time == 0. && output_start == 0.) || left_recorded && (switching || control_changed) {
-            push_row(
-                &mut wave,
-                &devices,
-                &probes,
-                control.as_ref(),
-                time,
-                &rows.x,
-            )?;
+        if limits.right(switching || control_changed) {
+            recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
         }
         if time == stop {
             break;
@@ -2262,10 +2208,8 @@ fn advance<'a>(
                 closes,
                 method,
                 &mut crossings,
-                &probes,
-                stride.is_none().then_some(output_start),
                 command.as_deref_mut(),
-                &mut wave,
+                &mut recorder,
             )?;
         }
         rows.commit(&mut devices);
@@ -2296,7 +2240,7 @@ fn advance<'a>(
             unchecked_divisions,
             division_warnings,
         },
-        wave,
+        recorder.wave,
     ))
 }
 

@@ -527,28 +527,6 @@ fn sensor_device_count(devices: &[Device<'_>]) -> usize {
     devices.partition_point(|d| d.transformer().is_none())
 }
 
-fn push_row(
-    wave: &mut Waveform,
-    devices: &[Device<'_>],
-    probes: &[(usize, RecordQuantity)],
-    control: Option<&Control<'_>>,
-    time: f64,
-    x: &[f64],
-) -> Result<(), Error> {
-    let signals = probes
-        .iter()
-        .map(|&(index, quantity)| devices[index].signal(quantity, x))
-        .chain(
-            control
-                .into_iter()
-                .flat_map(|control| control.recorded_values(time)),
-        );
-    if !wave.push(time, signals) {
-        return Err(Error::new("simulationFailed", "Non-finite waveform value"));
-    }
-    Ok(())
-}
-
 /// One circuit solve. `h` is the step from the previous sample: zero at the
 /// start and for the right limit at a switch edge, where inductors hold their
 /// current and capacitors their voltage. PWM states are those at `interior`.
