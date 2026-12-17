@@ -26,6 +26,8 @@ INTEGRATION_METHODS = {"be": "backwardEuler", "trap": "trapezoidal"}
 
 def method_input(source, output, method):
     circuit = json.loads(source.read_text(encoding="utf-8"))
+    if source == CASES["buck_analog_pi"]:
+        circuit["parts"]["L1"]["parameters"]["initialCurrent_A"] = 1.85
     circuit["simulation"]["integrationMethod"] = INTEGRATION_METHODS[method]
     output.write_text(json.dumps(circuit, indent=2) + "\n", encoding="utf-8")
     return output
