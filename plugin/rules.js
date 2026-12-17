@@ -956,8 +956,8 @@ export function panelShortcut(event) {
 // it over the screen `channel`; the waveform screen reads the data from the core.
 export const WAVEFORM_SCREEN = "waveform";
 export const RESULT_KEY = "lastResult";
-/** File action IDs of the manifest. Litzio hands both to the circuit screen (`main`). */
-export const FILE_ACTIONS = { circuit: "open-circuit", waveform: "open-waveform" };
+/** The manifest's file action that Litzio hands to the circuit screen (`main`). */
+export const OPEN_CIRCUIT_ACTION = "open-circuit";
 
 const text = value => typeof value === "string" && value.length > 0;
 
@@ -1028,15 +1028,14 @@ function circuitStorageKey(key, file) {
 }
 
 /**
- * What a result signal or the stored last result points at: a run of a circuit file
- * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else. `at` is
- * when a circuit screen published it (ms); of two results the later one is the newer.
- * A run may also carry the elapsed time observed when it finished.
+ * The run of a circuit file (`file`, `runId`) a result signal or the stored last result
+ * points at. Null for anything else. `at` is when a circuit screen published it (ms); of
+ * two results the later one is the newer. A run may also carry the elapsed time observed
+ * when it finished.
  */
 export function resultPointer(value) {
   if (!value || typeof value !== "object") return null;
   const at = Number.isFinite(value.at) && value.at > 0 ? { at: value.at } : {};
-  if (text(value.waveFile)) return { waveFile: value.waveFile, ...at };
   const elapsedMs = value.elapsedMs ?? value.timing?.elapsedMs;
   const duration = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { elapsedMs } : {};
   return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at, ...duration } : null;
@@ -1044,10 +1043,9 @@ export function resultPointer(value) {
 
 const publishedAt = result => result?.at ?? 0;
 
-/** Whether two results point at the same run or waveform file, whenever they were published. */
+/** Whether two results point at the same run, whenever they were published. */
 export function sameResult(a, b) {
-  return Boolean(a && b) && (a.waveFile !== undefined ? a.waveFile === b.waveFile
-    : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
+  return Boolean(a && b) && a.runId === b.runId && sameFile(a.file, b.file);
 }
 
 /** Progress selects the status, while the run list supplies the recorded channels. */
@@ -1298,7 +1296,7 @@ export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT
   const signalled = earlier.signalled.then(() => Promise.race([written, late])).then(stored => {
     clearTimeout(timer);
     postSignal(channel, { type: "result", ...result,
-      ...(stored && result.at !== undefined && result.file ? { stored: true } : {}) });
+      ...(stored ? { stored: true } : {}) });
     return stored;
   });
   if (queue) publishing.set(queue, { written, signalled });
@@ -1318,7 +1316,7 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
     if (!result) return Promise.resolve(false);
     last = { ...result, at: Math.max(Date.now(), publishedAt(last) + 1) };
     const { storage } = adapter;
-    if (last.file && storage) {
+    if (storage) {
       const saved = last;
       const key = circuitStorageKey(RESULT_KEY, saved.file);
       const previous = circuitWrites.get(storage) ?? Promise.resolve();
@@ -1327,7 +1325,7 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
     return publishResult(adapter, last, wait);
   }
   return {
-    /** A result to show now: a completed run, or a waveform file the user opened. */
+    /** A completed run to show now. */
     publish,
     /** A polled state of the run: every state goes to the open screens, a completed run is published once. */
     report(file, run) {
@@ -1364,40 +1362,33 @@ function compareResultKeys(a, b) {
  * through the same comparison as a late signal. The timer also ends the window if
  * storage never answers.
  *
- * Publication time sorts first. At the same time a live file open expresses user
- * intent. For circuit results, successful live saves follow their notification order
- * and supersede the initial storage snapshot. The saved pointer still beats replays
- * and unconfirmed notifications, which use identity to break ties.
+ * Publication time sorts first. At the same time, successful live saves follow their
+ * notification order and supersede the initial storage snapshot. The saved pointer still
+ * beats replays and unconfirmed notifications, which use identity to break ties.
  */
 export function resultSession(storage, onAccepted, file) {
   let shown = null;
   let initial = null;
   let opens = 0;
-  let legacyOrder = 0;
   let savedOrder = 0;
 
   function accept(candidate) {
     if (!candidate || (shown && compareResultKeys(candidate.key, shown.key) <= 0)) return null;
-    const { pointer, opened } = candidate;
-    const repeated = pointer.at !== undefined && pointer.at === shown?.pointer.at && sameResult(pointer, shown.pointer);
+    const { pointer } = candidate;
+    const repeated = shown && pointer.at === shown.pointer.at && sameResult(pointer, shown.pointer);
     shown = candidate;
     if (repeated) return null;
     opens += 1;
-    onAccepted?.(pointer, opens, opened);
+    onAccepted?.(pointer, opens);
     return pointer;
   }
 
   function offer(value, source) {
     const pointer = resultPointer(value);
     if (!pointer || (file && !sameFile(file, pointer.file))) return null;
-    const live = source === "live";
-    const opened = live && pointer.waveFile !== undefined;
-    // Unstamped live messages predate publication clocks and keep their arrival
-    // order among unstamped results, including repeated opens of the same file.
-    const saved = live && pointer.at !== undefined && pointer.file && value.stored === true;
-    const priority = live && pointer.at === undefined ? 3 + ++legacyOrder : opened ? 3 : saved || source === "storage" ? 2 : 1;
-    const identity = JSON.stringify(pointer.waveFile !== undefined ? [pointer.waveFile] : [fileKey(pointer.file), pointer.runId]);
-    const candidate = { key: [publishedAt(pointer), priority, saved ? ++savedOrder : 0, identity], pointer, opened };
+    const saved = source === "live" && value.stored === true;
+    const identity = JSON.stringify([fileKey(pointer.file), pointer.runId]);
+    const candidate = { key: [publishedAt(pointer), saved || source === "storage" ? 2 : 1, saved ? ++savedOrder : 0, identity], pointer };
     if (!initial) return accept(candidate);
     if (!initial.best || compareResultKeys(candidate.key, initial.best.key) > 0) initial.best = candidate;
     return null;
@@ -1437,7 +1428,7 @@ export function resultSession(storage, onAccepted, file) {
  */
 export function fileOpenRequest(fileOpen, handled) {
   if (!fileOpen || !Number.isFinite(fileOpen.request) || !text(fileOpen.path)) return null;
-  if (fileOpen.actionId !== FILE_ACTIONS.circuit
+  if (fileOpen.actionId !== OPEN_CIRCUIT_ACTION
       && !(fileOpen.actionId === "" && /\.litzsim$/i.test(fileOpen.path))) return null;
   if (fileOpen.request !== handled?.request) return { kind: "circuit", path: fileOpen.path };
   return fileOpen.path !== handled.path ? { kind: "moved", from: handled.path, path: fileOpen.path } : null;
@@ -1467,13 +1458,10 @@ export function movedRunsNotice(from, to, runs) {
 
 /**
  * The waveform screen keeps a completion announcement alongside its result. Other
- * results clear only the matching run's progress, or clear it on an explicit
- * waveform file open.
+ * results clear only the matching run's progress.
  */
-export function progressAfterResult(progress, signal, opened = signal?.replay !== true) {
-  const result = resultPointer(signal);
-  if (!progress || !result) return progress;
-  return (result.waveFile !== undefined ? opened : progress.state !== "completed" && sameResult(result, progress)) ? null : progress;
+export function progressAfterResult(progress, signal) {
+  return progress && progress.state !== "completed" && sameResult(resultPointer(signal), progress) ? null : progress;
 }
 
 /** Keep the newest attempt's status independent of the waveform result being shown. */

@@ -1016,11 +1016,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   useEffect(() => {
     if (waveOpen) return undefined;
     let open = true;
-    const session = resultSession(adapter.storage, (pointer, count, opened) => {
+    const session = resultSession(adapter.storage, (pointer, count) => {
       if (!open) return;
       setResult(pointer);
       setOpens(count);
-      setProgress(current => progressAfterResult(current, pointer, opened));
+      setProgress(current => progressAfterResult(current, pointer));
     }, circuitFile);
     receiveResult.current = session.receive;
     function onSignal(message) {
