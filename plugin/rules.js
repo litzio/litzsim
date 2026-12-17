@@ -234,8 +234,7 @@ export function diskChange(revision, storage, opened) {
   return isDiskDirty(revision, storage) ? "conflict" : "reload";
 }
 
-export function runBlockReason({ running, hasParts }) {
-  if (running) return { label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다." };
+export function runBlockReason(hasParts) {
   return hasParts ? null : { label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다." };
 }
 
@@ -570,9 +569,6 @@ export function renameProblem(error) {
   if (/new ID is empty/.test(message)) return "이름을 입력하세요.";
   if (/invalid new ID/.test(message)) return "영문자로 시작하고 영문자·숫자·밑줄(_)만 쓸 수 있습니다.";
   return message || "이름을 바꾸지 못했습니다.";
-}
-export function sumParameterOps(id, key, value) {
-  return [{ op: "setParameter", id, key, value }];
 }
 
 /** The text shown for a number-array parameter. The core parses what is typed back. */

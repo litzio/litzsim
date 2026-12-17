@@ -2470,7 +2470,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const contextNet = wire && menuWire === wire ? wire.netId : null;
   const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
-  const runReason = running || sweep.active || ac.active ? null : runBlockReason({ running, hasParts });
+  const runReason = running || sweep.active || ac.active ? null : runBlockReason(hasParts);
   const appliedStep = integrationStepText(run?.integrationStep);
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };

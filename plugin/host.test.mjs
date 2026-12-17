@@ -521,12 +521,10 @@ test("map operations share the working document and cancel through the owning co
   const { revision, selection } = await call("tuningMapCheck", { document, blockId });
   assert.equal(selection.ki.value, 120);
   const base = { file, document, expectedRevision: revision, blockId };
-  const { mapId } = await call("tuningMapStart", { ...base, settings: { step: { duration_s: 2 } } });
+  const { mapId } = await call("startMap", { ...base, settings: { step: { duration_s: 2 } } });
   await call("tuningMapStop", { mapId });
-  const result = await waitFor(async () => {
-    const status = await call("tuningMapStatus", { mapId });
-    return status.done && status;
-  });
+  const read = () => call("readMap", { file });
+  const { map: { result } } = await waitForJob(read, result => result.map.result);
   assert.equal(result.baseRevision, revision);
   assert.equal(result.state, "canceled");
   assert.equal(result.mapOk, false);
@@ -535,7 +533,6 @@ test("map operations share the working document and cancel through the owning co
   // A tab can disappear while serve is returning the last frame.
   const started = await call("startMap", { ...base,
     settings: { frequencies_Hz: [100], phaseMargins_deg: [90], sweep: { to_Hz: 100 } } });
-  const read = () => call("readMap", { file });
   const { map } = await waitForJob(read, result => result.map.result);
   assert.deepEqual((await read()).map, map);
   assert.equal(map.mapId, started.mapId);
