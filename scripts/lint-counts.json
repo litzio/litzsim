@@ -18,7 +18,7 @@
   "crates/litzsim-core/src/circuit/step/tuning_copy.rs": {"dependency/solver": 1, "dependency/waves": 1},
   "crates/litzsim-core/src/circuit/subcircuit.rs": {"dependency/layout": 2, "indexing_slicing": 3},
   "crates/litzsim-core/src/circuit/variables.rs": {"indexing_slicing": 8, "unwrap_used": 3},
-  "crates/litzsim-core/src/waves.rs": {"dependency/solver": 2, "let_underscore_must_use": 2},
+  "crates/litzsim-core/src/waves.rs": {"dependency/solver": 2, "let_underscore_must_use": 1},
   "crates/litzsim-core/src/waves/recording.rs": {"let_underscore_must_use": 1},
   "crates/litzsim-core/src/waves/step.rs": {"dependency/solver": 1},
   "crates/litzsim/src/runs.rs": {"let_underscore_must_use": 15},

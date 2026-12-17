@@ -182,12 +182,7 @@ pub(in crate::runs::batch) fn working_plan(
     expected: &str,
     raw: &str,
 ) -> Result<Plan, Value> {
-    let actual = source.revision();
-    if actual != expected {
-        return Err(
-            json!({"code":"revisionConflict","message":"Circuit revision conflict","expected":expected,"actual":actual}),
-        );
-    }
+    litzsim_core::circuit::check_revision(source, expected).map_err(|e| json!(e))?;
     Ok(request_plan(source, parse(raw)?, None, None)?.with_rows())
 }
 

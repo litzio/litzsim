@@ -556,6 +556,10 @@ mod tests {
         // Make the live prefix cross the limit several times with a partial
         // block at the join, then rewind it. The file need not be gigabytes.
         const LIMIT: usize = 128 * 3 * size_of::<Extremes>();
+        let mut prefix = Waveform::new(wave.channels()[1..].iter().cloned());
+        prefix
+            .samples
+            .extend_from_slice(&wave.samples[..(batch + 1) * 3]);
         let mut index = WaveIndex::default();
         for limit in [jump, end, jump] {
             let published = index.partial(&path, limit, LIMIT).unwrap();
@@ -563,7 +567,7 @@ mod tests {
             let recording = published.cache_in(&mut index);
             assert!(recording.index.blocks.capacity() * size_of::<Extremes>() <= LIMIT);
             assert!(recording.index.block_rows > BLOCK_ROWS);
-            let original = read_partial_until(&path, limit).unwrap();
+            let original = if limit == jump { &prefix } else { &wave };
             let view = serde_json::to_vec(&recording.view(&names, 0., end, 17).unwrap()).unwrap();
             assert_eq!(
                 view,

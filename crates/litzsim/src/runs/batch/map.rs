@@ -58,7 +58,7 @@ pub(super) fn plan(
     block: &str,
     raw: &str,
 ) -> Result<Plan, Value> {
-    step::check(source, expected)?;
+    litzsim_core::circuit::check_revision(source, expected).map_err(|e| json!(e))?;
     if !raw.trim_start().starts_with('{') {
         return Err(invalid("Expected map settings object"));
     }

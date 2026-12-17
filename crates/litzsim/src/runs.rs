@@ -511,13 +511,7 @@ fn admit(
     owned: bool,
     defer_prune: bool,
 ) -> Result<(Value, Child), Value> {
-    let revision = document.revision();
-    if revision != expected_revision {
-        return Err(json!({
-            "code": "revisionConflict", "message": "Circuit revision conflict",
-            "expected": expected_revision, "actual": revision,
-        }));
-    }
+    let revision = circuit::check_revision(document, expected_revision).map_err(|e| json!(e))?;
     let flat = validated_run(document)?;
     let group = RunGroup::acquire(file)?;
     let root = &group.root;

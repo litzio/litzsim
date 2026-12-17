@@ -523,19 +523,6 @@ impl Layout<'_> {
         );
         Ok(wires)
     }
-
-    /// Reject a conflicting preview without losing the geometry or the
-    /// remaining diagnostics in the drawing.
-    pub fn check_route_conflicts(&self) -> Result<(), &Issue> {
-        match self
-            .issues
-            .iter()
-            .find(|issue| issue.code == "routeConflict")
-        {
-            Some(issue) => Err(issue),
-            None => Ok(()),
-        }
-    }
 }
 
 /// Split a net at one routed segment of this document's layout. Returns the

@@ -414,12 +414,9 @@ impl Waveform {
                         &mut stream.buffer,
                     )?;
                     init_file.flush()
-                })();
+                })()
+                .and_then(|()| fs::rename(&init_path, &stream.path));
                 if let Err(err) = init_result {
-                    let _ = fs::remove_file(&init_path);
-                    return Err(err);
-                }
-                if let Err(err) = fs::rename(&init_path, &stream.path) {
                     let _ = fs::remove_file(&init_path);
                     return Err(err);
                 }
@@ -795,9 +792,25 @@ mod tests {
         )
         .unwrap();
         file.flush().unwrap();
-        let mut indexed = read_partial_until(&path, time(GROUP_ROWS - 2)).unwrap();
+        let end = original.last_time().unwrap();
+        let mut index = WaveIndex::default();
+        let first = time(GROUP_ROWS - 2);
+        let live = published(&mut index, &path, first).unwrap();
+        // Independent resident prefix for both cached and row-by-row comparisons.
+        let mut indexed = Waveform::new(original.channels()[1..].iter().cloned());
+        indexed.summaries = Some(Mutex::default());
+        indexed
+            .samples
+            .extend_from_slice(&original.samples[..3 * (GROUP_ROWS - 1)]);
 
-        fn compare(wave: &mut Waveform, channels: &[String], from: f64, to: f64, pixels: u32) {
+        fn compare(
+            live: &Recording,
+            wave: &mut Waveform,
+            channels: &[String],
+            from: f64,
+            to: f64,
+            pixels: u32,
+        ) {
             let cached =
                 serde_json::to_vec(&wave.view(channels, from, to, pixels).unwrap()).unwrap();
             let summaries = wave.summaries.take();
@@ -805,11 +818,15 @@ mod tests {
                 serde_json::to_vec(&wave.view(channels, from, to, pixels).unwrap()).unwrap();
             wave.summaries = summaries;
             assert_eq!(cached, swept, "view {from}..{to} with {pixels} pixels");
+            assert_eq!(
+                serde_json::to_vec(&live.view(channels, from, to, pixels).unwrap()).unwrap(),
+                swept
+            );
         }
 
-        let end = original.last_time().unwrap();
-        compare(&mut indexed, &channels[..1], 0.0, end, 1);
-        assert_eq!(indexed.rows().len(), GROUP_ROWS - 1);
+        compare(&live, &mut indexed, &channels[..1], 0.0, end, 1);
+        assert_eq!(live.last_time(), first);
+        drop(live);
         {
             let cache = indexed.summaries.as_mut().unwrap().get_mut().unwrap();
             assert_eq!(
@@ -818,9 +835,20 @@ mod tests {
             );
             assert!(cache[2].is_none());
         }
-        extend_partial_until(&mut indexed, &path, time(GROUP_ROWS)).unwrap();
-        compare(&mut indexed, &channels, 0.0, time(GROUP_ROWS), 1);
-        assert_eq!(indexed.rows().len(), GROUP_ROWS + 1);
+        let live = published(&mut index, &path, time(GROUP_ROWS)).unwrap();
+        indexed
+            .samples
+            .extend_from_slice(&original.samples[3 * (GROUP_ROWS - 1)..3 * (GROUP_ROWS + 1)]);
+        compare(&live, &mut indexed, &channels, 0.0, time(GROUP_ROWS), 1);
+        assert_eq!(
+            live.view(&channels, 0., end, 1).unwrap().channels[0]
+                .points
+                .last()
+                .unwrap()
+                .row,
+            GROUP_ROWS
+        );
+        drop(live);
         assert_eq!(
             indexed.summaries.as_mut().unwrap().get_mut().unwrap()[1]
                 .as_ref()
@@ -838,7 +866,10 @@ mod tests {
         )
         .unwrap();
         file.flush().unwrap();
-        extend_partial_until(&mut indexed, &path, end).unwrap();
+        let live = published(&mut index, &path, end).unwrap();
+        indexed
+            .samples
+            .extend_from_slice(&original.samples[3 * (GROUP_ROWS + 1)..]);
         for (from, to, pixels) in [
             (0.0, end, 1),
             (13.0, end - 3.0, 3),
@@ -852,7 +883,7 @@ mod tests {
             (0.0, 2.0 * GROUP_ROWS as f64, 2),
             (end + 1.0, end + 2.0, 1),
         ] {
-            compare(&mut indexed, &channels, from, to, pixels);
+            compare(&live, &mut indexed, &channels, from, to, pixels);
         }
         let mut seed = 577u32;
         let mut draw = |limit| {
@@ -862,11 +893,18 @@ mod tests {
         for _ in 0..24 {
             let from = f64::from(draw(end as u32));
             let to = (from + f64::from(draw(end as u32))).min(end);
-            compare(&mut indexed, &channels, from, to, 1 + draw(80));
+            compare(&live, &mut indexed, &channels, from, to, 1 + draw(80));
         }
-        // A regressing bound reloads both the sample rows and their summaries.
-        extend_partial_until(&mut indexed, &path, time(GROUP_ROWS - 2)).unwrap();
-        compare(&mut indexed, &channels, 0.0, end, 1);
+        drop(live);
+        // Rewind after indexing the spike. Neither rows nor extrema may survive beyond the bound.
+        let live = published(&mut index, &path, first).unwrap();
+        original.samples.truncate(3 * (GROUP_ROWS - 1));
+        assert_eq!(live.last_time(), first);
+        assert_eq!(
+            serde_json::to_vec(&live.view(&channels, 0., end, 1).unwrap()).unwrap(),
+            serde_json::to_vec(&original.view(&channels, 0., end, 1).unwrap()).unwrap()
+        );
+        drop(live);
         drop(file);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -969,7 +1007,6 @@ mod tests {
             w.measure_with_frequency(&channels, 0., end, Some(1. / end))
                 .err()
                 .unwrap(),
-            extend_partial(&mut w, &path).unwrap_err(),
         ] {
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
             assert!(err.to_string().contains("waves::read"));
@@ -1009,6 +1046,30 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    fn published<'a>(
+        index: &'a mut WaveIndex,
+        path: &Path,
+        limit: f64,
+    ) -> io::Result<Recording<'a>> {
+        Ok(std::mem::take(index)
+            .open_partial(path, limit)?
+            .cache_in(index))
+    }
+
+    fn published_points(
+        index: &mut WaveIndex,
+        path: &Path,
+        limit: f64,
+    ) -> io::Result<Vec<(f64, f64)>> {
+        let recording = published(index, path, limit)?;
+        let view = recording.view(&["probe".into()], 0., 3., 32)?;
+        Ok(view.channels[0]
+            .points
+            .iter()
+            .map(|p| (p.t_s, p.value))
+            .collect())
+    }
+
     #[test]
     fn streaming_writer_and_partial_reader_skip_incomplete_rows_and_match_staged_bytes() {
         let dir = std::env::temp_dir().join(format!("litzsim-stream-{}", std::process::id()));
@@ -1017,25 +1078,25 @@ mod tests {
         let streamed_path = dir.join("result.pending");
         let staged_path = dir.join("result.staged");
 
-        let ((mut wave, mid_snapshots), stream_err) = stream_staged(&streamed_path, |handle| {
+        let (mut wave, stream_err) = stream_staged(&streamed_path, |handle| {
             let mut wave = Waveform::new([Channel {
                 name: "probe".into(),
                 unit: "V".into(),
             }]);
-            let mut snapshots = Vec::new();
-            // Push t=0 and t=1, then request flush: only t=0 (strictly earlier than t=1) is flushed.
+            let mut index = WaveIndex::default();
+            // Flush only timestamps strictly earlier than the last row.
             wave.push(0.0, [0.0].into_iter());
             wave.push(1.0, [1.0].into_iter());
             handle.request_flush();
             // Push a discontinuity at t=2 with a replaced third row; t=1 becomes safe to flush.
             wave.push(2.0, [2.0].into_iter());
             assert_eq!(handle.written_time(), Some(1.0));
-            let first_partial = read_partial(&streamed_path).unwrap();
-            let mut extended = read_partial(&streamed_path).unwrap();
-            let mut ext_trunc = read_partial(&streamed_path).unwrap();
-            assert_eq!(first_partial.rows().len(), 2);
+            let first = handle.written_time().unwrap();
+            assert_eq!(
+                published_points(&mut index, &streamed_path, first).unwrap(),
+                [(0., 0.), (1., 1.)]
+            );
             assert!(read(&streamed_path).is_err());
-            snapshots.push((handle.written_time().unwrap(), first_partial));
 
             // Push temporary and final right limits at t=2; flushing must NOT expose half-pair at t=2.
             wave.push(2.0, [99.0].into_iter());
@@ -1048,32 +1109,37 @@ mod tests {
             // Advance to t=3 so both rows of t=2 become immutable and flush together.
             wave.push(3.0, [6.0].into_iter());
             assert_eq!(handle.written_time(), Some(2.0));
-            extend_partial(&mut extended, &streamed_path).unwrap();
-            let summary = summary_partial(&streamed_path).unwrap();
+            let written = handle.written_time().unwrap();
+            assert!(first < written);
+            let extended = published_points(&mut index, &streamed_path, written).unwrap();
+            let summary = summary_partial_until(&streamed_path, written).unwrap();
             assert_eq!(summary.rows, 4);
             assert_eq!(summary.time_range, [0.0, 2.0]);
-            assert_eq!(
-                extended.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
-                [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 5.0)]
-            );
-            snapshots.push((handle.written_time().unwrap(), extended));
+            assert_eq!(extended, [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 5.0)]);
 
             // Push trailing bytes of a half-written row to a copy and ensure readers ignore them.
             let truncated = dir.join("partial-row.pending");
             let mut bytes = fs::read(&streamed_path).unwrap();
             bytes.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef, 0x01]);
             fs::write(&truncated, &bytes).unwrap();
-            let from_truncated = read_partial(&truncated).unwrap();
-            assert_eq!(from_truncated.rows().len(), 4);
-            assert_eq!(summary_partial(&truncated).unwrap().rows, 4);
-            assert_eq!(summary_partial(&truncated).unwrap().time_range, [0.0, 2.0]);
-            extend_partial(&mut ext_trunc, &truncated).unwrap();
-            assert_eq!(ext_trunc.rows().len(), 4);
-
-            (wave, snapshots)
+            let summary = summary_partial_until(&truncated, written).unwrap();
+            assert_eq!(summary.rows, 4);
+            assert_eq!(summary.time_range, [0., 2.]);
+            assert_eq!(
+                published_points(&mut index, &truncated, first).unwrap(),
+                [(0., 0.), (1., 1.)]
+            );
+            assert_eq!(
+                published_points(&mut index, &truncated, written).unwrap(),
+                extended
+            );
+            assert_eq!(
+                published_points(&mut WaveIndex::default(), &truncated, written).unwrap(),
+                extended
+            );
+            wave
         });
         assert!(stream_err.is_none());
-        assert!(mid_snapshots[0].0 < mid_snapshots[1].0);
 
         finish_staged(&streamed_path, &mut wave).unwrap();
         let mut expected = Waveform::new(wave.channels()[1..].iter().cloned());
@@ -1170,11 +1236,8 @@ mod tests {
         file.write_all(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee]).unwrap();
         file.flush().unwrap();
 
-        let bounded = read_partial_until(&path, 1.0).unwrap();
-        assert_eq!(
-            bounded.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
-            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0)]
-        );
+        let bounded = published_points(&mut WaveIndex::default(), &path, 1.).unwrap();
+        assert_eq!(bounded, [(0., 0.), (1., 10.), (1., 20.)]);
         let summary = summary_partial_until(&path, 1.0).unwrap();
         assert_eq!(summary.rows, 3);
         assert_eq!(summary.time_range, [0.0, 1.0]);
@@ -1183,33 +1246,27 @@ mod tests {
         fs::copy(&path, &stopped).unwrap();
         finish_staged_until(&stopped, 1.0).unwrap();
         assert_eq!(super::summary(&stopped).unwrap().rows, 3);
-        assert_eq!(read(&stopped).unwrap().samples, bounded.samples);
+        assert_eq!(read(&stopped).unwrap().samples, initial_rows[..6]);
         assert_eq!(
             fs::metadata(&stopped).unwrap().len() + 16 + 5,
             fs::metadata(&path).unwrap().len()
         );
 
-        let mut incremental = read_partial_until(&path, 0.0).unwrap();
-        assert_eq!(incremental.rows().len(), 1);
-        extend_partial_until(&mut incremental, &path, 1.0).unwrap();
-        assert_eq!(
-            incremental.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
-            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0)]
-        );
+        let mut index = WaveIndex::default();
+        assert_eq!(published_points(&mut index, &path, 0.).unwrap(), [(0., 0.)]);
+        assert_eq!(published_points(&mut index, &path, 1.).unwrap(), bounded);
 
-        // A bad value after a valid appended row must leave the cached prefix intact.
+        // A failed extension consumes the index. The previous publication must still be readable.
         let prefix_len = fs::metadata(&stopped).unwrap().len();
         file.set_len(prefix_len).unwrap();
         file.seek(SeekFrom::End(0)).unwrap();
         write_rows(&mut file, &[2.0, 30.0, 2.0, f64::NAN], 2, &mut scratch).unwrap();
         file.flush().unwrap();
         assert_eq!(
-            extend_partial_until(&mut incremental, &path, 2.0)
-                .unwrap_err()
-                .kind(),
+            published_points(&mut index, &path, 2.).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-        assert_eq!(incremental.samples, bounded.samples);
+        assert_eq!(published_points(&mut index, &path, 1.).unwrap(), bounded);
 
         // Once the right limit at t=2.0 is flushed and writtenTime advances to 2.0, both rows appear.
         drop(file);
@@ -1220,9 +1277,8 @@ mod tests {
         write_rows(&mut complete_file, &next_rows, 2, &mut scratch).unwrap();
         complete_file.flush().unwrap();
 
-        extend_partial_until(&mut incremental, &path, 2.0).unwrap();
         assert_eq!(
-            incremental.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
+            published_points(&mut index, &path, 2.).unwrap(),
             [
                 (0.0, 0.0),
                 (1.0, 10.0),
@@ -1234,6 +1290,9 @@ mod tests {
         let summary2 = summary_partial_until(&path, 2.0).unwrap();
         assert_eq!(summary2.rows, 5);
         assert_eq!(summary2.time_range, [0.0, 2.0]);
+        complete_file.set_len(prefix_len).unwrap();
+        assert_eq!(published_points(&mut index, &path, 2.).unwrap(), bounded);
+        drop(complete_file);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -1640,122 +1699,6 @@ fn bounded_row_count(
     Ok(low)
 }
 
-/// Read all complete rows currently written to a streaming (or finalized) waveform file,
-/// ignoring any partial trailing row at EOF.
-pub fn read_partial(path: &Path) -> io::Result<Waveform> {
-    read_partial_bounded(path, None)
-}
-
-/// Read all complete rows written up to and including `max_time`, ignoring any
-/// rows beyond `max_time` (such as an in-flight flush) and any partial trailing row.
-pub fn read_partial_until(path: &Path, max_time: f64) -> io::Result<Waveform> {
-    read_partial_bounded(path, Some(max_time))
-}
-
-fn read_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Waveform> {
-    let mut file = open_shared_read(path)?;
-    let file_size = file.metadata()?.len();
-    let mut input = BufReader::new(&mut file);
-    let PartialHeader {
-        rows,
-        header_size,
-        channels,
-    } = read_header_partial(&mut input, file_size)?;
-    drop(input);
-    let width = channels.len();
-    let row_size = width as u64 * 8;
-    let rows = match max_time {
-        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
-        None => rows,
-    };
-    file.seek(SeekFrom::Start(header_size))?;
-    let mut reader = BufReader::new(file);
-    let mut samples = Vec::new();
-    read_rows_into(
-        &mut reader,
-        &mut samples,
-        width,
-        rows,
-        (f64::NEG_INFINITY, false),
-    )?;
-    Ok(Waveform {
-        channels,
-        samples,
-        selected: None,
-        stream: None,
-        flushed_rows: 0,
-        summaries: Some(Mutex::default()),
-    })
-}
-
-/// Append any newly completed rows written to `path` onto an existing partial waveform.
-/// Reloads from scratch if the file header or size shrank unexpectedly.
-pub fn extend_partial(wave: &mut Waveform, path: &Path) -> io::Result<()> {
-    extend_partial_bounded(wave, path, None)
-}
-
-/// Append any newly completed rows written up to and including `max_time` onto
-/// an existing partial waveform.
-pub fn extend_partial_until(wave: &mut Waveform, path: &Path, max_time: f64) -> io::Result<()> {
-    extend_partial_bounded(wave, path, Some(max_time))
-}
-
-fn extend_partial_bounded(
-    wave: &mut Waveform,
-    path: &Path,
-    max_time: Option<f64>,
-) -> io::Result<()> {
-    wave.require_resident_prefix()?;
-    let mut file = open_shared_read(path)?;
-    let file_size = file.metadata()?.len();
-    let mut input = BufReader::new(&mut file);
-    let PartialHeader {
-        rows,
-        header_size,
-        channels,
-    } = read_header_partial(&mut input, file_size)?;
-    drop(input);
-    let row_size = channels.len() as u64 * 8;
-    let rows = match max_time {
-        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
-        None => rows,
-    };
-    let existing_rows = wave.rows().len() as u64;
-    if channels != wave.channels || rows < existing_rows {
-        *wave = read_partial_bounded(path, max_time)?;
-        return Ok(());
-    }
-    if rows == existing_rows {
-        return Ok(());
-    }
-    let width = wave.channels.len();
-    let offset = header_size
-        .checked_add(existing_rows * row_size)
-        .ok_or_else(|| invalid("invalid waveform offset"))?;
-    file.seek(SeekFrom::Start(offset))?;
-    let last = match wave.rows().len() {
-        0 => (f64::NEG_INFINITY, false),
-        1 => (wave.row(0)[0], false),
-        n => {
-            let t = wave.row(n - 1)[0];
-            (t, wave.row(n - 2)[0] == t)
-        }
-    };
-    let previous_len = wave.samples.len();
-    let mut reader = BufReader::new(file);
-    if let Err(err) = read_rows_into(
-        &mut reader,
-        &mut wave.samples,
-        width,
-        rows - existing_rows,
-        last,
-    ) {
-        wave.samples.truncate(previous_len);
-        return Err(err);
-    }
-    Ok(())
-}
-
 /// Rows, time range and signals of a result, read from its header and first and last rows only.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1784,18 +1727,9 @@ pub fn summary(path: &Path) -> io::Result<Summary> {
     })
 }
 
-/// Rows, time range and signals of complete rows in a streaming (or finalized) waveform file.
-pub fn summary_partial(path: &Path) -> io::Result<Summary> {
-    summary_partial_bounded(path, None)
-}
-
 /// Rows, time range and signals of complete rows up to and including `max_time`
 /// in a streaming (or finalized) waveform file.
 pub fn summary_partial_until(path: &Path, max_time: f64) -> io::Result<Summary> {
-    summary_partial_bounded(path, Some(max_time))
-}
-
-fn summary_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Summary> {
     let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
     let mut input = BufReader::new(&mut file);
@@ -1807,10 +1741,7 @@ fn summary_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Sum
     let first = f64::from_le_bytes(read_bytes(&mut input)?);
     drop(input);
     let row_size = channels.len() as u64 * 8;
-    let rows = match max_time {
-        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
-        None => rows,
-    };
+    let rows = bounded_row_count(&mut file, header_size, rows, row_size, max_time)?;
     let last_offset = header_size + (rows - 1) * row_size;
     file.seek(SeekFrom::Start(last_offset))?;
     let last = f64::from_le_bytes(read_bytes(&mut file)?);

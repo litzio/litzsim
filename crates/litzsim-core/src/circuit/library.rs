@@ -207,9 +207,9 @@ pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gat
 pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
 pub(crate) const PORT_SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
 
-// File names, catalogue order and terminals come from the same declaration.
+// File names, ID prefixes, catalogue order and terminals share one declaration.
 macro_rules! define_part_terminals {
-    ($($($variant:ident($kind:tt))|+ => $definition:expr),+ $(,)?) => {
+    ($($($variant:ident($kind:literal, $prefix:literal))|+ => $definition:expr),+ $(,)?) => {
         pub const PART_KINDS: &[&str] = &[$($($kind),+),+];
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +226,10 @@ macro_rules! define_part_terminals {
             pub fn as_str(self) -> &'static str {
                 match self { $($( Self::$variant => $kind, )+)+ }
             }
+
+            fn id_prefix(self) -> &'static str {
+                match self { $($( Self::$variant => $prefix, )+)+ }
+            }
         }
 
         fn part_terminals(kind: PartKind) -> PartTerminals {
@@ -239,11 +243,11 @@ macro_rules! define_part_terminals {
 type PartTerminals = (&'static [&'static str], &'static [(&'static str, f64)]);
 
 define_part_terminals! {
-        Dc("dc") => (
+        Dc("dc", "V") => (
             &["p", "n"],
             &[("voltage_V", 5.0), ("internalResistance_ohm", 0.0)],
         ),
-        Sine("sine") => (
+        Sine("sine", "V") => (
             &["p", "n", "theta"],
             &[
                 ("amplitude_V", 1.0),
@@ -252,14 +256,14 @@ define_part_terminals! {
                 ("internalResistance_ohm", 0.0),
             ],
         ),
-        SignalVoltage("signalVoltage") | SignalCurrent("signalCurrent") => (&["p", "n", "in"], &[("gain", 1.0)]),
-        Resistor("resistor") => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
-        VariableResistor("variableResistor") => (&["p", "n", "r"], &[]),
-        Inductor("inductor") => (
+        SignalVoltage("signalVoltage", "V") | SignalCurrent("signalCurrent", "I") => (&["p", "n", "in"], &[("gain", 1.0)]),
+        Resistor("resistor", "R") => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
+        VariableResistor("variableResistor", "VR") => (&["p", "n", "r"], &[]),
+        Inductor("inductor", "L") => (
             &["p", "n"],
             &[("inductance_H", 1e-3), ("initialCurrent_A", 0.0), ("dcr_ohm", 0.0)],
         ),
-        Capacitor("capacitor") => (
+        Capacitor("capacitor", "C") => (
             &["p", "n"],
             &[
                 ("capacitance_F", 1e-6),
@@ -267,17 +271,17 @@ define_part_terminals! {
                 ("esr_ohm", 1e-6),
             ],
         ),
-        IdealTransformer("idealTransformer") => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
-        Ground("ground") => (&["ref"], &[]),
-        Diode("diode") => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
-        Nmos("nmos") => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
-        TimedSwitch("timedSwitch") => (
+        IdealTransformer("idealTransformer", "T") => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
+        Ground("ground", "GND") => (&["ref"], &[]),
+        Diode("diode", "D") => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
+        Nmos("nmos", "Q") => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
+        TimedSwitch("timedSwitch", "SW") => (
             &["p", "n"],
             &[("initiallyClosed", 0.0), ("switchTime_s", 1e-3)],
         ),
-        Pwm("pwm") => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
-        DutyPwm("dutyPwm") => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
-        PhaseShiftPwm("phaseShiftPwm") => (
+        Pwm("pwm", "PWM") => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
+        DutyPwm("dutyPwm", "PWM") => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        PhaseShiftPwm("phaseShiftPwm", "PSPWM") => (
             &[
                 "frequency",
                 "phase",
@@ -292,7 +296,7 @@ define_part_terminals! {
                 ("deadTime_s", 0.0),
             ],
         ),
-        DigitalPwm("digitalPwm") => (
+        DigitalPwm("digitalPwm", "DPWM") => (
             &["duty", "gateA", "gateB"],
             &[
                 ("frequency_Hz", 100000.0),
@@ -301,7 +305,7 @@ define_part_terminals! {
                 ("initialDuty", 0.0),
             ],
         ),
-        Carrier("carrier") => (
+        Carrier("carrier", "CAR") => (
             &["out"],
             &[
                 ("waveform", 0.0),
@@ -311,16 +315,16 @@ define_part_terminals! {
                 ("phase_deg", 0.0),
             ],
         ),
-        Comparator("comparator") => (&["plus", "minus", "out"], &[]),
-        Voltmeter("voltmeter") | Ammeter("ammeter") => (&["p", "n"], &[]),
-        VoltageProbe("voltageProbe") | Label("label") => (&["p"], &[]),
-        VoltageSensor("voltageSensor") | CurrentSensor("currentSensor") => (&["p", "n", "out"], &[("gain", 1.0)]),
-        Constant("constant") => (&["out"], &[("value", 0.0)]),
-        Step("step") => (
+        Comparator("comparator", "CMP") => (&["plus", "minus", "out"], &[]),
+        Voltmeter("voltmeter", "VM") | Ammeter("ammeter", "AM") => (&["p", "n"], &[]),
+        VoltageProbe("voltageProbe", "VP") | Label("label", "LABEL") => (&["p"], &[]),
+        VoltageSensor("voltageSensor", "VS") | CurrentSensor("currentSensor", "CS") => (&["p", "n", "out"], &[("gain", 1.0)]),
+        Constant("constant", "CONST") => (&["out"], &[("value", 0.0)]),
+        Step("step", "STEP") => (
             &["out"],
             &[("stepTime_s", 0.0), ("before", 0.0), ("after", 1.0)],
         ),
-        Ramp("ramp") => (
+        Ramp("ramp", "RAMP") => (
             &["out"],
             &[
                 ("startTime_s", 0.0),
@@ -328,22 +332,22 @@ define_part_terminals! {
                 ("finalValue", 1.0),
             ],
         ),
-        Multiply("multiply") => (&["a", "b", "out"], &[]),
-        Divide("divide") => (&["num", "den", "out"], &[]),
-        Atan2("atan2") => (&["y", "x", "out"], &[]),
-        Sum("sum") => (&["out"], &[]),
-        AbcToAlphaBeta("abcToAlphaBeta") => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
-        AlphaBetaToAbc("alphaBetaToAbc") => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
-        AlphaBetaToDq("alphaBetaToDq") => (&["alpha", "beta", "theta", "d", "q"], &[]),
-        DqToAlphaBeta("dqToAlphaBeta") => (&["d", "q", "theta", "alpha", "beta"], &[]),
-        Sampler("sampler") => (&["in", "out"], &[]),
-        Gain("gain") => (&["in", "out"], &[("gain", 1.0)]),
-        Limiter("limiter") => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
-        Integrator("integrator") => (
+        Multiply("multiply", "MUL") => (&["a", "b", "out"], &[]),
+        Divide("divide", "DIV") => (&["num", "den", "out"], &[]),
+        Atan2("atan2", "ATAN2") => (&["y", "x", "out"], &[]),
+        Sum("sum", "SUM") => (&["out"], &[]),
+        AbcToAlphaBeta("abcToAlphaBeta", "ABC2AB") => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
+        AlphaBetaToAbc("alphaBetaToAbc", "AB2ABC") => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
+        AlphaBetaToDq("alphaBetaToDq", "AB2DQ") => (&["alpha", "beta", "theta", "d", "q"], &[]),
+        DqToAlphaBeta("dqToAlphaBeta", "DQ2AB") => (&["d", "q", "theta", "alpha", "beta"], &[]),
+        Sampler("sampler", "ZOH") => (&["in", "out"], &[]),
+        Gain("gain", "GAIN") => (&["in", "out"], &[("gain", 1.0)]),
+        Limiter("limiter", "LIM") => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
+        Integrator("integrator", "INT") => (
             &["in", "out"],
             &[("initialValue", 0.0), ("min", -1.0), ("max", 1.0)],
         ),
-        Pi("pi") => (
+        Pi("pi", "PI") => (
             &["in", "out"],
             &[
                 ("kp", 1.0),
@@ -353,12 +357,12 @@ define_part_terminals! {
                 ("max", 1.0),
             ],
         ),
-        MathFunction("mathFunction") => (&["in1", "out"], &[]),
-        TransferFunction("transferFunction") => (&["in", "out"], &[]),
-        AcInjection("acInjection") | Not("not") | Sin("sin") | Cos("cos") => (&["in", "out"], &[]),
-        Port("port") | InputPort("inputPort") | OutputPort("outputPort") => (&["p"], &[]),
+        MathFunction("mathFunction", "MATH") => (&["in1", "out"], &[]),
+        TransferFunction("transferFunction", "TF") => (&["in", "out"], &[]),
+        AcInjection("acInjection", "AC") | Not("not", "NOT") | Sin("sin", "SIN") | Cos("cos", "COS") => (&["in", "out"], &[]),
+        Port("port", "P") | InputPort("inputPort", "IN") | OutputPort("outputPort", "OUT") => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
-        Subcircuit("subcircuit") => (&[], &[]),
+        Subcircuit("subcircuit", "X") => (&[], &[]),
 }
 
 // Keep unsupported names until validation so earlier file errors retain priority.
@@ -489,56 +493,6 @@ impl PartKind {
             Subcircuit => &[],
             Dc | Capacitor | TimedSwitch | Voltmeter => &[[0, -1], [0, 1]],
         };
-        let id_prefix = match kind {
-            Dc | Sine | SignalVoltage => "V",
-            SignalCurrent => "I",
-            Resistor => "R",
-            VariableResistor => "VR",
-            Inductor => "L",
-            Capacitor => "C",
-            IdealTransformer => "T",
-            Ground => "GND",
-            Diode => "D",
-            Nmos => "Q",
-            TimedSwitch => "SW",
-            Pwm | DutyPwm => "PWM",
-            DigitalPwm => "DPWM",
-            PhaseShiftPwm => "PSPWM",
-            Carrier => "CAR",
-            Comparator => "CMP",
-            Voltmeter => "VM",
-            VoltageProbe => "VP",
-            Label => "LABEL",
-            VoltageSensor => "VS",
-            CurrentSensor => "CS",
-            Constant => "CONST",
-            Step => "STEP",
-            Ramp => "RAMP",
-            Sum => "SUM",
-            AbcToAlphaBeta => "ABC2AB",
-            AlphaBetaToAbc => "AB2ABC",
-            AlphaBetaToDq => "AB2DQ",
-            DqToAlphaBeta => "DQ2AB",
-            Sampler => "ZOH",
-            Multiply => "MUL",
-            Divide => "DIV",
-            MathFunction => "MATH",
-            Sin => "SIN",
-            Cos => "COS",
-            Atan2 => "ATAN2",
-            Gain => "GAIN",
-            Limiter => "LIM",
-            Integrator => "INT",
-            Pi => "PI",
-            TransferFunction => "TF",
-            AcInjection => "AC",
-            Not => "NOT",
-            Port => "P",
-            InputPort => "IN",
-            OutputPort => "OUT",
-            Subcircuit => "X",
-            Ammeter => "AM",
-        };
         PartDefinition {
             kind,
             pins,
@@ -558,7 +512,7 @@ impl PartKind {
                     None
                 }
             },
-            id_prefix,
+            id_prefix: kind.id_prefix(),
             voltage_source: match kind {
                 Dc | Sine | SignalVoltage => true,
                 SignalCurrent | Resistor | VariableResistor | Inductor | Capacitor
