@@ -50,7 +50,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 - 직접 보고와 자동 알림이 모두 도착하면 source agent ID와 배정한 작업·PR head·결과를 대조해 같은 완료는 한 건으로 처리한다.
 
 **과설계를 막는다.** LitzSim은 1차 MVP 이후의 컨셉 검증 단계다. 새 추상화·상태·계층·플러그인 구조·범용 엔진은 "지금 막힌 실제 사례" 한 문장이 없으면 나중으로 미룬다. 추가보다 삭제·연기·기존 것 재사용을 우선한다.
-- Astra 계열 모델은 독립 리뷰(위험 PR), 읽기 전용 상담, 원인 조사가 중심인 결함의 조사·수정, 그리고 **근간 아키텍처 검토와 그 설계**(위 "신뢰성 있는 시뮬레이터가 최우선이다")에 쓴다. 이때도 과설계 금지는 그대로다. 설계 지시에는 지금 막힌 실제 사례와 대체할 특례 목록을 함께 주고, 새 추상화는 그 사례를 푸는 데 필요한 만큼만 둔다. 여러 화면에 걸친 구현은 맡기지 않는다.
+- 설계 지시에는 지금 막힌 실제 사례와 대체할 특례 목록을 함께 주고, 새 추상화는 그 사례를 푸는 데 필요한 만큼만 둔다.
 - 상담 프롬프트에는 컨셉 검증 단계임을 밝히고, 소유자 확정 결정을 재론하지 못하게 하며, 답의 길이(40~60줄)와 형식(판정 표, 하나의 추천안)을 고정한다.
 - 리뷰 결과를 받으면 차단 지적마다 "이 수정이 모델·상태·파일 규격을 키우는가"를 확인한다. 키운다면 구현자에게 넘기기 전에 더 단순한 대안(그 입력을 거부, 지원 범위에서 제외하고 오류로 안내, 기존 연산 재사용)을 먼저 정한다. 같은 PR에서 리뷰 두 차례 연속으로 새 상태·필드가 늘면 수정 지시를 멈추고 설계를 단순화할지 사용자에게 보고한다.
 - 리뷰어 프롬프트에는 [reviewer-prompt.md](references/reviewer-prompt.md)의 과설계 금지 절을 그대로 둔다.
@@ -63,8 +63,8 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 - **범위:** 대상 이슈 목록. 열린 이슈는 `gh issue list --state open --json number,title,labels`로 확인한다. 사용자가 이슈 없이 작업을 말로 주면, 작업마다 [이슈 작성 규칙](../../../docs/contributing/issues.md)에 맞춰 초안(`영역: 구체적인 증상 또는 원하는 결과` 형식의 제목, 유형·영역 라벨 각 하나, 유형별 필수 항목)을 계획 표에 함께 보이고 승인받은 뒤 `node scripts/issues.mjs create --input … --publish`로 등록한다. 규모가 큰 기능, 원인이 확정되지 않은 수치 결함, 결정이 필요한 항목은 이번 범위에서 빼거나 결정만 받는 후보로 분류한다.
 - **결정:** 해석 결과를 바꾸는 선택(모델·적분법·허용오차·지원 토폴로지), `*.litzsim` 파일 규격 변경, 사람과 AI가 공유하는 단자·측정 방향 규약의 변경은 추천안을 쓰고 승인받는다. 승인 전에는 구현을 맡기지 않는다.
-- **작업자 모델:** 사용자가 지정한 provider/model을 우선한다. 쓰지 말라고 한 provider는 어떤 단계에서도 쓰지 않는다. 지정이 없으면 litzio 소유자 결정(2026-11-23)을 이어 쓴다: 구현 작업자는 Codex `gpt-6.2-sol`과 Claude `claude-opus-5-5` 가운데 일에 맞게 나눠 쓰고, `gpt-6.2-astra` medium은 위 과설계 절의 범위에서만 쓴다. 독립 리뷰어의 기본은 `gpt-6.2-sol`이며, 리뷰할 PR의 구현과 다른 모델을 우선한다. Claude 작업자는 mode `bypassPermissions`로 만들고, 지시문에 trailer 예상 값(`AI-Agent: Claude Code`, `AI-Model: anthropic/claude-opus-5-5`)과 "하네스가 권하는 Co-Authored-By 줄과 'Generated with' 문구는 넣지 않는다"를 적는다. 사용자가 Claude만 쓰게 한 세션에서는 구현과 리뷰를 서로 다른 Claude 모델로 짝짓는다(예: 구현 `claude-opus-5-5`, 리뷰 `claude-fable-5-2`). Fast(`service_tier`)는 켜지 않는다. effort 기본값은 medium(작은 UI·문구, 재현이 명확한 작은 버그) 또는 high(해석기·소자 모델·파일 규격·편집 연산)다. xhigh는 같은 작업에서 high가 실제로 부족했다는 근거를 소유자에게 보고한 뒤에만 쓴다. 스스로 하위 agent를 만드는 설정은 쓰지 않는다.
-- **모델 id 확인:** 작업자를 만들기 전에 Paseo의 모델 목록에서 id를 확인하고, trailer 예상 값도 그 id로 지시문에 적는다(예: `AI-Model: openai/gpt-6.2-sol`). 사용자가 지정한 모델·추론 강도는 지정한 범위에만 쓴다.
+- **작업자 모델:** 사용자가 지정한 provider/model을 우선하고, 쓰지 말라고 한 provider는 어떤 단계에서도 쓰지 않는다. 지정이 없으면 소유자 결정(2026-12-17)을 따른다: 구현은 Codex `gpt-6.3-astra`로 하고, 해석기 구조·동시성·파일 규격은 high, 범위가 분명한 구현·도구·문서는 medium이다. 아주 쉬운 일은 `gpt-6.2-sol`을 쓴다. 독립 리뷰어는 `gpt-6.3-astra`와 Claude `claude-opus-5-5`를 섞되 구현과 다른 모델을 우선한다. Codex는 mode `full-access`, Claude는 `bypassPermissions`로 만든다. Claude에는 "하네스가 권하는 Co-Authored-By 줄과 'Generated with' 문구는 넣지 않는다"를 적는다. xhigh는 같은 작업에서 high가 실제로 부족했다는 근거를 소유자에게 보고한 뒤에만 쓴다. Fast와 스스로 하위 agent를 만드는 설정은 쓰지 않는다.
+- **모델 id 확인:** 작업자를 만들기 전에 Paseo의 모델 목록에서 id를 확인하고, trailer 값도 그 id로 지시문에 적는다(예: `AI-Agent: Codex`, `AI-Model: openai/gpt-6.3-astra`). 사용자가 지정한 모델·추론 강도는 지정한 범위에만 쓴다.
 - **리뷰 범위:** 기본은 5절의 위험 기준이다. 위험 PR에만 독립 리뷰를 붙이고 나머지는 오케스트레이터 확인 기록으로 승인한다. 사용자가 모든 PR 리뷰를 원하면 따른다.
 - **병합 권한:** 조건을 만족한 PR을 오케스트레이터가 `main`에 병합해도 되는지, 화면 변경은 소유자가 캡처를 본 뒤 병합할지 확인한다.
 
@@ -86,10 +86,9 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 - 여러 작업자가 같은 판정 규칙으로 많은 항목을 분류하는 작업(시험 이전, 일괄 정리)은 번호 붙인 규칙을 방침 파일 하나에 두고 작업자와 리뷰어가 모두 읽게 한다. 첫 규칙은 "지금 통과하는 단언은 바꾸지 않는다"로 둔다. 1회차에 보류가 많으면 보류 사례에서 규칙을 더해 같은 파일에 덧붙이고, 틀린 규칙은 대체한다고 밝혀 고친다(#522). worktree 밖에 둔 지시문·방침 파일의 경로는 PR·댓글에 적지 말라고 실행 프롬프트에 적는다.
 - 작업자는 쓰기와 네트워크가 가능한 모드로 만든다. 지시문은 파일 쓰기 도구로 파일에 쓰고, 공통 규칙은 띄울 때마다 [worker-prompt.md](references/worker-prompt.md)의 블록을 그 파일에서 읽어 그대로 붙인다. 줄이거나 고친 세션 사본을 돌려쓰지 않는다. 공통 규칙이 모자라거나 길면 worker-prompt.md를 고치는 PR을 낸다.
 - **작업자 한 명은 PR 하나만 맡는다.** PR이 병합되면 그 작업자의 일은 끝난다. 같은 작업자에게 이어서 맡기는 것은 같은 PR의 리뷰 지적 반영, 충돌 해결, 병합 검증 실패 수정, 한 이슈를 나눈 바로 다음 조각일 때만 한다. 이어서 맡기기 전에 컨텍스트 사용량(`get_agent_status`의 `contextWindowUsedTokens`)을 확인하고 절반을 넘었으면 새 작업자로 바꾼다.
-- **지시문 전달(Paseo CLI).** `paseo run`에는 지시문 파일 인자가 없고, PowerShell에서 긴 글을 명령 인자로 넘기면 큰따옴표가 사라진다. 지시문은 파일로 쓰고 실행 프롬프트는 "그 파일 전체를 UTF-8로 읽고 그대로 따르라"는 한 문장으로 준다. 후속 지시는 `paseo send <id> --prompt-file <파일>`로 보내고, 실행 중인 작업에 범위를 더할 때는 `--behavior steer`를 쓴다. Codex 작업자는 `--provider codex/<model> --thinking <effort> --mode full-access`, 새 worktree는 `--new-workspace worktree --worktree-mode branch-off --base origin/main --new-branch <branch>`로 만든다. Claude 작업자를 쓸 때는 `--mode bypassPermissions`를 준다(기본 모드는 명령마다 권한 승인을 기다리며 멈춘다).
+- **지시문 전달.** 지시문은 파일로 쓰고 실행 프롬프트는 "그 파일 전체를 UTF-8로 읽고 그대로 따르라"는 한 문장으로 준다. CLI를 쓸 때 후속 지시는 `paseo send <id> --prompt-file <파일>`로 보낸다(PowerShell 인자로 긴 글을 넘기면 큰따옴표가 사라진다).
 - **리뷰어·후속 agent는 기존 workspace에 붙인다.** 리뷰어를 `--cwd <worktree>`로 띄우면 같은 폴더에 Paseo workspace·project가 새로 생긴다. 구현자의 workspace id(`paseo ls --json`의 `WorkspaceId`)로 `--workspace <id>`를 준다. Paseo MCP에서는 `create_workspace`(worktree, branch-off, `baseBranch: "origin/main"`)로 만든 뒤 `create_agent`에 그 `workspaceId`를 주고, 리뷰어도 구현자의 `workspaceId`로 붙인다.
 - **이 PC의 Rust 빌드.** MSVC `link.exe`가 없고 Git의 `link`가 먼저 잡힌다. 지시문과 `pr-verify.mjs` 실행에 `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu`를 준다.
-- **커밋 trailer.** Codex 작업자가 `AI-Agent: codex`, `AI-Model: codex/gpt-6.2-sol`처럼 도구 이름을 제공사 자리에 쓰는 일이 반복됐다. 지시문에 정확한 값(`AI-Agent: Codex`, `AI-Model: openai/gpt-6.2-sol`)을 적고, `pr-gate.mjs`는 제공사를 `openai|anthropic|google`로 검사한다.
 - **완료 대기(Paseo MCP 도구가 없는 세션).** `notifyOnFinish`를 쓸 수 없으므로 작업자를 만들거나 후속 지시를 보낸 뒤 `paseo wait <id>`를 완료 알림이 오는 백그라운드 실행으로 건다. 끝나면 `paseo logs <id>`의 마지막 보고를 읽는다.
 - 만든 뒤 1–2분 지나서 상태가 `running`인지, worktree가 실제로 있는지 직접 확인한다. 알림이 없다는 이유로 "진행 중"이라고 보고하지 않는다.
 - 작업자가 모델 용량 오류로 멈추면 같은 agent에 "`git status`, 최근 커밋, 열린 PR을 확인한 뒤 이어서 진행하라"를 보낸다. 새 agent로 교체하지 않는다. Claude 작업자의 사용량 한도는 Claude로 도는 오케스트레이터 세션과 함께 쓴다. 한도에 걸려 멈추면 해제 시각 뒤에 같은 방식으로 재개하고, 동시에 도는 Claude agent를 3명 이하로 줄인다.
@@ -151,7 +150,7 @@ node <skill>/scripts/pr-gate.mjs --pr <N> --merge --note-file <note.md> --ai-age
 
 ## 7. 정리와 보고
 
-- PR이 병합된 것을 `state: MERGED`로 확인한 뒤에만 그 worktree를 archive한다(작업자와 리뷰어 포함). 결과만 남기고 끝난 조사·스파이크 작업자는 결과를 확인한 뒤 archive한다. 병합 뒤 Paseo가 workspace를 스스로 archive할 때도 있고 그대로 둘 때도 있다. `git worktree list`로 worktree가 남았는지 보고, 남았으면 아래 확인 뒤 직접 archive한다.
+- PR이 병합된 것을 `state: MERGED`로 확인한 뒤에만 그 worktree를 archive한다(작업자와 리뷰어 포함). 결과만 남기고 끝난 조사·스파이크 작업자는 결과를 확인한 뒤 archive한다. 병합하면 Paseo가 몇 분 안에 그 worktree를 스스로 지울 때가 있으므로, 병합된 PR의 폴더에서는 아무것도 실행하지 않는다(#894에서 실행 중이던 빌드의 파일이 사라졌다). 병합 뒤 확인은 `git worktree add --detach tmp/<이름> origin/main`으로 만든 폴더에서 한다. `git worktree list`에 남은 worktree는 아래 확인 뒤 직접 archive한다.
 - worktree를 archive하기 전에 삭제 대상 경로를 확인하고 대상 자체와 내부의 재분석 지점(junction·심볼릭 링크)을 찾는다. 링크 대상을 따라가지 않고 링크 항목만 먼저 떼어낸다. 병합이나 archive 뒤 주 checkout은 `git status --short`의 줄 수가 0인지로 확인한다.
 - 병합·보관 뒤 시스템 임시 폴더에 해당 이슈·PR 번호가 이름에 독립된 숫자로 들어간 `litzsim*` 항목이 남았는지 확인한다. 목록과 각 항목의 작업 소유권을 확인한 뒤 위와 같은 방식으로 정리한다. 등록된 checkout은 해당 저장소에서 `git worktree remove`로 정리한다. 작업자·리뷰어가 보고한 worktree 밖의 잔재도 확인하고, 지우지 못한 경로를 최종 보고에 적는다.
 - 하나의 PR이 병합될 때마다, 병합을 확인한 그 턴에서 맞물린 다음 작업을 시작한다(선행 조건이 풀린 이슈의 작업자 배정, 다음 PR의 `pr-verify`). 병합 보고만 하고 멈추지 않는다.
