@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { parseSI } from "../plugin/parts.js";
 
 export const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
@@ -74,6 +75,18 @@ export async function waitForRun(circuit) {
   throw new Error(`Run timed out at ${highest * 100}% after ${Math.round(performance.now() - started)} ms`);
 }
 
+export async function runAgain(circuit, wave) {
+  // A short run can replace "완료" between polls. The run selected in the waveform tab
+  // tells the new result from the previous one. A failed run leaves it unchanged.
+  const selected = wave.getByRole("combobox", { name: "실행 기록" });
+  const previous = await selected.inputValue();
+  await button(circuit, "실행").click();
+  await wave.page().waitForFunction(([select, value, editor]) => select.value !== value
+    || [...editor.querySelectorAll('[role="status"]')].some(item => /^(실행 실패|중지됨)/.test(item.textContent)),
+    [await selected.elementHandle(), previous, await circuit.elementHandle()], { timeout: 60_000 });
+  await waitForRun(circuit);
+}
+
 export async function checkTrace(page, wave, log, signal = "VC_V", checkChannels) {
   const graph = wave.getByLabel(/^그래프 1:/);
   await graph.evaluate(observeTrace);
@@ -88,6 +101,14 @@ export async function checkTrace(page, wave, log, signal = "VC_V", checkChannels
     el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
     el.getAttribute("aria-label").includes(name) && el.tracePoints, [canvas, signal]);
   return `${signal} stroke points ${await points.jsonValue()}`;
+}
+
+// The A–B average shown in the cursor table, in base units. NaN while the row is absent.
+export async function cursorAverage(wave, signal) {
+  const row = wave.getByRole("table", { name: "커서 값" }).getByRole("row")
+    .filter({ has: wave.page().getByRole("rowheader", { name: signal, exact: true }) });
+  const [text = ""] = await row.getByRole("cell").nth(3).allInnerTexts();
+  return parseSI(text.slice(0, -1));
 }
 
 export async function submit(input, value) {
