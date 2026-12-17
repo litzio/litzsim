@@ -169,7 +169,7 @@ DCR과 도통 저항은 Ω 단위의 유한한 0 이상 값만 허용합니다.
 | `dutyPwm` | `PWM` | — | `duty` | `out` | 양의 `frequency_Hz`를 지정합니다. 주기 시작에 듀티를 반영하며 0/1을 출력합니다. |
 | `phaseShiftPwm` | `PSPWM` | — | `frequency` (Hz), `phase` (°) | `gateA`, `gateB`, `gateC`, `gateD` | 두 레그의 50% 상보 PWM입니다. A/B 주기 시작에 지령을 읽어 주파수는 `minFrequency_Hz`(기본 50 kHz)와 `maxFrequency_Hz`(기본 200 kHz) 사이로, 위상은 [−180°, 180°]로 제한합니다. 양의 위상에서 C/D가 A/B보다 늦습니다. `deadTime_s`(기본 0)는 0 이상이며 최고 주파수의 반주기보다 짧아야 합니다. [가변 주파수·위상천이 PWM](control.md#가변-주파수위상천이-pwm)을 참고합니다. |
 | `digitalPwm` | `DPWM` | — | `duty` | `gateA`, `gateB` | 대칭 PWM 한 레그입니다. `frequency_Hz`(기본 100 kHz), `socEvent`(`zero`/`prd`), `isrDelay_s`(0 이상 주기 미만), `shadowLoad`(`zero`/`prd`/`both`), `deadTime_s`(0 이상 반주기 미만), `initialDuty`(0–1)를 지정합니다. [디지털 PWM](digital-pwm.md#디지털-pwm)을 참고합니다. |
-| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase_deg`는 [0°, 360°) 범위의 도 단위이며 양수이면 파형이 앞당겨집니다. 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
+| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase_deg`는 [0°, 360°) 범위의 도 단위이며 양수이면 파형이 앞당겨집니다. 파일에는 위상이 0°일 때도 `phase_deg`를 반드시 적습니다. 새 반송파의 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
 | `comparator` | `CMP` | — | `plus`, `minus` | `out` | 일반 비교에서 `plus > minus`이면 1을 출력합니다. 사건 경계의 출력은 오른쪽 구간에서 정합니다. 도면에서 두 입력을 +와 −로 표시합니다. |
 | `not` | `NOT` | — | `in` | `out` | 입력이 정확히 0(−0 포함)이면 1, 그 밖의 값이면 0을 출력합니다. 파라미터는 비어 있습니다. [NOT 게이트](control.md#not-게이트)를 참고합니다. |
 

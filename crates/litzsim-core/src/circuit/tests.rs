@@ -276,6 +276,34 @@ fn transformer_document_requires_positive_ratio_and_fixed_pins() {
 }
 
 #[test]
+fn omitting_each_new_part_parameter_reads_or_reports_invalid_circuit() {
+    for &kind in PART_KINDS {
+        let parameters = part_definition(kind).unwrap().new_parameters(kind, "P");
+        if parameters.is_empty() {
+            continue;
+        }
+        let read = |params: &BTreeMap<String, Value>| {
+            let mut file = json!(Document::new());
+            let parts = json!({"P":{"type":kind, "parameters":params}});
+            if PORT_KINDS.contains(&kind) {
+                file["subcircuits"] = json!({"Stage":{"parts":parts, "nets":{}, "layout":{}}});
+            } else {
+                file["parts"] = parts;
+            }
+            Document::from_bytes(&serde_json::to_vec(&file).unwrap())
+        };
+        read(&parameters).unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+        for key in parameters.keys() {
+            let mut missing = parameters.clone();
+            missing.remove(key);
+            if let Err(error) = read(&missing) {
+                assert_eq!(error.code, "invalidCircuit", "{kind}.{key}: {error:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn resistance_defaults_stay_out_of_files_and_remain_editable() {
     let original = Document::from_bytes(RC).unwrap();
     let inspection = json!(original.inspect());
