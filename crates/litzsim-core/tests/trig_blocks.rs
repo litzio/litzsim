@@ -19,12 +19,8 @@ fn block(kind: &str) -> Value {
     json!({"type": kind, "parameters": {}, "record": {"output": true}})
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|channel| channel.name == name)
-        .unwrap()
-}
+mod wave;
+use wave::column;
 
 #[test]
 fn sin_and_cos_match_quadrants_and_axis_values() {

@@ -30,15 +30,6 @@ def read_wave_header(source):
     return rows, names
 
 
-def read_wave_stop(path):
-    with path.open("rb") as source:
-        rows, names = read_wave_header(source)
-        if not rows or "time" not in names:
-            raise ValueError("LitzSim waveform has no time sample")
-        source.seek(((rows - 1) * len(names) + names.index("time")) * WAVE_VALUE.size, os.SEEK_CUR)
-        return WAVE_VALUE.unpack(source.read(WAVE_VALUE.size))[0]
-
-
 def read_wave(path):
     with path.open("rb") as source:
         rows, names = read_wave_header(source)
