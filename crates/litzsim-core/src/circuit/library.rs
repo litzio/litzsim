@@ -202,7 +202,7 @@ pub(crate) const SIGNAL_VOLTAGE_KIND: &str = "signalVoltage";
 pub(crate) const SIGNAL_CURRENT_KIND: &str = "signalCurrent";
 pub(crate) const AC_INJECTION_KIND: &str = "acInjection";
 pub(crate) const NOT_KIND: &str = "not";
-pub(crate) const SUBCIRCUIT_KIND: &str = "subcircuit";
+#[cfg(test)]
 pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
 pub(crate) const PORT_SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
 
@@ -362,7 +362,7 @@ define_part_terminals! {
         AcInjection(AC_INJECTION_KIND) | Not(NOT_KIND) | Sin("sin") | Cos("cos") => (&["in", "out"], &[]),
         Port("port") | InputPort("inputPort") | OutputPort("outputPort") => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
-        Subcircuit(SUBCIRCUIT_KIND) => (&[], &[]),
+        Subcircuit("subcircuit") => (&[], &[]),
 }
 
 // Keep unsupported names until validation so earlier file errors retain priority.
@@ -442,6 +442,14 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
 }
 
 impl PartKind {
+    pub(super) fn is_port(self) -> bool {
+        matches!(self, Port | InputPort | OutputPort)
+    }
+
+    pub(super) fn is_sensor(self) -> bool {
+        matches!(self, VoltageSensor | CurrentSensor)
+    }
+
     pub(crate) fn definition(self) -> PartDefinition {
         let kind = self;
         use PinKind::{Electrical, SignalInput, SignalOutput};
@@ -653,7 +661,7 @@ impl PartKind {
                 Dc | Resistor | Inductor | Capacitor | IdealTransformer | Ground | Diode
                 | TimedSwitch | Voltmeter | Ammeter | Port | Subcircuit => &[],
             },
-            port: matches!(kind, Port | InputPort | OutputPort),
+            port: kind.is_port(),
         }
     }
 }

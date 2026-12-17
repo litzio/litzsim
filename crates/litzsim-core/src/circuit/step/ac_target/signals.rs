@@ -1,20 +1,20 @@
 use super::*;
-use crate::circuit::{PinKind, part_catalog, part_definition, theta_output_enabled};
+use crate::circuit::{PinKind, part_catalog, theta_output_enabled};
 
 type Signals = BTreeMap<String, Signal>;
 
 pub(super) fn command(path: &Network<'_>, pin: &str) -> Option<(&'static str, &'static str)> {
     let (id, input) = pin.rsplit_once('.')?;
-    match (path.numeric.0.parts[id].kind.as_str(), input) {
-        ("dutyPwm" | DIGITAL_PWM_KIND, "duty") => Some(("duty", "1")),
-        (PHASE_SHIFT_PWM_KIND, "frequency") => Some(("frequency", "Hz")),
-        (PHASE_SHIFT_PWM_KIND, "phase") => Some(("phase", "deg")),
-        ("comparator", "plus" | "minus") => {
+    match (path.numeric.0.parts[id].kind(), input) {
+        (PartKind::DutyPwm | PartKind::DigitalPwm, "duty") => Some(("duty", "1")),
+        (PartKind::PhaseShiftPwm, "frequency") => Some(("frequency", "Hz")),
+        (PartKind::PhaseShiftPwm, "phase") => Some(("phase", "deg")),
+        (PartKind::Comparator, "plus" | "minus") => {
             let other = path
                 .driver(id, if input == "plus" { "minus" } else { "plus" })
                 .ok()?;
             let carrier = &path.numeric.0.parts[other];
-            if carrier.kind != "carrier" {
+            if carrier.kind() != PartKind::Carrier {
                 return None;
             }
             Some(
@@ -41,7 +41,7 @@ pub(super) fn catalog(
     // Ask the same catalog that describes saved runs for polarity and channel names.
     let mut all = path.numeric.0.clone();
     for p in all.parts.values_mut() {
-        let def = part_definition(&p.kind).unwrap();
+        let def = p.kind().definition();
         for &q in def.recordable(theta_output_enabled(&p.parameters)) {
             p.record.set(q, true)
         }
@@ -54,16 +54,16 @@ pub(super) fn catalog(
         let mut kind = m.measurement.quantity;
         let mut unit = m.measurement.unit;
         if kind == "output" {
-            if p.kind == DIGITAL_PWM_KIND
+            if p.kind() == PartKind::DigitalPwm
                 && all.require_pin(&pin).ok() != Some(PinKind::SignalOutput)
             {
                 continue;
             }
-            if p.kind == "currentSensor" && number(p, "gain") == 1. {
+            if p.kind() == PartKind::CurrentSensor && number(p, "gain") == 1. {
                 kind = "currentSensor";
                 unit = "A"
             }
-            if p.kind == "voltageSensor" && number(p, "gain") == 1. {
+            if p.kind() == PartKind::VoltageSensor && number(p, "gain") == 1. {
                 kind = "voltageSensor";
                 unit = "V"
             }
@@ -101,7 +101,7 @@ pub(super) fn catalog(
         .find_map(|pin| command(path, pin).map(|cmd| (pin, cmd)))
     {
         unit = u;
-        if all.parts[part(to)].kind != "comparator" {
+        if all.parts[part(to)].kind() != PartKind::Comparator {
             sample_at = Some(to.clone())
         }
     }
@@ -132,7 +132,7 @@ pub(super) fn catalog(
 
 // Positive polarity across the feedback terminals, or the unscaled sensor itself.
 fn measured(path: &Network<'_>, signals: &Signals, control: &Loop<'_>) -> String {
-    if path.numeric.0.parts[control.sensor].kind == "voltageSensor"
+    if path.numeric.0.parts[control.sensor].kind() == PartKind::VoltageSensor
         && let Some([p, n]) = path.nodes.terminals(&path.nets, control.sensor)
     {
         let node = |pin: &str| {
@@ -150,7 +150,7 @@ fn measured(path: &Network<'_>, signals: &Signals, control: &Loop<'_>) -> String
             .min_by_key(|(_, s)| {
                 (
                     !s.recorded,
-                    path.numeric.0.parts[part(&s.pin)].kind != "voltmeter",
+                    path.numeric.0.parts[part(&s.pin)].kind() != PartKind::Voltmeter,
                 )
             })
         {
@@ -250,7 +250,7 @@ pub(super) fn responses(
         })
         .min_by_key(|(_, s)| {
             (
-                path.numeric.0.parts[part(&s.pin)].kind != "voltmeter",
+                path.numeric.0.parts[part(&s.pin)].kind() != PartKind::Voltmeter,
                 !s.recorded,
                 s.unit != "V",
             )
@@ -323,10 +323,7 @@ pub(super) fn validate(
         if response.reference == before {
             return cut.is_none() && (end == id || reaches(graph, id, end, None));
         }
-        if matches!(
-            path.numeric.0.parts[u].kind.as_str(),
-            "currentSensor" | "voltageSensor"
-        ) {
+        if path.numeric.0.parts[u].kind().is_sensor() {
             return path.links.reaches_from_output(u, end, cut);
         }
         reaches(graph, u, end, cut)

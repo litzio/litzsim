@@ -1,12 +1,13 @@
 use super::routes;
 use super::{Circuit, Document, Error, LayoutTransform, MirrorAxis, Placement, copy, next_id};
+use crate::circuit::PartKind;
 use crate::circuit::connections::label_name;
 use crate::circuit::subcircuit::{
     InlineNames, Subcircuit, definition_path, in_definition, inline_for_edit, instance_variables,
     is_port,
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
-use crate::circuit::{Part, SUBCIRCUIT_KIND, identifier, variables};
+use crate::circuit::{Part, identifier, variables};
 use crate::layout::Wires;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -256,12 +257,12 @@ impl Document {
             let net = &connections.nets[resolved];
             let (kind, side) = if net.flow.is_signal() {
                 if net.flow.output.is_some_and(inside) {
-                    ("outputPort", "right")
+                    (PartKind::OutputPort, "right")
                 } else {
-                    ("inputPort", "left")
+                    (PartKind::InputPort, "left")
                 }
             } else {
-                ("port", "left")
+                (PartKind::Port, "left")
             };
             let at = &inner.nets[local][0];
             let mut position = inner.layout[at.split_once('.').expect("terminal").0];
@@ -331,7 +332,7 @@ impl Document {
         circuit.parts.insert(
             block,
             Part {
-                kind: SUBCIRCUIT_KIND.into(),
+                kind: PartKind::Subcircuit.into(),
                 definition: Some(name.into()),
                 parameters: outer_variables,
                 record: Default::default(),
@@ -523,12 +524,12 @@ fn numeric_body(body: Circuit) -> Result<Circuit, Error> {
         .filter_map(|(key, value)| Some((key.as_str(), value.number()?)))
         .collect();
     for (id, part) in &mut numeric.parts {
-        if part.kind == SUBCIRCUIT_KIND {
+        if part.kind.known() == Some(PartKind::Subcircuit) {
             // The nested block stays linked. Freeze its explicit overrides
             // only and let its definition continue to supply the defaults.
             part.parameters
                 .retain(|key, _| body.parts[id].parameters.contains_key(key));
-        } else if part.kind == math_block::KIND {
+        } else if part.kind.known() == Some(PartKind::MathFunction) {
             let (_, source) = math_block::validate_parameters(id, &part.parameters)?;
             let source = Expression::parse(source, false)
                 .expect("resolved math expression")
@@ -568,11 +569,15 @@ fn available_name(base: &str, used: &mut BTreeSet<String>, key: impl Fn(&str) ->
 fn prefix_labels(body: &mut Circuit, id: &str, outer: &BTreeMap<String, Part>) {
     let mut used = outer
         .values()
-        .filter(|part| part.kind == "label")
+        .filter(|part| part.kind.known() == Some(PartKind::Label))
         .map(|part| label_name(part.parameters["text"].as_str().expect("validated label")))
         .collect();
     let mut groups = BTreeMap::new();
-    for part in body.parts.values_mut().filter(|part| part.kind == "label") {
+    for part in body
+        .parts
+        .values_mut()
+        .filter(|part| part.kind.known() == Some(PartKind::Label))
+    {
         let text = part.parameters["text"]
             .as_str()
             .expect("validated label")
@@ -700,7 +705,7 @@ fn bundle_names<'a>(
                 definition
                     .parts
                     .values()
-                    .filter(|part| part.kind == SUBCIRCUIT_KIND)
+                    .filter(|part| part.kind.known() == Some(PartKind::Subcircuit))
                     .filter_map(|part| part.definition.as_deref()),
             );
         }

@@ -10,16 +10,14 @@ pub(in crate::circuit) use goal::pi_targets;
 pub use request::{Preview, SavedTarget, request, request_with_target};
 
 use super::{Point, Response, response};
+use crate::circuit::PartKind;
 pub use crate::circuit::facts::Target;
 use crate::circuit::facts::{
     AnalysisView, Network,
     reach::{Graph, Links, first_signals, reaches},
 };
 use crate::circuit::transfer::stored_numbers;
-use crate::circuit::{
-    Circuit, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, SampleTiming,
-    TRANSFER_FUNCTION_KIND,
-};
+use crate::circuit::{Circuit, Document, Error, Part, SampleTiming};
 use crate::solver::{SweepControl, sweep_control};
 use crate::waves::{FrequencyRatio, Fundamental};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,17 +42,17 @@ pub enum Compensator {
 impl Compensator {
     fn read(id: &str, part: &Part, period_s: Option<f64>) -> Result<Self, Error> {
         let p = &part.parameters;
-        match part.kind.as_str() {
-            "pi" => Ok(Self::Pi {
+        match part.kind() {
+            PartKind::Pi => Ok(Self::Pi {
                 kp: p["kp"].as_f64().unwrap(),
                 ki: p["ki"].as_f64().unwrap(),
                 period_s,
             }),
-            TRANSFER_FUNCTION_KIND => Ok(Self::Transfer {
+            PartKind::TransferFunction => Ok(Self::Transfer {
                 numerator: stored_numbers(id, "numerator", &p["numerator"])?,
                 denominator: stored_numbers(id, "denominator", &p["denominator"])?,
             }),
-            "gain" => Ok(Self::Gain(p["gain"].as_f64().unwrap())),
+            PartKind::Gain => Ok(Self::Gain(p["gain"].as_f64().unwrap())),
             _ => Err(Error::invalid(id, "Unsupported compensator")),
         }
     }
@@ -134,6 +132,13 @@ struct Paths<'a> {
     advisory: Option<&'static str>,
 }
 
+pub(in crate::circuit) fn is_compensator(kind: PartKind) -> bool {
+    matches!(
+        kind,
+        PartKind::Pi | PartKind::Gain | PartKind::TransferFunction
+    )
+}
+
 // A second signal (e.g. a slope compensation ramp) can still vary with
 // sample time after cutting INJ. Only explicit constants are time independent
 // by construction. Stop at INJ so the measured side is left untouched.
@@ -154,7 +159,7 @@ fn single_injected_path(
             .into_iter()
             .flatten()
             .copied()
-            .filter(|&id| circuit.parts[id].kind != "constant");
+            .filter(|&id| circuit.parts[id].kind() != PartKind::Constant);
         let (Some(input), None) = (inputs.next(), inputs.next()) else {
             return false;
         };
@@ -179,10 +184,8 @@ fn dependencies<'a>(
     let mut samples_injection = false;
     for &id in periods.keys() {
         // Command latches constrain the PI rate but do not hold a loop signal.
-        if matches!(
-            circuit.parts[id].kind.as_str(),
-            "dutyPwm" | DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND
-        ) || !reaches(edges, injection, id, None)
+        if crate::circuit::timing::latches_command(&circuit.parts[id])
+            || !reaches(edges, injection, id, None)
             || !reaches(edges, id, injection, None)
         {
             continue;
@@ -208,20 +211,17 @@ fn dependencies<'a>(
         let capacitors: BTreeSet<_> = circuit
             .parts
             .iter()
-            .filter(|(_, part)| part.kind == "capacitor")
+            .filter(|(_, part)| part.kind() == PartKind::Capacitor)
             .filter_map(|(id, _)| terminals(id))
             .collect();
         let sensors = first_signals(upstream, injection, |id| {
-            matches!(
-                circuit.parts[id].kind.as_str(),
-                "currentSensor" | "voltageSensor"
-            )
+            circuit.parts[id].kind().is_sensor()
         });
         let advice = sensors
             .iter()
             .copied()
             .any(|id| {
-                let across_capacitor = circuit.parts[id].kind == "voltageSensor"
+                let across_capacitor = circuit.parts[id].kind() == PartKind::VoltageSensor
                     && terminals(id).is_some_and(|pair| capacitors.contains(&pair));
                 !across_capacitor && reaches(edges, injection, id, None)
             })
@@ -235,10 +235,10 @@ fn dependencies<'a>(
         for sampler in first_signals(downstream, injection, |id| periods.contains_key(id)) {
             if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
                 circuit.parts[sampler].sample_timing(sampler)?
-                && circuit.parts[&pwm].kind == "dutyPwm"
+                && circuit.parts[&pwm].kind() == PartKind::DutyPwm
                 && single_injected_path(circuit, upstream, injection, sampler)
                 && sensors.iter().any(|sensor| {
-                    circuit.parts[*sensor].kind == "currentSensor"
+                    circuit.parts[*sensor].kind() == PartKind::CurrentSensor
                         && reaches(edges, &pwm, sensor, Some(sampler))
                 })
             {
@@ -267,7 +267,7 @@ fn dependencies<'a>(
 fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
     let parts = &paths.circuit.parts;
     first_signals(&paths.links.upstream, id, |node| {
-        parts[node].kind == "carrier"
+        parts[node].kind() == PartKind::Carrier
     })
     .into_iter()
     .map(|node| crate::circuit::timing::fixed_period(&parts[node]))
@@ -278,7 +278,7 @@ fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
 // in a cycle when the injection is cut.
 fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Option<&'static str> {
     let graph = &paths.links.edges;
-    let feedback = if part.kind == "pi" && paths.periods.contains_key(id) {
+    let feedback = if part.kind() == PartKind::Pi && paths.periods.contains_key(id) {
         paths.pi_feedback.as_ref().unwrap_or(graph)
     } else {
         graph
@@ -292,13 +292,13 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
     } else if reaches(feedback, id, id, Some(injection)) {
         Some("feedback")
     } else {
-        match (part.kind.as_str(), paths.periods.get(id)) {
-            (TRANSFER_FUNCTION_KIND | "pi", None)
+        match (part.kind(), paths.periods.get(id)) {
+            (PartKind::TransferFunction | PartKind::Pi, None)
                 if matches!(paths.sampling, LoopSampling::Sampled) =>
             {
                 Some("sampledLoop")
             }
-            ("pi", Some(&h)) => {
+            (PartKind::Pi, Some(&h)) => {
                 let clocked = |node: &str| paths.periods.contains_key(node);
                 let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
                 if first_signals(&paths.links.upstream, id, clocked)
@@ -310,7 +310,7 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
                     return Some("fastPi");
                 }
                 let outputs = first_signals(&paths.links.downstream, id, |node| {
-                    clocked(node) || paths.circuit.parts[node].kind == "comparator"
+                    clocked(node) || paths.circuit.parts[node].kind() == PartKind::Comparator
                 });
                 for node in outputs {
                     if !reaches(graph, node, injection, None) {
@@ -389,7 +389,7 @@ pub(in crate::circuit) fn candidates_for(
         ..Candidates::default()
     };
     for (id, part) in &numeric.0.parts {
-        if !matches!(part.kind.as_str(), "pi" | "gain" | TRANSFER_FUNCTION_KIND) {
+        if !is_compensator(part.kind()) {
             continue;
         }
         if let Some(reason) = exclusion(&paths, injection, id, part) {

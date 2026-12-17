@@ -52,12 +52,14 @@ use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeMap};
 use std::{fmt, sync::Arc};
 
+#[cfg(test)]
+use library::PORT_KINDS;
+use library::PORT_SIDES;
 pub(crate) use library::{
     AC_INJECTION_KIND, DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND,
-    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
+    TRANSFORMER_PINS, TURNS_RATIO,
 };
-use library::{PORT_KINDS, PORT_SIDES};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -360,6 +362,10 @@ fn name_is_visible(show_name: &Option<bool>) -> bool {
 }
 
 impl Part {
+    fn kind(&self) -> PartKind {
+        self.kind.known().expect("validated part")
+    }
+
     fn normalize_parameters(&mut self) {
         if name_is_visible(&self.show_name) {
             self.show_name = None;
@@ -797,10 +803,7 @@ fn optional_choice(key: &str) -> bool {
 
 impl Part {
     pub(crate) fn supports_sample_clock(&self) -> bool {
-        matches!(
-            self.kind.known(),
-            Some(PartKind::Pi | PartKind::Integrator | PartKind::Step | PartKind::Ramp)
-        )
+        timing::supports_sample_clock(self)
     }
 
     fn clock_key(&self) -> Option<&'static str> {
@@ -885,12 +888,12 @@ impl Document {
         self.numeric().0.parts.iter().map(|(id, part)| LayoutPart {
             state: part.state,
             bypass_pins: (part.state == Some(PartState::Bypassed)).then(|| {
-                part_catalog::bypass(part.kind.known().expect("validated part"))
+                part_catalog::bypass(part.kind())
                     .expect("validated bypass")
                     .pins()
             }),
             id,
-            kind: part.kind.known().expect("validated part"),
+            kind: part.kind(),
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             sum: part.sum(),
