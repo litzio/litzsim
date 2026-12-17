@@ -23,7 +23,7 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 ## 공통 규칙
 - AGENTS.md, docs/purpose.md, docs/README.md에서 연결된 관련 문서를 먼저 읽는다.
 - 가장 작은 변경으로 해결한다. 무관한 리팩터링과 문서 수정은 하지 않는다. 현재 동작을 바꾸면 관련 사용 안내(`docs/guide/`)·README 등 관련 문서를 같은 PR에서 갱신한다. README와 `docs/guide/`에는 실제로 실행하고 확인한 기능만 쓴다.
-- 회로의 단자·연결·측정 방향과 편집 연산은 공통 코어(화면에 의존하지 않는 Rust 코드)에 둔다. GUI(`studio`·`schematic`)와 CLI는 같은 연산을 호출한다. 한쪽에만 의미를 구현하지 않는다.
+- 회로의 단자·연결·측정 방향과 편집 연산은 공통 코어(화면에 의존하지 않는 Rust 코드)에 둔다. 화면(`plugin/`)과 CLI는 같은 연산을 호출한다. 한쪽에만 의미를 구현하지 않는다.
 - `*.litzsim` 규격을 바꾸면 `version`, `examples/`, [파일 형식](../../../../docs/guide/file-format.md)의 규격 설명, 저장→재열기 시험을 함께 고치고, 규격이나 코어가 내보내는 JSON(예: layout, CLI 응답)을 바꾸면 `node --test "plugin/*.test.mjs"`도 실행한다. 승인된 결정 없이 규격을 바꾸지 않는다.
 - 문서의 서술이 기존 코드와 다르면, 이번 작업이 바꾸기로 한 것이 아닌 기존 코드를 문서에 맞춰 고쳐 쓰지 않는다. 판정할 수 없으면 기존 코드의 관례를 따르고, 발견한 불일치는 최종 보고에 적는다.
 - 기능·파일·식별자를 삭제하거나 이름을 바꾸는 PR은 지운 이름으로 `git grep`한 결과(0건 또는 남긴 곳과 이유)를 PR 본문에 적는다.
@@ -32,16 +32,16 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 - 버그는 수정 전 실패를 먼저 확인한다. 재현할 수 없으면 추측성 수정 없이 근거를 보고한다.
 - 수치 기준(허용오차·기준해)은 결과를 보기 전에 정하고, 결과에 맞춰 바꾸지 않는다. 기준이 틀렸다는 근거(해석해 재유도, 독립 계산)가 있을 때만 고치고 그 근거를 PR 본문에 쓴다. 단언 삭제·완화, 재시도, timeout 증가로 실패를 덮지 않는다.
 - 해석기·소자 모델을 바꾸면 같은 회로·제어·초기조건에서 전후를 비교하고, 정확도와 실행시간을 비교 조건(CPU, 빌드 종류, 측정에 포함한 범위)과 미검증 범위와 함께 PR 본문과 필요하면 `docs/reviews/pfc-validation.md`에 남긴다. 한 조건의 결과를 모든 운전점으로 일반화하지 않는다.
-- 화면이 바뀌면 PR을 올리기 전에 자기 캡처로 단자·측정 방향 표시, 라벨과 기호의 겹침, 파형 축·범례·피크 가독성을 확인한다. 캡처는 실제 Windows 플랫폼의 창 콘텐츠로 찍고, 리치오와 비교하는 변경이면 docs/mvp.md의 화면 변경 검토 기준을 따른다. Litzio Host를 빌드·실행할 때는 리치오 주 checkout을 쓰지 않고, 그 저장소에서 origin/master 기준 별도 git worktree를 만들어 `pnpm install --frozen-lockfile`로 설치한다(`--force` 금지).
+- 화면이 바뀌면 `node scripts/verify-ui.mjs [흐름]`([기능 지도](../../../../docs/contributing/verify-ui.md))으로 실제 Litzio Host에서 확인하고, 캡처에서 단자·측정 방향 표시, 라벨과 기호의 겹침, 파형 축·범례·피크 가독성을 본다. 바꾼 조작을 검사하는 흐름이 없으면 추가한다. 리치오 주 checkout은 쓰지 않는다.
 - 작업 파일은 이 worktree의 git이 무시하는 `tmp/`에 둔다. 커밋 메시지, PR 본문, 임시 스크립트와 로그, 비교용 빌드 출력, 캡처 작업물, 브라우저 프로필이 포함된다. 비교용 checkout은 `git worktree add`로 `tmp/` 아래에 만든다. `git worktree prune`은 쓰지 않는다.
 - 끝나면 Litzio Host worktree 등 직접 만든 worktree 밖 작업물도 정리하고, 지우지 못한 경로는 최종 보고에 적는다. 주 checkout이나 다른 worktree로 이어지는 링크는 만들지 않는다. 삭제 전에 대상 경로와 대상 자체·내부의 재분석 지점(junction·심볼릭 링크)을 확인한다. 링크 대상을 따라가지 않고 링크 항목만 먼저 떼어낸다. 등록된 checkout은 해당 저장소에서 `git worktree remove`로 정리한다.
 - 공개 PR·커밋·이슈·댓글과 커밋하는 캡처에 로컬 경로, Windows 계정 이름, PC 이름, 임시 폴더 위치가 나오지 않게 한다. 이미 push했으면 덮어쓰기 전에 멈추고 부모에게 보고한다.
 - 리뷰 agent나 하위 agent를 띄우지 않는다.
 - 결정 범위 밖의 판단(해석 결과를 바꾸는 모델 선택, 파일 규격 변경, 단자·측정 방향 규약 변경)이 필요하면 구현을 멈추고 근거와 선택지를 보고한다. 이슈가 추정한 원인이 틀렸으면 범위 밖 구현만 멈추고 승인된 범위의 읽기·재현·판정은 계속한 뒤 보고한다.
 - 첫 커밋 전에 `paseo inspect $env:PASEO_AGENT_ID --json`(PowerShell)으로 자신의 실행 provider·model을 확인한다. 확인할 수 없으면 추측하지 말고 부모에게 보고한다.
-- 커밋은 UTF-8 메시지 파일(`git commit --file`)로 만든다. 제목과 본문은 한국어로 쓴다. 마지막 trailer 블록에 정확히 `AI-Agent: <agent>`, `AI-Model: <provider>/<model>`을 한 번씩 넣는다(실제 구현 모델, 소문자 canonical id). merge 커밋도 포함한다. Co-authored-by는 쓰지 않고, PR 본문과 댓글에 "Generated with" 문구를 넣지 않는다. 저장소의 이전 커밋 trailer(예: `AI-Model: GPT-6`)를 본뜨지 않는다. 커밋마다 `git log -1 --format='%H%n%(trailers:only)'`로 확인한다.
+- 커밋은 UTF-8 메시지 파일(`git commit --file`)로 만들고 제목과 본문을 한국어로 쓴다. merge 커밋까지 마지막 trailer 블록은 `AI-Agent: <agent>`, `AI-Model: <openai|anthropic|google>/<model>`이다(Codex는 `AI-Agent: Codex`, `AI-Model: openai/…`). Co-authored-by와 "Generated with" 문구는 커밋·PR·댓글에 넣지 않는다.
 - main을 base로 PR을 만든다. 본문에 `Closes #<N>`(일부만 해결하면 `Refs #<N>`), 변경 요약, 실행한 검증(명령과 결과, 시험 통과 수)을 쓴다. 재생성 가능한 대용량 결과 파일은 커밋하지 않는다.
-- PR을 올린 뒤 현재 head의 `LitzSim Windows` 검사 결과를 확인한다. 실패하면 원인과 실행 링크를 보고한다. 병합 전 로컬 검증과 병합은 오케스트레이터가 맡는다. 병합은 하지 않는다.
+- PR을 올린 뒤 `node .agents/skills/litzsim-orchestrator/scripts/pr-gate.mjs --pr <PR 번호>`를 실행해 `problems`가 빌 때까지 고친다. trailer, 충돌, `LitzSim Windows` 결과를 함께 검사한다. CI가 실패하면 원인과 실행 링크를 보고한다. 병합 전 로컬 검증과 병합은 오케스트레이터가 맡는다.
 - 끝나면 직접 띄운 LitzSim 창과 프로세스를 정리한다. 최종 보고에는 PR URL, head SHA, 변경 요약, 검증 결과, 남은 프로세스 여부, 범위 밖 발견을 포함한다. 한국어 정상 문장으로 보고한다.
 - 완료 보고는 최종 답변에 한 번만 작성한다. Paseo의 자동 finish 알림으로 전달되므로 부모에게 `send_agent_prompt`나 CLI 메시지로 같은 완료 보고를 별도 전송하지 않는다. 부모 또는 동료에게 보내는 직접 메시지는 중간 질문·차단 사항·진행에 필요한 인계에만 사용하며, 상대의 `serverId`를 확인한 뒤 `notifyOnFinish: false`로 보낸다. 최종 답변은 그 메시지를 읽지 않아도 결과와 남은 일을 알 수 있게 작성한다.
 ```
