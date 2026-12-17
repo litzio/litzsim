@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Check that a LitzSim PR may be merged into main; optionally record the note and merge it.
-// LitzSim has no CI or merge queue, so the note must carry a local verification line
+// In addition to CI, the note must carry a local verification line
 // (from pr-verify.mjs) that names the current PR head and the current origin/main.
 // Usage: node pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]
 import { execFileSync } from 'node:child_process';

@@ -7,7 +7,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 여러 이슈를 작업자 agent에게 나눠 맡기고, 결과 PR을 확인해 `main`에 병합하는 통합 담당자 절차다. 오케스트레이터는 직접 제품 코드를 고치지 않는다. 판단, 배정, 확인, 로컬 검증, 병합, 정리를 맡는다. 사용자에게는 한국어로 보고한다.
 
-이 스킬은 `litzio/litzio`의 `litzio-orchestrator`를 LitzSim에 맞게 옮긴 것이다. 가장 큰 차이는 **CI와 merge queue가 없다**는 점이다([MVP 계획](../../../docs/mvp.md)에서 GitHub CI 도입을 보류했다). 그래서 queue가 하던 "병합 결과 검사"를 오케스트레이터가 [pr-verify.mjs](scripts/pr-verify.mjs)로 직접 한다. 병합 결과(현재 `main` + PR head)를 빌드하고 전체 시험을 통과했다는 기록이 없으면 병합하지 않는다. `pr-verify`는 저장소에 `Cargo.toml`이 있으면 cargo, `CMakeLists.txt`가 있으면 CMake/CTest로 검증하고, 둘 다 없으면(문서만 있는 재구축 초기) 빌드 대상이 없다고 기록한다. 빌드된 배포물을 만드는 CI는 [Rust 재구축](../../../docs/rebuild.md)에서 다시 정한다.
+이 스킬은 `litzio/litzio`의 `litzio-orchestrator`를 LitzSim에 맞게 옮긴 것이다. [GitHub Actions](../../../docs/rebuild.md#빌드와-시험)가 PR과 `main` push에서 빌드와 시험을 실행한다. merge queue는 쓰지 않는다. 오케스트레이터가 [pr-verify.mjs](scripts/pr-verify.mjs)로 현재 `main`과 PR head를 합친 결과를 직접 검증하고 기록한 뒤 병합한다.
 
 이 스킬은 모델과 하네스에 의존하지 않는다. 작업자 생성·메시지·상태 확인은 Paseo MCP 도구가 있으면 그것을, 없으면 `paseo` CLI를 쓴다. 사용법은 전역 `paseo` 스킬을 따른다. 스크립트 경로는 이 SKILL.md가 있는 폴더 기준이다.
 
@@ -131,7 +131,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 ## 6. 병합
 
-CI가 없으므로 오케스트레이터가 **사전 확인 → 검증 → 병합** 순으로 한 PR씩 처리한다.
+문서만 바꾼 PR을 포함해 현재 head의 `LitzSim Windows` 검사 성공을 확인한다. 오케스트레이터가 **사전 확인 → 로컬 검증 → 병합** 순으로 한 PR씩 처리한다.
 
 ```bash
 node <skill>/scripts/pr-gate.mjs --pr <N>            # 사전 확인
