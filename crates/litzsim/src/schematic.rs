@@ -221,7 +221,7 @@ fn draw(svg: &mut String, layout: &Layout<'_>, issues: bool) -> fmt::Result {
     for part in &layout.symbols {
         let ink = if unpaired.contains(part.id) {
             WARNING
-        } else if part.kind == "label"
+        } else if part.kind == litzsim_core::circuit::PartKind::Label
             && layout.pins[&format!("{}.p", part.id)]
                 .signal_direction
                 .is_some()

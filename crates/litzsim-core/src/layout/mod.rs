@@ -3,7 +3,9 @@ mod routing;
 mod symbols;
 
 use crate::circuit::timing::{Update, inherited_clocks};
-use crate::circuit::{ClockChoices, Document, Error, LabelWarning, PartState, RecordQuantity};
+use crate::circuit::{
+    ClockChoices, Document, Error, LabelWarning, PartKind, PartState, RecordQuantity,
+};
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
 pub(crate) use routing::junction::junction_routes;
@@ -98,7 +100,7 @@ pub struct Layout<'a> {
 pub struct Symbol<'a> {
     pub id: &'a str,
     #[serde(rename = "type")]
-    pub kind: &'a str,
+    pub kind: PartKind,
     pub center: Point,
     pub rotation: i32,
     pub mirror: Option<&'static str>,
@@ -361,7 +363,7 @@ fn prepare<'a>(
                     signal_direction,
                     block_arrow: signal_direction
                         .filter(|_| {
-                            symbol.kind == crate::circuit::SUBCIRCUIT_KIND
+                            symbol.kind == PartKind::Subcircuit
                                 && symbol.state != Some(PartState::Disabled)
                         })
                         .map(|direction| symbols::block_arrow(symbol.bounds, at, direction)),
@@ -378,7 +380,7 @@ fn prepare<'a>(
             target: Target::new("symbol", symbol.id),
             bounds: symbol.bounds,
             symbol: Some((symbol.id, symbol.center)),
-            terminal_face_is_clear: symbol.kind != "label",
+            terminal_face_is_clear: symbol.kind != PartKind::Label,
         })
         .collect();
     let mut fixed_turns = 0;
@@ -575,7 +577,7 @@ pub(crate) fn branch_cut(
 
 pub(crate) fn series_part_overlap<'a>(
     document: &'a Document,
-    kind: &str,
+    kind: PartKind,
     placement: crate::circuit::Placement,
     endpoints: [Point; 2],
 ) -> Option<&'a str> {
@@ -584,7 +586,7 @@ pub(crate) fn series_part_overlap<'a>(
     document
         .layout_parts()
         .find(|part| {
-            let label_text = (part.kind == "label")
+            let label_text = (part.kind == PartKind::Label)
                 .then(|| part.parameters["text"].as_str().expect("validated label"));
             symbols::ink_bounds(
                 part.kind,

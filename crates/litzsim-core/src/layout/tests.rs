@@ -34,7 +34,7 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
     for tag in drawing
         .symbols
         .iter()
-        .filter(|symbol| symbol.kind == "label")
+        .filter(|symbol| symbol.kind == PartKind::Label)
     {
         let pin = drawing.pins[&format!("{}.p", tag.id)].at;
         for wire in &drawing.segments {
@@ -353,8 +353,11 @@ fn every_library_symbol_keeps_the_design_rules() {
         assert!(result.issues.is_empty(), "{kind}: {:?}", result.issues);
         // The body stays inside the 3 x 3 grid cells around its center.
         let Rect { min, max } = symbol.bounds;
-        let park = matches!(kind, "alphaBetaToDq" | "dqToAlphaBeta");
-        let phase_pwm = kind == "phaseShiftPwm";
+        let park = matches!(
+            symbol.kind,
+            PartKind::AlphaBetaToDq | PartKind::DqToAlphaBeta
+        );
+        let phase_pwm = symbol.kind == PartKind::PhaseShiftPwm;
         // Four separate gate rows on the right need two more grid positions.
         let vertical_limit = if phase_pwm { 2 * GRID_PITCH + 10 } else { 48 };
         let bottom = if park {
@@ -602,7 +605,9 @@ fn symbols_list_the_clock_modes_and_references_validation_accepts() {
     let rc = document(&serde_json::from_slice(RC).unwrap());
     let sampled = apply(&rc, &rc.revision(), &[add]).unwrap().document;
     let symbols = layout(&sampled).symbols;
-    let sampler = symbols.iter().find(|symbol| symbol.kind == "sampler");
+    let sampler = symbols
+        .iter()
+        .find(|symbol| symbol.kind == PartKind::Sampler);
     assert_eq!(
         serde_json::to_value(&sampler.unwrap().clock).unwrap()["modes"],
         json!([{"mode": "fixed"}])
@@ -1671,6 +1676,33 @@ fn reports_label_overlap_when_all_nearby_positions_are_occupied() {
                     == Some(issue.area)
             }
     }));
+}
+
+#[test]
+fn voltage_sensor_name_moves_above_the_symbol_when_disabled() {
+    let mut fixture = json!({
+        "version": 23, "nets": {}, "layout": {"A":{"x":2,"y":3}},
+        "simulation": {"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts": {"A":{"type":"voltageSensor","parameters":{"gain":1.0}}}
+    });
+    for disabled in [false, true] {
+        if disabled {
+            fixture["parts"]["A"]["state"] = json!("disabled");
+        }
+        let doc = document(&fixture);
+        let result = layout(&doc);
+        let body = result.symbols[0].bounds;
+        let name = result
+            .labels
+            .iter()
+            .find(|label| matches!(label.kind, LabelKind::Id))
+            .unwrap();
+        if disabled {
+            assert!(name.bounds.max[1] < body.min[1]);
+        } else {
+            assert!(name.bounds.min[0] > body.max[0]);
+        }
+    }
 }
 
 #[test]

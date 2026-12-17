@@ -3,9 +3,8 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    Block, DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PHASE_SHIFT_PWM_KIND,
-    PinKind, Placement, SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
-    TURNS_RATIO, math_block, part_definition, theta_output_enabled, zero_pin_enabled,
+    Block, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, Sum, TURNS_RATIO,
+    math_block, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -27,55 +26,56 @@ fn diode(x: i32, half: i32) -> [Stroke; 2] {
     ]
 }
 
-// Signal blocks that share the rectangular symbol and label placement.
-const CONTROL_SYMBOLS: &[&str] = &[
-    "pwm",
-    "dutyPwm",
-    DIGITAL_PWM_KIND,
-    PHASE_SHIFT_PWM_KIND,
-    "voltageSensor",
-    "currentSensor",
-    "constant",
-    "step",
-    "ramp",
-    "sum",
-    "multiply",
-    "divide",
-    crate::circuit::AC_INJECTION_KIND,
-    math_block::KIND,
-    "sin",
-    "cos",
-    "atan2",
-    "abcToAlphaBeta",
-    "alphaBetaToAbc",
-    "alphaBetaToDq",
-    "dqToAlphaBeta",
-    "gain",
-    "sampler",
-    "limiter",
-    "integrator",
-    "pi",
-    TRANSFER_FUNCTION_KIND,
-    "carrier",
-    "comparator",
-    NOT_KIND,
+// Editor palette order is part of the layout JSON contract.
+const PALETTE: &[PartKind] = &[
+    PartKind::DutyPwm,
+    PartKind::DigitalPwm,
+    PartKind::PhaseShiftPwm,
+    PartKind::VoltageSensor,
+    PartKind::CurrentSensor,
+    PartKind::Constant,
+    PartKind::Step,
+    PartKind::Ramp,
+    PartKind::Sum,
+    PartKind::Multiply,
+    PartKind::Divide,
+    PartKind::AcInjection,
+    PartKind::MathFunction,
+    PartKind::Sin,
+    PartKind::Cos,
+    PartKind::Atan2,
+    PartKind::AbcToAlphaBeta,
+    PartKind::AlphaBetaToAbc,
+    PartKind::AlphaBetaToDq,
+    PartKind::DqToAlphaBeta,
+    PartKind::Gain,
+    PartKind::Sampler,
+    PartKind::Limiter,
+    PartKind::Integrator,
+    PartKind::Pi,
+    PartKind::TransferFunction,
+    PartKind::Carrier,
+    PartKind::Comparator,
+    PartKind::Not,
+    PartKind::TimedSwitch,
 ];
 
 pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
-    CONTROL_SYMBOLS
-        .iter()
-        .copied()
-        // The editor lists the fixed-duty PWM itself, with its shortcut.
-        .filter(|&kind| kind != "pwm")
-        // The timed switch has its own circuit symbol.
-        .chain(["timedSwitch"])
-        .partition(|kind| {
-            let definition = part_definition(kind).expect("defined library part");
-            definition
-                .pins
-                .iter()
-                .any(|pin| definition.pin_kind(pin).is_signal())
-        })
+    let mut controls = Vec::new();
+    let mut switches = Vec::new();
+    for &kind in PALETTE {
+        let definition = kind.definition();
+        if definition
+            .pins
+            .iter()
+            .any(|pin| definition.pin_kind(pin).is_signal())
+        {
+            controls.push(kind.as_str());
+        } else {
+            switches.push(kind.as_str());
+        }
+    }
+    (controls, switches)
 }
 
 fn control_outline(
@@ -151,70 +151,21 @@ fn math_strokes(count: usize) -> Vec<Stroke> {
     control_outline(leads.clone(), leads, 20)
 }
 
-fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
-    let definition = part_definition(kind).expect("validated control block");
+fn control_block(
+    kind: PartKind,
+    zero: bool,
+    marks: impl IntoIterator<Item = Stroke>,
+) -> Vec<Stroke> {
+    let definition = kind.definition();
     let leads = definition
         .pins
         .iter()
         .zip(definition.pin_offsets)
         .filter(|&(&pin, _)| pin != "zero" || zero)
         .map(|(_, &offset)| offset);
-    let half_width = if kind == "atan2" { 24 } else { 20 };
+    let half_width = if kind == PartKind::Atan2 { 24 } else { 20 };
     let mut body = control_outline(leads, definition.pin_offsets.iter().copied(), half_width);
-    match kind {
-        "constant" => body.push(line(&[[-12, 0], [12, 0]])),
-        "step" => body.push(line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])),
-        // No upper flat, so the ramp does not read as the limiter.
-        "ramp" => body.push(line(&[[-12, 8], [-6, 8], [10, -8]])),
-        "pwm" | "dutyPwm" => body.push(line(&[
-            [-13, 6],
-            [-7, 6],
-            [-7, -6],
-            [7, -6],
-            [7, 6],
-            [13, 6],
-        ])),
-        // Gate A's pulse beside its output and gate B's complement below.
-        DIGITAL_PWM_KIND => body.extend([
-            line(&[
-                [-12, -26],
-                [-6, -26],
-                [-6, -38],
-                [4, -38],
-                [4, -26],
-                [12, -26],
-            ]),
-            line(&[[-12, 26], [-8, 26], [-8, 38], [6, 38], [6, 26], [12, 26]]),
-        ]),
-        PHASE_SHIFT_PWM_KIND => body.extend([
-            line(&[[-13, -6], [-8, -6], [-8, -16], [4, -16], [4, -6], [13, -6]]),
-            line(&[[-13, 16], [-4, 16], [-4, 6], [8, 6], [8, 16], [13, 16]]),
-        ]),
-        "sampler" => body.push(line(&[
-            [-12, 8],
-            [-5, 8],
-            [-5, 0],
-            [3, 0],
-            [3, -8],
-            [12, -8],
-        ])),
-        "multiply" => body.extend([line(&[[-8, -8], [8, 8]]), line(&[[-8, 8], [8, -8]])]),
-        "gain" => body.extend([
-            line(&[[-6, -9], [-6, 9]]),
-            line(&[[6, -9], [-6, 0], [6, 9]]),
-        ]),
-        "limiter" => body.push(line(&[[-12, 7], [-6, 7], [6, -7], [12, -7]])),
-        // A logic buffer with the inversion bubble at its output.
-        NOT_KIND => body.extend([
-            line(&[[-11, -9], [4, 0], [-11, 9], [-11, -9]]),
-            Stroke::Circle {
-                center: [8, 0],
-                radius: 4,
-                filled: false,
-            },
-        ]),
-        _ => {}
-    }
+    body.extend(marks);
     body
 }
 
@@ -281,7 +232,7 @@ fn output_tip([column, row]: LocalPoint) -> Stroke {
 }
 
 fn transformer_strokes() -> Vec<Stroke> {
-    let definition = part_definition(TRANSFORMER_KIND).expect("defined transformer");
+    let definition = PartKind::IdealTransformer.definition();
     let pitch = GRID_PITCH as i32;
     let mut strokes = Vec::new();
     // Each winding starts at its dotted terminal, with the lobes facing inward.
@@ -305,9 +256,10 @@ fn transformer_strokes() -> Vec<Stroke> {
     strokes
 }
 
-fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
+fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
+    use PartKind::*;
     match kind {
-        "comparator" => vec![
+        Comparator => vec![
             line(&[[-19, -44], [22, 0], [-19, 44], [-19, -44]]),
             line(&[[-32, -32], [-19, -32]]),
             line(&[[-32, 32], [-19, 32]]),
@@ -316,7 +268,7 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             line(&[[-12, -31], [-12, -23]]),
             line(&[[-16, 27], [-8, 27]]),
         ],
-        "resistor" => vec![line(&[
+        Resistor => vec![line(&[
             [-32, 0],
             [-24, 0],
             [-20, -8],
@@ -328,13 +280,13 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             [24, 0],
             [32, 0],
         ])],
-        "variableResistor" => {
-            let mut body = strokes("resistor", false);
+        VariableResistor => {
+            let mut body = strokes(Resistor, false);
             body.push(line(&[[0, -32], [0, -20], [-14, -20], [12, 12]]));
             body.push(line(&[[3, 8], [12, 12], [10, 2]]));
             body
         }
-        "inductor" => {
+        Inductor => {
             let mut strokes = vec![line(&[[-32, 0], [-24, 0]])];
             strokes.extend([-18, -6, 6, 18].map(|x| Stroke::UpperArc {
                 center: [x, 0],
@@ -343,9 +295,9 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             strokes.push(line(&[[24, 0], [32, 0]]));
             strokes
         }
-        TRANSFORMER_KIND => transformer_strokes(),
-        "capacitor" | "dc" => {
-            let bottom = if kind == "dc" { 8 } else { 15 };
+        IdealTransformer => transformer_strokes(),
+        Capacitor | Dc => {
+            let bottom = if kind == Dc { 8 } else { 15 };
             vec![
                 line(&[[0, -32], [0, -4]]),
                 line(&[[-15, -4], [15, -4]]),
@@ -353,22 +305,22 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
                 line(&[[0, 4], [0, 32]]),
             ]
         }
-        "ground" => vec![
+        Ground => vec![
             line(&[[0, -32], [0, -4]]),
             line(&[[-12, -4], [12, -4]]),
             line(&[[-8, 1], [8, 1]]),
             line(&[[-3, 6], [3, 6]]),
         ],
-        "diode" => {
+        Diode => {
             let mut strokes = vec![line(&[[0, 32], [0, 10]]), line(&[[0, -10], [0, -32]])];
             strokes.extend(diode(0, 10));
             strokes
         }
-        "timedSwitch" => vec![
+        TimedSwitch => vec![
             line(&[[0, -32], [0, -12]]),
             line(&[[0, 32], [0, 12], [12, -7]]),
         ],
-        "nmos" => {
+        Nmos => {
             let mut strokes = vec![
                 line(&[[-32, 0], [-22, 0]]),
                 line(&[[-22, -24], [-22, 24]]),
@@ -392,18 +344,99 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             }));
             strokes
         }
-        "voltageSensor" | "currentSensor" => {
-            let (meter, lead) = if kind == "voltageSensor" {
-                ("voltmeter", [[20, 0], [32, 0]])
+        VoltageSensor | CurrentSensor => {
+            let (meter, lead) = if kind == VoltageSensor {
+                (Voltmeter, [[20, 0], [32, 0]])
             } else {
-                ("ammeter", [[0, -20], [0, -32]])
+                (Ammeter, [[0, -20], [0, -32]])
             };
             let mut body = strokes(meter, false);
             body.push(line(&lead));
             body
         }
-        _ if CONTROL_SYMBOLS.contains(&kind) => control_block(kind, zero),
-        "ammeter" => vec![
+        Constant => control_block(kind, zero, [line(&[[-12, 0], [12, 0]])]),
+        Step => control_block(kind, zero, [line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])]),
+        // No upper flat, so the ramp does not read as the limiter.
+        Ramp => control_block(kind, zero, [line(&[[-12, 8], [-6, 8], [10, -8]])]),
+        Pwm | DutyPwm => control_block(
+            kind,
+            zero,
+            [line(&[
+                [-13, 6],
+                [-7, 6],
+                [-7, -6],
+                [7, -6],
+                [7, 6],
+                [13, 6],
+            ])],
+        ),
+        // Gate A's pulse beside its output and gate B's complement below.
+        DigitalPwm => control_block(
+            kind,
+            zero,
+            [
+                line(&[
+                    [-12, -26],
+                    [-6, -26],
+                    [-6, -38],
+                    [4, -38],
+                    [4, -26],
+                    [12, -26],
+                ]),
+                line(&[[-12, 26], [-8, 26], [-8, 38], [6, 38], [6, 26], [12, 26]]),
+            ],
+        ),
+        PhaseShiftPwm => control_block(
+            kind,
+            zero,
+            [
+                line(&[[-13, -6], [-8, -6], [-8, -16], [4, -16], [4, -6], [13, -6]]),
+                line(&[[-13, 16], [-4, 16], [-4, 6], [8, 6], [8, 16], [13, 16]]),
+            ],
+        ),
+        Sampler => control_block(
+            kind,
+            zero,
+            [line(&[
+                [-12, 8],
+                [-5, 8],
+                [-5, 0],
+                [3, 0],
+                [3, -8],
+                [12, -8],
+            ])],
+        ),
+        Multiply => control_block(
+            kind,
+            zero,
+            [line(&[[-8, -8], [8, 8]]), line(&[[-8, 8], [8, -8]])],
+        ),
+        Gain => control_block(
+            kind,
+            zero,
+            [
+                line(&[[-6, -9], [-6, 9]]),
+                line(&[[6, -9], [-6, 0], [6, 9]]),
+            ],
+        ),
+        Limiter => control_block(kind, zero, [line(&[[-12, 7], [-6, 7], [6, -7], [12, -7]])]),
+        // A logic buffer with the inversion bubble at its output.
+        Not => control_block(
+            kind,
+            zero,
+            [
+                line(&[[-11, -9], [4, 0], [-11, 9], [-11, -9]]),
+                Stroke::Circle {
+                    center: [8, 0],
+                    radius: 4,
+                    filled: false,
+                },
+            ],
+        ),
+        Carrier | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Sin
+        | Cos => control_block(kind, zero, []),
+        Ammeter => vec![
             Stroke::Circle {
                 center: [0, 0],
                 radius: 20,
@@ -412,7 +445,7 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             line(&[[-32, 0], [-20, 0]]),
             line(&[[20, 0], [32, 0]]),
         ],
-        "voltageProbe" => vec![
+        VoltageProbe => vec![
             Stroke::Circle {
                 center: [0, 0],
                 radius: 12,
@@ -421,14 +454,14 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             line(&[[0, 12], [0, 32]]),
             line(&[[-4, 24], [0, 30], [4, 24]]),
         ],
-        "signalVoltage" | "signalCurrent" => {
+        SignalVoltage | SignalCurrent => {
             let mut strokes = vec![
                 line(&[[0, -20], [20, 0], [0, 20], [-20, 0], [0, -20]]),
                 line(&[[0, -32], [0, -20]]),
                 line(&[[0, 20], [0, 32]]),
                 line(&[[-32, 0], [-20, 0]]),
             ];
-            if kind == "signalVoltage" {
+            if kind == SignalVoltage {
                 strokes.extend([
                     line(&[[-4, -7], [4, -7]]),
                     line(&[[0, -11], [0, -3]]),
@@ -445,7 +478,7 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             strokes
         }
         // A connector inside a subcircuit definition; its lead points inward.
-        "port" => vec![
+        Port => vec![
             line(&[
                 [-14, 0],
                 [-8, -8],
@@ -457,15 +490,15 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             ]),
             line(&[[14, 0], [32, 0]]),
         ],
-        "inputPort" => vec![
+        InputPort => vec![
             line(&[[-14, -8], [4, -8], [12, 0], [4, 8], [-14, 8], [-14, -8]]),
             line(&[[12, 0], [32, 0]]),
         ],
-        "outputPort" => vec![
+        OutputPort => vec![
             line(&[[-12, -8], [6, -8], [14, 0], [6, 8], [-12, 8], [-12, -8]]),
             line(&[[-32, 0], [-12, 0]]),
         ],
-        "voltmeter" | "sine" => {
+        Voltmeter | Sine => {
             let mut strokes = vec![
                 Stroke::Circle {
                     center: [0, 0],
@@ -475,7 +508,7 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
                 line(&[[0, -32], [0, -20]]),
                 line(&[[0, 20], [0, 32]]),
             ];
-            if kind == "sine" {
+            if kind == Sine {
                 strokes.extend([
                     Stroke::Cubic {
                         points: [[-14, 0], [-10, -15], [-5, -15], [0, 0]],
@@ -487,7 +520,7 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
-        _ => unreachable!("validated part type"),
+        Label | Subcircuit => unreachable!("label and block geometry handled separately"),
     }
 }
 
@@ -527,7 +560,7 @@ fn transform_bounds(local: Rect, placement: Placement, center: Point) -> Rect {
 }
 
 pub(super) fn ink_bounds(
-    kind: &str,
+    kind: PartKind,
     placement: Placement,
     sum: Option<&Sum>,
     math_input_count: Option<usize>,
@@ -553,48 +586,54 @@ pub(super) fn ink_bounds(
 }
 
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
-    if part.kind == math_block::KIND {
-        let source = part.parameters["expression"].as_str()?.trim();
-        return (source.len() <= 24).then(|| source.to_owned());
-    }
-    if part.kind == "constant" {
-        let value = part.parameters["value"].as_f64().expect("validated value");
-        return Some(if value == 0.0 {
-            "0".into()
-        } else if (0.001..10000.0).contains(&value.abs()) {
-            format!("{value:.3}")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned()
-        } else {
-            let scientific = format!("{value:.3e}");
-            let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
-            format!(
-                "{}e{exponent}",
-                mantissa.trim_end_matches('0').trim_end_matches('.')
-            )
-        });
-    }
-    if part.kind == TRANSFORMER_KIND {
-        let ratio = part.parameters[TURNS_RATIO]
-            .as_f64()
-            .expect("validated ratio");
-        return Some(if (0.001..10000.0).contains(&ratio) {
-            let rounded = format!("{ratio:.3}");
-            format!("{}:1", rounded.trim_end_matches('0').trim_end_matches('.'))
-        } else {
-            format!("{ratio:.3e}:1")
-        });
-    }
+    use PartKind::*;
     let (key, unit, scale) = match part.kind {
-        "resistor" => ("resistance_ohm", "Ω", 1.0),
-        "inductor" => ("inductance_H", "H", 1.0),
-        "capacitor" => ("capacitance_F", "F", 1.0),
-        "dc" => ("voltage_V", "V", 1.0),
-        "sine" => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
-        "pwm" | "dutyPwm" | DIGITAL_PWM_KIND => ("frequency_Hz", "Hz", 1.0),
-        "timedSwitch" => ("switchTime_s", "s", 1.0),
-        _ => return None,
+        MathFunction => {
+            let source = part.parameters["expression"].as_str()?.trim();
+            return (source.len() <= 24).then(|| source.to_owned());
+        }
+        Constant => {
+            let value = part.parameters["value"].as_f64().expect("validated value");
+            return Some(if value == 0.0 {
+                "0".into()
+            } else if (0.001..10000.0).contains(&value.abs()) {
+                format!("{value:.3}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned()
+            } else {
+                let scientific = format!("{value:.3e}");
+                let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+                format!(
+                    "{}e{exponent}",
+                    mantissa.trim_end_matches('0').trim_end_matches('.')
+                )
+            });
+        }
+        IdealTransformer => {
+            let ratio = part.parameters[TURNS_RATIO]
+                .as_f64()
+                .expect("validated ratio");
+            return Some(if (0.001..10000.0).contains(&ratio) {
+                let rounded = format!("{ratio:.3}");
+                format!("{}:1", rounded.trim_end_matches('0').trim_end_matches('.'))
+            } else {
+                format!("{ratio:.3e}:1")
+            });
+        }
+        Resistor => ("resistance_ohm", "Ω", 1.0),
+        Inductor => ("inductance_H", "H", 1.0),
+        Capacitor => ("capacitance_F", "F", 1.0),
+        Dc => ("voltage_V", "V", 1.0),
+        Sine => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
+        Pwm | DutyPwm | DigitalPwm => ("frequency_Hz", "Hz", 1.0),
+        TimedSwitch => ("switchTime_s", "s", 1.0),
+        SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos
+        | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+        | VoltageSensor | CurrentSensor | Step | Ramp | Multiply | Divide | Atan2 | Sum
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
+        | Limiter | Integrator | Pi | TransferFunction | AcInjection | Not | Sin | Cos | Port
+        | InputPort | OutputPort | Subcircuit => return None,
     };
     let value = part.parameters[key].as_f64().expect("validated parameter") * scale;
     let (number, prefix) = match value.abs() {
@@ -715,6 +754,7 @@ pub(super) fn geometry<'a>(
     measurement: Option<&Measurement>,
     connected: impl Fn(&str) -> bool,
 ) -> (Symbol<'a>, Vec<Label<'a>>) {
+    use PartKind::*;
     let LayoutPart {
         id,
         kind,
@@ -723,7 +763,7 @@ pub(super) fn geometry<'a>(
     } = part;
     let center = scene([placement.x.into(), placement.y.into()]);
     let at = |point| transform(placement, center, point);
-    let definition = part_definition(kind).expect("validated part");
+    let definition = kind.definition();
     let offset = |pin| {
         let index = definition
             .pins
@@ -752,7 +792,7 @@ pub(super) fn geometry<'a>(
             .map(|pin| (pin.name.as_str(), output_tip(pin.offset)))
             .collect();
         (block_strokes(block), tips)
-    } else if kind == "label" {
+    } else if kind == Label {
         let text = part.parameters["text"].as_str().expect("validated label");
         let (outline, label) = net_label_tag(id, text, placement, center);
         labels.push(label);
@@ -789,7 +829,7 @@ pub(super) fn geometry<'a>(
             at([x, y - 14]),
         ));
     }
-    if kind == "carrier" {
+    if kind == Carrier {
         strokes.push(if part.parameters["waveform"].as_f64() == Some(1.0) {
             line(&[[-14, 7], [0, -7], [0, 7], [14, -7], [14, 7]])
         } else {
@@ -810,7 +850,7 @@ pub(super) fn geometry<'a>(
             .filter_map(|(pin, tip)| (!connected(pin)).then_some(tip)),
     );
 
-    if kind == "nmos" {
+    if kind == Nmos {
         for (pin, mark, delta) in [
             ("d", "D", [15, -13]),
             ("g", "G", [-2, 17]),
@@ -826,7 +866,7 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if kind == "timedSwitch" {
+    if kind == TimedSwitch {
         for (pin, y) in [("p", -22), ("n", 22)] {
             labels.push(caption(
                 id,
@@ -838,8 +878,8 @@ pub(super) fn geometry<'a>(
         }
     }
     let transformer_side_leads =
-        kind == TRANSFORMER_KIND && placement.rotation.unwrap_or_default() % 180 == 0;
-    if kind == TRANSFORMER_KIND {
+        kind == IdealTransformer && placement.rotation.unwrap_or_default() % 180 == 0;
+    if kind == IdealTransformer {
         for &pin in definition.pins {
             let [x, y] = offset(pin);
             // Leave the outward path of each lead clear in both orientations.
@@ -857,7 +897,7 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if kind == PHASE_SHIFT_PWM_KIND {
+    if kind == PhaseShiftPwm {
         for (&pin, mark) in definition.pins.iter().zip(["f", "φ", "A", "B", "C", "D"]) {
             let [x, y] = offset(pin);
             labels.push(caption(
@@ -869,8 +909,8 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if matches!(kind, "atan2" | "divide") {
-        let [top, bottom] = if kind == "divide" {
+    if matches!(kind, Atan2 | Divide) {
+        let [top, bottom] = if kind == Divide {
             ["num", "den"]
         } else {
             ["y", "x"]
@@ -887,7 +927,7 @@ pub(super) fn geometry<'a>(
     }
     if matches!(
         kind,
-        "abcToAlphaBeta" | "alphaBetaToAbc" | "alphaBetaToDq" | "dqToAlphaBeta"
+        AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
     ) {
         for &pin in definition.pins.iter().filter(|&&pin| pin != "zero" || zero) {
             let [x, y] = offset(pin);
@@ -915,21 +955,25 @@ pub(super) fn geometry<'a>(
     }
     let mut current_arrow = None;
     let mark = match kind {
-        "inputPort" => Some("I"),
-        "outputPort" => Some("O"),
-        "pi" => Some("PI"),
-        "integrator" => Some("∫"),
-        TRANSFER_FUNCTION_KIND => Some("TF"),
-        crate::circuit::AC_INJECTION_KIND => Some("+∿"),
-        math_block::KIND => Some("f(x)"),
-        "sin" => Some("sin"),
-        "cos" => Some("cos"),
-        "divide" => Some("÷"),
-        "atan2" => Some("atan2"),
-        "abcToAlphaBeta" | "dqToAlphaBeta" => Some("→αβ"),
-        "alphaBetaToAbc" => Some("→abc"),
-        "alphaBetaToDq" => Some("→dq"),
-        _ => None,
+        InputPort => Some("I"),
+        OutputPort => Some("O"),
+        Pi => Some("PI"),
+        Integrator => Some("∫"),
+        TransferFunction => Some("TF"),
+        AcInjection => Some("+∿"),
+        MathFunction => Some("f(x)"),
+        Sin => Some("sin"),
+        Cos => Some("cos"),
+        Divide => Some("÷"),
+        Atan2 => Some("atan2"),
+        AbcToAlphaBeta | DqToAlphaBeta => Some("→αβ"),
+        AlphaBetaToAbc => Some("→abc"),
+        AlphaBetaToDq => Some("→dq"),
+        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
+        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+        | Multiply | Sum | Sampler | Gain | Limiter | Not | Port | Subcircuit => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
         at: center,
@@ -975,21 +1019,24 @@ pub(super) fn geometry<'a>(
         }
     }
 
-    let horizontal = (matches!(
-        kind,
-        "resistor"
-            | "variableResistor"
-            | "ammeter"
-            | "inductor"
-            | "currentSensor"
-            | TRANSFORMER_KIND
-    ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind))
-        || kind == SUBCIRCUIT_KIND)
-        ^ (placement.rotation.unwrap_or_default() % 180 != 0);
-    let id_text = if kind == "ground" { "GND" } else { id };
+    let horizontal_at_zero = match kind {
+        Resistor | VariableResistor | Inductor | IdealTransformer | Ammeter | CurrentSensor
+        | Subcircuit => true,
+        // A disabled voltage sensor loses its measurement and uses the block label position.
+        Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
+        | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
+        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
+        | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => {
+            measurement.is_none()
+        }
+        Dc | Sine | SignalVoltage | SignalCurrent | Capacitor | Ground | Diode | Nmos
+        | TimedSwitch | Voltmeter | VoltageProbe | Label | Port | InputPort | OutputPort => false,
+    };
+    let horizontal = horizontal_at_zero ^ (placement.rotation.unwrap_or_default() % 180 != 0);
+    let id_text = if kind == Ground { "GND" } else { id };
     let width = 10 * id_text.len() as i64 + 4;
     let value = value_text(&part);
-    let (id_pos, value_pos) = if kind == "nmos" {
+    let (id_pos, value_pos) = if kind == Nmos {
         let [x, y] = placement.orient([1, 0]);
         let away = if x == 0 { 48 } else { 40 + width / 2 };
         (
@@ -1001,7 +1048,7 @@ pub(super) fn geometry<'a>(
         let above = [center[0], bounds.min[1] - 14 - terminal_gap];
         let below = [center[0], bounds.max[1] + 13 + terminal_gap];
         // A signal terminal occupies the top of these two series parts.
-        if matches!(kind, "variableResistor" | "currentSensor") {
+        if matches!(kind, VariableResistor | CurrentSensor) {
             (below, above)
         } else {
             (above, below)
@@ -1015,7 +1062,7 @@ pub(super) fn geometry<'a>(
             [bounds.max[0] + 5 + value_width / 2, center[1] + 12],
         )
     };
-    if kind != "label" && part.show_name {
+    if kind != Label && part.show_name {
         labels.push(caption(id, LabelKind::Id, id_text.into(), None, id_pos));
     }
     if let Some(value) = value {
@@ -1048,9 +1095,9 @@ pub(super) fn geometry<'a>(
         parameter_units: part
             .parameters
             .keys()
-            .filter(|_| kind != SUBCIRCUIT_KIND)
+            .filter(|_| kind != Subcircuit)
             .filter_map(|key| {
-                crate::circuit::parameter_unit(kind, key).map(|unit| (key.as_str(), unit))
+                crate::circuit::parameter_unit(kind.as_str(), key).map(|unit| (key.as_str(), unit))
             })
             .collect(),
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),
@@ -1087,7 +1134,7 @@ pub(super) fn place_labels<'a>(
         .into_iter()
         .map(|mut label| {
             let owner = owners[label.part_id];
-            if owner.kind == "label" {
+            if owner.kind == PartKind::Label {
                 // The enclosing tag is already an obstacle, and its text is fixed.
                 return label;
             }

@@ -2158,7 +2158,7 @@ fn insert_in_branch(
     if matches!(kind, "ammeter" | "currentSensor")
         && length <= (3 * pitch) as u64
         && let Some(neighbor) =
-            crate::layout::series_part_overlap(routing, kind, placement, [from, to])
+            crate::layout::series_part_overlap(routing, definition.kind, placement, [from, to])
     {
         return Err(Error::invalid(
             neighbor,
