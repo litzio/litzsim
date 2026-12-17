@@ -1,11 +1,11 @@
 //! Read-only authoring metadata for the core circuit library.
 
+use super::library::{PartKind, PartKind::*};
 use super::variables::COEFFICIENT_KEYS;
 use super::{
-    CLARKE_KINDS, Circuit, Document, Error, Measurement, NOT_KIND, Part, PartState, PinKind,
-    RecordQuantity, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND,
-    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO, math_block, part_definition,
-    subcircuit::Subcircuit, variables::pointer_token,
+    Circuit, Document, Error, Measurement, Part, PartState, PinKind, RecordQuantity,
+    TRANSFORMER_PINS, TURNS_RATIO, subcircuit::Subcircuit as BlockDefinition,
+    variables::pointer_token,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -80,30 +80,41 @@ impl Bypass {
     }
 }
 
-pub(super) fn bypass(kind: &str) -> Option<Bypass> {
+pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
     match kind {
-        "resistor" | "inductor" => Some(Bypass::Short),
-        TRANSFER_FUNCTION_KIND
-        | "gain"
-        | "sampler"
-        | "limiter"
-        | "integrator"
-        | "pi"
-        | NOT_KIND
-        | "sin"
-        | "cos" => Some(Bypass::SignalThrough),
-        _ => None,
+        Resistor | Inductor => Some(Bypass::Short),
+        TransferFunction | Gain | Sampler | Limiter | Integrator | Pi | Not | Sin | Cos => {
+            Some(Bypass::SignalThrough)
+        }
+        Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Capacitor
+        | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
+        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+        | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | MathFunction | AcInjection | Port | InputPort | OutputPort
+        | Subcircuit => None,
     }
 }
 
-pub(super) fn validate_state(id: &str, kind: &str, state: Option<PartState>) -> Result<(), Error> {
+pub(super) fn validate_state(
+    id: &str,
+    kind: PartKind,
+    state: Option<PartState>,
+) -> Result<(), Error> {
     if state == Some(PartState::Bypassed) && bypass(kind).is_none() {
         let advice = match kind {
-            "capacitor" | "dc" | "sine" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
+            Capacitor | Dc | Sine | SignalVoltage | SignalCurrent => {
                 ". Use disabled to exclude it from simulation"
             }
-            _ => "",
+            Resistor | VariableResistor | Inductor | IdealTransformer | Ground | Diode | Nmos
+            | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator
+            | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor
+            | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
+            | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
+            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos
+            | Port | InputPort | OutputPort | Subcircuit => "",
         };
+        let kind = kind.as_str();
         return Err(
             Error::invalid(id, format!("Cannot bypass {id} ({kind}){advice}")).at(
                 "unsupportedBypass",
@@ -139,9 +150,9 @@ struct KernelModels {
     finite: &'static str,
 }
 
-const RADIAN_OUTPUTS: [(&str, &str); 2] = [("sine", "theta"), ("atan2", "out")];
+const RADIAN_OUTPUTS: [(PartKind, &str); 2] = [(Sine, "theta"), (Atan2, "out")];
 
-fn output_unit(kind: &str, pin: &str) -> &'static str {
+fn output_unit(kind: PartKind, pin: &str) -> &'static str {
     if RADIAN_OUTPUTS.contains(&(kind, pin)) {
         "rad"
     } else {
@@ -162,7 +173,9 @@ impl Document {
     pub fn configured_recordings(&self) -> BTreeMap<String, Option<PartState>> {
         self.configured_parts(|part| {
             !part.record.is_off()
-                || part_definition(&part.kind)
+                || part
+                    .kind
+                    .definition()
                     .expect("validated part")
                     .always_recorded()
                     .is_some()
@@ -171,7 +184,7 @@ impl Document {
 
     /// Include disabled instances even if their removal makes flattening fail.
     pub fn configured_injections(&self) -> BTreeMap<String, Option<PartState>> {
-        self.configured_parts(|part| part.kind == super::AC_INJECTION_KIND)
+        self.configured_parts(|part| part.kind.known() == Some(AcInjection))
     }
 
     fn configured_parts(&self, matches: fn(&Part) -> bool) -> BTreeMap<String, Option<PartState>> {
@@ -190,7 +203,7 @@ impl Document {
 
 fn collect_parts(
     parts: &BTreeMap<String, Part>,
-    definitions: &BTreeMap<String, Subcircuit>,
+    definitions: &BTreeMap<String, BlockDefinition>,
     prefix: &str,
     ancestor_disabled: bool,
     matches: fn(&Part) -> bool,
@@ -226,14 +239,14 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
             part_path: id.clone(),
             measurement,
         };
-        let definition = part_definition(&part.kind).expect("validated part");
+        let definition = part.kind.definition().expect("validated part");
         let mut always = definition.always_recorded();
-        if part.kind == "voltageProbe"
+        if definition.kind == VoltageProbe
             && let Some(flow) = connections.flow(&format!("{id}.p"))
             && flow.is_signal()
         {
             if let Some((driver, pin)) = flow.output.and_then(|p| p.split_once('.')) {
-                let kind = &circuit.parts[driver].kind;
+                let kind = circuit.parts[driver].kind.known().expect("validated part");
                 channels.insert(
                     id.clone(),
                     describe(Measurement {
@@ -275,7 +288,7 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
                         && (*pin != "zero" || super::zero_pin_enabled(&part.parameters))
                 })
                 .collect();
-            if part.kind == super::DIGITAL_PWM_KIND {
+            if definition.kind == DigitalPwm {
                 // The remaining recorded digital-PWM values are solver-owned,
                 // with no terminal on the symbol.
                 pins.extend(["shadow", "duty", "socTick", "isrTick", "loadTick"]);
@@ -285,7 +298,7 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
                     Channel::part_name(id, pin),
                     describe(Measurement {
                         quantity: "output",
-                        unit: output_unit(&part.kind, pin),
+                        unit: output_unit(part.kind.known().expect("validated part"), pin),
                         from_pin: pin,
                         to_pin: None,
                     }),
@@ -299,7 +312,7 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
 fn probe_recording_cases() -> Value {
     let units: BTreeMap<_, _> = RADIAN_OUTPUTS
         .into_iter()
-        .map(|(kind, pin)| (format!("{kind}.{pin}"), output_unit(kind, pin)))
+        .map(|(kind, pin)| (format!("{}.{pin}", kind.as_str()), output_unit(kind, pin)))
         .collect();
     json!({
         "electrical": {
@@ -331,7 +344,7 @@ pub(super) fn probe_recording(circuit: &Circuit, id: &str) -> Option<(RecordQuan
             RecordQuantity::Output,
             Channel {
                 name: id.into(),
-                unit: output_unit(&part.kind, pin).into(),
+                unit: output_unit(part.kind.known().expect("validated part"), pin).into(),
             },
         ))
     } else {
@@ -347,7 +360,8 @@ pub(super) fn probe_recording(circuit: &Circuit, id: &str) -> Option<(RecordQuan
 }
 
 pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
-    let definition = part_definition(kind)?;
+    let kind = PartKind::parse(kind)?;
+    let definition = kind.definition();
     let part = Part {
         kind: kind.into(),
         definition: None,
@@ -355,7 +369,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         show_name: None,
         state: None,
         block: None,
-        parameters: definition.new_parameters(kind, &format!("{}1", definition.id_prefix)),
+        parameters: definition.new_parameters(&format!("{}1", definition.id_prefix)),
     };
     let mut pins: Vec<_> = part
         .pins()
@@ -368,7 +382,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         .collect();
     for &name in definition.pins {
         let enabled_when = match (kind, name) {
-            ("sine", "theta") => THETA_ENABLED_WHEN,
+            (Sine, "theta") => THETA_ENABLED_WHEN,
             (_, "zero") => "zeroSequence is on",
             _ => continue,
         };
@@ -390,7 +404,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             (
                 name.clone(),
                 ParameterInfo {
-                    unit: parameter_unit(kind, name),
+                    unit: parameter_unit(kind.as_str(), name),
                     default: value.clone(),
                     choices,
                     used_when: None,
@@ -423,87 +437,95 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         );
     }
     let kernel_models = match kind {
-        "nmos" => Some(KernelModels {
+        Nmos => Some(KernelModels {
             finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; onResistance_ohm applies to both conduction paths (0 selects 10 µΩ). Blocking uses 10 MΩ.",
         }),
-        "diode" => Some(KernelModels {
+        Diode => Some(KernelModels {
             finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), and forwardVoltage_V sets the turn-on threshold and fixed drop (default 0 V). Blocking uses 10 MΩ.",
         }),
-        _ => None,
+        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+        | Capacitor | IdealTransformer | Ground | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm
+        | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+        | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2
+        | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler
+        | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection
+        | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
     };
     let convention = match kind {
-        "sine" => Some(
+        Sine => Some(
             "amplitude_V is peak amplitude; positive phase_deg advances the waveform. Enable thetaOutput and record.output to record <ID>_theta in rad.",
         ),
-        "voltageProbe" => Some(
+        VoltageProbe => Some(
             "On an electrical net, records p relative to ground. On a signal net, always records the signal as output.",
         ),
-        "label" => {
+        Label => {
             Some("New labels use the part ID as text when available. Matching text joins nets.")
         }
-        TRANSFORMER_KIND => Some(
+        IdealTransformer => Some(
             "turnsRatio must be positive. To wire a dc or sine source directly across a winding, set its internalResistance_ohm above zero. Use meters to record winding voltage or current.",
         ),
-        "sum" => Some(
+        Sum => Some(
             "Each + or - in inputs adds a numbered signal input (in1, in2, ...); | leaves an empty symbol slot. A positive integer specifies that many positive inputs. For control error, use |+- and the round icon with the reference on the left (+) and feedback at the bottom (-).",
         ),
-        math_block::KIND => {
-            Some("inputCount determines the numbered signal inputs (in1, in2, ...).")
-        }
-        TRANSFER_FUNCTION_KIND => Some(
+        MathFunction => Some("inputCount determines the numbered signal inputs (in1, in2, ...)."),
+        TransferFunction => Some(
             "Use expression or the numerator/denominator pair in descending powers of s. An omitted initialState gives zero states.",
         ),
-        SIGNAL_VOLTAGE_KIND => Some("V(p) - V(n) = gain * in."),
-        SIGNAL_CURRENT_KIND => Some("I(p -> n) = gain * in."),
-        "sin" | "cos" => Some("Input is in radians."),
-        "divide" => Some("Output is num / den. An exact zero denominator is replaced with 1e-8."),
-        "atan2" => Some("Output is atan2(y, x) in radians."),
-        "alphaBetaToDq" | "dqToAlphaBeta" => {
+        SignalVoltage => Some("V(p) - V(n) = gain * in."),
+        SignalCurrent => Some("I(p -> n) = gain * in."),
+        Sin | Cos => Some("Input is in radians."),
+        Divide => Some("Output is num / den. An exact zero denominator is replaced with 1e-8."),
+        Atan2 => Some("Output is atan2(y, x) in radians."),
+        AlphaBetaToDq | DqToAlphaBeta => {
             Some("theta is in radians. At theta = 0, cos aligns a with d and sin aligns a with q.")
         }
-        "phaseShiftPwm" => Some(
+        PhaseShiftPwm => Some(
             "The frequency input is in Hz and phase is in degrees. Positive phase delays gateC and gateD relative to gateA and gateB.",
         ),
-        "port" => Some(
+        Port => Some(
             "Only inside a subcircuit definition. Its ID names an electrical terminal of the block. side (left, right, top or bottom) places the terminal on the block; on a side, terminals follow the ports' places in the definition (top to bottom, or left to right).",
         ),
-        "inputPort" => Some(
+        InputPort => Some(
             "Only inside a subcircuit definition. Its ID names a signal input of the block; inside, p drives the definition's net. side places the terminal on the block.",
         ),
-        "outputPort" => Some(
+        OutputPort => Some(
             "Only inside a subcircuit definition. Its ID names a signal output of the block; inside, p reads the definition's net. side places the terminal on the block. An unconnected output is allowed.",
         ),
-        "subcircuit" => Some(
+        Subcircuit => Some(
             "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. Create from a selection with apply createSubcircuit, import a definition with litzsim import, or edit it with apply --in NAME.",
         ),
-        _ => None,
+        Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode | Nmos
+        | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | AbcToAlphaBeta
+        | AlphaBetaToAbc | Sampler | Gain | Limiter | Integrator | Pi | AcInjection | Not => None,
     };
-    let output_recording =
-        (CLARKE_KINDS.contains(&kind) || matches!(kind, "sine" | "atan2")).then(|| {
-            pins.iter()
-                .filter(|pin| pin.kind == PinKind::SignalOutput)
-                .map(|pin| {
-                    let mut channel = json!({
-                        "pin": pin.name, "channel": format!("<ID>_{}", pin.name),
-                        "unit": output_unit(kind, &pin.name)
-                    });
-                    if let Some(condition) = pin.enabled_when {
-                        channel["enabledWhen"] = condition.into();
-                    }
-                    channel
-                })
-                .collect()
-        });
-    let is_probe = kind == "voltageProbe";
+    let output_recording = (matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc)
+        || matches!(kind, Sine | Atan2))
+    .then(|| {
+        pins.iter()
+            .filter(|pin| pin.kind == PinKind::SignalOutput)
+            .map(|pin| {
+                let mut channel = json!({
+                    "pin": pin.name, "channel": format!("<ID>_{}", pin.name),
+                    "unit": output_unit(kind, &pin.name)
+                });
+                if let Some(condition) = pin.enabled_when {
+                    channel["enabledWhen"] = condition.into();
+                }
+                channel
+            })
+            .collect()
+    });
+    let is_probe = kind == VoltageProbe;
     Some(PartInfo {
-        kind,
+        kind: kind.as_str(),
         bypass: bypass(kind),
         id_prefix: definition.id_prefix,
         pins,
         default_parameters: part.parameters,
         parameters,
         recordable: definition.recordable(false),
-        recordable_with_theta: (kind == "sine").then(|| definition.recordable(true)),
+        recordable_with_theta: (kind == Sine).then(|| definition.recordable(true)),
         output_recording,
         recording_cases: is_probe.then(probe_recording_cases),
         always_recorded: if is_probe {
@@ -517,7 +539,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             definition.measurement
         },
         recording_polarity: definition.recording_pins,
-        transformer_convention: (kind == TRANSFORMER_KIND).then_some(TRANSFORMER_CONVENTION),
+        transformer_convention: (kind == IdealTransformer).then_some(TRANSFORMER_CONVENTION),
         kernel_models,
         convention,
     })
@@ -537,8 +559,8 @@ pub(crate) fn parameter_unit(kind: &str, key: &str) -> Option<&'static str> {
     Some(match key {
         "slope_per_s" => "signal/s",
         key if key.ends_with("_s") => "s",
-        "gain" if kind == SIGNAL_VOLTAGE_KIND => "V/signal",
-        "gain" if kind == SIGNAL_CURRENT_KIND => "A/signal",
+        "gain" if PartKind::parse(kind) == Some(SignalVoltage) => "V/signal",
+        "gain" if PartKind::parse(kind) == Some(SignalCurrent) => "A/signal",
         TURNS_RATIO | "duty" | "initialDuty" | "initiallyClosed" | "gain" | "inputCount"
         | "waveform" | "kp" => "1",
         "ki" => "1/s",

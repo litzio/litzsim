@@ -55,7 +55,7 @@ pub(crate) use library::{
     SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND,
     TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
 };
-use library::{PORT_KINDS, PORT_SIDES};
+use library::{PORT_KINDS, PORT_SIDES, PartKind};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -67,11 +67,12 @@ fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
 /// A text parameter from the part's allowed values. None if `key` is not one.
 fn choice_parameter<'a>(
     id: &str,
-    kind: &str,
+    kind: &library::PartType,
     key: &str,
     value: &'a Value,
 ) -> Result<Option<&'a str>, Error> {
-    let Some((_, allowed)) = part_definition(kind)
+    let Some((_, allowed)) = kind
+        .definition()
         .and_then(|definition| definition.choices.iter().find(|(name, _)| *name == key))
     else {
         return Ok(None);
@@ -310,7 +311,8 @@ pub(crate) struct Circuit {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Part {
     #[serde(rename = "type")]
-    pub(crate) kind: String,
+    #[schemars(with = "String")]
+    pub(crate) kind: library::PartType,
     /// The definition a `subcircuit` block uses.
     #[serde(
         default,
@@ -360,18 +362,22 @@ impl Part {
         if name_is_visible(&self.show_name) {
             self.show_name = None;
         }
-        let definition = part_definition(&self.kind).expect("validated part");
-        if self.kind == "sine"
-            || CLARKE_KINDS.contains(&self.kind.as_str())
-            || PARK_KINDS.contains(&self.kind.as_str())
-        {
+        let definition = self.kind.definition().expect("validated part");
+        if matches!(
+            definition.kind,
+            PartKind::Sine
+                | PartKind::AbcToAlphaBeta
+                | PartKind::AlphaBetaToAbc
+                | PartKind::AlphaBetaToDq
+                | PartKind::DqToAlphaBeta
+        ) {
             for &(key, allowed) in definition.choices {
                 self.parameters
                     .entry(key.into())
                     .or_insert_with(|| allowed[0].into());
             }
         }
-        for (key, default) in definition.optional_numbers(&self.kind) {
+        for (key, default) in definition.optional_numbers() {
             self.parameters
                 .entry(key.into())
                 .or_insert_with(|| default.into());
@@ -437,11 +443,12 @@ pub(crate) fn theta_output_enabled(parameters: &BTreeMap<String, Value>) -> bool
 
 impl Part {
     pub(crate) fn sum(&self) -> Option<Sum> {
-        (self.kind == "sum").then(|| Sum::read("sum", &self.parameters).expect("validated sum"))
+        (self.kind.known() == Some(PartKind::Sum))
+            .then(|| Sum::read("sum", &self.parameters).expect("validated sum"))
     }
 
     pub(crate) fn pins(&self) -> Vec<(Cow<'static, str>, [i32; 2], PinKind)> {
-        if self.kind == SUBCIRCUIT_KIND {
+        if self.kind.known() == Some(PartKind::Subcircuit) {
             return self
                 .block
                 .iter()
@@ -480,21 +487,23 @@ impl Part {
                 )])
                 .collect();
         }
-        let definition = part_definition(&self.kind).expect("validated part");
+        let definition = self.kind.definition().expect("validated part");
         definition
             .pins
             .iter()
             .zip(definition.pin_offsets)
             .filter(|&(&pin, _)| pin != "zero" || zero_pin_enabled(&self.parameters))
             .filter(|&(&pin, _)| {
-                self.kind != "sine" || pin != "theta" || theta_output_enabled(&self.parameters)
+                self.kind.known() != Some(PartKind::Sine)
+                    || pin != "theta"
+                    || theta_output_enabled(&self.parameters)
             })
             .map(|(&pin, &offset)| (pin.into(), offset, definition.pin_kind(pin)))
             .collect()
     }
 
     pub(crate) fn math_input_count(&self) -> Option<usize> {
-        (self.kind == math_block::KIND).then(|| {
+        (self.kind.known() == Some(PartKind::MathFunction)).then(|| {
             math_block::input_count(
                 math_block::KIND,
                 self.parameters.get(math_block::INPUT_COUNT),
@@ -504,7 +513,8 @@ impl Part {
     }
 
     fn optional_defaults(&self) -> impl Iterator<Item = (&'static str, f64)> + use<> {
-        part_definition(&self.kind)
+        self.kind
+            .definition()
             .into_iter()
             .flat_map(PartDefinition::optional_nonnegative)
     }
@@ -757,12 +767,12 @@ impl SampleTiming {
 
 /// Why a part kind's clock parameter rejects a mode, if it does. Validation
 /// and the editor's list of selectable modes both read this one rule.
-fn clock_mode_problem(kind: &str, mode: &str) -> Option<&'static str> {
-    if kind == "sampler" {
+fn clock_mode_problem(kind: &library::PartType, mode: &str) -> Option<&'static str> {
+    if kind.known() == Some(PartKind::Sampler) {
         (mode == "pwmIsr").then_some("soc requires fixed, pwm, onCenter, offCenter or pwmSoc mode")
     } else if !matches!(mode, "fixed" | "pwm" | "pwmIsr") {
         Some("sampleClock requires fixed, pwm or pwmIsr mode")
-    } else if mode == "pwmIsr" && kind != "pi" {
+    } else if mode == "pwmIsr" && kind.known() != Some(PartKind::Pi) {
         Some("pwmIsr sampleClock requires a PI")
     } else {
         None
@@ -788,11 +798,14 @@ pub struct ClockMode<'a> {
 
 impl Part {
     pub(crate) fn supports_sample_clock(&self) -> bool {
-        matches!(self.kind.as_str(), "pi" | "integrator" | "step" | "ramp")
+        matches!(
+            self.kind.known(),
+            Some(PartKind::Pi | PartKind::Integrator | PartKind::Step | PartKind::Ramp)
+        )
     }
 
     fn clock_key(&self) -> Option<&'static str> {
-        if self.kind == "sampler" {
+        if self.kind.known() == Some(PartKind::Sampler) {
             Some("soc")
         } else {
             self.supports_sample_clock().then_some("sampleClock")
@@ -800,7 +813,7 @@ impl Part {
     }
 
     pub(crate) fn sample_timing(&self, id: &str) -> Result<Option<SampleTiming>, Error> {
-        let key = if self.kind == "sampler" {
+        let key = if self.kind.known() == Some(PartKind::Sampler) {
             "soc"
         } else {
             "sampleClock"
@@ -873,7 +886,7 @@ impl Document {
         self.numeric().0.parts.iter().map(|(id, part)| LayoutPart {
             state: part.state,
             bypass_pins: (part.state == Some(PartState::Bypassed)).then(|| {
-                part_catalog::bypass(&part.kind)
+                part_catalog::bypass(part.kind.known().expect("validated part"))
                     .expect("validated bypass")
                     .pins()
             }),
@@ -1005,7 +1018,7 @@ impl Document {
                     part.parameters.remove(key);
                 }
             }
-            if part.kind == "sine" {
+            if part.kind.known() == Some(PartKind::Sine) {
                 if part.parameters["phase_deg"].as_f64() == Some(0.0) {
                     part.parameters.remove("phase_deg");
                 }
@@ -1061,7 +1074,7 @@ impl Document {
             // can have variables of the same names that affect the result.
             if subcircuit::is_port(&part.kind) {
                 part.parameters.remove("side");
-            } else if part.kind == "sum" {
+            } else if part.kind.known() == Some(PartKind::Sum) {
                 part.parameters.remove("iconShape");
             }
         }
@@ -1082,9 +1095,10 @@ impl Document {
 
     pub(crate) fn control_parts(&self) -> impl Iterator<Item = (&str, &Part)> {
         self.0.parts.iter().filter_map(|(id, part)| {
-            let definition = part_definition(&part.kind).expect("validated part");
+            let definition = part.kind.definition().expect("validated part");
             (definition.is_control()
-                || part.kind == "sine" && theta_output_enabled(&part.parameters))
+                || part.kind.known() == Some(PartKind::Sine)
+                    && theta_output_enabled(&part.parameters))
             .then_some((id.as_str(), part))
         })
     }
@@ -1132,14 +1146,14 @@ impl Document {
         let mut measurements = BTreeMap::new();
         let mut transformer_conventions = BTreeMap::new();
         for (id, part) in &self.0.parts {
-            let definition = part_definition(&part.kind).expect("validated part");
-            if part.kind == TRANSFORMER_KIND {
+            let definition = part.kind.definition().expect("validated part");
+            if part.kind.known() == Some(PartKind::IdealTransformer) {
                 transformer_conventions.insert(id.as_str(), part_catalog::TRANSFORMER_CONVENTION);
             }
             if part.state.is_none()
                 && let Some(mut measurement) = definition.measurement
             {
-                if part.kind == "voltageProbe"
+                if part.kind.known() == Some(PartKind::VoltageProbe)
                     && connections
                         .flow(&format!("{id}.p"))
                         .is_some_and(|flow| flow.is_signal())
@@ -1221,7 +1235,9 @@ impl Circuit {
     }
 
     fn recording_error(&self, id: &str, part: &Part, definition: PartDefinition) -> Error {
-        let (always_recorded, always_recorded_channel) = if part.kind == "voltageProbe" {
+        let (always_recorded, always_recorded_channel) = if part.kind.known()
+            == Some(PartKind::VoltageProbe)
+        {
             part_catalog::probe_recording(self, id).map_or((None, None), |(quantity, channel)| {
                 (Some(quantity), Some(channel))
             })
@@ -1271,12 +1287,13 @@ impl Circuit {
             if !identifier(id) {
                 return Err(Error::invalid(id, "invalid part ID"));
             }
-            let definition = part_definition(&part.kind).ok_or_else(|| {
+            let definition = part.kind.definition().ok_or_else(|| {
                 Error::invalid(id, format!("unsupported part type: {}", part.kind))
                     .with_part_types()
             })?;
-            part_catalog::validate_state(id, &part.kind, part.state)?;
-            if part.kind == SUBCIRCUIT_KIND {
+            let kind = definition.kind;
+            part_catalog::validate_state(id, kind, part.state)?;
+            if kind == PartKind::Subcircuit {
                 if part.record != Record::default() {
                     return Err(self.recording_error(id, part, definition));
                 }
@@ -1289,7 +1306,7 @@ impl Circuit {
                     "definition is only for subcircuit parts",
                 ));
             }
-            if PORT_KINDS.contains(&part.kind.as_str()) && self.scope.is_none() {
+            if definition.is_port() && self.scope.is_none() {
                 return Err(Error::invalid(
                     id,
                     format!(
@@ -1312,39 +1329,87 @@ impl Circuit {
             }) {
                 return Err(self.recording_error(id, part, definition));
             }
-            if part.kind == "sampler" {
-                if part.parameters.len() != 1 || !part.parameters.contains_key("soc") {
-                    return Err(Error::invalid(
-                        id,
-                        "Sampler requires a single soc parameter",
-                    ));
+            match kind {
+                PartKind::Sampler => {
+                    if part.parameters.len() != 1 || !part.parameters.contains_key("soc") {
+                        return Err(Error::invalid(
+                            id,
+                            "Sampler requires a single soc parameter",
+                        ));
+                    }
+                    self.validate_part_clock(id, part)?;
+                    continue;
                 }
-                self.validate_part_clock(id, part)?;
-                continue;
-            }
-            if part.kind == "sum" {
-                Sum::read(id, &part.parameters)?;
-                continue;
-            }
-            if part.kind == math_block::KIND {
-                math_block::validate_parameters(id, &part.parameters)?;
-                continue;
-            }
-            if part.kind == TRANSFER_FUNCTION_KIND {
-                if !pending_expressions {
-                    TransferFunction::read(id, &part.parameters)?;
+                PartKind::Sum => {
+                    Sum::read(id, &part.parameters)?;
+                    continue;
                 }
-                continue;
-            }
-            if part.kind == "label" {
-                if part.show_name.is_some() {
-                    return Err(Error::invalid(id, "Network labels do not support showName"));
+                PartKind::MathFunction => {
+                    math_block::validate_parameters(id, &part.parameters)?;
+                    continue;
                 }
-                if part.parameters.len() != 1 {
-                    return Err(Error::invalid(id, "Label requires a single text parameter"));
+                PartKind::TransferFunction => {
+                    if !pending_expressions {
+                        TransferFunction::read(id, &part.parameters)?;
+                    }
+                    continue;
                 }
-                connections::read_text(id, part.parameters.get("text"))?;
-                continue;
+                PartKind::Label => {
+                    if part.show_name.is_some() {
+                        return Err(Error::invalid(id, "Network labels do not support showName"));
+                    }
+                    if part.parameters.len() != 1 {
+                        return Err(Error::invalid(id, "Label requires a single text parameter"));
+                    }
+                    connections::read_text(id, part.parameters.get("text"))?;
+                    continue;
+                }
+                PartKind::Dc
+                | PartKind::Sine
+                | PartKind::SignalVoltage
+                | PartKind::SignalCurrent
+                | PartKind::Resistor
+                | PartKind::VariableResistor
+                | PartKind::Inductor
+                | PartKind::Capacitor
+                | PartKind::IdealTransformer
+                | PartKind::Ground
+                | PartKind::Diode
+                | PartKind::Nmos
+                | PartKind::TimedSwitch
+                | PartKind::Pwm
+                | PartKind::DutyPwm
+                | PartKind::PhaseShiftPwm
+                | PartKind::DigitalPwm
+                | PartKind::Carrier
+                | PartKind::Comparator
+                | PartKind::Voltmeter
+                | PartKind::Ammeter
+                | PartKind::VoltageProbe
+                | PartKind::VoltageSensor
+                | PartKind::CurrentSensor
+                | PartKind::Constant
+                | PartKind::Step
+                | PartKind::Ramp
+                | PartKind::Multiply
+                | PartKind::Divide
+                | PartKind::Atan2
+                | PartKind::AbcToAlphaBeta
+                | PartKind::AlphaBetaToAbc
+                | PartKind::AlphaBetaToDq
+                | PartKind::DqToAlphaBeta
+                | PartKind::Gain
+                | PartKind::Limiter
+                | PartKind::Integrator
+                | PartKind::Pi
+                | PartKind::AcInjection
+                | PartKind::Not
+                | PartKind::Sin
+                | PartKind::Cos
+                | PartKind::Port
+                | PartKind::InputPort
+                | PartKind::OutputPort
+                | PartKind::Subcircuit => {}
             }
             for (key, value) in &part.parameters {
                 if key == "sampleClock" && part.supports_sample_clock() {
@@ -1367,9 +1432,7 @@ impl Circuit {
                 }),
             ) {
                 if !part.parameters.contains_key(*key)
-                    && !definition
-                        .optional_numbers(&part.kind)
-                        .any(|(name, _)| name == *key)
+                    && !definition.optional_numbers().any(|(name, _)| name == *key)
                 {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
@@ -1440,7 +1503,7 @@ impl Circuit {
             .collect();
         Some(ClockChoices {
             key,
-            required: part.kind == "sampler",
+            required: part.kind.known() == Some(PartKind::Sampler),
             modes,
         })
     }
@@ -1451,9 +1514,9 @@ impl Circuit {
             .get(pwm)
             .filter(|part| {
                 if digital {
-                    part.kind == DIGITAL_PWM_KIND
+                    part.kind.known() == Some(PartKind::DigitalPwm)
                 } else {
-                    matches!(part.kind.as_str(), "pwm" | "dutyPwm")
+                    matches!(part.kind.known(), Some(PartKind::Pwm | PartKind::DutyPwm))
                 }
             })
             .ok_or_else(|| {
@@ -1494,8 +1557,8 @@ impl Circuit {
             && let Some(part) = self.parts.get(id)
         {
             if matches!(
-                part.kind.as_str(),
-                "sum" | math_block::KIND | SUBCIRCUIT_KIND
+                part.kind.known(),
+                Some(PartKind::Sum | PartKind::MathFunction | PartKind::Subcircuit)
             ) || matches!(pin, "zero" | "theta")
             {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
@@ -1503,12 +1566,12 @@ impl Circuit {
                     return Ok(kind);
                 }
             } else {
-                let definition = part_definition(&part.kind).expect("validated part");
+                let definition = part.kind.definition().expect("validated part");
                 if definition.pins.contains(&pin) {
                     return Ok(definition.pin_kind(pin));
                 }
             }
-            let error = if part.kind == "sine" && pin == "theta" {
+            let error = if part.kind.known() == Some(PartKind::Sine) && pin == "theta" {
                 let condition = part_catalog::THETA_ENABLED_WHEN;
                 Error::invalid(
                     terminal,
@@ -1549,7 +1612,7 @@ impl Circuit {
                     .find(|id| {
                         self.parts
                             .get(*id)
-                            .is_some_and(|p| p.kind == AC_INJECTION_KIND)
+                            .is_some_and(|p| p.kind.known() == Some(PartKind::AcInjection))
                     })
                 {
                     let mut error = Error::invalid(

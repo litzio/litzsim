@@ -278,7 +278,7 @@ fn transformer_document_requires_positive_ratio_and_fixed_pins() {
 #[test]
 fn omitting_each_new_part_parameter_reads_or_reports_invalid_circuit() {
     for &kind in PART_KINDS {
-        let parameters = part_definition(kind).unwrap().new_parameters(kind, "P");
+        let parameters = part_definition(kind).unwrap().new_parameters("P");
         if parameters.is_empty() {
             continue;
         }
@@ -757,11 +757,11 @@ fn builds_archived_buck_topology_using_only_apply() {
     let mut ops = Vec::new();
     for (old_id, part) in &buck.0.parts {
         let pos = buck.0.layout[old_id];
-        let new_id = format!("{}1", part_definition(&part.kind).unwrap().id_prefix);
+        let new_id = format!("{}1", part.kind.definition().unwrap().id_prefix);
         names.insert(old_id.as_str(), new_id.clone());
         ops.push(Operation::Add {
             definition: None,
-            kind: part.kind.clone(),
+            kind: part.kind.to_string(),
             grid: Some([pos.x, pos.y]),
         });
         for _ in 0..pos.rotation.unwrap_or_default() / 90 {
