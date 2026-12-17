@@ -443,7 +443,7 @@ impl<'a> Network<'a> {
                     .targets(id, part, tuning::tunable_parameter, false)?;
             path.compensators.push(Compensator {
                 id: id.clone(),
-                kind: part.kind.clone(),
+                kind: part.kind.to_string(),
                 targets,
                 source,
             });

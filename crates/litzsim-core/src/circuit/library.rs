@@ -32,6 +32,7 @@ pub struct Measurement {
 
 #[derive(Clone, Copy, Debug)]
 pub struct PartDefinition {
+    pub(super) kind: PartKind,
     /// Named terminals in the order used by the archived circuit library.
     pub pins: &'static [&'static str],
     /// Grid offsets from the symbol center, in terminal order at rotation zero.
@@ -74,27 +75,36 @@ impl PinKind {
 }
 
 impl PartDefinition {
-    pub(super) fn new_parameters(self, kind: &str, id: &str) -> BTreeMap<String, Value> {
-        match kind {
-            "sum" => BTreeMap::from([
+    pub(super) fn is_port(self) -> bool {
+        self.port
+    }
+    pub(super) fn new_parameters(self, id: &str) -> BTreeMap<String, Value> {
+        match self.kind {
+            Sum => BTreeMap::from([
                 ("inputs".into(), super::sum::DEFAULT_INPUTS.into()),
                 ("iconShape".into(), super::sum::DEFAULT_SHAPE.into()),
             ]),
-            MATH_FUNCTION => BTreeMap::from([
+            MathFunction => BTreeMap::from([
                 (super::math_block::INPUT_COUNT.into(), 1.0.into()),
                 (super::math_block::EXPRESSION.into(), "x1".into()),
             ]),
-            "sampler" => BTreeMap::from([(
+            Sampler => BTreeMap::from([(
                 "soc".into(),
                 json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 0}),
             )]),
-            "label" => BTreeMap::from([("text".into(), id.into())]),
-            TRANSFER_FUNCTION_KIND => {
+            Label => BTreeMap::from([("text".into(), id.into())]),
+            TransferFunction => {
                 BTreeMap::from([(super::variables::EXPRESSION.into(), "1/(100u*s+1)".into())])
             }
             // Signal flows left to right, so an output port starts on the right side.
-            "outputPort" => BTreeMap::from([("side".into(), "right".into())]),
-            _ => self
+            OutputPort => BTreeMap::from([("side".into(), "right".into())]),
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+            | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+            | VoltageProbe | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
+            | Divide | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+            | Gain | Limiter | Integrator | Pi | AcInjection | Not | Sin | Cos | Port
+            | InputPort | Subcircuit => self
                 .defaults
                 .iter()
                 .map(|&(key, value)| (key.to_owned(), value.into()))
@@ -157,12 +167,12 @@ impl PartDefinition {
             .find(|(key, _)| key.ends_with("_ohm"))
     }
 
-    pub(super) fn optional_numbers(self, kind: &str) -> impl Iterator<Item = (&'static str, f64)> {
+    pub(super) fn optional_numbers(self) -> impl Iterator<Item = (&'static str, f64)> {
         self.optional_nonnegative()
             .chain(self.defaults.iter().copied().filter(move |&(key, _)| {
                 matches!(
-                    (kind, key),
-                    ("sine", "phase_deg") | (SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND, "gain")
+                    (self.kind, key),
+                    (Sine, "phase_deg") | (SignalVoltage | SignalCurrent, "gain")
                 )
             }))
     }
@@ -201,16 +211,31 @@ pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
 
 use super::math_block::KIND as MATH_FUNCTION;
 
-// The match and the catalogue share the same keys, including grouped definitions.
+// File names, catalogue order and terminals come from the same declaration.
 macro_rules! define_part_terminals {
-    ($($($kind:tt)|+ => $definition:expr),+ $(,)?) => {
+    ($($($variant:ident($kind:tt))|+ => $definition:expr),+ $(,)?) => {
         pub const PART_KINDS: &[&str] = &[$($($kind),+),+];
 
-        fn part_terminals(kind: &str) -> Option<PartTerminals> {
-            Some(match kind {
-                $($($kind)|+ => $definition,)+
-                _ => return None,
-            })
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum PartKind { $($($variant),+),+ }
+
+        impl PartKind {
+            pub(super) fn parse(name: &str) -> Option<Self> {
+                match name {
+                    $($( $kind => Some(Self::$variant), )+)+
+                    _ => None,
+                }
+            }
+
+            pub(super) fn as_str(self) -> &'static str {
+                match self { $($( Self::$variant => $kind, )+)+ }
+            }
+        }
+
+        fn part_terminals(kind: PartKind) -> PartTerminals {
+            match kind {
+                $($(PartKind::$variant)|+ => $definition,)+
+            }
         }
     };
 }
@@ -218,11 +243,11 @@ macro_rules! define_part_terminals {
 type PartTerminals = (&'static [&'static str], &'static [(&'static str, f64)]);
 
 define_part_terminals! {
-        "dc" => (
+        Dc("dc") => (
             &["p", "n"],
             &[("voltage_V", 5.0), ("internalResistance_ohm", 0.0)],
         ),
-        "sine" => (
+        Sine("sine") => (
             &["p", "n", "theta"],
             &[
                 ("amplitude_V", 1.0),
@@ -231,14 +256,14 @@ define_part_terminals! {
                 ("internalResistance_ohm", 0.0),
             ],
         ),
-        SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => (&["p", "n", "in"], &[("gain", 1.0)]),
-        "resistor" => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
-        "variableResistor" => (&["p", "n", "r"], &[]),
-        "inductor" => (
+        SignalVoltage(SIGNAL_VOLTAGE_KIND) | SignalCurrent(SIGNAL_CURRENT_KIND) => (&["p", "n", "in"], &[("gain", 1.0)]),
+        Resistor("resistor") => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
+        VariableResistor("variableResistor") => (&["p", "n", "r"], &[]),
+        Inductor("inductor") => (
             &["p", "n"],
             &[("inductance_H", 1e-3), ("initialCurrent_A", 0.0), ("dcr_ohm", 0.0)],
         ),
-        "capacitor" => (
+        Capacitor("capacitor") => (
             &["p", "n"],
             &[
                 ("capacitance_F", 1e-6),
@@ -246,17 +271,17 @@ define_part_terminals! {
                 ("esr_ohm", 1e-6),
             ],
         ),
-        TRANSFORMER_KIND => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
-        "ground" => (&["ref"], &[]),
-        "diode" => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
-        "nmos" => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
-        "timedSwitch" => (
+        IdealTransformer(TRANSFORMER_KIND) => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
+        Ground("ground") => (&["ref"], &[]),
+        Diode("diode") => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
+        Nmos("nmos") => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
+        TimedSwitch("timedSwitch") => (
             &["p", "n"],
             &[("initiallyClosed", 0.0), ("switchTime_s", 1e-3)],
         ),
-        "pwm" => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
-        "dutyPwm" => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
-        PHASE_SHIFT_PWM_KIND => (
+        Pwm("pwm") => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
+        DutyPwm("dutyPwm") => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        PhaseShiftPwm(PHASE_SHIFT_PWM_KIND) => (
             &[
                 "frequency",
                 "phase",
@@ -271,7 +296,7 @@ define_part_terminals! {
                 ("deadTime_s", 0.0),
             ],
         ),
-        DIGITAL_PWM_KIND => (
+        DigitalPwm(DIGITAL_PWM_KIND) => (
             &["duty", "gateA", "gateB"],
             &[
                 ("frequency_Hz", 100000.0),
@@ -280,7 +305,7 @@ define_part_terminals! {
                 ("initialDuty", 0.0),
             ],
         ),
-        "carrier" => (
+        Carrier("carrier") => (
             &["out"],
             &[
                 ("waveform", 0.0),
@@ -290,16 +315,16 @@ define_part_terminals! {
                 ("phase_deg", 0.0),
             ],
         ),
-        "comparator" => (&["plus", "minus", "out"], &[]),
-        "voltmeter" | "ammeter" => (&["p", "n"], &[]),
-        "voltageProbe" | "label" => (&["p"], &[]),
-        "voltageSensor" | "currentSensor" => (&["p", "n", "out"], &[("gain", 1.0)]),
-        "constant" => (&["out"], &[("value", 0.0)]),
-        "step" => (
+        Comparator("comparator") => (&["plus", "minus", "out"], &[]),
+        Voltmeter("voltmeter") | Ammeter("ammeter") => (&["p", "n"], &[]),
+        VoltageProbe("voltageProbe") | Label("label") => (&["p"], &[]),
+        VoltageSensor("voltageSensor") | CurrentSensor("currentSensor") => (&["p", "n", "out"], &[("gain", 1.0)]),
+        Constant("constant") => (&["out"], &[("value", 0.0)]),
+        Step("step") => (
             &["out"],
             &[("stepTime_s", 0.0), ("before", 0.0), ("after", 1.0)],
         ),
-        "ramp" => (
+        Ramp("ramp") => (
             &["out"],
             &[
                 ("startTime_s", 0.0),
@@ -307,22 +332,22 @@ define_part_terminals! {
                 ("finalValue", 1.0),
             ],
         ),
-        "multiply" => (&["a", "b", "out"], &[]),
-        "divide" => (&["num", "den", "out"], &[]),
-        "atan2" => (&["y", "x", "out"], &[]),
-        "sum" => (&["out"], &[]),
-        "abcToAlphaBeta" => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
-        "alphaBetaToAbc" => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
-        "alphaBetaToDq" => (&["alpha", "beta", "theta", "d", "q"], &[]),
-        "dqToAlphaBeta" => (&["d", "q", "theta", "alpha", "beta"], &[]),
-        "sampler" => (&["in", "out"], &[]),
-        "gain" => (&["in", "out"], &[("gain", 1.0)]),
-        "limiter" => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
-        "integrator" => (
+        Multiply("multiply") => (&["a", "b", "out"], &[]),
+        Divide("divide") => (&["num", "den", "out"], &[]),
+        Atan2("atan2") => (&["y", "x", "out"], &[]),
+        Sum("sum") => (&["out"], &[]),
+        AbcToAlphaBeta("abcToAlphaBeta") => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
+        AlphaBetaToAbc("alphaBetaToAbc") => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
+        AlphaBetaToDq("alphaBetaToDq") => (&["alpha", "beta", "theta", "d", "q"], &[]),
+        DqToAlphaBeta("dqToAlphaBeta") => (&["d", "q", "theta", "alpha", "beta"], &[]),
+        Sampler("sampler") => (&["in", "out"], &[]),
+        Gain("gain") => (&["in", "out"], &[("gain", 1.0)]),
+        Limiter("limiter") => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
+        Integrator("integrator") => (
             &["in", "out"],
             &[("initialValue", 0.0), ("min", -1.0), ("max", 1.0)],
         ),
-        "pi" => (
+        Pi("pi") => (
             &["in", "out"],
             &[
                 ("kp", 1.0),
@@ -332,221 +357,288 @@ define_part_terminals! {
                 ("max", 1.0),
             ],
         ),
-        MATH_FUNCTION => (&["in1", "out"], &[]),
-        TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
-        AC_INJECTION_KIND | NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
-        "port" | "inputPort" | "outputPort" => (&["p"], &[]),
+        MathFunction(MATH_FUNCTION) => (&["in1", "out"], &[]),
+        TransferFunction(TRANSFER_FUNCTION_KIND) => (&["in", "out"], &[]),
+        AcInjection(AC_INJECTION_KIND) | Not(NOT_KIND) | Sin("sin") | Cos("cos") => (&["in", "out"], &[]),
+        Port("port") | InputPort("inputPort") | OutputPort("outputPort") => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
-        SUBCIRCUIT_KIND => (&[], &[]),
+        Subcircuit(SUBCIRCUIT_KIND) => (&[], &[]),
 }
 
-pub fn part_definition(kind: &str) -> Option<PartDefinition> {
-    use PinKind::{Electrical, SignalInput, SignalOutput};
+// Keep unsupported names until validation so earlier file errors retain priority.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(from = "String")]
+pub(crate) struct PartType(Result<PartKind, String>);
 
-    let (pins, defaults) = part_terminals(kind)?;
-    let measurement = match kind {
-        "voltmeter" | "voltageProbe" | "voltageSensor" => Some(Measurement {
-            quantity: "voltage",
-            unit: "V",
-            from_pin: pins[0],
-            to_pin: pins.get(1).copied(),
-        }),
-        "ammeter" | "currentSensor" => Some(Measurement {
-            quantity: "current",
-            unit: "A",
-            from_pin: pins[0],
-            to_pin: Some(pins[1]),
-        }),
-        _ => None,
-    };
-    let pin_offsets: &[_] = match kind {
-        TRANSFORMER_KIND => &[[-1, -1], [-1, 1], [1, -1], [1, 1]],
-        "ground" => &[[0, -1]],
-        "voltageProbe" | "label" => &[[0, 1]],
-        // The body diode's anode is at S and cathode at D.
-        "nmos" => &[[0, -1], [-1, 0], [0, 1]],
-        "resistor" | "inductor" | "ammeter" => &[[-1, 0], [1, 0]],
-        "variableResistor" => &[[-1, 0], [1, 0], [0, -1]],
-        "diode" => &[[0, 1], [0, -1]],
-        "sine" | "voltageSensor" => &[[0, -1], [0, 1], [1, 0]],
-        SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => &[[0, -1], [0, 1], [-1, 0]],
-        "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
-        "constant" | "step" | "ramp" => &[[1, 0]],
-        "sum" => &[[1, 0]],
-        "abcToAlphaBeta" => &[[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1], [1, 0]],
-        "alphaBetaToAbc" => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
-        "alphaBetaToDq" | "dqToAlphaBeta" => &[[-1, -1], [-1, 1], [0, 2], [1, -1], [1, 1]],
-        "sampler"
-        | "gain"
-        | "limiter"
-        | "integrator"
-        | "pi"
-        | MATH_FUNCTION
-        | TRANSFER_FUNCTION_KIND
-        | AC_INJECTION_KIND
-        | NOT_KIND
-        | "sin"
-        | "cos" => &[[-1, 0], [1, 0]],
-        "pwm" => &[[1, 0]],
-        "dutyPwm" => &[[1, 0], [-1, 0]],
-        PHASE_SHIFT_PWM_KIND => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
-        DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
-        "carrier" => &[[1, 0]],
-        "comparator" | "multiply" | "divide" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
-        // The inside of the definition lies on the terminal side.
-        "port" | "inputPort" => &[[1, 0]],
-        "outputPort" => &[[-1, 0]],
-        SUBCIRCUIT_KIND => &[],
-        _ => &[[0, -1], [0, 1]],
-    };
-    let id_prefix = match kind {
-        "dc" | "sine" | SIGNAL_VOLTAGE_KIND => "V",
-        SIGNAL_CURRENT_KIND => "I",
-        "resistor" => "R",
-        "variableResistor" => "VR",
-        "inductor" => "L",
-        "capacitor" => "C",
-        TRANSFORMER_KIND => "T",
-        "ground" => "GND",
-        "diode" => "D",
-        "nmos" => "Q",
-        "timedSwitch" => "SW",
-        "pwm" | "dutyPwm" => "PWM",
-        DIGITAL_PWM_KIND => "DPWM",
-        PHASE_SHIFT_PWM_KIND => "PSPWM",
-        "carrier" => "CAR",
-        "comparator" => "CMP",
-        "voltmeter" => "VM",
-        "voltageProbe" => "VP",
-        "label" => "LABEL",
-        "voltageSensor" => "VS",
-        "currentSensor" => "CS",
-        "constant" => "CONST",
-        "step" => "STEP",
-        "ramp" => "RAMP",
-        "sum" => "SUM",
-        "abcToAlphaBeta" => "ABC2AB",
-        "alphaBetaToAbc" => "AB2ABC",
-        "alphaBetaToDq" => "AB2DQ",
-        "dqToAlphaBeta" => "DQ2AB",
-        "sampler" => "ZOH",
-        "multiply" => "MUL",
-        "divide" => "DIV",
-        MATH_FUNCTION => "MATH",
-        "sin" => "SIN",
-        "cos" => "COS",
-        "atan2" => "ATAN2",
-        "gain" => "GAIN",
-        "limiter" => "LIM",
-        "integrator" => "INT",
-        "pi" => "PI",
-        TRANSFER_FUNCTION_KIND => "TF",
-        AC_INJECTION_KIND => "AC",
-        NOT_KIND => "NOT",
-        "port" => "P",
-        "inputPort" => "IN",
-        "outputPort" => "OUT",
-        SUBCIRCUIT_KIND => "X",
-        _ => "AM",
-    };
-    Some(PartDefinition {
-        pins,
-        pin_offsets,
-        defaults,
-        measurement,
-        recording_pins: match kind {
-            "nmos" => Some(["d", "s"]),
-            "dc" | "sine" | "resistor" | "variableResistor" | "inductor" | "capacitor"
-            | "diode" | "timedSwitch" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
-                Some([pins[0], pins[1]])
-            }
-            _ => None,
-        },
-        id_prefix,
-        voltage_source: matches!(kind, "dc" | "sine" | SIGNAL_VOLTAGE_KIND),
-        duty_update_timing: (kind == "dutyPwm").then_some("cycleStart"),
-        choices: if kind == DIGITAL_PWM_KIND {
-            &[
-                ("socEvent", &["zero", "prd"]),
-                ("shadowLoad", &["zero", "prd", "both"]),
-            ]
-        } else if CLARKE_KINDS.contains(&kind) {
-            &[("zeroSequence", &["off", "on"])]
-        } else if PARK_KINDS.contains(&kind) {
-            &[("alignment", &["cos", "sin"])]
-        } else if kind == "sine" {
-            &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])]
-        } else if PORT_KINDS.contains(&kind) {
-            &[("side", &PORT_SIDES)]
-        } else {
-            &[]
-        },
-        arrays: if kind == TRANSFER_FUNCTION_KIND {
-            &[
-                ("numerator", &[1.0]),
-                ("denominator", &[1e-4, 1.0]),
-                ("initialState", &[]),
-            ]
-        } else {
-            &[]
-        },
-        pin_kinds: match kind {
-            "voltageProbe" => &[PinKind::VoltageProbe],
-            "label" => &[PinKind::NetLabel],
-            "sine" | "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
-            "constant" | "step" | "ramp" => &[SignalOutput],
-            "sum" => &[SignalOutput],
-            "abcToAlphaBeta" | "alphaBetaToAbc" => &[
-                SignalInput,
-                SignalInput,
-                SignalInput,
-                SignalOutput,
-                SignalOutput,
-                SignalOutput,
-            ],
-            "alphaBetaToDq" | "dqToAlphaBeta" => &[
-                SignalInput,
-                SignalInput,
-                SignalInput,
-                SignalOutput,
-                SignalOutput,
-            ],
-            "sampler"
-            | "gain"
-            | "limiter"
-            | "integrator"
-            | "pi"
-            | MATH_FUNCTION
-            | TRANSFER_FUNCTION_KIND
-            | AC_INJECTION_KIND
-            | NOT_KIND
-            | "sin"
-            | "cos" => &[SignalInput, SignalOutput],
-            "pwm" | "carrier" => &[SignalOutput],
-            "dutyPwm" => &[SignalOutput, SignalInput],
-            PHASE_SHIFT_PWM_KIND => &[
-                SignalInput,
-                SignalInput,
-                SignalOutput,
-                SignalOutput,
-                SignalOutput,
-                SignalOutput,
-            ],
-            DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
-            "comparator" | "multiply" | "divide" | "atan2" => {
-                &[SignalInput, SignalInput, SignalOutput]
-            }
-            "nmos" => &[Electrical, SignalInput, Electrical],
-            "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
-                &[Electrical, Electrical, SignalInput]
-            }
-            // Inside the definition an input port drives its net.
-            "inputPort" => &[SignalOutput],
-            "outputPort" => &[SignalInput],
-            _ => &[],
-        },
-        port: PORT_KINDS.contains(&kind),
-    })
+impl From<PartKind> for PartType {
+    fn from(kind: PartKind) -> Self {
+        Self(Ok(kind))
+    }
+}
+
+impl From<String> for PartType {
+    fn from(name: String) -> Self {
+        Self(PartKind::parse(&name).ok_or(name))
+    }
+}
+
+impl From<&str> for PartType {
+    fn from(name: &str) -> Self {
+        Self(PartKind::parse(name).ok_or_else(|| name.to_owned()))
+    }
+}
+
+impl PartType {
+    pub(super) fn definition(&self) -> Option<PartDefinition> {
+        self.known().map(PartKind::definition)
+    }
+    pub(super) fn known(&self) -> Option<PartKind> {
+        self.0.as_ref().ok().copied()
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match &self.0 {
+            Ok(kind) => kind.as_str(),
+            Err(name) => name,
+        }
+    }
+}
+
+impl Serialize for PartType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl std::fmt::Display for PartType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+// String consumers include layout and solver, migrated in later steps.
+impl std::ops::Deref for PartType {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<&str> for PartType {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+use PartKind::*;
+
+pub fn part_definition(kind: &str) -> Option<PartDefinition> {
+    Some(PartKind::parse(kind)?.definition())
+}
+
+impl PartKind {
+    pub(super) fn definition(self) -> PartDefinition {
+        let kind = self;
+        use PinKind::{Electrical, SignalInput, SignalOutput};
+
+        let (pins, defaults) = part_terminals(kind);
+        let measurement = match kind {
+            Voltmeter | VoltageProbe | VoltageSensor => Some(Measurement {
+                quantity: "voltage",
+                unit: "V",
+                from_pin: pins[0],
+                to_pin: pins.get(1).copied(),
+            }),
+            Ammeter | CurrentSensor => Some(Measurement {
+                quantity: "current",
+                unit: "A",
+                from_pin: pins[0],
+                to_pin: Some(pins[1]),
+            }),
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+            | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
+            | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+            | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+            | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => None,
+        };
+        let pin_offsets: &[_] = match kind {
+            IdealTransformer => &[[-1, -1], [-1, 1], [1, -1], [1, 1]],
+            Ground => &[[0, -1]],
+            VoltageProbe | Label => &[[0, 1]],
+            // The body diode's anode is at S and cathode at D.
+            Nmos => &[[0, -1], [-1, 0], [0, 1]],
+            Resistor | Inductor | Ammeter => &[[-1, 0], [1, 0]],
+            VariableResistor => &[[-1, 0], [1, 0], [0, -1]],
+            Diode => &[[0, 1], [0, -1]],
+            Sine | VoltageSensor => &[[0, -1], [0, 1], [1, 0]],
+            SignalVoltage | SignalCurrent => &[[0, -1], [0, 1], [-1, 0]],
+            CurrentSensor => &[[-1, 0], [1, 0], [0, -1]],
+            Constant | Step | Ramp => &[[1, 0]],
+            Sum => &[[1, 0]],
+            AbcToAlphaBeta => &[[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1], [1, 0]],
+            AlphaBetaToAbc => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
+            AlphaBetaToDq | DqToAlphaBeta => &[[-1, -1], [-1, 1], [0, 2], [1, -1], [1, 1]],
+            Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
+            | AcInjection | Not | Sin | Cos => &[[-1, 0], [1, 0]],
+            Pwm => &[[1, 0]],
+            DutyPwm => &[[1, 0], [-1, 0]],
+            PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
+            DigitalPwm => &[[-1, 0], [1, -1], [1, 1]],
+            Carrier => &[[1, 0]],
+            Comparator | Multiply | Divide | Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
+            // The inside of the definition lies on the terminal side.
+            Port | InputPort => &[[1, 0]],
+            OutputPort => &[[-1, 0]],
+            Subcircuit => &[],
+            Dc | Capacitor | TimedSwitch | Voltmeter => &[[0, -1], [0, 1]],
+        };
+        let id_prefix = match kind {
+            Dc | Sine | SignalVoltage => "V",
+            SignalCurrent => "I",
+            Resistor => "R",
+            VariableResistor => "VR",
+            Inductor => "L",
+            Capacitor => "C",
+            IdealTransformer => "T",
+            Ground => "GND",
+            Diode => "D",
+            Nmos => "Q",
+            TimedSwitch => "SW",
+            Pwm | DutyPwm => "PWM",
+            DigitalPwm => "DPWM",
+            PhaseShiftPwm => "PSPWM",
+            Carrier => "CAR",
+            Comparator => "CMP",
+            Voltmeter => "VM",
+            VoltageProbe => "VP",
+            Label => "LABEL",
+            VoltageSensor => "VS",
+            CurrentSensor => "CS",
+            Constant => "CONST",
+            Step => "STEP",
+            Ramp => "RAMP",
+            Sum => "SUM",
+            AbcToAlphaBeta => "ABC2AB",
+            AlphaBetaToAbc => "AB2ABC",
+            AlphaBetaToDq => "AB2DQ",
+            DqToAlphaBeta => "DQ2AB",
+            Sampler => "ZOH",
+            Multiply => "MUL",
+            Divide => "DIV",
+            MathFunction => "MATH",
+            Sin => "SIN",
+            Cos => "COS",
+            Atan2 => "ATAN2",
+            Gain => "GAIN",
+            Limiter => "LIM",
+            Integrator => "INT",
+            Pi => "PI",
+            TransferFunction => "TF",
+            AcInjection => "AC",
+            Not => "NOT",
+            Port => "P",
+            InputPort => "IN",
+            OutputPort => "OUT",
+            Subcircuit => "X",
+            Ammeter => "AM",
+        };
+        PartDefinition {
+            kind,
+            pins,
+            pin_offsets,
+            defaults,
+            measurement,
+            recording_pins: match kind {
+                Nmos => Some(["d", "s"]),
+                Dc | Sine | Resistor | VariableResistor | Inductor | Capacitor | Diode
+                | TimedSwitch | SignalVoltage | SignalCurrent => Some([pins[0], pins[1]]),
+                IdealTransformer | Ground | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
+                | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
+                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
+                | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+                | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
+                | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
+                    None
+                }
+            },
+            id_prefix,
+            voltage_source: matches!(kind, Dc | Sine | SignalVoltage),
+            duty_update_timing: (kind == DutyPwm).then_some("cycleStart"),
+            choices: if kind == DigitalPwm {
+                &[
+                    ("socEvent", &["zero", "prd"]),
+                    ("shadowLoad", &["zero", "prd", "both"]),
+                ]
+            } else if matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc) {
+                &[("zeroSequence", &["off", "on"])]
+            } else if matches!(kind, AlphaBetaToDq | DqToAlphaBeta) {
+                &[("alignment", &["cos", "sin"])]
+            } else if kind == Sine {
+                &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])]
+            } else if matches!(kind, Port | InputPort | OutputPort) {
+                &[("side", &PORT_SIDES)]
+            } else {
+                &[]
+            },
+            arrays: if kind == TransferFunction {
+                &[
+                    ("numerator", &[1.0]),
+                    ("denominator", &[1e-4, 1.0]),
+                    ("initialState", &[]),
+                ]
+            } else {
+                &[]
+            },
+            pin_kinds: match kind {
+                VoltageProbe => &[PinKind::VoltageProbe],
+                Label => &[PinKind::NetLabel],
+                Sine | VoltageSensor | CurrentSensor => &[Electrical, Electrical, SignalOutput],
+                Constant | Step | Ramp => &[SignalOutput],
+                Sum => &[SignalOutput],
+                AbcToAlphaBeta | AlphaBetaToAbc => &[
+                    SignalInput,
+                    SignalInput,
+                    SignalInput,
+                    SignalOutput,
+                    SignalOutput,
+                    SignalOutput,
+                ],
+                AlphaBetaToDq | DqToAlphaBeta => &[
+                    SignalInput,
+                    SignalInput,
+                    SignalInput,
+                    SignalOutput,
+                    SignalOutput,
+                ],
+                Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
+                | AcInjection | Not | Sin | Cos => &[SignalInput, SignalOutput],
+                Pwm | Carrier => &[SignalOutput],
+                DutyPwm => &[SignalOutput, SignalInput],
+                PhaseShiftPwm => &[
+                    SignalInput,
+                    SignalInput,
+                    SignalOutput,
+                    SignalOutput,
+                    SignalOutput,
+                    SignalOutput,
+                ],
+                DigitalPwm => &[SignalInput, SignalOutput, SignalOutput],
+                Comparator | Multiply | Divide | Atan2 => &[SignalInput, SignalInput, SignalOutput],
+                Nmos => &[Electrical, SignalInput, Electrical],
+                VariableResistor | SignalVoltage | SignalCurrent => {
+                    &[Electrical, Electrical, SignalInput]
+                }
+                // Inside the definition an input port drives its net.
+                InputPort => &[SignalOutput],
+                OutputPort => &[SignalInput],
+                Dc | Resistor | Inductor | Capacitor | IdealTransformer | Ground | Diode
+                | TimedSwitch | Voltmeter | Ammeter | Port | Subcircuit => &[],
+            },
+            port: matches!(kind, Port | InputPort | OutputPort),
+        }
+    }
 }
 
 /// Check local constraints on the numeric slots before inspecting connectivity
@@ -554,7 +646,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
 pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(), super::Error> {
     let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
     let domain = |key: &str, message: String| super::Error::parameter_domain(id, key, message);
-    let definition = part_definition(&part.kind).expect("validated part");
+    let kind = part.kind.known().expect("validated part");
+    let definition = kind.definition();
     for (key, _) in definition.optional_nonnegative() {
         if part
             .parameters
@@ -565,38 +658,25 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
             return Err(domain(key, format!("{key} must be nonnegative")));
         }
     }
-    let positive = match part.kind.as_str() {
-        "resistor" => Some("resistance_ohm"),
-        "capacitor" => Some("capacitance_F"),
-        "inductor" => Some("inductance_H"),
-        TRANSFORMER_KIND => Some(TURNS_RATIO),
-        "pwm" | "dutyPwm" => Some("frequency_Hz"),
-        _ => None,
-    };
-    if let Some(key) = positive
-        && number(key) <= 0.0
-    {
-        return Err(domain(key, format!("{key} must be positive")));
-    }
-    let nonnegative = match part.kind.as_str() {
-        "timedSwitch" => Some("switchTime_s"),
-        "step" => Some("stepTime_s"),
-        "ramp" => Some("startTime_s"),
-        _ => None,
-    };
-    if let Some(key) = nonnegative
-        && number(key) < 0.0
-    {
-        return Err(domain(key, format!("{key} must be nonnegative")));
-    }
-    let violation = match part.kind.as_str() {
-        "timedSwitch" if !matches!(number("initiallyClosed"), 0.0 | 1.0) => {
+    let positive =
+        |key: &'static str| (number(key) <= 0.0).then(|| (key, format!("{key} must be positive")));
+    let nonnegative = |key: &'static str| (key, format!("{key} must be nonnegative"));
+    let violation = match kind {
+        Resistor => positive("resistance_ohm"),
+        Capacitor => positive("capacitance_F"),
+        Inductor => positive("inductance_H"),
+        IdealTransformer => positive(TURNS_RATIO),
+        Pwm | DutyPwm if number("frequency_Hz") <= 0.0 => positive("frequency_Hz"),
+        TimedSwitch if number("switchTime_s") < 0.0 => Some(nonnegative("switchTime_s")),
+        Step if number("stepTime_s") < 0.0 => Some(nonnegative("stepTime_s")),
+        Ramp if number("startTime_s") < 0.0 => Some(nonnegative("startTime_s")),
+        TimedSwitch if !matches!(number("initiallyClosed"), 0.0 | 1.0) => {
             Some(("initiallyClosed", "initiallyClosed must be 0 or 1".into()))
         }
-        "pwm" if !(0.0 < number("duty") && number("duty") < 1.0) => {
+        Pwm if !(0.0 < number("duty") && number("duty") < 1.0) => {
             Some(("duty", "PWM duty must be in (0, 1)".into()))
         }
-        "ramp"
+        Ramp
             if number("finalValue") != 0.0
                 && (number("slope_per_s") == 0.0
                     || number("slope_per_s").signum() != number("finalValue").signum()) =>
@@ -606,19 +686,15 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 "Ramp slope must point toward finalValue".into(),
             ))
         }
-        "limiter" | "integrator" | "pi" if number("min") > number("max") => {
-            let name = match part.kind.as_str() {
-                "limiter" => "Limiter",
-                "integrator" => "Integrator",
-                _ => "PI",
-            };
+        Limiter | Integrator | Pi if number("min") > number("max") => {
+            let name = if kind == Limiter { "Limiter" } else if kind == Integrator { "Integrator" } else { "PI" };
             Some(("min", format!("{name} min must not exceed max")))
         }
-        "carrier" if !matches!(number("waveform"), 0.0 | 1.0) => Some((
+        Carrier if !matches!(number("waveform"), 0.0 | 1.0) => Some((
             "waveform",
             "waveform must be 0 (triangle) or 1 (rising sawtooth)".into(),
         )),
-        "carrier" => ["frequency_Hz", "amplitude_pp", "phase_deg"]
+        Carrier => ["frequency_Hz", "amplitude_pp", "phase_deg"]
             .into_iter()
             .find(|key| match *key {
                 "phase_deg" => !(0.0..360.0).contains(&number(key)),
@@ -631,7 +707,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                         .into(),
                 )
             }),
-        PHASE_SHIFT_PWM_KIND => {
+        PhaseShiftPwm => {
             let min = number("minFrequency_Hz");
             let max = number("maxFrequency_Hz");
             if min <= 0.0 || !min.recip().is_finite() {
@@ -654,7 +730,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 None
             }
         }
-        DIGITAL_PWM_KIND => {
+        DigitalPwm => {
             let frequency = number("frequency_Hz");
             let period = 1.0 / frequency;
             if frequency <= 0.0 || !period.is_finite() {
@@ -685,15 +761,17 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 None
             }
         }
-        _ => None,
+        Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
     };
     match violation {
         Some((key, message)) => {
             let error = domain(key, message);
-            Err(match (part.kind.as_str(), key) {
-                ("ramp", "slope_per_s") => error.related_parameter(id, "finalValue"),
-                ("limiter" | "integrator" | "pi", "min") => error.related_parameter(id, "max"),
-                (DIGITAL_PWM_KIND, "isrDelay_s" | "deadTime_s") => {
+            Err(match key {
+                "slope_per_s" if kind == Ramp => error.related_parameter(id, "finalValue"),
+                "min" if matches!(kind, Limiter | Integrator | Pi) => {
+                    error.related_parameter(id, "max")
+                }
+                "isrDelay_s" | "deadTime_s" if kind == DigitalPwm => {
                     error.related_parameter(id, "frequency_Hz")
                 }
                 _ => error,
