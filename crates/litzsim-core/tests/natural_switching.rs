@@ -30,12 +30,8 @@ fn with_step(mut input: Value, step: f64) -> Value {
     input
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|c| c.name == name)
-        .unwrap_or_else(|| panic!("missing {name}"))
-}
+mod wave;
+use wave::column;
 
 /// Rule 2-나: conducting when `|V| <= 2 |I| Ron`, blocking when
 /// `|I| <= 2 |V| / Roff`. A row that satisfies both or neither is undecided.

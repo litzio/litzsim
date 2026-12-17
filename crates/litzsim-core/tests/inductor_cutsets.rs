@@ -27,9 +27,8 @@ fn run_finite(d: &Value, m: IntegrationMethod) -> Waveform {
     simulate(&doc, || false).unwrap()
 }
 
-fn column(w: &Waveform, name: &str) -> usize {
-    w.channels().iter().position(|c| c.name == name).unwrap()
-}
+mod wave;
+use wave::column;
 fn close(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "{a} versus {b} (tol {tol})");
 }

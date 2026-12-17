@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 #[path = "../../../tests/support/save_test.rs"]
 mod save_test;
@@ -39,6 +39,19 @@ impl TestDirectory {
 
     fn command(&self) -> Command {
         self.command_for(Path::new(env!("CARGO_BIN_EXE_litzsim")))
+    }
+
+    fn serve(&self) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+        let mut child = self
+            .command()
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        (child, input, output)
     }
 
     fn command_for(&self, exe: &Path) -> Command {
@@ -2182,15 +2195,7 @@ fn same_path_cli_saves_omit_explicit_show_name_default() {
         true,
     );
 
-    let mut child = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (mut child, mut input, mut output) = folder.serve();
     let mut request = |request: Value| -> Value {
         writeln!(input, "{request}").unwrap();
         let mut line = String::new();
@@ -2521,15 +2526,7 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
 #[test]
 fn serves_json_lines_until_stdin_closes() {
     let directory = TestDirectory::new("serve");
-    let mut child = directory
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (mut child, mut input, mut output) = directory.serve();
     let pong = json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") });
     for (request, expected) in [
         (r#"{"op":"ping"}"#, pong.clone()),
@@ -4202,15 +4199,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     assert_eq!(live_plot["timeRange"], json!([first_time, flushed_time]));
     assert_eq!(live_plot["complete"], false);
 
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut serve_wave = |from: f64, to: f64, pixels: u32| -> Value {
         let request = json!({
             "op": "wave",
@@ -4414,15 +4403,7 @@ fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
     let (first, second) = (fresh("shown.litzwave"), fresh("other.litzwave"));
     assert_ne!(first, second);
 
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut request = |json: Value| -> Value {
         writeln!(input, "{json}").unwrap();
         let mut response = String::new();
@@ -4471,15 +4452,7 @@ fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
 #[test]
 fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let folder = TestDirectory::new("serve-runs");
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut request = |json: Value| -> Value {
         writeln!(input, "{json}").unwrap();
         let mut response = String::new();
@@ -4742,15 +4715,7 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
 #[test]
 fn serve_batch_validates_ranges_and_stops_before_next_admission() {
     let folder = TestDirectory::new("serve-batch");
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut request = |json: Value| -> Value {
         writeln!(input, "{json}").unwrap();
         let mut response = String::new();
@@ -4999,15 +4964,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     // Fold the sampler without the PWM and vary its independent clock below.
     buck["parts"]["ZOH_V"]["parameters"]["soc"] =
         json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut request = |value: Value| -> Value {
         writeln!(input, "{value}").unwrap();
         let mut line = String::new();
@@ -6764,15 +6721,7 @@ fn variable_batches_preview_and_restore_through_file_commands() {
 #[test]
 fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
     let folder = TestDirectory::new("serve-preview");
-    let mut child = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (mut child, mut input, mut output) = folder.serve();
     let mut request = |request: Value, ok: bool| -> Value {
         writeln!(input, "{request}").unwrap();
         let mut line = String::new();
@@ -7347,15 +7296,7 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     let table = sweep(&["--inject", "INJ", "--loop"]);
     let id = table["sweepId"].as_str().unwrap();
     let rev = table["baseRevision"].as_str().unwrap();
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = folder.serve();
     let mut request = |value: Value| -> Value {
         writeln!(input, "{value}").unwrap();
         let mut line = String::new();
@@ -7855,15 +7796,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
     preserved();
 
     let doc: Value = serde_json::from_slice(bytes).unwrap();
-    let mut serve = dir
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let (mut serve, mut input, mut output) = dir.serve();
     let mut request = |v: Value| -> Value {
         writeln!(input, "{v}").unwrap();
         let mut line = String::new();

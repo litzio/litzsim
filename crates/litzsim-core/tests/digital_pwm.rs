@@ -22,12 +22,8 @@ fn run(value: &Value) -> Waveform {
     simulate(&document(value), || false).unwrap()
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|channel| channel.name == name)
-        .unwrap_or_else(|| panic!("missing channel {name}"))
-}
+mod wave;
+use wave::column;
 
 #[derive(Clone, Copy)]
 struct Timer {
