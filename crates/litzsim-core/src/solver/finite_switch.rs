@@ -1,6 +1,8 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod events;
 mod recording;
 use super::*;
+use events::{Events, Interval};
 use recording::Recorder;
 use std::collections::BTreeSet;
 
@@ -1495,12 +1497,8 @@ struct State<'a> {
     divisions: u64,
     gauges: Vec<usize>,
     x: Vec<f64>,
-    time: f64,
-    tick: u64,
+    events: Events,
     control_time: f64,
-    boundary: bool,
-    natural: Option<usize>,
-    crossings: Vec<ComparatorEdge>,
     restart_until: Vec<f64>,
     source_warning: Option<Warning>,
     coarse_step: Option<Warning>,
@@ -1651,12 +1649,8 @@ fn initial<'a>(
         divisions,
         gauges,
         x: vec![0.; size],
-        time: 0.,
-        tick: 1,
+        events: Events::initial(),
         control_time: 0.,
-        boundary: true,
-        natural: None,
-        crossings: vec![],
         restart_until: vec![],
         source_warning: None,
         coarse_step,
@@ -1685,12 +1679,8 @@ fn advance<'a>(
         divisions,
         gauges,
         x,
-        mut time,
-        mut tick,
+        mut events,
         mut control_time,
-        mut boundary,
-        mut natural,
-        mut crossings,
         mut restart_until,
         mut source_warning,
         coarse_step,
@@ -1700,15 +1690,8 @@ fn advance<'a>(
     let size = x.len();
     let step = integration.applied_s;
     let settings = &document.circuit().simulation;
-    let base_method = settings.integration_method;
+    let method = settings.integration_method;
     let stop = settings.stop_time_s;
-    let grid_time = |tick: u64| {
-        if tick % divisions == 0 {
-            (tick / divisions) as f64 * settings.time_step_s
-        } else {
-            tick as f64 * step
-        }
-    };
     let switches = devices
         .iter()
         .filter_map(|d| match d.kind {
@@ -1764,7 +1747,7 @@ fn advance<'a>(
     let mut held = Vec::new();
     let mut commands = [Vec::new(), Vec::new()];
     let mut pending = Vec::new();
-    if time == 0. {
+    if events.time == 0. {
         if let Some(c) = &mut control {
             for clock in clocks.iter().filter(|c| c.digital.is_none()) {
                 c.set_pwm_output(clock.output, clock.is_high(0.));
@@ -1814,36 +1797,32 @@ fn advance<'a>(
     let mut left = vec![0.; size];
     let mut modes = Vec::new();
     let mut observe_rows = None;
-    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
-        timers
-            .iter()
-            .map(|(_, _, timer)| timer.next_edge())
-            .fold(f64::INFINITY, f64::min)
-    };
     loop {
+        let time = events.time;
         if should_stop(time) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
         }
-        let grid = grid_time(tick);
-        let on_grid = same_clock_time(grid, time);
-        // Stop after commit and before recording or sampling this boundary.
-        if until == Some(tick) && on_grid {
+        if events.at_branch(until) {
             break;
         }
-        let limits = recorder.boundary(time, tick, on_grid, boundary || natural.is_some());
+        let boundary = events.boundary;
+        let grid = events.next_grid(&integration, divisions);
+        let limits =
+            recorder.boundary(time, events.tick, events.on_grid, boundary.updates_drives());
         if limits.left() {
             recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
         }
         dirty.fill(time == 0.);
         let mut control_changed = false;
-        if boundary && let Some(c) = &mut control {
+        if boundary.closes()
+            && let Some(c) = &mut control
+        {
             held.clear();
             held.extend_from_slice(c.values());
             let read = read_for_devices(&devices, &rows.x);
-            let probe_end = grid_time(tick + u64::from(on_grid));
             let mut probe = |c: &Control<'_>, output, start| {
-                c.right_comparator_level(output, start, probe_end, &clocks, |at| {
-                    probe_rows.solve(&devices, Sample::step(at, start), base_method, Some(c))?;
+                c.right_comparator_level(output, start, grid, &clocks, |at| {
+                    probe_rows.solve(&devices, Sample::step(at, start), method, Some(c))?;
                     c.probe_comparator(
                         output,
                         start,
@@ -1879,7 +1858,7 @@ fn advance<'a>(
                     time,
                     time - control_time,
                     time == stop,
-                    &crossings,
+                    &events.crossings,
                     Some(&mut probe),
                     trial.as_ref().filter(|_| reuse_trial),
                     read,
@@ -1922,14 +1901,13 @@ fn advance<'a>(
                 dirty[blocks.of_device[i]] = true;
             })?;
             if time > 0. {
-                let end = grid_time(tick + u64::from(on_grid));
                 update_commands(
                     &mut devices,
                     &rows.sources,
                     &blocks,
                     c,
                     &held,
-                    (time, end),
+                    (time, grid),
                     &mut commands,
                     &mut dirty,
                 )?;
@@ -1960,14 +1938,18 @@ fn advance<'a>(
             probe_rows = Rows::new(size, step, &devices);
             probe_rows.gauges.clone_from(&rows.gauges);
         }
-        if let Some(i) = natural {
+        if let Some(i) = boundary.natural() {
             devices[i].conducting ^= true;
             dirty[blocks.of_device[i]] = true;
         }
-        let reserved = next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
-            .min(next_pwm_edge(&phase_shift));
-        if boundary || natural.is_some() {
-            let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
+        let interval = Interval::new(
+            grid,
+            stop,
+            next_discontinuity(time, &clocks, &physical, &switches, control.as_ref()),
+            &phase_shift,
+        );
+        if boundary.updates_drives() {
+            let right = interval.right_sample(time);
             update_drives(
                 &mut devices,
                 &clocks,
@@ -1984,7 +1966,11 @@ fn advance<'a>(
             // natural edge inside that interval still uses the endpoint
             // inputs from the advancing solve.
             let sample = Sample {
-                interval_start: if boundary { time } else { control_time },
+                interval_start: if boundary.closes() {
+                    time
+                } else {
+                    control_time
+                },
                 ..Sample::step(time, time)
             };
             // The instantaneous solve gives the right limit and the modes
@@ -2041,42 +2027,10 @@ fn advance<'a>(
         if limits.right(switching || control_changed) {
             recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
         }
-        if time == stop {
+        if events.finish_boundary(stop) {
             break;
         }
-        if on_grid {
-            tick += 1;
-        }
-        let grid = grid_time(tick);
-        let boundary_end = grid.min(stop);
-        let mut end = if same_clock_time(boundary_end, reserved) {
-            boundary_end
-        } else {
-            boundary_end.min(reserved)
-        };
-        if same_clock_time(end, stop) {
-            end = stop;
-        }
-        // A restart lasts one integration step of elapsed time. If it ends
-        // inside this interval, stop there and continue with TR-BDF2.
-        let restart_end = restart_until
-            .iter()
-            .copied()
-            .filter(|&until| {
-                base_method != IntegrationMethod::BackwardEuler
-                    && until > time
-                    && until < end
-                    && !same_clock_time(until, time)
-                    && !same_clock_time(until, end)
-            })
-            .fold(f64::INFINITY, f64::min);
-        let (target, method) = (end.min(restart_end), base_method);
-        if target <= time {
-            return Err(Error::new(
-                "simulationFailed",
-                format!("Non-advancing grid or control clock at {time} s"),
-            ));
-        }
+        let target = interval.target(time, method, &restart_until)?;
         // Grid or control boundaries may split a restart into smaller
         // intervals.
         for (d, &block) in devices.iter_mut().zip(&blocks.of_device) {
@@ -2133,6 +2087,7 @@ fn advance<'a>(
             )?;
         }
         let prior_endpoint = at;
+        let crossings = &mut events.crossings;
         crossings.clear();
         if let (Some(c), Some(trial)) = (&control, &mut trial) {
             at = comparator_edges(
@@ -2147,13 +2102,12 @@ fn advance<'a>(
                 at,
                 method,
                 true,
-                &mut crossings,
+                crossings,
                 &mut differences,
                 &mut candidates,
                 &mut solved_at,
             )?;
         }
-        natural = crossing.filter(|(root, _)| *root == at).map(|(_, i)| i);
         if at != prior_endpoint
             || !crossings.is_empty()
                 && control
@@ -2168,18 +2122,17 @@ fn advance<'a>(
                 &mut solved_at,
             )?;
         }
-        let closes = !crossings.is_empty() || at == end || same_clock_time(at, grid);
+        let next = interval.boundary(at, crossing, crossings);
         // Only an untouched endpoint trial can serve the next acceptance.
         // Exclude discontinuous time sources, samplers, local clocks, PWM
         // and switch events, and intervals with any active local restart.
         reuse_trial = trial.is_some()
-            && closes
+            && next.closes()
             && !observing
             && at == prior_endpoint
             && crossing.is_none()
             && crossings.is_empty()
-            && at < reserved
-            && !same_clock_time(at, reserved)
+            && interval.before_reservation(at)
             && !restart_until
                 .iter()
                 .any(|&until| time < until && !same_clock_time(time, until))
@@ -2205,16 +2158,15 @@ fn advance<'a>(
                 control_time,
                 time,
                 at,
-                closes,
+                next.closes(),
                 method,
-                &mut crossings,
+                crossings,
                 command.as_deref_mut(),
                 &mut recorder,
             )?;
         }
         rows.commit(&mut devices);
-        time = at;
-        boundary = closes;
+        events.accept(at, grid, next);
     }
     Ok((
         State {
@@ -2228,12 +2180,8 @@ fn advance<'a>(
             divisions,
             gauges: rows.gauges,
             x: rows.x,
-            time,
-            tick,
+            events,
             control_time,
-            boundary,
-            natural,
-            crossings,
             restart_until,
             source_warning,
             coarse_step,
