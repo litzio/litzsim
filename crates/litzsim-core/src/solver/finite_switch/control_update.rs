@@ -134,7 +134,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
 
     // Read only the accepted left solution. Comparator probes use separate
     // rows. Device writes are limited to gate, resistance and source commands.
-    // #898: inlining cut median cycles relative to #895 from +4.18% to +1.86% on the dual-loop buck.
+    // #902: removing this raised median digital PWM buck CLI cycles by 4.42% with fat LTO.
     #[inline(always)]
     pub fn update(
         &mut self,

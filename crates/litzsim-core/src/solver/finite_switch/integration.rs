@@ -105,9 +105,6 @@ impl<'a> Integration<'a> {
         })
     }
 
-    // Keep ControlRun::update in the advance loop as in #898. With this
-    // wrapper out of line, digital PWM buck median cycles were 5.83% above #898.
-    #[inline(always)]
     pub(super) fn update_control(
         &mut self,
         electrical: &mut Electrical<'a>,
