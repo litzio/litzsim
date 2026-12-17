@@ -16,6 +16,17 @@ cargo test -p litzsim-core --release --test finite_switch default_kernel_finishe
 
 기준값을 의도적으로 갱신할 때는 `LITZSIM_UPDATE_EXAMPLE_OBSERVABLES`를 `1`로 설정한 뒤 같은 Release 시험을 실행하고 환경 변수를 해제한다. [기준값 파일](../../../crates/litzsim-core/tests/example_observables/baseline.json)이 바뀌면 예제·채널·변화의 크기와 이유를 PR 본문에 적는다.
 
+## 기록한 PSIM 결과와 자동 대조
+
+```powershell
+cargo test -p litzsim-core --release --test psim_reference
+```
+
+[시험](../../../crates/litzsim-core/tests/psim_reference.rs)은 PSIM을 실행하지 않고 [PSIM 2026.1 고정 자료](../../../crates/litzsim-core/tests/psim_reference/reference.json)와 비교한다. 예제 갱신 환경 변수는 이 자료에 적용되지 않는다. 회로별로 해석 간격과 종료 시각을 확인하고 평균·RMS·절대 피크 차이 1%, 리플 차이 5%를 적용한다. PSIM 평균의 절댓값이 PSIM RMS의 1% 미만이면 평균 차이를 PSIM RMS로 나눈다.
+
+- [11 kW CLLC 개루프](../../spikes/2026-12-08-psim-cllc-reference.md#정상-구간)는 표의 PSIM 열을 쓴다. 2.8–3 ms의 양 끝은 구간 안쪽 값, 내부 전환은 좌우 값을 모두 쓴다. 원래 시간축에서 값과 제곱값을 각각 사다리꼴로 적분한다.
+- [Vf 반파·브리지·DCM 부스트](../../spikes/2026-12-12-diode-vf-psim.md#조건과-판정)는 [대조 스크립트](../../../tools/verify/psim/diode_vf.py)의 기본 간격 h와 소자 자체의 Vf를 쓴다. #880에서 같은 생성기로 만든 회로를 PsimCmd로 다시 실행해 채널별 원값을 기록했다. 첫 격자 h부터 종료까지 각 시각의 오른쪽 표본 하나로 평균과 RMS를 구한다.
+
 ## 결과와 PSIM 대조
 
 결과가 바뀌면 대표 회로에서 같은 회로·제어·초기조건과 해석 설정으로 수정 전후를 실행한다. 같은 채널과 구간의 평균·RMS·피크·리플을 비교한다. 리플은 최댓값과 최솟값의 차이다. [CLI 실행·측정 안내](../../guide/cli.md)

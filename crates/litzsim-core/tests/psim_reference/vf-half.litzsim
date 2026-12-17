@@ -1,0 +1,19 @@
+{
+  "version": 20,
+  "simulation": {"timeStep_s": 1e-07, "stopTime_s": 0.005, "outputStep_s": 1e-07},
+  "layout": {},
+  "parts": {
+    "G": {"type": "ground", "parameters": {}},
+    "Vs": {"type": "sine", "parameters": {"amplitude_V": 10, "frequency_Hz": 1000}},
+    "Rs": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+    "D1": {"type": "diode", "parameters": {"onResistance_ohm": 0.05, "forwardVoltage_V": 0.7}, "record": {"current": true, "voltage": true}},
+    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 4.7e-05, "initialVoltage_V": 0, "esr_ohm": 0}, "record": {"voltage": true}},
+    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 20}}
+  },
+  "nets": {
+    "g": ["G.ref", "Vs.n", "C1.n", "R1.n"],
+    "src": ["Vs.p", "Rs.p"],
+    "acp": ["Rs.n", "D1.a"],
+    "out": ["D1.k", "C1.p", "R1.p"]
+  }
+}

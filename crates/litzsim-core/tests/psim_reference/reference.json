@@ -1,0 +1,148 @@
+[
+  {
+    "circuit": "tools/verify/psim/cllc-reference-open.litzsim",
+    "source": "docs/spikes/2026-12-08-psim-cllc-reference.md",
+    "psim_version": "2026.1.0.8096",
+    "psim_step": "variable 10/2.5 ns",
+    "step_s": 1e-08,
+    "window_s": [
+      0.0028,
+      0.003
+    ],
+    "sampling": "TimeWeighted",
+    "channels": {
+      "Ls1_A": {
+        "mean": -0.00201,
+        "rms": 32.35047,
+        "peak": 46.01852,
+        "ripple": 92.03293
+      },
+      "Pri_A": {
+        "mean": -0.002,
+        "rms": 30.59474,
+        "peak": 44.03799,
+        "ripple": 88.07117
+      },
+      "Sec_A": {
+        "mean": 27.5133,
+        "rms": 30.59466,
+        "peak": 44.03791,
+        "ripple": 44.03795
+      },
+      "Inv_V": {
+        "mean": 4.02e-07,
+        "rms": 399.9945,
+        "peak": 400.00327,
+        "ripple": 800.00655
+      },
+      "Vo_V": {
+        "mean": 399.96984,
+        "rms": 399.97043,
+        "peak": 401.31112,
+        "ripple": 2.69683
+      }
+    }
+  },
+  {
+    "circuit": "crates/litzsim-core/tests/psim_reference/vf-half.litzsim",
+    "source": "docs/spikes/2026-12-12-diode-vf-psim.md",
+    "psim_version": "2026.1.0.8096",
+    "psim_step": "fixed 100 ns",
+    "step_s": 1e-07,
+    "window_s": [
+      1e-07,
+      0.005
+    ],
+    "sampling": "RightGrid",
+    "channels": {
+      "C1_V": {
+        "mean": 5.878010184716014,
+        "rms": 6.094318720818692,
+        "peak": 8.473979048425837,
+        "ripple": 8.473979048424834
+      },
+      "D1_A": {
+        "mean": 0.3320044219183051,
+        "rms": 0.7246429587326486,
+        "peak": 2.3297350869863998,
+        "ripple": 2.3297350869863998
+      }
+    }
+  },
+  {
+    "circuit": "crates/litzsim-core/tests/psim_reference/vf-bridge.litzsim",
+    "source": "docs/spikes/2026-12-12-diode-vf-psim.md",
+    "psim_version": "2026.1.0.8096",
+    "psim_step": "fixed 100 ns",
+    "step_s": 1e-07,
+    "window_s": [
+      1e-07,
+      0.005
+    ],
+    "sampling": "RightGrid",
+    "channels": {
+      "C1_V": {
+        "mean": 6.615034050725478,
+        "rms": 6.717897459330811,
+        "peak": 7.893754855938407,
+        "ripple": 7.893754855974682
+      },
+      "D1_A": {
+        "mean": 0.22172465542999362,
+        "rms": 0.5488382760233642,
+        "peak": 2.2608904655996294,
+        "ripple": 2.2608904655996294
+      },
+      "D2_A": {
+        "mean": 0.16914775290987014,
+        "rms": 0.42765473499126994,
+        "peak": 1.3719886903018617,
+        "ripple": 1.3719886903018617
+      },
+      "D3_A": {
+        "mean": 0.1691477529759091,
+        "rms": 0.4276547351299428,
+        "peak": 1.3719886906682353,
+        "ripple": 1.3719886906682353
+      },
+      "D4_A": {
+        "mean": 0.22172465551846926,
+        "rms": 0.5488382761816714,
+        "peak": 2.260890465866083,
+        "ripple": 2.260890465866083
+      }
+    }
+  },
+  {
+    "circuit": "crates/litzsim-core/tests/psim_reference/vf-boost.litzsim",
+    "source": "docs/spikes/2026-12-12-diode-vf-psim.md",
+    "psim_version": "2026.1.0.8096",
+    "psim_step": "fixed 5 ns",
+    "step_s": 5e-09,
+    "window_s": [
+      5e-09,
+      0.0002
+    ],
+    "sampling": "RightGrid",
+    "channels": {
+      "C1_V": {
+        "mean": 23.36991022040816,
+        "rms": 23.424875001182937,
+        "peak": 25.774741569747484,
+        "ripple": 5.83465225763403
+      },
+      "L1_A": {
+        "mean": 1.0510820626554964,
+        "rms": 1.5775490010192668,
+        "peak": 3.546530536119922,
+        "ripple": 3.546530536119922
+      },
+      "D1_A": {
+        "mean": 0.5155550334504035,
+        "rms": 1.1037532308683968,
+        "peak": 3.541941962773336,
+        "ripple": 3.541941962773336
+      }
+    }
+  }
+]
