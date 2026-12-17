@@ -19,20 +19,52 @@ export async function run(page, work, log, expect) {
   await button(circuit, "전체 보기").click();
   log(await checkTrace(page, wave, log));
 
-  // The canvas redraws cached samples immediately. data-wave-frame advances only after
-  // drawing the core's reply for that input. Wait for each gesture before starting the next.
-  const plot = wave.getByRole("region", { name: "LitzSim 파형 창" });
   const graph = wave.getByLabel(/^그래프 1:/);
-  await expect(button(wave, "그래프 1 그림 복사")).toBeEnabled();
   const box = await graph.boundingBox();
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.wheel(0, -240);
-  await expect(plot, "확대한 구간의 파형 응답").toHaveAttribute("data-wave-frame", /"kind":"wheel"/);
-  await page.mouse.down();
-  await page.mouse.move(x + box.width / 10, y);
-  await page.mouse.up();
-  await expect(plot, "이동한 구간의 파형 응답").toHaveAttribute("data-wave-frame", /"kind":"drag"/);
-  await button(wave, "전체 보기").click();
-  await expect(plot, "전체 구간 복원").toHaveAttribute("data-wave-frame", /"kind":"full"/);
+  const picture = () => graph.evaluate(canvas => canvas.toDataURL());
+
+  // The canvas redraws cached samples at once, so a new picture alone proves nothing.
+  // Hold the gesture's wave request until that picture settles. Only the reply can change it again.
+  let holding = false, held;
+  await page.route("**/api/plugins*", async route => {
+    const request = route.request().postDataJSON();
+    if (!holding || !request?.operation?.endsWith(".wave")) return route.continue();
+    holding = false;
+    held = { view: [request.input.from_s, request.input.to_s], send: () => route.continue() };
+  });
+  async function redraw(name, gesture) {
+    await expect(button(wave, "그래프 1 그림 복사")).toBeEnabled();
+    const before = await picture();
+    held = undefined;
+    holding = true;
+    await gesture();
+    await expect.poll(() => Boolean(held), `${name} 구간의 파형 요청`).toBe(true);
+    let cached;
+    await expect.poll(async () => {
+      const previous = cached;
+      cached = await picture();
+      return cached !== before && cached === previous;
+    }, { message: `${name} 직후의 그림`, intervals: [200] }).toBe(true);
+    await held.send();
+    await expect.poll(async () => await picture() !== cached, `${name} 구간의 응답으로 다시 그린 그림`).toBe(true);
+    log(`${name} ${held.view.join("–")} s`);
+    return held.view;
+  }
+
+  const width = ([from, to]) => to - from;
+  const zoomed = await redraw("확대", async () => {
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -240);
+  });
+  const moved = await redraw("이동", async () => {
+    await page.mouse.down();
+    await page.mouse.move(x + box.width / 10, y);
+    await page.mouse.up();
+  });
+  expect(moved[0], "오른쪽으로 끌면 앞 시각으로 이동").toBeLessThan(zoomed[0]);
+  expect(width(moved) / width(zoomed), "이동한 구간의 폭").toBeCloseTo(1, 9);
+  const full = await redraw("전체 보기", () => button(wave, "전체 보기").click());
+  expect(full[0]).toBeLessThan(moved[0]);
+  expect(full[1]).toBeGreaterThan(zoomed[1]);
 }
