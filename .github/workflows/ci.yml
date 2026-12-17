@@ -48,13 +48,16 @@ jobs:
           package-manager-cache: false
       - name: Install Windows x64 toolchain
         if: steps.docs.outputs.result != 'true'
-        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy
       - name: Check formatting
         if: steps.docs.outputs.result != 'true'
         run: cargo fmt --all -- --check
       - name: Build release
         if: steps.docs.outputs.result != 'true'
         run: cargo build --release --workspace --all-targets
+      - name: Check lint counts
+        if: steps.docs.outputs.result != 'true'
+        run: node scripts/lint.mjs
       - name: Test Rust workspace
         if: steps.docs.outputs.result != 'true'
         run: cargo test --release --workspace
