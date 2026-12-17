@@ -16,12 +16,8 @@ fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
 
-fn column(wave: &Waveform, channel: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|c| c.name == channel)
-        .unwrap()
-}
+mod wave;
+use wave::column;
 
 fn buck(intervals: u32, comparator: bool, waveform: u32) -> Value {
     let mut value: Value =

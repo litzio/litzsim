@@ -24,12 +24,8 @@ fn timer(phase_deg: f64) -> Document {
     Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap()
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|ch| ch.name == name)
-        .unwrap()
-}
+mod wave;
+use wave::column;
 
 fn high_intervals(wave: &Waveform, name: &str) -> Vec<(f64, f64)> {
     let gate = column(wave, name);

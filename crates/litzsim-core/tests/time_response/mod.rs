@@ -61,12 +61,7 @@ fn run(mut input: Value, h: f64, stop: f64) -> Waveform {
     wave
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|c| c.name == name)
-        .unwrap_or_else(|| panic!("missing {name}"))
-}
+use super::column;
 
 fn diode_events(wave: &Waveform, part: &'static str) -> Vec<Event> {
     let [v, i] = ["V", "A"].map(|unit| column(wave, &format!("{part}_{unit}")));

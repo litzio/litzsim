@@ -22,12 +22,8 @@ fn run(input: &Value, method: &str) -> Waveform {
     wave
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|ch| ch.name == name)
-        .unwrap_or_else(|| panic!("missing {name}"))
-}
+mod wave;
+use wave::column;
 
 fn close(actual: f64, expected: f64, tolerance: f64) {
     assert!(

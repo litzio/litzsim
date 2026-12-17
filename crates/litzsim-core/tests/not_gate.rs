@@ -17,12 +17,8 @@ fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
 
-fn column(wave: &Waveform, channel: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|c| c.name == channel)
-        .unwrap_or_else(|| panic!("missing channel {channel}"))
-}
+mod wave;
+use wave::column;
 
 /// A half-bridge whose midpoint returns through a resistor to VDC / 2.
 /// Both switches on would short the supply; both off leaves the midpoint at

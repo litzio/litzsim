@@ -12,12 +12,8 @@ fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
 
-fn column(wave: &Waveform, channel: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|c| c.name == channel)
-        .unwrap()
-}
+mod wave;
+use wave::column;
 
 /// `(time, value)` of `channel` after each evaluation. A boundary records
 /// the held left value before the new output, so keep the last row at a time.

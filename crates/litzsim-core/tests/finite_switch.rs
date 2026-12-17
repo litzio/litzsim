@@ -252,9 +252,8 @@ fn run_value(input: &serde_json::Value) -> Waveform {
     simulate(&document, || false).unwrap()
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels().iter().position(|c| c.name == name).unwrap()
-}
+mod wave;
+use wave::column;
 
 /// The left and right rows at `time`.
 fn sides(wave: &Waveform, time: f64, name: &str) -> (f64, f64) {

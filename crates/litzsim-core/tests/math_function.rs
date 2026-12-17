@@ -28,12 +28,8 @@ fn fixture() -> Value {
     })
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels()
-        .iter()
-        .position(|channel| channel.name == name)
-        .unwrap()
-}
+mod wave;
+use wave::column;
 
 #[test]
 fn math_driven_voltage_matches_the_sine_source_at_rc_endpoints() {

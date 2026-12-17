@@ -6,7 +6,6 @@ use litzsim_core::circuit::{Document, Operation, apply};
 use litzsim_core::solver::{
     AcInjection, injection_reference_hz, simulate, simulate_with_injections,
 };
-use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
@@ -34,9 +33,8 @@ fn read(doc: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(doc).unwrap()).unwrap()
 }
 
-fn column(wave: &Waveform, name: &str) -> usize {
-    wave.channels().iter().position(|c| c.name == name).unwrap()
-}
+mod wave;
+use wave::column;
 
 #[test]
 fn add_save_and_reopen_preserves_only_the_location() {
