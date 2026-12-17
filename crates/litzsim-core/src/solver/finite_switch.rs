@@ -1,7 +1,9 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod control_update;
 mod events;
 mod recording;
 use super::*;
+use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
 use recording::Recorder;
 use std::collections::BTreeSet;
@@ -1435,52 +1437,6 @@ fn observe_interval<'a>(
     }
 }
 
-/// Apply the commands that a control boundary at `time` computed to the
-/// signal sources. A change made by time functions and by outputs that
-/// change at their own instants (PWM, comparator, sampler, clocked blocks,
-/// and the direct feedthrough of what they drive) steps the source and
-/// restarts the blocks it drives. A change made by sensors and continuous
-/// controller states reaches the source linearly at the next grid time
-/// `end`, whatever happens electrically in between.
-fn update_commands(
-    devices: &mut [Device],
-    sources: &[usize],
-    blocks: &Blocks,
-    control: &Control,
-    held: &[f64],
-    (time, end): (f64, f64),
-    commands: &mut [Vec<f64>; 2],
-    dirty: &mut [bool],
-) -> Result<(), Error> {
-    if sources.is_empty() {
-        return Ok(());
-    }
-    control.stepped_values(time, held, commands)?;
-    let [left, stepped] = commands;
-    for &i in sources {
-        let Kind::SignalSource {
-            input,
-            gain,
-            ref mut ramp,
-            ..
-        } = devices[i].kind
-        else {
-            unreachable!("signal source")
-        };
-        if stepped[input] != left[input] {
-            for &block in &blocks.of_command[i] {
-                dirty[block] = true;
-            }
-        }
-        *ramp = CommandRamp {
-            remaining: ramp.at(time) + gain * (control.signal_value(input) - stepped[input]),
-            start: time,
-            end,
-        };
-    }
-    Ok(())
-}
-
 type ResultWave = (Waveform, Vec<Warning>, IntegrationStep);
 
 /// A committed left limit. Matrix factors, comparator trials and observation
@@ -1490,20 +1446,15 @@ struct State<'a> {
     document: &'a Document,
     has_signal_probes: bool,
     devices: Vec<Device<'a>>,
-    control: Option<Control<'a>>,
-    clocks: Vec<Clock<'a>>,
-    phase_shift: Vec<(&'a str, usize, phase_shift_pwm::PhaseShiftPwm)>,
+    controls: ControlState<'a>,
     integration: IntegrationStep,
     divisions: u64,
     gauges: Vec<usize>,
     x: Vec<f64>,
     events: Events,
-    control_time: f64,
     restart_until: Vec<f64>,
     source_warning: Option<Warning>,
     coarse_step: Option<Warning>,
-    unchecked_divisions: Vec<usize>,
-    division_warnings: Vec<Warning>,
 }
 
 pub struct BranchPoint<'a> {
@@ -1560,13 +1511,13 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
         integration,
         source_warning,
         coarse_step,
-        division_warnings,
+        controls,
         ..
     } = state;
     let mut warnings = source_paths(&devices, integration.applied_s);
     warnings.extend(source_warning);
     warnings.extend(coarse_step);
-    warnings.extend(division_warnings);
+    warnings.extend(controls.division_warnings);
     (wave, warnings, integration)
 }
 
@@ -1594,7 +1545,7 @@ pub(super) fn simulate(
 ) -> Result<ResultWave, Error> {
     let mut state = initial(document, injection)?;
     if let Some(reader) = command.as_ref().and_then(|t| t.inner_pi)
-        && let (Some(c), Some(tone)) = (&mut state.control, injection)
+        && let (Some(c), Some(tone)) = (&mut state.controls.graph, injection)
     {
         c.watch_command(reader, tone.block_id);
     }
@@ -1642,20 +1593,22 @@ fn initial<'a>(
         document,
         has_signal_probes: !signal_probes.is_empty(),
         devices,
-        control,
-        clocks,
-        phase_shift,
+        controls: ControlState {
+            graph: control,
+            clocks,
+            phase_shift,
+            control_time: 0.,
+            unchecked_divisions,
+            division_warnings: vec![],
+        },
         integration,
         divisions,
         gauges,
         x: vec![0.; size],
         events: Events::initial(),
-        control_time: 0.,
         restart_until: vec![],
         source_warning: None,
         coarse_step,
-        unchecked_divisions,
-        division_warnings: vec![],
     })
 }
 
@@ -1663,7 +1616,7 @@ fn advance<'a>(
     state: State<'a>,
     resume: Option<(&Waveform, &BTreeMap<String, f64>)>,
     until: Option<u64>,
-    mut command: Option<&mut CommandTrace<'_>>,
+    command: Option<&mut CommandTrace<'_>>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
     let (prefix, mut changes) = resume.unzip();
@@ -1672,20 +1625,15 @@ fn advance<'a>(
         document,
         has_signal_probes,
         mut devices,
-        mut control,
-        mut clocks,
-        mut phase_shift,
+        controls,
         integration,
         divisions,
         gauges,
         x,
         mut events,
-        mut control_time,
         mut restart_until,
         mut source_warning,
         coarse_step,
-        mut unchecked_divisions,
-        mut division_warnings,
     } = state;
     let size = x.len();
     let step = integration.applied_s;
@@ -1699,41 +1647,6 @@ fn advance<'a>(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let resistors = devices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, d)| match d.kind {
-            Kind::Resistance {
-                input: Some(input), ..
-            } => Some((i, input)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let sampled = clocks
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.sampled.is_some())
-        .map(|(i, c)| (c.id, i, c.output))
-        .collect::<Vec<_>>();
-    let digital = clocks
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| c.digital.is_some().then_some(i))
-        .collect::<Vec<_>>();
-    // Clocks that only reach observers are observation events, evaluated
-    // from the accepted state without splitting the step.
-    let physical = clocks
-        .iter()
-        .map(|c| {
-            control
-                .as_ref()
-                .is_none_or(|control| control.drives_power(c.output))
-        })
-        .collect::<Vec<_>>();
-    let observing = control
-        .as_ref()
-        .is_some_and(Control::has_observation_events);
-
     let mut rows = Rows::new(size, step, &devices);
     rows.x = x;
     rows.gauges = gauges;
@@ -1744,37 +1657,15 @@ fn advance<'a>(
     // Each block integrates with backward Euler until its restart time.
     restart_until.resize(blocks.count, 0.);
     let mut dirty = vec![false; blocks.count];
-    let mut held = Vec::new();
-    let mut commands = [Vec::new(), Vec::new()];
-    let mut pending = Vec::new();
+    let mut updates = ControlRun::new(controls, command, &devices, document, step);
     if events.time == 0. {
-        if let Some(c) = &mut control {
-            for clock in clocks.iter().filter(|c| c.digital.is_none()) {
-                c.set_pwm_output(clock.output, clock.is_high(0.));
-            }
-            c.prepare_initial(step.min(stop), &clocks)?;
-            update_comparator_gates(&mut devices, c, 0.)?;
-            for &(id, index, output) in &sampled {
-                if c.initially_known(output) {
-                    let duty = c.duty(output);
-                    clocks[index].latch_initial(duty);
-                    observe_duty(command.as_deref_mut(), id, 0., duty);
-                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
-                    c.set_pwm_output(output, clocks[index].is_high(0.));
-                } else {
-                    pending.push((id, index, output));
-                }
-            }
-            update_resistances(&mut devices, &resistors, c, 0., true, |_| {})?;
-            hold_unknown_inverted_gates(&mut devices, c, &pending);
-        }
-        update_drives(&mut devices, &clocks, Sample::step(0., 0.), |_| {});
+        updates.prepare_initial(&mut devices)?;
         resolve_modes(
             &mut rows,
             &mut devices,
             Sample::step(0., 0.),
             step,
-            control.as_ref(),
+            updates.state.graph.as_ref(),
         )?;
     }
     // Only diodes and MOSFET body diodes can produce a passive margin.
@@ -1788,7 +1679,9 @@ fn advance<'a>(
         candidates: Vec::new(),
     };
     let mut candidates = Vec::new();
-    let mut trial = control
+    let mut trial = updates
+        .state
+        .graph
         .as_ref()
         .filter(|c| !c.comparator_outputs().is_empty())
         .cloned();
@@ -1810,119 +1703,24 @@ fn advance<'a>(
         let limits =
             recorder.boundary(time, events.tick, events.on_grid, boundary.updates_drives());
         if limits.left() {
-            recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
+            recorder.push_row(&devices, updates.state.graph.as_ref(), time, &rows.x)?;
         }
         dirty.fill(time == 0.);
-        let mut control_changed = false;
-        if boundary.closes()
-            && let Some(c) = &mut control
-        {
-            held.clear();
-            held.extend_from_slice(c.values());
-            let read = read_for_devices(&devices, &rows.x);
-            let mut probe = |c: &Control<'_>, output, start| {
-                c.right_comparator_level(output, start, grid, &clocks, |at| {
-                    probe_rows.solve(&devices, Sample::step(at, start), method, Some(c))?;
-                    c.probe_comparator(
-                        output,
-                        start,
-                        at,
-                        time == 0.,
-                        &mut read_for_devices(&devices, &probe_rows.x),
-                    )
-                })
-            };
-            if time == 0. {
-                for &(id, _, _) in &pending {
-                    c.preserve_pwm_inputs(id, 0., 0., &read)?;
-                }
-                c.capture(0., 0., false, &read)?;
-                c.finish_initial(&clocks, &mut probe, read)?;
-                for &(id, index, output) in &pending {
-                    let duty = c.duty(output);
-                    clocks[index].latch_initial(duty);
-                    observe_duty(command.as_deref_mut(), id, 0., duty);
-                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
-                    c.set_pwm_output(output, clocks[index].is_high(0.));
-                }
-                release_held_gates(&mut devices);
-            } else {
-                for &(id, index, _) in &sampled {
-                    if clocks[index].cycle_starts_at(time) {
-                        c.preserve_pwm_inputs(id, time, time - control_time, &read)?;
-                    }
-                }
-                control_changed |= c.capture(time, time - control_time, time == stop, &read)?;
-                control_changed |= c.run_step(
-                    &clocks,
-                    time,
-                    time - control_time,
-                    time == stop,
-                    &events.crossings,
-                    Some(&mut probe),
-                    trial.as_ref().filter(|_| reuse_trial),
-                    read,
-                )?;
-            }
-            let mut latched = time == 0.;
-            if time > 0. {
-                for &(id, index, output) in &sampled {
-                    let clock = &mut clocks[index];
-                    let duty = c.duty(output);
-                    if let Some(cycle) = clock.advance(time, duty).1 {
-                        c.latch_pwm(id, cycle, clock.pulse.frequency, duty);
-                        observe_duty(command.as_deref_mut(), id, time, duty);
-                        latched = true;
-                    }
-                }
-            }
-            for &index in &digital {
-                control_changed |= advance_digital(&mut clocks[index], c, time, time == stop)?.1;
-            }
-            for (id, output, timer) in &mut phase_shift {
-                let at = timer.next_edge();
-                if at <= time || same_clock_time(at, time) {
-                    let inputs = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
-                    let gates = timer.advance(id, time, inputs, command.as_deref_mut())?;
-                    control_changed |= c.set_phase_shift_outputs(*output, gates, time == stop);
-                }
-            }
-            if latched {
-                control_changed |=
-                    c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
-            }
-            if let Some(trace) = &mut command
-                && let Some(value) = c.take_command_read()
-            {
-                trace.record(time, value);
-            }
-            update_comparator_gates(&mut devices, c, time)?;
-            update_resistances(&mut devices, &resistors, c, time, false, |i| {
-                dirty[blocks.of_device[i]] = true;
-            })?;
-            if time > 0. {
-                update_commands(
-                    &mut devices,
-                    &rows.sources,
-                    &blocks,
-                    c,
-                    &held,
-                    (time, grid),
-                    &mut commands,
-                    &mut dirty,
-                )?;
-            }
-            if !unchecked_divisions.is_empty() {
-                unchecked_divisions.retain(|&index| {
-                    if let Some(warning) = c.division_warning(index, time, step) {
-                        division_warnings.push(warning);
-                        return false;
-                    }
-                    true
-                });
-            }
-            control_time = time;
-        }
+        let control_changed = if boundary.closes()
+            && let Some(output) = updates.update(
+                &events,
+                grid,
+                &mut devices,
+                &rows,
+                &mut probe_rows,
+                trial.as_ref().filter(|_| reuse_trial),
+            )? {
+            output.mark_dirty(&blocks, &mut dirty);
+            output.control_changed
+        } else {
+            false
+        };
+        let controls = &mut updates.state;
         if let Some(values) = changes.take() {
             for (i, d) in devices.iter_mut().enumerate() {
                 if let Kind::Resistance { ohms, input: None } = &mut d.kind
@@ -1945,14 +1743,20 @@ fn advance<'a>(
         let interval = Interval::new(
             grid,
             stop,
-            next_discontinuity(time, &clocks, &physical, &switches, control.as_ref()),
-            &phase_shift,
+            next_discontinuity(
+                time,
+                &controls.clocks,
+                &updates.physical,
+                &switches,
+                controls.graph.as_ref(),
+            ),
+            &controls.phase_shift,
         );
         if boundary.updates_drives() {
             let right = interval.right_sample(time);
             update_drives(
                 &mut devices,
-                &clocks,
+                &controls.clocks,
                 Sample {
                     interior: right,
                     ..Sample::step(time, time)
@@ -1969,7 +1773,7 @@ fn advance<'a>(
                 interval_start: if boundary.closes() {
                     time
                 } else {
-                    control_time
+                    controls.control_time
                 },
                 ..Sample::step(time, time)
             };
@@ -1983,8 +1787,13 @@ fn advance<'a>(
                 }
                 modes.clear();
                 modes.extend(devices.iter().map(|d| d.conducting));
-                let fallback =
-                    resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
+                let fallback = resolve_modes(
+                    &mut rows,
+                    &mut devices,
+                    sample,
+                    step,
+                    controls.graph.as_ref(),
+                )?;
                 let mut grown = false;
                 for (i, (d, &was)) in devices.iter().zip(&modes).enumerate() {
                     let block = blocks.of_device[i];
@@ -2005,7 +1814,7 @@ fn advance<'a>(
                         &devices,
                         sample,
                         step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
-                        control.as_ref(),
+                        controls.graph.as_ref(),
                     )
                     .is_ok()
                 {
@@ -2025,7 +1834,7 @@ fn advance<'a>(
             }
         }
         if limits.right(switching || control_changed) {
-            recorder.push_row(&devices, control.as_ref(), time, &rows.x)?;
+            recorder.push_row(&devices, controls.graph.as_ref(), time, &rows.x)?;
         }
         if events.finish_boundary(stop) {
             break;
@@ -2044,7 +1853,7 @@ fn advance<'a>(
             &devices,
             Sample::step(target, time),
             method,
-            control.as_ref(),
+            controls.graph.as_ref(),
         )?;
         let mut solved_at = Some(target.to_bits());
         let right_margin = |rows: &mut Rows, at, i: usize| {
@@ -2058,7 +1867,7 @@ fn advance<'a>(
                 &probe_devices,
                 sample,
                 step,
-                control.as_ref(),
+                controls.graph.as_ref(),
             )
             .map_or(f64::NEG_INFINITY, |_| {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
@@ -2072,7 +1881,7 @@ fn advance<'a>(
             time,
             target,
             method,
-            control.as_ref(),
+            controls.graph.as_ref(),
             &mut solved_at,
             right_margin,
         )?;
@@ -2082,18 +1891,18 @@ fn advance<'a>(
                 &devices,
                 Sample::step(at, time),
                 method,
-                control.as_ref(),
+                controls.graph.as_ref(),
                 &mut solved_at,
             )?;
         }
         let prior_endpoint = at;
         let crossings = &mut events.crossings;
         crossings.clear();
-        if let (Some(c), Some(trial)) = (&control, &mut trial) {
+        if let (Some(c), Some(trial)) = (&controls.graph, &mut trial) {
             at = comparator_edges(
                 c,
                 trial,
-                control_time,
+                controls.control_time,
                 &devices,
                 &mut rows,
                 &left,
@@ -2110,7 +1919,8 @@ fn advance<'a>(
         }
         if at != prior_endpoint
             || !crossings.is_empty()
-                && control
+                && controls
+                    .graph
                     .as_ref()
                     .is_some_and(Control::has_electrical_sensors)
         {
@@ -2118,7 +1928,7 @@ fn advance<'a>(
                 &devices,
                 Sample::step(at, time),
                 method,
-                control.as_ref(),
+                controls.graph.as_ref(),
                 &mut solved_at,
             )?;
         }
@@ -2128,7 +1938,7 @@ fn advance<'a>(
         // and switch events, and intervals with any active local restart.
         reuse_trial = trial.is_some()
             && next.closes()
-            && !observing
+            && !updates.observing
             && at == prior_endpoint
             && crossing.is_none()
             && crossings.is_empty()
@@ -2136,8 +1946,13 @@ fn advance<'a>(
             && !restart_until
                 .iter()
                 .any(|&until| time < until && !same_clock_time(time, until))
-            && control.as_ref().is_some_and(|c| !c.has_trial_boundary(at));
-        if observing && let Some(c) = &mut control {
+            && controls
+                .graph
+                .as_ref()
+                .is_some_and(|c| !c.has_trial_boundary(at));
+        if updates.observing
+            && let Some(c) = &mut controls.graph
+        {
             let observe_rows = observe_rows.get_or_insert_with(|| {
                 let mut scratch = Rows::new(size, step, &devices);
                 scratch.gauges.clone_from(&rows.gauges);
@@ -2149,19 +1964,19 @@ fn advance<'a>(
                 &mut differences,
                 &mut candidates,
                 &devices,
-                &mut clocks,
-                &physical,
+                &mut controls.clocks,
+                &updates.physical,
                 observe_rows,
                 &mut probe_rows,
                 &left,
                 &rows.x,
-                control_time,
+                controls.control_time,
                 time,
                 at,
                 next.closes(),
                 method,
                 crossings,
-                command.as_deref_mut(),
+                updates.command.as_deref_mut(),
                 &mut recorder,
             )?;
         }
@@ -2173,20 +1988,15 @@ fn advance<'a>(
             document,
             has_signal_probes,
             devices,
-            control,
-            clocks,
-            phase_shift,
+            controls: updates.state,
             integration,
             divisions,
             gauges: rows.gauges,
             x: rows.x,
             events,
-            control_time,
             restart_until,
             source_warning,
             coarse_step,
-            unchecked_divisions,
-            division_warnings,
         },
         recorder.wave,
     ))

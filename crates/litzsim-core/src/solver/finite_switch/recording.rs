@@ -58,8 +58,9 @@ impl Recorder {
                     unit: unit.into(),
                 }
             });
-            let mut wave =
-                Waveform::new(channels.chain(state.control.iter().flat_map(Control::channels)));
+            let mut wave = Waveform::new(
+                channels.chain(state.controls.graph.iter().flat_map(Control::channels)),
+            );
             check_channel_names(&wave, state.has_signal_probes)?;
             let output_step = state.integration.applied_s * stride.unwrap_or(1).max(1) as f64;
             wave.reserve_rows((((stop - start) / output_step) as usize).saturating_add(1));
