@@ -61,48 +61,12 @@ jobs:
       - name: Test Rust workspace
         if: steps.docs.outputs.result != 'true'
         run: cargo test --release --workspace
-      - name: Measure temporary storage before plugin tests
-        if: steps.docs.outputs.result != 'true'
-        shell: node {0}
-        run: |
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const dirs = [['os.tmpdir', require('node:os').tmpdir()], ['RUNNER_TEMP', process.env.RUNNER_TEMP]];
-          const data = Buffer.alloc(4096, 1);
-          const samples = dirs.map(() => []);
-          for (let i = 0; i < 100; i++) {
-            for (const j of i % 2 ? [1, 0] : [0, 1]) {
-              const file = path.join(dirs[j][1], `probe-${process.pid}-${i}.tmp`);
-              const fd = fs.openSync(file, 'wx');
-              try {
-                const start = performance.now();
-                fs.writeFileSync(fd, data);
-                fs.fsyncSync(fd);
-                samples[j].push(performance.now() - start);
-              } finally {
-                fs.closeSync(fd);
-                fs.unlinkSync(file);
-              }
-            }
-          }
-          dirs.forEach(([name, dir], j) => {
-            const s = samples[j].sort((a,b) => a-b);
-            console.log('FSYNC_RESULT', name, path.parse(dir).root, 'ms n=100 median', ((s[49]+s[50])/2).toFixed(3),
-              'p95', s[94].toFixed(3), 'max', s[99].toFixed(3), 'sum', s.reduce((a,b) => a+b).toFixed(3));
-          });
       - name: Test plugin with release CLI
         if: steps.docs.outputs.result != 'true'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: node --test --test-reporter=tap "plugin/*.test.mjs"
-      - name: Compare example saves on both drives
-        if: steps.docs.outputs.result != 'true'
-        run: |
-          node --test --test-reporter=tap --test-name-pattern="every example survives" plugin/rules.test.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
-          node --test --test-reporter=tap --test-name-pattern="every example survives" plugin/rules.test.mjs
       - name: Test repository and skill scripts
         if: steps.docs.outputs.result != 'true'
         run: node --test --test-reporter=tap "scripts/*.test.mjs" ".agents/skills/*/scripts/*.test.mjs"
