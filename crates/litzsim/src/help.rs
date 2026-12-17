@@ -149,7 +149,10 @@ Only completed runs have metrics. Peak and settling times are relative to the ac
     (
         "ac-target",
         "FILE (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL] [--copy]",
-        "Resolve the injection, signals and responses without simulation. An output terminal selects all branches, an input selects one. --copy returns a runnable sweep document and measures the held outer command for an inner loop.",
+        "Preview selection.site and selection.responses (sign * output / reference) without simulation.
+Use the actual PI path (e.g. X1/PI), a signal net or a terminal. An output selects all branches. An input selects one.
+No injection block is required. --inject-at overrides the site. Choose channel names from selection.signals.
+With --copy, return a runnable sweep document. For an inner loop this runs startup to measure the outer command to hold.",
     ),
     (
         "tuning-map",
@@ -171,16 +174,22 @@ Apply returned ops with the same revision and scope, then repeat the sweep to ve
     (
         "ac-response",
         "FILE --sweep ID --output CHANNEL --reference CHANNEL [--sign 1|-1]",
-        "Read a saved target sweep without simulation. Use the target sign by default. Only negative loop gain has stability margins.",
+        "Read another response from a saved --block, --net or --pin sweep without rerunning it.
+Use its sweepId and an output/reference pair from selection.responses or choose channels from selection.signals.
+The sign defaults to the listed sign or +1 for a custom pair. Only loop gain (-before/after) has stability margins.
+Read sweep.rows and sweep.summary in the JSON reply.",
     ),
     (
         "ac-sweep",
         "FILE (--inject ID (--loop | --output CHANNEL [--input CHANNEL]) | (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N | --points N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
-        "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.
-Choose an ac-target location to retain all signals for ac-response. --points counts both endpoints.
+        "Check ac-target FILE --block PI first. Use ac-sweep FILE --block PI --points 21 to match the editor's default point count.
+--block, --net and --pin use a copy and save signals for ac-response. The original circuit stays unchanged.
+Use --inject INJ --loop only with an existing injection block. It saves only loop gain (-INJ_in/INJ_out).
+Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade by default.
+--points counts both endpoints. Different spacing can change the reported gain margin.
 Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
 Omit --min-settle-s to retry unsettled points at 9, 27 and 81 periods. Specify 0 to disable retries.
-Omit --peak to estimate it from the operating point. Use --loop for -INJ_in/INJ_out.
+Omit --peak to estimate it from the operating point. --warmup-s and --min-settle-s take seconds.
 Read crossings and margins with the table on stderr and JSON on stdout. Any failed point exits nonzero.",
     ),
     (
