@@ -28,8 +28,10 @@ export function tickLabels(values, step, unit = "") {
 export function niceStep(span, count) {
   if (!(span > 0) || !(count >= 1)) return 1;
   const raw = span / count;
-  const power = 10 ** Math.floor(Math.log10(raw));
-  return [1, 2, 5, 10].map(m => m * power).find(step => step >= raw * (1 - 1e-9));
+  const exponent = Math.floor(Math.log10(raw));
+  if (!Number.isFinite(exponent)) return raw;
+  // Round each decimal step once, including its multiplier.
+  return [1, 2, 5, 10].map(m => Number(`${m}e${exponent}`)).find(step => step >= raw * (1 - 1e-9));
 }
 
 /** Multiples of `step` inside [low, high], or null when there would be more than `limit`. */

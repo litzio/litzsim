@@ -1792,6 +1792,7 @@ test("the waveform screen and plot SVG share tick, SI and palette vectors", () =
 
 test("waveform grids use 1-2-5 steps, and a custom step that would flood the plot is refused", () => {
   assert.equal(niceStep(1e-3, 10), 1e-4);
+  assert.equal(niceStep(4e-6, 1), 5e-6);
   assert.equal(niceStep(7, 4), 2);
   assert.equal(niceStep(0.9, 2), 0.5);
   assert.deepEqual(ticks(0, 1e-3, 2.5e-4), [0, 2.5e-4, 5e-4, 7.5e-4, 1e-3]);
