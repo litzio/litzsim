@@ -40,7 +40,7 @@
   "plugin/schematic.jsx": {"lifecycle/useLayoutEffect": 1},
   "plugin/source-preview.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
   "plugin/start-screen.jsx": {"lifecycle/useEffect": 4, "lifecycle/useLayoutEffect": 2},
-  "plugin/step-screen.jsx": {"lifecycle/setTimeout": 2, "lifecycle/useEffect": 5, "lifecycle/useLayoutEffect": 1},
+  "plugin/step-screen.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 5, "lifecycle/useLayoutEffect": 1},
   "plugin/subcircuit-view.jsx": {"lifecycle/useEffect": 1},
   "plugin/sweep.jsx": {"lifecycle/useEffect": 3},
   "plugin/transfer-function-panel.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},

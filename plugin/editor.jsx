@@ -1528,17 +1528,20 @@ export function Editor({ ui, adapter, fileOpen }) {
     let timer;
     const request = { file: runFile.current, runId: run.runId };
     const earlyDelays = [50, 40, 40, 70];
+    const current = () => live && latestRun.current?.timing.revealAt === run.timing.revealAt && activeRun(latestRun.current);
     async function poll() {
-      if (!live || inFlight || !activeRun(latestRun.current)) return;
+      if (inFlight || !current()) return;
       inFlight = true;
       try {
-        const status = await adapter.call("status", request);
+        const status = await adapter.call("status", request, current);
         if (live) acceptRunStatus(status, run.timing.revealAt, { fromPoll: true });
       } catch (failure) {
-        if (live && latestRun.current?.timing.revealAt === run.timing.revealAt && activeRun(latestRun.current)) setError(failureText(failure));
+        if (!current()) return;
+        updateRun(null);
+        setError("실행 상태 확인 불가 · " + failureText(failure));
       } finally {
         inFlight = false;
-        if (live) timer = setTimeout(poll, earlyDelays.shift() ?? RUN_POLL_MS);
+        if (current()) timer = setTimeout(poll, earlyDelays.shift() ?? RUN_POLL_MS);
       }
     }
     function onVisible() {

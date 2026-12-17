@@ -962,8 +962,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const selected = runs?.find(item => item.runId === runId) ?? null;
   const { run, status: chosenStatus } = waveformRunSelection(selected, file, latestProgress);
   const attempt = !circuitFile || sameFile(latestProgress?.file, circuitFile) ? latestProgress : null;
-  const progress = circuitFile ? chosenStatus ?? (!selected ? attempt : null) : latestProgress;
-  const diskAttempt = activeRun(selected) && selected.runId !== attempt?.runId ? selected : null;
+  const [unreachable, setUnreachable] = useState(null);
+  const progress = chosenStatus && chosenStatus === unreachable ? null
+    : circuitFile ? chosenStatus ?? (!selected ? attempt : null) : latestProgress;
+  const diskAttempt = selected !== unreachable && activeRun(selected) && selected.runId !== attempt?.runId ? selected : null;
   const watchedRun = activeRun(attempt) ? attempt : diskAttempt;
   const watchedFile = watchedRun?.file ?? file;
   const display = useRunDisplay(progress);
@@ -1162,7 +1164,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     let current = true;
     const timer = setTimeout(async () => {
       try {
-        const status = await adapter.call("status", { file: watchedFile, runId: watchedRun.runId });
+        const status = await adapter.call("status", { file: watchedFile, runId: watchedRun.runId }, () => current);
         if (!current) return;
         const at = Date.now();
         const observed = observeRun(watchedRun.timing ? watchedRun : null, status, at);
@@ -1170,8 +1172,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         if (status.state === "completed") {
           receiveResult.current?.({ type: "result", file: watchedFile, runId: watchedRun.runId, at, timing: observed.timing });
         }
-      } catch {
-        if (current) setProgress(latest => latest === watchedRun ? null : latest);
+      } catch (error) {
+        if (!current) return;
+        if (selected?.runId === watchedRun.runId) setUnreachable(selected);
+        setProgress(latest => latest === watchedRun ? null : latest);
+        fail(error);
       }
     }, watchedRun === diskAttempt || watchedRun.polled ? RUN_POLL_MS : PROGRESS_EXPIRES_MS);
     return () => { current = false; clearTimeout(timer); };
