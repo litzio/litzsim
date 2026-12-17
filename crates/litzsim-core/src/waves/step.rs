@@ -352,14 +352,12 @@ mod tests {
             (0., Some(0.5), 3., 0.5)
         );
         assert_eq!(up.settled_s, Some(2.));
-        let down = measured(
-            StepWindow {
-                before: 2.,
-                after: 0.,
-                ..WINDOW
-            },
-            &points.map(|(t, y)| (t, 2. - y)),
-        );
+        let falling = StepWindow {
+            before: 2.,
+            after: 0.,
+            ..WINDOW
+        };
+        let down = measured(falling, &points.map(|(t, y)| (t, 2. - y)));
         assert_eq!(
             (
                 down.overshoot,
@@ -370,6 +368,12 @@ mod tests {
             (0., Some(0.5), -1., 0.5)
         );
         assert_eq!(down.settled_s, Some(2.));
+
+        // During a four-cycle ramp, every mean stays between the two references.
+        let ramp = [(0., 0.), (20., 0.), (24., 2.), (32., 2.)];
+        assert_eq!(measured(WINDOW, &ramp).undershoot, 0.);
+        let down = measured(falling, &ramp.map(|(t, y)| (t, 2. - y)));
+        assert_eq!(down.overshoot, 0.);
     }
 
     #[test]
