@@ -218,9 +218,21 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
       measures: ["average", "ripple"].map(stat => ({ id: stat, stat, channel: "VC_V", from_s, to_s })),
     };
     const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch });
-    return waitFor(async () => {
+    // batchStatus reports finished rows separately from the active run.
+    const times = new Map();
+    let finished = 0;
+    return waitFor(async advanced => {
       const status = await call("batchStatus", { batchId });
-      return status.done && status.rows;
+      if (status.done) return status.rows;
+      if (status.rows.length > finished) {
+        finished = status.rows.length;
+        advanced();
+      }
+      const current = status.current;
+      if (current && current.simulatedTime > (times.get(current.runId) ?? 0)) {
+        times.set(current.runId, current.simulatedTime);
+        advanced();
+      }
     });
   }
   assert.deepEqual((await sweep({})).map(row => row.status), ["completed", "completed", "completed"]);
