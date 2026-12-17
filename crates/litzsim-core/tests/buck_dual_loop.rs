@@ -9,6 +9,8 @@ const LOAD_STEP: usize = 600;
 const TARGET: f64 = 5.0;
 const LOAD_BEFORE: f64 = 2.5;
 const LOAD_AFTER: f64 = 1.0 / (1.0 / LOAD_BEFORE + 1.0 / 5.0);
+// Start both models in continuous conduction for this comparison.
+const CCM_INITIAL_CURRENT_A: f64 = 0.25;
 
 // Each period stores output voltage (V), inductor current (A), and duty (1).
 type CycleMean = [f64; 3];
@@ -49,7 +51,7 @@ fn averaged_buck() -> Vec<CycleMean> {
         integral: 0.0,
         limits: (0.0, 0.9),
     };
-    let mut state = [0.0, 0.25];
+    let mut state = [0.0, CCM_INITIAL_CURRENT_A];
     let mut sampled_current = 0.0; // No previous on-center capture at startup.
     (0..CYCLES)
         .map(|cycle| {
@@ -158,6 +160,7 @@ fn dual_loop_buck_tracks_the_reference_and_recovers_from_a_ccm_load_step() {
     let reference = averaged_buck();
     eprintln!("averaged buck with statistics: {:?}", start.elapsed());
     let mut input: Value = serde_json::from_str(EXAMPLE).unwrap();
+    input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(CCM_INITIAL_CURRENT_A);
     let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
     assert_eq!(step, 1e-7);
     let (nominal, commands) = switching_buck(&input);

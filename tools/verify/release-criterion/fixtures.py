@@ -42,6 +42,7 @@ def solver_fixture(name):
 
 def cases():
     dual = example("buck-dual-loop")
+    parameters(dual, "L1", initialCurrent_A=0.25)
     parameters(dual, "LOAD", before=100, after=100)
     pi = example("buck-analog-pi")
     for part in ("R1", "R2"):

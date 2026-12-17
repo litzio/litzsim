@@ -28,6 +28,7 @@ test("extractable rows share the editor's numeric fields and explain blocked val
   assert.deepEqual(targets(sheet, ["GND"]).values, []);
   sheet = await apply(sheet, [
     { op: "setParameter", id: "L2", key: "inductance_H", value: 0.00012 },
+    { op: "setParameter", id: "L1", key: "initialCurrent_A", value: 0.25 },
     { op: "setParameter", id: "L2", key: "initialCurrent_A", value: "2*0.125" },
     { op: "setParameter", id: "L2", key: "dcr_ohm", value: 0.1 },
   ]);

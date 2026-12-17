@@ -160,7 +160,7 @@ A/B 주기 시작에 두 지령을 읽어 해당 주기가 끝날 때까지 유�
 
 `litzsim run examples/buck-voltage-loop.litzsim buck-voltage-loop.litzwave`는 전압 센서, 샘플러, 지령 합산, PI, 듀티 입력 PWM으로 2.5 V를 추종하는 벅 예제를 실행합니다. `VC_V`, `ERR_out`, `PI_out`에 출력 전압, 전압 오차, 듀티 지령을 기록합니다.
 
-`litzsim run examples/buck-dual-loop.litzsim buck-dual-loop.litzwave`는 전압과 인덕터 전류를 각각 제어합니다. 전압은 캐리어 주기 시작에, 인덕터 전류는 켜짐 구간 중앙에 샘플합니다. 계단 지령 `LOAD`가 6 ms에서 부하 `VR1`을 2.5 Ω에서 5/3 Ω으로 바꿉니다. `L1_A`와 `I_REF_out`을 비교하면 부하 계단 전후의 인덕터 전류와 지령을 확인할 수 있습니다. [이중루프 벅 검증 기록](../reviews/buck-dual-loop.md)
+`litzsim run examples/buck-dual-loop.litzsim buck-dual-loop.litzwave`는 전압과 인덕터 전류를 각각 제어합니다. 전압은 캐리어 주기 시작에, 인덕터 전류는 켜짐 구간 중앙에 샘플합니다. 계단 지령 `LOAD`가 6 ms에서 부하 `VR1`을 2.5 Ω에서 5/3 Ω으로 바꿉니다. `L1_A`와 `I_REF_out`을 비교하면 부하 계단 전후의 인덕터 전류와 지령을 확인할 수 있습니다. 예제는 인덕터 전류 0 A에서 시작합니다. [이중루프 벅 검증 기록](../reviews/buck-dual-loop.md)의 연속전도 조건을 재현하려면 `L1`의 초기 전류를 0.25 A로 지정하세요.
 
 ## 시간 제어 스위치
 

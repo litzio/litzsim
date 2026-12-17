@@ -54,7 +54,7 @@
       "type": "inductor",
       "parameters": {
         "inductance_H": 0.0001,
-        "initialCurrent_A": 0.25
+        "initialCurrent_A": 0.0
       },
       "record": {
         "current": true
