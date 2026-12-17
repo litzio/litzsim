@@ -4,7 +4,6 @@ use super::variables::parameter_path;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(crate) const KIND: &str = "mathFunction";
 pub(super) const INPUT_COUNT: &str = "inputCount";
 pub(super) const EXPRESSION: &str = "expression";
 const MAX_INPUTS: usize = 10;

@@ -728,7 +728,7 @@ impl Document {
                     .filter(|(_, part)| is_port(&part.kind))
                     .map(|(id, part)| PortInfo {
                         name: id,
-                        kind: &part.kind,
+                        kind: part.kind.as_str(),
                         side: part.parameters.get("side").and_then(Value::as_str),
                     })
                     .collect();
