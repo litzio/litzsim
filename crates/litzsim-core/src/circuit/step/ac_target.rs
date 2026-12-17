@@ -3,10 +3,10 @@
 mod signals;
 
 use super::{
-    AC_INJECTION_KIND, AnalysisView, DIGITAL_PWM_KIND, Document, Error, Network,
-    PHASE_SHIFT_PWM_KIND, number, reaches, refusal, tuning,
+    AnalysisView, Document, Error, Network, number, reaches, refusal, tuning,
     tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
 };
+use crate::circuit::PartKind;
 use crate::{solver, waves::Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -121,14 +121,14 @@ fn sites(path: &Network<'_>) -> BTreeMap<String, Site> {
                 reused: None,
             };
             // A single branch can reuse an upstream injection only if it is the whole cut.
-            if parts[source].kind == AC_INJECTION_KIND && to == flow.inputs {
+            if parts[source].kind() == PartKind::AcInjection && to == flow.inputs {
                 if let Some(input) = path.nets.driver(&format!("{source}.in")) {
                     site.from = input.into();
                     site.reused = Some(source.into());
                 }
             } else if let [pin] = to {
                 let id = part(pin);
-                if parts[id].kind == AC_INJECTION_KIND
+                if parts[id].kind() == PartKind::AcInjection
                     && let Some(output) = path.nets.flow(&format!("{id}.out"))
                     && !output.inputs.is_empty()
                 {
@@ -165,16 +165,14 @@ impl<'a> Network<'a> {
         let parts = &self.numeric.0.parts;
         let (pi, _) = parts
             .get_key_value(pi)
-            .filter(|(_, p)| p.kind == "pi")
+            .filter(|(_, p)| p.kind() == PartKind::Pi)
             .ok_or_else(|| refusal(pi, "inactivePi", "활성 PI의 사용처를 선택하세요."))?;
         let mut drives = parts.iter().filter(|(id, p)| {
-            matches!(
-                p.kind.as_str(),
-                "dutyPwm" | DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND | "comparator"
-            ) && self.signal(pi, id)
+            (crate::circuit::timing::latches_command(p) || p.kind() == PartKind::Comparator)
+                && self.signal(pi, id)
                 && parts
                     .iter()
-                    .any(|(gate, g)| g.kind == "nmos" && self.signal(id, gate))
+                    .any(|(gate, g)| g.kind() == PartKind::Nmos && self.signal(id, gate))
         });
         let Some((drive, driver)) = drives.next() else {
             return Err(refusal(
@@ -196,14 +194,14 @@ impl<'a> Network<'a> {
         self.check_site(&feedback, drive)?;
         let mut hold = None;
         if let (Role::Inner, Some(outer)) = (role, outer) {
-            if driver.kind == PHASE_SHIFT_PWM_KIND {
+            if driver.kind() == PartKind::PhaseShiftPwm {
                 return Err(refusal(
                     drive,
                     "variablePwm",
                     "가변 주기에서는 바깥 지령의 고정 구간을 결정할 수 없습니다.",
                 ));
             }
-            let pwm = if driver.kind == "comparator" {
+            let pwm = if driver.kind() == PartKind::Comparator {
                 self.clock()?.1
             } else {
                 drive
@@ -224,7 +222,9 @@ impl<'a> Network<'a> {
         let (sink, inner_pi) = if role == Role::Outer {
             let inner = parts
                 .iter()
-                .find(|(id, p)| p.kind == "pi" && self.signal(pi, id) && self.signal(id, drive))
+                .find(|(id, p)| {
+                    p.kind() == PartKind::Pi && self.signal(pi, id) && self.signal(id, drive)
+                })
                 .unwrap();
             let sum = self.error_sum(inner.0)?;
             // Reachability identifies the sum, but the PI tick only tells us
@@ -237,10 +237,10 @@ impl<'a> Network<'a> {
         } else {
             (drive.as_str(), None)
         };
-        let pins: &[&str] = match parts[sink].kind.as_str() {
-            "sum" => &["in1", "in2"],
-            "comparator" => &["plus", "minus"],
-            PHASE_SHIFT_PWM_KIND => &["frequency", "phase"],
+        let pins: &[&str] = match parts[sink].kind() {
+            PartKind::Sum => &["in1", "in2"],
+            PartKind::Comparator => &["plus", "minus"],
+            PartKind::PhaseShiftPwm => &["frequency", "phase"],
             _ => &["duty"],
         };
         let mut commands = pins.iter().filter_map(|pin| {
@@ -270,9 +270,9 @@ impl<'a> Network<'a> {
         });
         let command_kind = if role == Role::Outer {
             let sense = self.trace_feedback(sink, drive, true)?.sense;
-            match parts[sense].kind.as_str() {
-                "currentSensor" => Some(("currentCommand", "A")),
-                "voltageSensor" => Some(("voltageCommand", "V")),
+            match parts[sense].kind() {
+                PartKind::CurrentSensor => Some(("currentCommand", "A")),
+                PartKind::VoltageSensor => Some(("voltageCommand", "V")),
                 _ => None,
             }
         } else {
@@ -396,7 +396,7 @@ fn build(
             .0
             .parts
             .iter()
-            .filter(|(_, p)| p.kind == "pi")
+            .filter(|(_, p)| p.kind() == PartKind::Pi)
             .filter_map(|(pi, _)| path.pick_pi(pi).ok())
             .filter(|(c, _)| {
                 let from = part(&site.from);

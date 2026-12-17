@@ -8,11 +8,11 @@ pub use prepare::{Comparison, Prepared, Request, draft, prepare};
 use super::ac_sweep::tuning;
 use super::facts::reach::{first_signals, reaches};
 use super::{
-    AC_INJECTION_KIND, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, SampleTiming,
-    TRANSFER_FUNCTION_KIND,
+    Document, Error, Part, SampleTiming,
     facts::{AnalysisView, Network, Target, split_id},
     part_catalog,
 };
+use crate::circuit::PartKind;
 use crate::solver::{integration_step_for, same_clock_time};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,28 +129,28 @@ impl<'a> Network<'a> {
         let parts = &self.numeric.0.parts;
         for (kind, reason, message) in [
             (
-                PHASE_SHIFT_PWM_KIND,
+                PartKind::PhaseShiftPwm,
                 "variablePwm",
                 "Variable frequency PWM",
             ),
             (
-                "sine",
+                PartKind::Sine,
                 "sinusoidalSource",
                 "Sinusoidal source: line-cycle ripple needs a separate window",
             ),
         ] {
-            if let Some((id, _)) = parts.iter().find(|(_, p)| p.kind == kind) {
+            if let Some((id, _)) = parts.iter().find(|(_, p)| p.kind() == kind) {
                 return Err(refusal(id, reason, message));
             }
         }
         let mut drives: Vec<_> = parts
             .iter()
-            .filter(|(_, p)| p.kind == "nmos")
+            .filter(|(_, p)| p.kind() == PartKind::Nmos)
             .flat_map(|(gate, _)| {
                 first_signals(&self.links.upstream, gate, |id| {
                     matches!(
-                        parts[id].kind.as_str(),
-                        "dutyPwm" | DIGITAL_PWM_KIND | "comparator"
+                        parts[id].kind(),
+                        PartKind::DutyPwm | PartKind::DigitalPwm | PartKind::Comparator
                     )
                 })
             })
@@ -164,11 +164,11 @@ impl<'a> Network<'a> {
                 "Expected one fixed feedback PWM driving the power stage",
             ));
         };
-        if parts[drive].kind != "comparator" {
+        if parts[drive].kind() != PartKind::Comparator {
             return Ok((drive, drive));
         }
         let carriers = first_signals(&self.links.upstream, drive, |id| {
-            parts[id].kind == "carrier"
+            parts[id].kind() == PartKind::Carrier
         });
         let &[clock] = carriers.as_slice() else {
             return Err(refusal(
@@ -206,15 +206,23 @@ impl<'a> Network<'a> {
         let mut visited = BTreeSet::new();
         while visited.insert(id) {
             let part = &self.numeric.0.parts[id];
-            match part.kind.as_str() {
-                "gain" => scale *= number(part, "gain"),
+            use PartKind::*;
+            match part.kind() {
+                Gain => scale *= number(part, "gain"),
                 // Walking upstream, keep the hold closest to the error sum.
-                "sampler" => {
+                Sampler => {
                     sampler.get_or_insert(id);
                 }
-                AC_INJECTION_KIND => (),
-                TRANSFER_FUNCTION_KIND if filters => (),
-                _ => {
+                AcInjection => (),
+                TransferFunction if filters => (),
+                Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+                | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
+                | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
+                | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
+                | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Limiter | Integrator | Pi
+                | MathFunction | TransferFunction | Not | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {
                     return Ok(Input {
                         source: id,
                         scale,
@@ -224,7 +232,7 @@ impl<'a> Network<'a> {
                 }
             }
             // Only a block immediately downstream of the source can be reused.
-            injection = (part.kind == AC_INJECTION_KIND).then_some(id);
+            injection = (part.kind() == PartKind::AcInjection).then_some(id);
             id = self.driver(id, "in")?;
         }
         Err(refusal(id, "cyclicInput", "Cyclic error input"))
@@ -315,8 +323,7 @@ impl<'a> Network<'a> {
         };
         let mut r = self.trace_input(sum, "in1", a, filters)?;
         let mut f = self.trace_input(sum, "in2", b, filters)?;
-        let sensor =
-            |id: &str| matches!(parts[id].kind.as_str(), "voltageSensor" | "currentSensor");
+        let sensor = |id: &str| parts[id].kind().is_sensor();
         if sensor(r.source) {
             std::mem::swap(&mut r, &mut f);
         }
@@ -352,11 +359,11 @@ impl<'a> Network<'a> {
             ..
         } = self.feedback(sum, drive)?;
         let source = &parts[reference];
-        let held_reference = (source.kind == "step").then(|| number(source, "after"));
-        let value = match source.kind.as_str() {
-            "step" => number(source, "before"),
-            "constant" => number(source, "value"),
-            "ramp" => number(source, "finalValue"),
+        let held_reference = (source.kind() == PartKind::Step).then(|| number(source, "after"));
+        let value = match source.kind() {
+            PartKind::Step => number(source, "before"),
+            PartKind::Constant => number(source, "value"),
+            PartKind::Ramp => number(source, "finalValue"),
             _ => {
                 return Err(refusal(
                     reference,
@@ -380,7 +387,7 @@ impl<'a> Network<'a> {
             ));
         }
         let mut stimuli = Vec::new();
-        if source.kind == "ramp" {
+        if source.kind() == PartKind::Ramp {
             excluded.push(refusal(
                 reference,
                 "startupRamp",
@@ -394,7 +401,12 @@ impl<'a> Network<'a> {
                 ));
             }
         } else {
-            match self.replace(reference, sum, clock, parts[clock].kind == DIGITAL_PWM_KIND) {
+            match self.replace(
+                reference,
+                sum,
+                clock,
+                parts[clock].kind() == PartKind::DigitalPwm,
+            ) {
                 Ok(change) => stimuli.push(Stimulus {
                     kind: Kind::Reference,
                     id: reference.into(),
@@ -422,10 +434,7 @@ impl<'a> Network<'a> {
         };
         self.measurements(&mut path, clock, value, ratio, gain, excluded)?;
         for (id, part) in parts {
-            if !matches!(
-                part.kind.as_str(),
-                AC_INJECTION_KIND | "gain" | "pi" | TRANSFER_FUNCTION_KIND
-            ) {
+            if part.kind() != PartKind::AcInjection && !tuning::is_compensator(part.kind()) {
                 continue;
             }
             let forward = self.signal(sum, id) && self.signal(id, drive);
@@ -434,7 +443,7 @@ impl<'a> Network<'a> {
             if !forward && !input {
                 continue;
             }
-            if part.kind == AC_INJECTION_KIND {
+            if part.kind() == PartKind::AcInjection {
                 path.injections.push(id.clone());
                 continue;
             }
@@ -466,7 +475,7 @@ impl<'a> Network<'a> {
         let stimuli = &mut path.stimuli;
         let mut preferred = Vec::new();
         let mut has_load = false;
-        if parts[sense].kind == "voltageSensor" {
+        if parts[sense].kind() == PartKind::VoltageSensor {
             let node = |id: &str, pin: &str| {
                 self.nets
                     .net_of(&format!("{id}.{pin}"))
@@ -510,7 +519,7 @@ impl<'a> Network<'a> {
                 });
             }
             for (id, part) in parts {
-                if !matches!(part.kind.as_str(), "resistor" | "variableResistor") {
+                if !matches!(part.kind(), PartKind::Resistor | PartKind::VariableResistor) {
                     continue;
                 }
                 let pair = self.nodes.terminals(&self.nets, id);
@@ -569,15 +578,15 @@ impl<'a> Network<'a> {
     }
 
     fn load(&self, id: &str, part: &Part, pwm: &str) -> Result<Stimulus, Error> {
-        let (before, change) = if part.kind == "resistor" {
+        let (before, change) = if part.kind() == PartKind::Resistor {
             self.check_instance(id)?;
             (number(part, "resistance_ohm"), Change::Resistor)
         } else {
             let source = self.driver(id, "r")?;
             let input = &self.numeric.0.parts[source];
-            let value = match input.kind.as_str() {
-                "step" => number(input, "before"),
-                "constant" => number(input, "value"),
+            let value = match input.kind() {
+                PartKind::Step => number(input, "before"),
+                PartKind::Constant => number(input, "value"),
                 _ => {
                     return Err(refusal(
                         id,
@@ -683,7 +692,7 @@ fn candidates_for(path: &Network<'_>, sum: Option<&str>) -> Result<Candidates, E
     let mut loops = Vec::new();
     let mut excluded = Vec::new();
     for (id, part) in &circuit.parts {
-        if sum.is_none_or(|s| s == id) && part.kind == "sum" && path.signal(id, drive) {
+        if sum.is_none_or(|s| s == id) && part.kind() == PartKind::Sum && path.signal(id, drive) {
             match path.find_loop(id, drive, pwm, &mut excluded) {
                 Ok(found) => loops.push(found),
                 Err(e) => excluded.push(e),

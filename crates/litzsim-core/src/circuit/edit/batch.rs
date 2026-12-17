@@ -1,5 +1,6 @@
 //! Operating points on a single, immutable source document.
 use super::{Circuit, Document, Error, Operation, check_revision, in_definition, parameter_path};
+use crate::circuit::PartKind;
 use crate::circuit::{present, unique_map, variables};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -136,7 +137,7 @@ fn resistor_variable(body: &Circuit, name: &str) -> Result<bool, Error> {
                     used |= resistor_variable(&child, key)?;
                 }
             }
-        } else if part.kind == "resistor"
+        } else if part.kind.known() == Some(PartKind::Resistor)
             && refs.dependencies([parameter_path(id, OHMS)]).contains(name)
         {
             used = true;
@@ -155,9 +156,9 @@ impl Common {
         let mut normalized = candidate.numeric().0.clone();
         let mut values = BTreeMap::new();
         for (id, part) in &mut normalized.parts {
-            if part.kind == "resistor"
+            if part.kind.known() == Some(PartKind::Resistor)
                 && let Some(base) = self.document.0.parts.get(id)
-                && base.kind == "resistor"
+                && base.kind.known() == Some(PartKind::Resistor)
             {
                 let next = part.parameters[OHMS]
                     .as_f64()
@@ -307,7 +308,7 @@ impl Batch {
                     .0
                     .parts
                     .get(id)
-                    .filter(|part| part.kind == "resistor")
+                    .filter(|part| part.kind.known() == Some(PartKind::Resistor))
                     .and_then(|part| part.parameters[key].as_f64()),
                 Target::SetVariable { name, .. } if resistor_variable(&body.0, name)? => body
                     .evaluated_parameters()

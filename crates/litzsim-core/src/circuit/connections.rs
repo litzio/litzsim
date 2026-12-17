@@ -1,4 +1,5 @@
 use super::{Circuit, Document, Error, PinKind};
+use crate::circuit::PartKind;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +92,7 @@ impl<'a> Connections<'a> {
             circuit
                 .parts
                 .iter()
-                .filter(|(_, part)| part.kind == "ground")
+                .filter(|(_, part)| part.kind.known() == Some(PartKind::Ground))
                 .filter_map(|(id, _)| self.net_of(&format!("{id}.ref")))
                 .collect(),
         )
@@ -146,7 +147,7 @@ fn root(parents: &mut [usize], mut index: usize) -> usize {
 impl Circuit {
     pub(super) fn label_text(&self, id: &str) -> Result<&str, Error> {
         let part = self.require_part(id)?;
-        if part.kind != "label" {
+        if part.kind.known() != Some(PartKind::Label) {
             return Err(Error::invalid(id, "Expected a network label"));
         }
         read_text(id, part.parameters.get("text"))
@@ -164,7 +165,11 @@ impl Circuit {
             .flat_map(|(i, &net)| self.nets[net].iter().map(move |pin| (pin.as_str(), i)))
             .collect();
         let mut labels: BTreeMap<(&str, String), Vec<_>> = BTreeMap::new();
-        for (id, part) in self.parts.iter().filter(|(_, part)| part.kind == "label") {
+        for (id, part) in self
+            .parts
+            .iter()
+            .filter(|(_, part)| part.kind.known() == Some(PartKind::Label))
+        {
             let text = part.parameters["text"].as_str().expect("validated label");
             let key = (label_scope(id), label_name(text));
             labels.entry(key).or_default().push((
@@ -241,7 +246,7 @@ impl Document {
         let new = label_name(text);
         Ok(label_name(self.0.label_text(id)?) != new
             && self.0.parts.values().any(|part| {
-                part.kind == "label"
+                part.kind.known() == Some(PartKind::Label)
                     && label_name(part.parameters["text"].as_str().expect("validated label")) == new
             }))
     }

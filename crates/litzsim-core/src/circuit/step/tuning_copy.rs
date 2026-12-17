@@ -1,11 +1,12 @@
 //! Pick a loop by expanded PI ID. The authored scopes survive in both copies
 //! so the same edits work in tuning::request, step::prepare and the original.
 use super::{
-    AC_INJECTION_KIND, AnalysisView, ControlLoop, Document, Error, Network, Part, Target,
-    candidates_for, first_signals, number, prepare::hold_step, refusal, tuning,
+    AnalysisView, ControlLoop, Document, Error, Network, Part, Target, candidates_for,
+    first_signals, number, prepare::hold_step, refusal, tuning,
 };
+use crate::circuit::PartKind;
 use crate::circuit::{
-    Circuit, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND,
+    Circuit,
     timing::{self, Update},
 };
 use crate::{
@@ -115,7 +116,7 @@ fn ambiguous(id: &str) -> Error {
 impl<'a> Network<'a> {
     pub(super) fn error_sum(&self, pi: &'a str) -> Result<&'a str, Error> {
         let sums = first_signals(&self.links.upstream, pi, |id| {
-            self.numeric.0.parts[id].kind == "sum"
+            self.numeric.0.parts[id].kind() == PartKind::Sum
         });
         match sums.as_slice() {
             [sum] => Ok(sum),
@@ -137,7 +138,9 @@ impl<'a> Network<'a> {
             .0
             .parts
             .iter()
-            .filter(|(id, p)| id.as_str() != pi && p.kind == "pi" && self.signal(id, drive))
+            .filter(|(id, p)| {
+                id.as_str() != pi && p.kind() == PartKind::Pi && self.signal(id, drive)
+            })
             .map(|(id, _)| id.as_str())
             .collect();
         let (role, outer, inner) = match others.as_slice() {
@@ -155,8 +158,8 @@ impl<'a> Network<'a> {
                 return Err(ambiguous(current));
             }
             if !matches!(
-                self.numeric.0.parts[current].kind.as_str(),
-                "limiter" | "gain" | AC_INJECTION_KIND
+                self.numeric.0.parts[current].kind(),
+                PartKind::Limiter | PartKind::Gain | PartKind::AcInjection
             ) {
                 return Err(ambiguous(current));
             }
@@ -179,12 +182,7 @@ impl<'a> Network<'a> {
             .flatten()
             .filter(|&&id| id == drive || self.signal(id, drive))
             .count();
-        if branches != 1
-            || matches!(
-                self.numeric.0.parts[feedback.reference].kind.as_str(),
-                "currentSensor" | "voltageSensor"
-            )
-        {
+        if branches != 1 || self.numeric.0.parts[feedback.reference].kind().is_sensor() {
             return Err(ambiguous(node));
         }
         Ok(())
@@ -213,9 +211,9 @@ impl<'a> Network<'a> {
         self.check_instance(id)?;
         let insert = |sheet: &mut Circuit, local: &str| -> Result<String, Error> {
             let (kind, prefix) = if value.is_some() {
-                ("constant", "TuneRef")
+                (PartKind::Constant, "TuneRef")
             } else {
-                (AC_INJECTION_KIND, "TuneAc")
+                (PartKind::AcInjection, "TuneAc")
             };
             let fresh = (1..)
                 .map(|n| format!("{prefix}{n}"))
@@ -336,7 +334,7 @@ fn build_checked(
     let Some((id, _)) = circuit
         .parts
         .get_key_value(pi)
-        .filter(|(_, p)| p.kind == "pi")
+        .filter(|(_, p)| p.kind() == PartKind::Pi)
     else {
         return Err(refusal(
             pi,
@@ -367,7 +365,7 @@ fn build_checked(
             ))
         })?;
         if let Some((other, _)) = circuit.parts.iter().find(|(other, part)| {
-            part.kind == "sampler" && path.signal(sum, other) && path.signal(other, pi)
+            part.kind() == PartKind::Sampler && path.signal(sum, other) && path.signal(other, pi)
         }) {
             return Err(clock_error(refusal(
                 pi,
@@ -422,7 +420,7 @@ fn build_checked(
         for stimulus in &control.stimuli {
             if stimulus.kind == super::Kind::Resistance
                 && let super::Change::Replace { source: id, .. } = &stimulus.change
-                && circuit.parts[id].kind == "step"
+                && circuit.parts[id].kind() == PartKind::Step
                 && !op.held.contains_key(id)
                 && number(&circuit.parts[id], "before") != number(&circuit.parts[id], "after")
             {
@@ -570,12 +568,9 @@ impl InnerLoop<'_, '_> {
             let view = AnalysisView::new(step)?;
             let after = Network::new(&view)?;
             if after.signal(outer, drive)
-                || after
-                    .numeric
-                    .0
-                    .parts
-                    .iter()
-                    .any(|(id, p)| power_input(p) && after.signal(outer, id))
+                || after.numeric.0.parts.iter().any(|(id, p)| {
+                    disturbance(p) == Disturbance::PowerInput && after.signal(outer, id)
+                })
             {
                 return Err(refusal(
                     outer,
@@ -612,7 +607,7 @@ impl OperatingPoint {
             .parameters
             .insert("value".into(), self.value.into());
         for (id, value) in &self.held {
-            if path.numeric.0.require_part(id)?.kind != "step" {
+            if path.numeric.0.require_part(id)?.kind() != PartKind::Step {
                 return Err(unsupported(id));
             }
             hold_step(path.origins.part_mut(&mut copy.0, id), *value);
@@ -621,11 +616,34 @@ impl OperatingPoint {
     }
 }
 
-fn power_input(part: &Part) -> bool {
-    matches!(
-        part.kind.as_str(),
-        "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
-    )
+#[derive(PartialEq, Eq)]
+enum Disturbance {
+    PowerInput,
+    Ramp,
+    Step,
+    TimedSwitch,
+    None,
+}
+
+fn disturbance(part: &Part) -> Disturbance {
+    use PartKind::*;
+    match part.kind() {
+        VariableResistor | SignalVoltage | SignalCurrent => Disturbance::PowerInput,
+        TimedSwitch => Disturbance::TimedSwitch,
+        Step => Disturbance::Step,
+        Ramp => Disturbance::Ramp,
+        Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos
+        | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
+        | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Multiply
+        | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+        | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => Disturbance::None,
+    }
+}
+
+fn checks_saturation(part: &Part) -> bool {
+    matches!(part.kind(), PartKind::Pi | PartKind::Limiter)
 }
 
 fn unsettled(id: &str) -> Error {
@@ -659,29 +677,32 @@ fn conditions<'a>(
     let mut latest: Option<(f64, &str)> = None;
     let mut held = std::collections::BTreeMap::new();
     for (id, part) in parts {
-        if power_input(part) {
+        let change = disturbance(part);
+        if change == Disturbance::PowerInput {
             // Static gains and inactive injections cannot delay an edge.
             let drivers = first_signals(&path.links.upstream, id, |s| {
-                !matches!(parts[s].kind.as_str(), "gain" | AC_INJECTION_KIND)
+                !matches!(parts[s].kind(), PartKind::Gain | PartKind::AcInjection)
             });
             for source in drivers {
-                match parts[source].kind.as_str() {
-                    "constant" => (),
-                    "step" => {
+                match parts[source].kind() {
+                    PartKind::Constant => (),
+                    PartKind::Step => {
                         sources.insert(source);
                     }
                     _ => return Err(unsupported(source)),
                 }
             }
-        } else if part.kind == "ramp" && id != startup && path.signal(id, drive) {
+        } else if change == Disturbance::Ramp && id != startup && path.signal(id, drive) {
             return Err(unsupported(id));
-        } else if part.kind == "timedSwitch" || part.kind == "step" && path.signal(id, drive) {
+        } else if change == Disturbance::TimedSwitch
+            || change == Disturbance::Step && path.signal(id, drive)
+        {
             sources.insert(id.as_str());
         }
     }
     for id in sources {
         let part = &parts[id];
-        let at = if part.kind == "timedSwitch" {
+        let at = if part.kind() == PartKind::TimedSwitch {
             number(part, "switchTime_s")
         } else {
             let before = number(part, "before");
@@ -709,7 +730,7 @@ fn conditions<'a>(
             }
         };
         if at > to && !solver::same_clock_time(at, to) {
-            if part.kind == "timedSwitch" {
+            if part.kind() == PartKind::TimedSwitch {
                 return Err(unsupported(id));
             }
             path.check_instance(id)?;
@@ -749,7 +770,7 @@ fn measure(
     let (last_change, held) = conditions(path, drive, outer_reference, from_s, to_s)?;
     let invalid = |id: &str| unsettled(last_change.unwrap_or(id));
     let startup = &numeric.0.parts[outer_reference];
-    if startup.kind == "ramp"
+    if startup.kind() == PartKind::Ramp
         && from_s
             < number(startup, "startTime_s")
                 + number(startup, "finalValue") / number(startup, "slope_per_s")
@@ -762,8 +783,7 @@ fn measure(
     sim.output_start_s = Some((from_s - 2. * sim.time_step_s).max(0.));
     let mut ids = vec![command, feedback.sense, outer_sensor];
     for (id, part) in &path.numeric.0.parts {
-        if matches!(part.kind.as_str(), "pi" | "limiter") && id != command && path.signal(id, drive)
-        {
+        if checks_saturation(part) && id != command && path.signal(id, drive) {
             ids.push(id.as_str());
         }
     }
@@ -799,7 +819,7 @@ fn measure(
     let mut saturated = Vec::new();
     for (id, stats) in ids.into_iter().zip(&whole.channels) {
         let part = &numeric.0.parts[id];
-        if !matches!(part.kind.as_str(), "pi" | "limiter") {
+        if !checks_saturation(part) {
             continue;
         }
         if stats.minimum.unwrap() <= number(part, "min")

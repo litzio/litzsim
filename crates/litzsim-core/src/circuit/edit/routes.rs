@@ -2,6 +2,7 @@ use super::{
     BTreeMap, BTreeSet, Circuit, Document, Error, Operation, Part, Serialize, in_definition,
     is_port,
 };
+use crate::circuit::PartKind;
 use crate::circuit::variables::pointer_token;
 use crate::layout::{self, Point, Rect, RouteTree, Wires};
 
@@ -719,7 +720,7 @@ impl Circuit {
     pub(super) fn edits_ports(&self, op: &Operation) -> bool {
         let port = |id: &String| self.parts.get(id).is_some_and(|p| is_port(&p.kind));
         match op {
-            Operation::Add { kind, .. } => is_port(kind),
+            Operation::Add { kind, .. } => PartKind::parse(kind).is_some_and(PartKind::is_port),
             Operation::Paste { fragment, .. } => fragment
                 .parts
                 .values()
