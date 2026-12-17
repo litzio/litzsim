@@ -1,5 +1,6 @@
 import { Editor } from "./editor.jsx";
-import { WAVEFORM_SCREEN, coreCall } from "./rules.js";
+import { coreCall } from "./rules.js";
+import { circuitTab, waveformTab } from "./editor-commands.js";
 
 // The circuit screen (`main`). This is the only layer of it that touches Litzio: file
 // pickers, confirmation, UI parts, the plugin invoke channel, the plugin storage that
@@ -21,16 +22,15 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     confirm,
     storage,
     channel,
-    openCircuit: file => openScreen?.("main", { file }) === true,
+    openCircuit: file => openScreen?.(...circuitTab(file)) === true,
+    async openScreen(file, options) {
+      return typeof openScreen === "function" && openScreen(...waveformTab(file, options));
+    },
     openStep: file => openScreen?.("step", { file }),
     openBode: (file, auto) => openScreen?.("bode", auto
       ? { file, beside: true, ifAbsent: true, preserveFocus: true }
       : { file, beside: true }) || (!auto && openScreen?.("bode", { file })),
     setUnsaved,
-    /** Resolves false when this Litzio cannot open the waveform screen. */
-    async openScreen(file, { ifAbsent, preserveFocus } = {}) {
-      return typeof openScreen === "function" && openScreen(WAVEFORM_SCREEN, { beside: true, file, ifAbsent, preserveFocus });
-    },
   }), [invoke, pickPath, confirm, storage, channel, openScreen, setUnsaved]);
   return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} />;
 }

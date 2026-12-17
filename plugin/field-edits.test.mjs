@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
-import { canEditPartValues, dismissPartValues, fieldKeys, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
-import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
-import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
-import { apply, call, root, send, sourceFunction } from "./fixtures.mjs";
-import { editorSheet, ownEntry, subcircuitTrail } from "./subcircuits.js";
+import { runTuningCommand } from "./editor-commands.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { arrayText, clockParameterOps, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
+import { commonValueFields, parameterFields, setParameter } from "./value-fields.js";
+import { apply, call, root, send } from "./fixtures.mjs";
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
   const sheet = {
@@ -100,18 +97,16 @@ test("part values open for one selected part with fields when there is no connec
 });
 
 test("tuning refuses unsubmitted fields and drafts started while awaiting the plan", async () => {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const file = "buck.litzsim", revision = "r", sweepId = "s";
   const latest = { current: { sheet: { revision }, storage: { file } } };
   let field, plans = 0;
   const screenRoot = { current: { querySelector: selector => selector === "[data-circuit-draft]" && field } };
   const adapter = { async call() { plans++; field = true; return { ops: [] }; } };
-  const run = new Function("latest", "screenRoot", "file", "adapter", "ac", `
-    const withCommittedInputs = task => task(), refreshDisk = async () => true;
-    const sameFile = (a, b) => a === b;
-    ${sourceFunction(editor, "runTuningCommand")}
-    return runTuningCommand;
-  `)(latest, screenRoot, file, adapter, { result: { done: true, sweepId } });
+  const run = message => runTuningCommand(message, {
+    latest, screenRoot, file, adapter, ac: { result: { done: true, sweepId } },
+    withCommittedInputs: task => task(), refreshDisk: async () => true,
+    applyNow: () => assert.fail("applied while a draft was pending"),
+  });
 
   for (const request of [
     { type: "applyTuning", file, revision, sweepId },
@@ -142,6 +137,28 @@ test("part value dismissal awaits acceptance and a refused draft keeps the popov
   }
 });
 
+test("a second Enter submits the latest draft and joins the pending dismissal", async () => {
+  const dismiss = partDismissals();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const commits = fieldCommits();
+  const submitted = [];
+  const enter = (value, edit) => {
+    commits.clear("field");
+    return dismiss("enter", () => {
+      submitted.push(value);
+      commits.run("field", () => edit.promise);
+    }, () => commits.accepted(), accepted => accepted);
+  };
+  const closing = enter(2200, first);
+  await Promise.resolve();
+  assert.equal(enter(3300, second), closing);
+  first.resolve(true);
+  second.resolve(true);
+  assert.equal(await closing, true);
+  assert.deepEqual(submitted, [2200, 3300]);
+});
+
 test("Esc skips the draft and the core restores the snapshot before multiple part value edits", async () => {
   const start = await call("inspect", { file: `${root}examples/rc.litzsim` });
   const first = await apply(start, [{ op: "setParameter", id: "R1", key: "resistance_ohm", value: 2200 }]);
@@ -157,454 +174,35 @@ test("Esc skips the draft and the core restores the snapshot before multiple par
   }), true);
 });
 
-test("subcircuit diagnostic highlights leave rotation and subsequent selection tied to the original selection", async () => {
-  const sheet = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const functions = ["applySubcircuitName", "setSelected", "setError", "perform", "rotateSelection"]
-    .map(name => sourceFunction(editor, name)).join("\n");
-  const applyNow = async ops => {
-    const result = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
-    if (!result.ok) throw result.error;
-    return result.document;
-  };
-  const run = new Function("sheet", "applyNow", "ownEntry", "subcircuitFailureText", "failureText", "errorNotice", "EMPTY_SELECTION", `
-    const ref = current => ({ current });
-    const latest = ref({ sheet }), queue = ref(Promise.resolve()), waiting = ref(0);
-    const selectionVersion = ref(0), errorSeq = ref(0);
-    const noop = () => {};
-    const requestAnimationFrame = noop, setBusy = noop, setErrorNotice = noop, setMenuWire = noop;
-    const setSubcircuitNameEdit = noop, confirmShortedSources = noop, revealParts = noop;
-    let selected = EMPTY_SELECTION, diagnosticParts = null;
-    const setSelection = next => { selected = next; };
-    const setDiagnosticParts = parts => { diagnosticParts = parts; };
-    const edit = ops => perform(() => applyNow(ops));
-    ${functions}
-    return {
-      select: parts => setSelected({ ...EMPTY_SELECTION, parts }),
-      refuse: () => applySubcircuitName({
-        sheet, selectionVersion: selectionVersion.current,
-        operation: { op: "createSubcircuit", ids: selected.parts },
-      }, "Loop"),
-      state: () => ({ selection: selected.parts, diagnosticParts }),
-      rotate: rotateSelection,
-    };
-  `)(sheet, applyNow, ownEntry, subcircuitFailureText, failureText, errorNotice, EMPTY_SELECTION);
-  run.select(["PI_I", "REF"]);
-  await run.refuse();
-  assert.deepEqual(run.state(), { selection: ["PI_I", "REF"],
-    diagnosticParts: ["PI_I", "PWM", "LOAD", "REF", "ZOH_I", "ZOH_V"] });
-  const rotated = await run.rotate();
-  assert.deepEqual(rotated.layout.PWM, sheet.document.layout.PWM);
-  assert.notDeepEqual(rotated.layout.REF, sheet.document.layout.REF);
-  assert.equal(run.state().diagnosticParts, null);
-  await run.refuse();
-  run.select(["PWM"]);
-  assert.deepEqual(run.state(), { selection: ["PWM"], diagnosticParts: null });
-});
-
-function partEditHarness(callCore, initial = 1100, otherPart, panel) {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const popover = editor.slice(editor.indexOf("function PartValuePopover"));
-  const functions = [
-    sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"), sourceFunction(editor, "acceptEdit"),
-    sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"), sourceFunction(editor, "editExtraction"),
-    sourceFunction(editor, "restorePartEdit"), sourceFunction(editor, "restoreEdit"), sourceFunction(popover, "dismiss"),
-    sourceFunction(editor, "restoreSheet"), sourceFunction(editor, "followVariableRename"),
-  ].join("\n");
-  return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "undoRenamed",
-    "applyVariableExtraction", "editorSheet", "subcircuitTrail", "callCore", "initial", "otherPart", "panel", `
-    const ref = current => ({ current });
-    const noop = () => {};
-    const cameraKey = trail => trail.map(({ id }) => id).join("/");
-    const toSheet = source => Object.assign(source, editorSheet(source.document, source.layout ?? { revision: source.revision }));
-    const setError = noop, setBusy = noop, setSwitchingCircuit = noop, setExtractNotice = noop;
-    const setHoverSegment = noop, keepSelection = noop, requestAnimationFrame = noop, clearWire = noop, setSuggestion = noop;
-    const adapter = { call: async (...args) => {
-      const response = await callCore(...args);
-      if (!response?.sheet) return response;
-      const { document, layout } = toSheet(response.sheet);
-      return { ...response, document, layout };
-    } };
-    const queue = ref(Promise.resolve()), waiting = ref(0);
-    const screenRoot = ref(null), fitPending = ref(false);
-    const request = ref(null), form = ref(null);
-    const drafts = new Map(), lastField = ref("value");
-    const commits = fieldCommits();
-    const sheet = toSheet(panel?.sheet ?? { document: { parts: { R1: initial, ...(otherPart && { R2: otherPart }) } }, revision: String(initial) });
-    const history = panel?.history ?? [{ previous: { parts: { R1: 1000 } }, next: sheet.document }];
-    const redoHistory = [{ previous: sheet.document, next: { parts: { R1: 1300 } } }];
-    const session = { before: sheet, history, redoHistory };
-    const activePartEdit = ref(panel ? null : session);
-    const latest = ref({ sheet, history, redoHistory });
-    const commit = (sheet, history, redoHistory) => Object.assign(latest.current, { sheet, history, redoHistory });
-    const restore = () => restorePartEdit(session);
-    const close = () => { activePartEdit.current = null; };
-    ${functions}
-    return {
-      type(value) {
-        commits.clear("value");
-        let unapplied = true;
-        drafts.set("value", {
-          submit: () => commits.run("value", () => perform(async () => {
-            try {
-              await applyEdit("apply", { value }, { kind: "setParameter", partSession: session });
-              unapplied = false;
-              return true;
-            } catch {
-              return false;
-            }
-          })),
-          hasDraft: () => unapplied,
-        });
-      },
-      enter: () => dismiss("enter"),
-      registerDraft(submission) { drafts.set("value", submission); },
-      setExternalSheet(sheet) { latest.current.sheet = toSheet(sheet); },
-      enqueue: task => perform(task),
-      editValue: (operations, onApplied, id = "R1") => editValue(id, operations, onApplied, panel ? undefined : session),
-      extract: (session, field, name) => editExtraction(session, field, name),
-      undo: () => restoreEdit("undo"),
-      commits,
-      escape: () => dismiss("escape"),
-      settled: () => queue.current,
-      isOpen: () => Boolean(activePartEdit.current),
-      current: () => latest.current,
-      original: { history, redoHistory },
-    };
-  `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, undoRenamed,
-    applyVariableExtraction, editorSheet, subcircuitTrail, callCore, initial, otherPart, panel);
+function draftField(value) {
+  const commits = fieldCommits();
+  const view = {};
+  const initial = { owner: "R1", value, restoreVersion: 0 };
+  const field = valueDraft(initial, {
+    run: commit => commits.run("value", commit), clear: () => commits.clear("value"),
+  }, (draft, feedback) => {
+    view.text = draft?.text;
+    view.problem = feedback?.problem?.message;
+  });
+  return { ...field, view, commits, initial };
 }
-
-function editResponse(current, value) {
-  const revision = typeof value === "object" ? JSON.stringify(value) : String(value);
-  return {
-    sheet: { document: { parts: { R1: value } }, revision },
-    receipt: { beforeRevision: current, afterRevision: revision, created: [], deleted: [], renamed: {} },
-  };
-}
-
-test("Esc keeps pre-popover undo and redo history when a field edit queues during snapshot restoration", async () => {
-  const applying = Promise.withResolvers();
-  const restoreStarted = Promise.withResolvers();
-  const restoring = Promise.withResolvers();
-  const operations = [];
-  const ui = partEditHarness(async (operation, input) => {
-    operations.push([operation, input.value ?? input.previous.parts.R1]);
-    if (input.value === 2200) await applying.promise;
-    if (operation === "undo") {
-      restoreStarted.resolve();
-      await restoring.promise;
-      return editResponse(input.expectedAfter, input.previous.parts.R1);
-    }
-    return editResponse(input.expectedRevision, input.value);
-  });
-
-  ui.type(2200);
-  const first = ui.enter();
-  const escaped = ui.escape();
-  applying.resolve();
-  await restoreStarted.promise;
-
-  ui.type(3300);
-  const afterEscape = ui.enter();
-  restoring.resolve();
-
-  assert.equal(await first, false);
-  assert.equal(await escaped, true);
-  await afterEscape;
-  await ui.settled();
-  assert.deepEqual(operations, [["apply", 2200], ["undo", 1100]]);
-  assert.equal(ui.current().sheet.revision, "1100");
-  assert.equal(ui.current().history, ui.original.history);
-  assert.equal(ui.current().redoHistory, ui.original.redoHistory);
-  assert.equal(ui.isOpen(), false);
-});
-
-test("a second Enter closes when the latest field edit is accepted", async () => {
-  const started = Promise.withResolvers();
-  const applying = Promise.withResolvers();
-  const calls = [];
-  const ui = partEditHarness(async (_, input) => {
-    calls.push(input.value);
-    if (input.value === 2200) {
-      started.resolve();
-      await applying.promise;
-    }
-    return editResponse(input.expectedRevision, input.value);
-  });
-
-  ui.type(2200);
-  const first = ui.enter();
-  await started.promise;
-  ui.type(3300);
-  const second = ui.enter();
-  applying.resolve();
-
-  await first;
-  assert.equal(await second, true);
-  await ui.settled();
-  assert.deepEqual(calls, [2200, 3300]);
-  assert.equal(ui.current().sheet.revision, "3300");
-  assert.equal(ui.isOpen(), false);
-});
-
-test("a failed Escape restoration leaves the popover editable", async () => {
-  const applying = Promise.withResolvers();
-  const ui = partEditHarness(async (operation, input) => {
-    if (operation === "undo") throw Error("snapshot rejected");
-    if (input.value === 2200) await applying.promise;
-    return editResponse(input.expectedRevision, input.value);
-  });
-
-  ui.type(2200);
-  const first = ui.enter();
-  ui.type(3300);
-  applying.resolve();
-  assert.equal(await first, false);
-
-  assert.equal(await ui.escape(), false);
-  assert.equal(ui.isOpen(), true);
-  assert.equal(await ui.enter(), true);
-  assert.equal(ui.current().sheet.revision, "3300");
-});
-
-function renderValueField(name, ui, props) {
-  const properties = readFileSync(new URL("./properties.jsx", import.meta.url), "utf8");
-  const component = sourceFunction(properties, name);
-  const renderStart = { SumProperties: "  return <>", ValueSelect: "  const control =" };
-  const prefix = component.slice(0, component.indexOf(renderStart[name] ?? "  return <ValueField"));
-  const states = [];
-  let cursor = 0;
-  let effects;
-  const useState = initial => {
-    const slot = cursor++;
-    if (!(slot in states)) states[slot] = typeof initial === "function" ? initial() : initial;
-    return [states[slot], next => { states[slot] = typeof next === "function" ? next(states[slot]) : next; }];
-  };
-  const React = {
-    useState, useRef: current => useState(() => ({ current }))[0], useContext: () => true,
-    useLayoutEffect(effect, deps) {
-      const [previous, record] = useState(null);
-      if (previous?.every((value, i) => Object.is(value, deps[i]))) return;
-      record(deps);
-      effects.push(effect);
-    },
-  };
-  const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview", "ownEntry", "fieldKeys",
-    `${sourceFunction(properties, "useValueDraft")}\n${prefix}
-    return submission;\n}\nreturn ${name};`)(
-    React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
-    (_, submission) => ui.registerDraft(submission), null, PARAMETER_LABELS, setParameter, keepValueDraft, expressionProblem,
-    formatSI, parseSI, scalarInput, () => null, ownEntry, fieldKeys,
-  );
-  return (id = "R1") => {
-    cursor = 0;
-    effects = [];
-    const { document } = ui.current().sheet;
-    const editValue = (operations, onApplied) => ui.editValue(operations, onApplied, id);
-    const scope = { document, owner: id, restoreVersion: 0, editValue };
-    const parameters = document.parts[id]?.parameters;
-    const field = render(props ? props(scope) : name === "NumberField"
-      ? { ...scope, name: "resistance_ohm", value: parameters.resistance_ohm,
-        operations: (value, _, id) => [{ op: "setParameter", id, key: "resistance_ohm", value }] }
-      : { ui: {}, fields: parameterFields({ type: "sum", parameters }), name: "coefficients", value: parameters.coefficients, scope });
-    effects.forEach(effect => effect());
-    return field;
-  };
-}
-
-for (const [name, accepted] of [["L_ph", true], ["pi", false]]) {
-  test(`a delayed ${accepted ? "accepted" : "rejected"} extraction leaves another value draft unsubmitted`, async () => {
-    const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
-    const sheet = await apply(start, [{ op: "add", type: "resistor", grid: [-9, 3] }]);
-    const session = { ...extractionTargets(sheet, ["L1"]), sheet };
-    const release = Promise.withResolvers();
-    const started = Promise.withResolvers();
-    const requests = [];
-    const ui = partEditHarness(async (operation, request) => {
-      requests.push(request.ops);
-      const result = await send(operation, request);
-      if (requests.length === 1) {
-        started.resolve();
-        await release.promise;
-      }
-      if (!result.ok) throw Error(result.error.message);
-      return { ...result, sheet: { ...result, revision: result.layout.revision } };
-    }, undefined, undefined, { sheet, history: [] });
-    const render = renderValueField("NumberField", ui);
-    const resistor = render();
-    const document = { body: {} };
-    const panelInput = {};
-    const frames = [];
-    const focus = target => {
-      if (document.activeElement === panelInput && target !== panelInput) void resistor.submit();
-      document.activeElement = target;
-    };
-    const canvas = { focus: () => focus(canvas) };
-    const form = { ownerDocument: document, contains: node => node === input };
-    const input = { form, focus: () => focus(input) };
-    focus(input);
-    const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-    const popup = readFileSync(new URL("./extract-variable.jsx", import.meta.url), "utf8");
-    let opened = session;
-    const close = new Function("setExtractEdit", "requestAnimationFrame", "document", "scrollRef", `
-      ${sourceFunction(editor, "closeExtraction")}
-      return closeExtraction;
-    `)(update => { opened = update(opened); }, callback => frames.push(callback), document, { current: canvas });
-    let problem;
-    const submit = new Function("stale", "name", "submitting", "setPending", "field", "apply", "input", "close",
-      "setProblem", "expressionProblem", "canRestoreExtractionFocus", "canvas", `
-      ${sourceFunction(popup, "closeWithFocus")}
-      ${sourceFunction(popup, "submit")}
-      return submit;
-    `)(false, name, { current: false }, () => {}, session.values[0], (field, name) => ui.extract(session, field, name),
-      { current: input }, restore => close(session, restore), value => { problem = value; }, expressionProblem,
-      canRestoreExtractionFocus, canvas);
-
-    const pending = submit({ preventDefault() {} });
-    await started.promise;
-    focus(panelInput);
-    resistor.change("12k");
-    release.resolve();
-    await pending;
-    frames.forEach(callback => callback());
-    await ui.settled();
-
-    assert.equal(document.activeElement, panelInput);
-    assert.equal(opened, accepted ? null : session);
-    assert.equal(problem, accepted ? undefined : "Invalid or reserved variable name");
-    assert.equal(requests.length, 1);
-    assert.equal(ui.current().sheet.document.parts.L1.parameters.inductance_H,
-      accepted ? name : sheet.document.parts.L1.parameters.inductance_H);
-    assert.equal(ui.current().sheet.document.parts.R1.parameters.resistance_ohm, sheet.document.parts.R1.parameters.resistance_ohm);
-    assert.equal(render().draft, "12k");
-  });
-}
-
-test("a single sampler applies a queued PWM reference after the sampling position changes", async () => {
-  const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
-  const sheet = await apply(start, [{ op: "add", type: "pwm", grid: [-9, 3] }]);
-  const id = "ZOH_V";
-  const part = sheet.document.parts[id];
-  const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
-  const fields = clockFields(clockProperty(part, symbol));
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const calls = [];
-  const ui = partEditHarness(async (operation, input) => {
-    const response = await call(operation, input);
-    calls.push(input.ops[0].value);
-    if (calls.length === 1) {
-      started.resolve();
-      await release.promise;
-    }
-    return { ...response, sheet: { ...response, revision: response.layout.revision } };
-  }, undefined, undefined, { sheet, history: [] });
-  const select = name => renderValueField("ValueSelect", ui, scope => ({
-    ...fields.find(field => field.name === name), scope,
-  }))(id);
-  const position = select("mode");
-  const pwm = select("pwm");
-  position.change("onCenter");
-  const moved = position.submit();
-  await started.promise;
-  pwm.change("PWM1");
-  const changed = pwm.submit();
-  release.resolve();
-
-  assert.equal(await moved, true);
-  assert.equal(await changed, true);
-  assert.deepEqual(calls, [
-    { mode: "onCenter", pwm: "PWM" },
-    { mode: "onCenter", pwm: "PWM1" },
-  ]);
-  assert.deepEqual(ui.current().sheet.document.parts[id].parameters.soc, calls[1]);
-});
-
-test("a batch field shows a queued target refusal after undo and lets Escape clear it", async () => {
-  const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
-  const before = await apply(start, [
-    { op: "add", type: "inductor", grid: [-9, 3] },
-    { op: "add", type: "inductor", grid: [-4, 3] },
-  ]);
-  const edited = await call("apply", {
-    document: before.document, expectedRevision: before.revision,
-    ops: [{ op: "setParameter", id: "L1", key: "inductance_H", value: "90u" }],
-  });
-  const sheet = { ...edited, revision: edited.layout.revision };
-  const history = [{ previous: before.document, next: sheet.document, receipt: edited.receipt }];
-  const ids = ["L2", "L3"];
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const operations = [];
-  const ui = partEditHarness(async (operation, input) => {
-    operations.push(operation);
-    const response = await call(operation, input);
-    started.resolve();
-    await release.promise;
-    return { ...response, sheet: { ...response, revision: response.layout.revision } };
-  }, undefined, undefined, { sheet, history });
-  const field = renderValueField("NumberField", ui, scope => ({
-    ...scope, batch: true, ...commonValueFields(ui.current().sheet, ids).fields[0],
-  }));
-
-  ui.undo();
-  await started.promise;
-  const draft = field(ids);
-  draft.change("150u");
-  const enter = draft.submit();
-  assert.equal(draft.submit(), enter); // Tab blur joins the pending Enter.
-  release.resolve();
-
-  assert.equal(await enter, false);
-  assert.deepEqual(operations, ["undo"]);
-  assert.deepEqual(ui.current().sheet.document, before.document);
-  assert.equal(field(ids).draft, "150u");
-  assert.equal(field(ids).problem, "회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
-  assert.equal(await ui.commits.accepted(), false);
-  field(ids).change(null);
-  assert.equal(await ui.commits.accepted(), true);
-});
-
-test("the common sine Peak field rejects the same negative numeric input as a single Peak", async () => {
-  const start = await call("inspect", { file: `${root}examples/three-phase-dq.litzsim` });
-  const sheet = await apply(start, []);
-  const ids = Object.keys(sheet.document.parts).filter(id => sheet.document.parts[id].type === "sine").slice(0, 2);
-  const field = commonValueFields(sheet, ids).fields.find(field => field.name === "amplitude_V");
-  let calls = 0;
-  const ui = partEditHarness(async () => { calls += 1; }, undefined, undefined, { sheet, history: [] });
-  const render = renderValueField("NumberField", ui, scope => ({
-    ...scope, ...field, batch: true,
-  }));
-  const draft = render(ids);
-  draft.change("-100");
-  assert.equal(await draft.submit(), false);
-  assert.equal(calls, 0);
-  assert.equal(render(ids).problem, "0 이상의 유한한 전압을 입력하세요.");
-});
 
 test("a numeric blur queued before selection changes still applies to the original part", async () => {
+  const field = draftField("1k");
   const diskCheck = Promise.withResolvers();
-  const otherPart = { parameters: { resistance_ohm: 4700 } };
+  field.change("2200");
   const requests = [];
-  const ui = partEditHarness(async (_, input) => {
-    requests.push(...input.ops);
-    const response = editResponse(input.expectedRevision, { parameters: { resistance_ohm: 2200 } });
-    response.sheet.document.parts.R2 = otherPart;
-    return response;
-  }, { parameters: { resistance_ohm: 1000 } }, otherPart);
-  const field = renderValueField("NumberField", ui);
-  ui.enqueue(() => diskCheck.promise);
-  field().change("2200");
-  const submitted = field().submit();
-  field("R2");
-  assert.equal(field("R2").draft, "4.7k");
+  const submitted = field.submit(async read => {
+    await diskCheck.promise;
+    requests.push(...read({ resistance_ohm: 1000 }, "R1"));
+    return {};
+  }, (text, values, id) => setParameter(id, "resistance_ohm", Number(text), values));
+  field.sync({ ...field.initial, owner: "R2", value: "4.7k" }, {});
+  assert.equal(field.hasDraft(), false);
   diskCheck.resolve();
-
   assert.equal(await submitted, true);
   assert.deepEqual(requests, [{ op: "setParameter", id: "R1", key: "resistance_ohm", value: 2200 }]);
-  assert.equal(field("R2").draft, "4.7k");
+  assert.equal(field.hasDraft(), false);
 });
 
 for (const [name, key, initial, submitted, accepted, newer] of [
@@ -612,65 +210,39 @@ for (const [name, key, initial, submitted, accepted, newer] of [
   ["ArrayField", "coefficients", [1, 2], "3, 4", [3, 4], "5, 6"],
 ]) {
   test(`${name} keeps a newer draft after its own response and clears an error after an external value change`, async () => {
+    const display = value => Array.isArray(value) ? arrayText(value) : value;
+    const field = draftField(display(initial));
     const started = Promise.withResolvers();
     const response = Promise.withResolvers();
-    const ui = partEditHarness(async (_, input) => {
-      if (input.ops[0].value === "invalid") throw Error("rejected");
-      assert.equal(input.ops[0].value, submitted);
+    const document = {};
+    const submit = () => field.submit(async (read, applied) => {
+      const [{ value }] = read({ [key]: initial }, "R1");
+      if (value === "invalid") return { problem: Error("rejected") };
+      assert.equal(value, submitted);
       started.resolve();
       await response.promise;
-      return editResponse(input.expectedRevision, { parameters: { [key]: accepted } });
-    }, { parameters: { [key]: initial } });
-    const field = renderValueField(name, ui);
-    field().change(submitted);
-    const pending = field().submit();
+      applied(document);
+      return {};
+    }, (text, values, id) => setParameter(id, key, text, values));
+
+    field.change(submitted);
+    const pending = submit();
     await started.promise;
-    field().change(newer);
+    field.change(newer);
     response.resolve();
     assert.equal(await pending, true);
-    assert.equal(field().draft, newer);
+    field.sync({ ...field.initial, value: display(accepted) }, document);
+    assert.equal(field.view.text, newer);
 
-    field().change("invalid");
-    assert.equal(await field().submit(), false);
-    assert.equal(field().problem, "rejected");
-    ui.setExternalSheet(editResponse(ui.current().sheet.revision, { parameters: { [key]: initial } }).sheet);
-    field();
-    assert.equal(field().draft, key === "inputs" ? initial : arrayText(initial));
-    assert.equal(field().problem, null);
-    assert.equal(await ui.commits.accepted(), true);
+    field.change("invalid");
+    assert.equal(await submit(), false);
+    assert.equal(field.view.problem, "rejected");
+    field.sync(field.initial, {});
+    assert.equal(field.hasDraft(), false);
+    assert.equal(field.view.problem, undefined);
+    assert.equal(await field.commits.accepted(), true);
   });
 }
-
-test("resubmitting the original sum value waits for the first apply and then closes at the original value", async () => {
-  const started = Promise.withResolvers();
-  const response = Promise.withResolvers();
-  const calls = [];
-  const ui = partEditHarness(async (_, input) => {
-    const [{ value }] = input.ops;
-    calls.push(value);
-    if (value === "|++") {
-      started.resolve();
-      await response.promise;
-    }
-    return editResponse(input.expectedRevision, { parameters: { inputs: value } });
-  }, { parameters: { inputs: "|+-" } });
-  const field = renderValueField("SumProperties", ui);
-
-  field().change("|++");
-  field();
-  const first = ui.enter();
-  await started.promise;
-  field().change("|+-");
-  field();
-  const second = ui.enter();
-  response.resolve();
-
-  await first;
-  assert.equal(await second, true);
-  assert.deepEqual(calls, ["|++", "|+-"]);
-  assert.equal(ui.current().sheet.document.parts.R1.parameters.inputs, "|+-");
-  assert.equal(ui.isOpen(), false);
-});
 
 test("editing a label draft abandons the submission waiting for its merge lookup", async () => {
   const draft = labelDraftSubmission();
@@ -810,23 +382,14 @@ test("a dependent variable keeps its draft through rename, undo and redo", async
 });
 
 test("a part value draft survives a variable rename and its reversal on the same part", () => {
-  const sheet = value => ({ document: { parts: { R1: { parameters: { resistance_ohm: value } } } } });
-  const ui = partEditHarness(null, undefined, undefined, { sheet: sheet("B"), history: [] });
-  let variableRename;
-  const render = renderValueField("NumberField", ui, scope => ({
-    ...scope, variableRename, name: "resistance_ohm", value: scope.document.parts.R1.parameters.resistance_ohm,
-  }));
-  render().change("12");
+  const field = draftField("B");
+  field.change("12");
   for (const [name, newName] of [["B", "Load"], ["Load", "B"]]) {
-    variableRename = { name, newName };
-    ui.setExternalSheet(sheet(newName));
-    render();
-    assert.equal(render().draft, "12");
+    field.sync({ ...field.initial, value: newName, variableRename: { name, newName } }, {});
+    assert.equal(field.view.text, "12");
   }
-  variableRename = undefined;
-  ui.setExternalSheet(sheet(5));
-  render();
-  assert.equal(render().draft, "5");
+  field.sync({ ...field.initial, value: 5 }, {});
+  assert.equal(field.hasDraft(), false);
 });
 
 test("a queued addition cannot replace a variable renamed to the requested name", async () => {

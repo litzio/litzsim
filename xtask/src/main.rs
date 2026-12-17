@@ -136,6 +136,8 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "recent-runs.js",
         "screen.jsx",
         "editor.jsx",
+        "editor-commands.js",
+        "edit-preview.js",
         "start-screen.jsx",
         "start-screen.css",
         "run-progress.js",

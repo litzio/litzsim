@@ -334,3 +334,7 @@ export function applyToAll(graphs, sourceId, settings) {
     return { ...graph, settings: next };
   });
 }
+
+export function waveformChoices(runs, circuitFile) {
+  return (circuitFile ? runs : runs?.filter(item => item.state === "completed")) ?? [];
+}

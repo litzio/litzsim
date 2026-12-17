@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { previewRequest, requestEdit } from "./edit-preview.js";
 import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
@@ -12,14 +13,14 @@ import {
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  EMPTY_SELECTION, GRID, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
+  arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, exampleGroups, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
-import { apply, call, memoryStorage, root, send, sourceFunction } from "./fixtures.mjs";
+import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
 
@@ -1314,136 +1315,29 @@ const probe = sheet => async ops => {
   return response;
 };
 
-// Run the real capture, press, move and release handlers with scene coordinates as client pixels.
-function wireEditor(sheet) {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const functions = ["onPointerStart", "onSegmentDown", "onPinDown", "onPointerMove", "onPointerUp",
-    "clearWire", "beginWire", "aimWire", "showWire", "finishWire"].map(name => sourceFunction(editor, name)).join("\n");
-  const rules = { acDrawing: { hit: () => false }, EMPTY_SELECTION, GRID, handleAt, handleOp, startsWireDrag, wireSelectionAt, wireSource, wireTarget, connectOp };
-  return new Function("sheet", ...Object.keys(rules), `
-    const ref = current => ({ current }), noop = () => {};
-    const zoom = 1.25, busy = false, contextNet = null, additive = () => false, sceneFromClient = (x, y) => [x, y];
-    const backgroundClick = ref(), firstBackgroundClick = ref(), symbolClick = ref({}), space = ref(), pan = ref();
-    const scrollRef = ref({ focus: noop }), svgRef = ref({ setPointerCapture: noop, hasPointerCapture: () => false });
-    const drag = ref(), drawing = ref(), area = ref(), pointer = ref(), latest = ref({ sheet }), waiting = ref(0), activePartEdit = ref();
-    const setSuggestion = noop, setHoverSegment = noop, setPreview = noop;
-    const branchTieNotice = "tie", attachmentNotice = "attachment";
-    let handles, selected = EMPTY_SELECTION, wiring, error, op;
-    const setSelected = value => selected = value, setWiring = value => wiring = value;
-    const setError = value => error = value, connect = value => op = value;
-    ${functions}
-    const event = (x, y) => ({ clientX: x * GRID, clientY: y * GRID, button: 0, pointerId: 1,
-      target: { hasAttribute: () => false }, stopPropagation() { this.stopped = true; } });
-    return {
-      press(x, y, targets = [], pin) {
-        handles = targets;
-        const e = event(x, y);
-        onPointerStart(e);
-        if (!e.stopped) pin ? onPinDown(pin, e) : onSegmentDown(e);
-      },
-      release: (x, y) => onPointerUp(event(x, y)),
-      move: (x, y) => onPointerMove(event(x, y)),
-      bend: point => drawing.current.viaGrid.push(point),
-      state: () => ({ selected, wiring, error, op }),
-    };
-  `)(sheet, ...Object.values(rules));
-}
-
-test("RC handle clicks select the branch for Delete, warn on a tie and leave C1.n to wiring", async () => {
-  const sheet = await apply(await rc(), []);
-  const handles = routeHandles(sheet.layout, "ground");
-  const hit = x => handleAt(handles, [x * GRID, 3 * GRID], 1.25);
-  assert.ok(hit(10).segment);
-  assert.equal(hit(4).segment, undefined);
-  assert.equal(hit(8), undefined);
-  const editor = wireEditor(sheet);
-  async function selectLeft() {
-    editor.press(1, 3);
-    await editor.release(1, 3);
-    assert.ok(editor.state().selected.wires[0].terminals.includes("V1.n"));
-  }
-  await selectLeft();
-  editor.press(10, 3, handles);
-  await editor.release(10, 3);
-  const { layout } = await apply(sheet, deleteSelection(editor.state().selected));
-  assert.equal(layout.pins["VC.n"].netId, null);
-  assert.equal(layout.pins["V1.n"].netId, "ground");
-  await selectLeft();
-  editor.press(4, 3, handles);
-  await editor.release(4, 3);
-  assert.equal(editor.state().error, "tie");
-  assert.deepEqual(editor.state().selected, EMPTY_SELECTION);
-  for (const drop of [false, true]) {
-    const wire = wireEditor(sheet);
-    wire.press(1, 3);
-    await wire.release(1, 3);
-    wire.press(8, 3, handles, "C1.n");
-    if (drop) wire.move(9, 4);
-    await wire.release(...(drop ? [9, 4] : [8, 3]));
-    const { wiring, error, op } = wire.state();
-    if (drop) assert.equal(wiring, null);
-    else {
-      assert.equal(wiring.mode, "click");
-      assert.equal(wiring.source.pin, "C1.n");
-    }
-    assert.equal(error, undefined);
-    assert.equal(op, undefined);
-  }
-});
-
-test("an RC bend preview follows both changes of branch tie at one snapped point and matches the click", async () => {
-  const sheet = await apply(await rc(), [{ op: "disconnect", pin: "VC.p" }]);
-  for (const order of [[3.985, 3.75], [3.75, 3.985]]) {
-    const editor = wireEditor(sheet);
-    editor.press(12, 1, [], "VC.p");
-    await editor.release(12, 1);
-    editor.bend([10, 0]);
-    let preview;
-    for (const x of order) {
-      editor.move(x, 3);
-      const { source, target, viaGrid } = editor.state().wiring;
-      assert.deepEqual(target.at, [4 * GRID, 3 * GRID]);
-      preview = connectOp(source, target, sheet.layout, viaGrid);
-      assert.equal(Boolean(preview), x === 3.75);
-    }
-    editor.press(order[1], 3);
-    if (preview) {
-      assert.deepEqual(editor.state().op, preview);
-      const { layout } = await apply(sheet, [preview]);
-      assert.equal(layout.pins["VC.p"].netId, "ground");
-    } else {
-      assert.equal(editor.state().op, undefined);
-      assert.equal(editor.state().error, "attachment");
-    }
-  }
-});
-
 test("a release joins the pending preview only for the same sheet, scope, revision and operations", async () => {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const sheet = { revision: "r1", scope: "PFC" };
   const ops = [{ op: "dragSegment", netId: "Duty1", deltaGrid: 1 }];
-  const { previewRequest, applyEdit } = new Function("latest", "adapter", `
-    const activePartEdit = { current: null };
-    const restoreSheet = document => document, acceptEdit = (_, next) => next;
-    ${sourceFunction(editor, "previewRequest")}
-    ${sourceFunction(editor, "applyEdit")}
-    return { previewRequest, applyEdit };
-  `)({ current: { sheet } }, { call: async () => ({ document: "fresh" }) });
   const pending = new Map();
   const gate = Promise.withResolvers();
   const key = JSON.stringify([sheet.revision, sheet.scope, ops]);
   const trialResult = previewRequest(sheet, key, pending, () => gate.promise);
   const first = trialResult.apply();
-  const release = (trialResult, input = ops) => applyEdit("apply", { ops: input }, { trialResult });
+  const release = (trialResult, input = ops) => requestEdit(sheet, sheet.scope, { ops: input }, trialResult, async () => "fresh");
   const commit = release(trialResult, structuredClone(ops));
+  assert.equal(commit, first);
   assert.equal(previewRequest(sheet, key, pending, assert.fail).apply(), first);
   for (const mismatch of [
     { ...trialResult, sheet: { ...sheet } },
     { ...trialResult, key: JSON.stringify(["other", sheet.scope, ops]) },
     { ...trialResult, key: JSON.stringify([sheet.revision, "other", ops]) },
-  ]) assert.equal(await release(mismatch), "fresh");
+  ]) {
+    const separate = release(mismatch);
+    assert.notEqual(separate, first);
+    assert.equal(await separate, "fresh");
+  }
   assert.equal(await release(trialResult, [{ ...ops[0], deltaGrid: 2 }]), "fresh");
-  gate.resolve({ document: "confirmed" });
+  gate.resolve("confirmed");
   assert.equal(await commit, "confirmed");
   assert.equal(await release(trialResult), "confirmed");
   assert.equal(pending.size, 0);

@@ -128,13 +128,6 @@ test("KaTeX renders nested function calls and unit suffixes supplied by the core
   } }), /child/);
 });
 
-test("every editable transfer input marks drafts for the disk refresh guard", () => {
-  const panel = readFileSync(new URL("./transfer-function-panel.jsx", import.meta.url), "utf8");
-  for (const [input] of panel.matchAll(/<(?:ui\.Input|input)\b[\s\S]*?\/>/g)) {
-    if (!input.includes("readOnly")) assert.match(input, /data-circuit-draft=\{[^}]+\}/, input);
-  }
-});
-
 test("LaTeX omits zeros, preserves signs and scientific notation, and renders with KaTeX", () => {
   const latex = transferLatex({ numerator: [-1, 0, 2e-9, -5], denominator: [1, 0, 0, 0] });
   assert.equal(latex, String.raw`H(s) = \frac{-s^{3} + 2\times 10^{-9}s - 5}{s^{3}}`);

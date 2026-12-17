@@ -1,16 +1,17 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { circuitTab, waveformTab, fileCommands, runCommands, saveCircuit } from "./editor-commands.js";
 import { startRequest, waveformOpens } from "./host.mjs";
-import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, defaultRun, keepSignals, keepView } from "./plot.js";
+import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
   MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
   HELLO_SIGNAL, OPEN_CIRCUIT_ACTION, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
-  circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  circuitFolder, fileOpenRequest, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -789,35 +790,6 @@ test("screens: signals are checked before use and a progress report expires", ()
   assert.deepEqual(resultStatus({ run: { runId: "file" }, circuitRevision: "b", progress: null, now: 0 }), []);
 });
 
-test("waveform icons use the panel's button sizing and define every referenced shape", () => {
-  const source = readFileSync(`${root}plugin/waveform.jsx`, "utf8");
-  const geometry = /const WAVE_ICONS = \{([\s\S]+?)\r?\n\};/.exec(source)?.[1];
-  assert.ok(geometry);
-  const defined = new Set(Array.from(geometry.matchAll(/^  (\w+): \[/gm), ([, name]) => name));
-  const used = new Set(Array.from(source.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name));
-  assert.ok(used.size > 0);
-  assert.deepEqual(used, defined);
-
-  const svg = /function WaveIcon\(\{ icon \}\) \{\s*return (<svg\b[^>]+>)/.exec(source)?.[1];
-  assert.ok(svg);
-  for (const attribute of [
-    'viewBox="0 0 24 24"', 'fill="none"', 'stroke="currentColor"', 'strokeWidth={2}',
-    'strokeLinecap="round"', 'strokeLinejoin="round"', 'aria-hidden="true"',
-  ]) {
-    assert.ok(svg.includes(attribute), attribute);
-  }
-  assert.doesNotMatch(svg, /\b(?:width|height|className)=/);
-
-  // Each graph's name line carries its tools as icons, not behind a menu (#550).
-  const tools = /function GraphTools\([\s\S]+?\r?\n\}\r?\n/.exec(source)?.[0];
-  assert.ok(tools);
-  assert.deepEqual(Array.from(tools.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name),
-    ["Check", "Copy", "Plus", "Grid2X2", "Trash2"]);
-  assert.ok(tools.includes("그래프 ${index + 1} 그림 복사"));
-  for (const hint of ["신호 추가", "축·격자", "그래프 삭제"]) assert.ok(tools.includes(`"${hint}"`), hint);
-  assert.doesNotMatch(source, /\[⋯\]/, "no hint points at a graph menu that no longer exists");
-});
-
 test("wave copy requires a settled frame of the selected run and range", () => {
   const live = { runKey: "buck", seq: 4, exact: { runKey: "buck", seq: 4 } };
   assert.equal(copyBlockReason(live, true), "");
@@ -851,38 +823,7 @@ test("wave images align both scales, skip empty graphs and put time ticks on the
   assert.throws(() => layout([a, b], 400, 4200), /하나씩/);
 });
 
-test("the circuit screen reports its existing dirty state to the Host and clears it on save", () => {
-  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
-  assert.match(screen, /function Screen\(\{[^}]*\bsetUnsaved\b[^}]*\}\)/);
-  assert.match(screen, /\bsetUnsaved,\s*\/\*\*[^]*?\}\), \[[^\]]*\bsetUnsaved\b\]/);
-
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const stateAndEffect = /  const dirty = [^\n]+;\r?\n  useLayoutEffect\([^\n]+;/.exec(editor)?.[0];
-  assert.ok(stateAndEffect, "the dirty state must be reported by the editor");
-  const save = async () => true;
-  const render = new Function("sheet", "storage", "adapter", "isDiskDirty", "useLayoutEffect", "save", stateAndEffect);
-  const reported = [];
-  const adapter = { setUnsaved: (...args) => reported.push(args) };
-  let previous;
-  const effect = (publish, dependencies) => {
-    if (!previous || dependencies.some((value, index) => value !== previous[index])) publish();
-    previous = dependencies;
-  };
-  const saved = { disk: { revision: "saved" } };
-  const edited = { revision: "edited" };
-  render(null, saved, adapter, isDiskDirty, effect, save);
-  render(edited, saved, adapter, isDiskDirty, effect, save);
-  render(edited, { disk: { revision: edited.revision } }, adapter, isDiskDirty, effect, save);
-  assert.deepEqual(reported, [[false, undefined], [true, { save }], [false, undefined]]);
-  assert.doesNotThrow(() => render(edited, saved, {}, isDiskDirty, effect, save));
-});
-
 test("close-save writes the whole circuit and keeps the tab when another edit is queued", async () => {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const source = /  async function save\(\) \{[\s\S]+?\r?\n  \}/.exec(editor)?.[0];
-  assert.ok(source);
-  const createSave = new Function("withCommittedInputs", "refreshDisk", "latest", "adapter", "updateStorage",
-    "waiting", "isDiskDirty", "rememberRecentCircuit", source + "\nreturn save;");
   const file = "C:\\work\\buck.litzsim";
   const latest = { current: {
     sheet: { scope: "controller", document: { name: "controller" }, rootDocument: { name: "buck" }, revision: "edited" },
@@ -892,13 +833,17 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
   let finishWrite;
   let request;
   const remembered = [];
-  const save = createSave(async work => work(), async () => true, latest, {
-    async call(op, input) {
-      request = [op, input];
-      return new Promise(resolve => { finishWrite = resolve; });
+  const closing = saveCircuit({
+    withCommittedInputs: async work => work(), refreshDisk: async () => true, latest, waiting,
+    adapter: {
+      async call(op, input) {
+        request = [op, input];
+        return new Promise(resolve => { finishWrite = resolve; });
+      },
     },
-  }, storage => { latest.current.storage = storage; }, waiting, isDiskDirty, path => remembered.push(path));
-  const closing = save();
+    updateStorage: storage => { latest.current.storage = storage; },
+    rememberRecentCircuit: path => remembered.push(path),
+  });
   await Promise.resolve();
   assert.deepEqual(request, ["save", { file, document: latest.current.sheet.rootDocument, expectedDiskRevision: "old-bytes" }]);
   assert.deepEqual(remembered, []);
@@ -918,13 +863,11 @@ test("file association routes circuit and waveform files to their own screens", 
   assert.match(packaged, /--min-sdk 0\.56\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
-    const pending = [entry];
-    for (const source of pending) {
-      assert.ok(packaged.includes(`"${source}"`), `cargo xtask plugin copies ${source}`);
-      for (const [, imported] of readFileSync(`${root}plugin/${source}`, "utf8").matchAll(/from "\.\/([^"]+)"/g)) {
-        if (!pending.includes(imported)) pending.push(imported);
-      }
-    }
+  }
+  // Include all screen modules, even ones reached only through a secondary tab.
+  for (const entry of readdirSync(`${root}plugin`, { recursive: true })) {
+    const name = entry.split(path.sep).join("/");
+    if (/\.(jsx?|cjs|css)$/.test(name)) assert.ok(packaged.includes(`"${name}"`), `cargo xtask plugin copies ${name}`);
   }
   assert.deepEqual(manifest.fileActions.map(({ id, extensions, openByDefault, screenId }) => [id, extensions, openByDefault, screenId]), [
     [OPEN_CIRCUIT_ACTION, [".litzsim"], true, undefined],
@@ -1166,25 +1109,24 @@ test("working revision yields to the disk when its circuit screen closes", { tim
 });
 
 test("the file picker routes the chosen Host path to a file-bound circuit screen", async () => {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
-  const handlers = /  function openCircuit\(\) \{[\s\S]+?\r?\n  function openCircuitTab\(path\) \{[\s\S]+?\r?\n  \}/.exec(editor)?.[0];
-  const route = /^    openCircuit: (.+),\r?$/m.exec(screen)?.[1];
-  assert.ok(handlers && route);
   const path = "C:\\Work\\Buck.litzsim";
   let selected = path;
   let task;
   let allowed = true;
   const requests = [];
   const errors = [];
-  const openCircuit = new Function("openScreen", "return " + route)((id, options) => {
-    requests.push({ id, options });
-    return allowed;
+  const { openCircuit: open } = fileCommands({
+    adapter: {
+      pickCircuit: async () => selected,
+      openCircuit(file) {
+        const [id, options] = circuitTab(file);
+        requests.push({ id, options });
+        return allowed;
+      },
+    },
+    perform: action => { task = action(); },
+    setError: message => errors.push(message),
   });
-  const open = new Function("adapter", "perform", "setError", handlers + "\nreturn openCircuit;")({
-    pickCircuit: async () => selected,
-    openCircuit,
-  }, action => { task = action(); }, message => errors.push(message));
   open();
   await task;
   assert.deepEqual(requests, [{ id: "main", options: { file: path } }]);
@@ -1200,41 +1142,36 @@ test("the file picker routes the chosen Host path to a file-bound circuit screen
 });
 
 test("progress opens a missing waveform tab once after publication or completion", async () => {
-  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
-  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
-  const startRun = /^  function startRun\(\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
-  const acceptRunStatus = /^  function acceptRunStatus\(.*\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
-  const showWaveform = /^  function showWaveform\(.*\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
-  const route = /^    async openScreen\(.*\) \{[\s\S]+?^    \}/m.exec(screen)?.[0];
-  assert.ok(startRun && acceptRunStatus && showWaveform && route);
-
   const file = "C:\\Work\\Buck.litzsim";
   const requests = [];
   const errors = [];
   let canOpen = true;
-  const openScreen = new Function("openScreen", "WAVEFORM_SCREEN", `return ({${route}}).openScreen;`)(
-    (id, options) => { requests.push({ id, options }); return canOpen; }, "waveform");
+  async function openScreen(file, flags) {
+    const [id, options] = waveformTab(file, flags);
+    requests.push({ id, options });
+    return canOpen;
+  }
   const latestRun = { current: null };
   const runFile = { current: null };
   let task;
   let rejectStart = false;
   let runNumber = 0;
-  const handlers = new Function("adapter", "withCommittedInputs", "refreshDisk", "latest", "lockedUntil",
-    "RUN_REVEAL_MS", "setStart", "startNotice", "updateRun", "observeRun", "setError", "runInProgressText", "failureText",
-    "latestRun", "runFile", "waveformRequestedFor", "openCircuitWaveform",
-    `${startRun}\n${acceptRunStatus}\n${showWaveform}\nreturn { startRun, acceptRunStatus, showWaveform };`)(
-    { openScreen, async call(op, input) {
+  const handlers = runCommands({
+    adapter: { openScreen, async call(op, input) {
       assert.equal(input.file, file);
       if (op === "prepareWaveformOpen") return { file };
       assert.equal(op, "start");
       if (rejectStart) throw Object.assign(new Error("Already running"), { code: "runInProgress" });
       return { runId: `run-${++runNumber}`, state: "running" };
     } },
-    action => { task = action(); }, async () => true,
-    { current: { sheet: { layout: {} }, storage: { file } } }, { current: 0 }, 300,
-    () => {}, () => {}, (next, target = runFile.current) => { latestRun.current = next; runFile.current = target; },
-    observeRun, message => errors.push(message), () => "Already running", failure => failure.message,
-    latestRun, runFile, { current: null }, openCircuitWaveform);
+    withCommittedInputs: action => { task = action(); },
+    refreshDisk: async () => true,
+    latest: { current: { sheet: { layout: {} }, storage: { file } } },
+    lockedUntil: { current: 0 }, setStart() {},
+    updateRun(next, target = runFile.current) { latestRun.current = next; runFile.current = target; },
+    setError: message => errors.push(message),
+    latestRun, runFile, waveformRequestedFor: { current: null },
+  });
 
   const poll = async (status, revealAt = latestRun.current.timing.revealAt) => {
     handlers.acceptRunStatus({ runId: latestRun.current.runId, ...status }, revealAt, { fromPoll: true });
@@ -1273,7 +1210,8 @@ test("progress opens a missing waveform tab once after publication or completion
   handlers.startRun();
   await task;
   assert.equal(requests.length, 2);
-  assert.deepEqual(errors, ["Already running"]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /이미 실행 중입니다/);
 
   await handlers.showWaveform(file);
   assert.deepEqual(requests.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined, preserveFocus: undefined } });
@@ -1320,11 +1258,9 @@ test("the selected execution's state is available without enabling partial plott
   const retained = { ...active, runId: "retained", state: "canceled" };
   const failed = { runId: "failed", state: "failed" };
   const listing = [active, stopped, failed, completed];
-  const waveform = readFileSync(new URL("./waveform.jsx", import.meta.url), "utf8");
-  const choice = /^  const choices = (.+);\r?$/m.exec(waveform)?.[1];
-  assert.ok(choice);
-  assert.deepEqual(new Function("runs", "circuitFile", "return " + choice)(listing, file).map(item => item.runId),
+  assert.deepEqual(waveformChoices(listing, file).map(item => item.runId),
     ["active", "stopped", "failed", "complete"]);
+  assert.deepEqual(waveformChoices(listing, null), [completed]);
 
   for (const [persisted, report, label, plottable] of [
     [active, null, "실행 중", true],

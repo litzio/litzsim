@@ -125,6 +125,28 @@ export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
   return selectionCount === 1 && !suggestion && hasValues && type !== "label" && type !== "transferFunction";
 }
 
+// A second Enter submits the latest field even when it shares the first close
+// request. Escape supersedes that request and ignores input while restoring.
+export function partDismissals() {
+  let pending;
+  return (reason, submit, settle, finish) => {
+    if (pending?.reason === "escape") return pending.result;
+    if (reason !== "escape") {
+      submit();
+      if (pending) return pending.result;
+    }
+    const closing = { reason };
+    pending = closing;
+    closing.result = Promise.resolve().then(async () => {
+      const accepted = await settle();
+      return pending === closing && finish(accepted);
+    }).finally(() => {
+      if (pending === closing) pending = null;
+    });
+    return closing.result;
+  };
+}
+
 export async function dismissPartValues(reason, apply, restore) {
   // A close with no specific reason still needs to preserve the user's draft.
   return reason === "escape" ? restore() : apply();
@@ -140,4 +162,44 @@ export function fieldKeys(submit, cancel) {
     if (event.key === "Enter") { event.preventDefault(); submit(event); }
     if (event.key === "Escape") cancel?.();
   };
+}
+
+// A field may change owner while its submission is still queued. Only the current
+// owner can publish changes to the visible draft and its validation feedback.
+export function valueDraft(confirmed, fieldCommit, publish) {
+  let sourceField = { draft: null, applied: null };
+  function change(text) {
+    sourceField.draft = text === null ? null : { text };
+    publish(sourceField.draft, null);
+    fieldCommit.clear();
+  }
+  function sync(current, document) {
+    const previous = confirmed;
+    confirmed = current;
+    // A reused panel field gets a new owner. Work already queued retains its original draft record.
+    if (previous.owner !== current.owner) sourceField = { draft: null, applied: null };
+    if (!keepValueDraft(previous, current, sourceField.applied === document)) change(null);
+  }
+
+  function submit(editValue, operations) {
+    const source = sourceField;
+    const requested = source.draft;
+    if (!requested) return;
+    return fieldCommit.run(async () => {
+      // Target validation can fail before the edit reads the draft.
+      let submitted = requested;
+      const result = await editValue((values, id) => {
+        submitted = source.draft;
+        return submitted ? operations(submitted.text, values, id) : [];
+      }, document => { source.applied = document; });
+      if (submitted && source.draft === submitted) {
+        if (!result?.problem) source.draft = null;
+        if (sourceField === source) {
+          publish(source.draft, result);
+        }
+      }
+      return !result?.problem;
+    });
+  }
+  return { change, submit, sync, hasDraft: () => sourceField.draft !== null };
 }

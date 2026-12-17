@@ -1,6 +1,8 @@
 import React from "react";
+import { fileCommands, runCommands, runTuningCommand, saveCircuit } from "./editor-commands.js";
+import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
-import { repeatSettings, tuningPart } from "./compensator.js";
+import { tuningPart } from "./compensator.js";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
@@ -10,10 +12,10 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
-  openCircuitWaveform, panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
+  panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -21,7 +23,7 @@ import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
-import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -38,19 +40,6 @@ const DISK_POLL_MS = 2000;
 const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
-
-// Release can precede the response, or return to a still-pending point after a detour.
-function previewRequest(sheet, key, pending, send) {
-  let request;
-  function apply() {
-    if (!request) {
-      request = pending.get(key) ?? send().finally(() => pending.delete(key));
-      pending.set(key, request);
-    }
-    return request;
-  }
-  return { sheet, key, apply };
-}
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
@@ -229,7 +218,7 @@ function PartValuePopover({ session, fields, close, restore }) {
   const { ui, sheet } = fields;
   const form = React.useRef(null);
   const lastField = React.useRef(null);
-  const request = React.useRef(null);
+  const [requestDismiss] = React.useState(partDismissals);
   const [drafts] = React.useState(() => new Map());
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -241,17 +230,9 @@ function PartValuePopover({ session, fields, close, restore }) {
   }, []);
 
   function dismiss(reason) {
-    const pending = request.current;
-    if (pending?.reason === "escape") return pending.result;
-    if (reason !== "escape") {
-      drafts.get(lastField.current)?.submit();
-      if (pending) return pending.result;
-    }
-    const closing = { reason };
-    request.current = closing;
-    closing.result = Promise.resolve().then(async () => {
-      const accepted = await dismissPartValues(reason, () => commits.accepted(), restore);
-      if (request.current !== closing) return false;
+    const submit = () => drafts.get(lastField.current)?.submit();
+    const settle = () => dismissPartValues(reason, () => commits.accepted(), restore);
+    return requestDismiss(reason, submit, settle, accepted => {
       if (accepted && (reason === "escape" || ![...drafts.values()].some(({ hasDraft }) => hasDraft()))) {
         const outsideField = reason !== "enter" && reason !== "escape"
           ? form.current?.ownerDocument.activeElement : null;
@@ -265,10 +246,7 @@ function PartValuePopover({ session, fields, close, restore }) {
         field?.focus({ preventScroll: true });
       });
       return false;
-    }).finally(() => {
-      if (request.current === closing) request.current = null;
     });
-    return closing.result;
   }
   React.useLayoutEffect(() => {
     session.dismiss = dismiss;
@@ -1067,10 +1045,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const { sheet: before, history: undoable } = latest.current;
     const scope = fileLevel ? undefined : editScope ?? before.scope;
-    // Join a pending preview or reuse its response only for the exact same input.
-    const response = trialResult?.sheet === before && trialResult.key === JSON.stringify([before.revision, scope, input.ops])
-      ? await trialResult.apply()
-      : await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
+    const response = await requestEdit(before, scope, input, trialResult, payload => adapter.call(operation, payload));
     if (review && !(await review(response))) return undefined;
     const next = await restoreSheet(response.document, before, response.layout, scope);
     if (hasDraft?.()) return;
@@ -1236,36 +1211,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs);
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
-  tuningCommand.current = runTuningCommand;
+  tuningCommand.current = message => runTuningCommand(message, {
+    latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
+  });
   // Popovers are outside the screen root. Variable drafts survive closing the table.
   latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit);
-
-  async function runTuningCommand(message) {
-    const hasDraft = () => latest.current.tuningDraftPending || !!screenRoot.current?.querySelector("[data-circuit-draft]");
-    const notice = "회로 탭에 입력 중인 값이 있습니다. 확정하거나 취소한 뒤 다시 적용하세요.";
-    if (hasDraft()) return notice;
-    const ok = await withCommittedInputs(async () => {
-      if (hasDraft() || !await refreshDisk({ hasDraft })) return;
-      const { sheet: current, storage } = latest.current;
-      const { token, sweepId, revision } = message;
-      if (!sameFile(storage.file, message.file) || current.revision !== revision) return;
-      const needsSweep = message.type !== "applyTuning" || sweepId != null;
-      if (needsSweep && (!ac.result?.done || sweepId !== ac.result.sweepId)) return;
-      const plan = message.mapId
-        ? await adapter.call("mapPlan", { file, revision, mapId: message.mapId, caseId: message.caseId })
-        : await adapter.call("tuningPlan", { file, token, sweepId, revision });
-      if (hasDraft()) return;
-      if (message.type === "applyTuning") {
-        return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
-      }
-      if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
-      if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings, ac.result.target), comparison: { token, sweepId } })) {
-        updateRun(null);
-        return true;
-      }
-    });
-    return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
-  }
 
   useEffect(() => {
     if (!file) return;
@@ -1467,16 +1417,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }, { switchCircuit: true });
   }
 
-  function openCircuit() {
-    perform(async () => {
-      const path = await adapter.pickCircuit();
-      if (path) openCircuitTab(path);
-    }, { switchCircuit: true });
-  }
-
-  function openCircuitTab(path) {
-    if (!adapter.openCircuit(path)) setError("회로 탭을 열 수 없습니다. 탐색기에서 회로를 열어 주세요.");
-  }
+  const { openCircuit, openCircuitTab } = fileCommands({ adapter, perform, setError });
 
   // A field blur can queue an edit before the click. Keep the command clickable
   // during that edit, then wait for its outcome before adding the command to the queue.
@@ -1499,31 +1440,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
   }
 
-  async function save() {
-    const saved = await withCommittedInputs(async () => {
-      if (!(await refreshDisk())) return;
-      const { sheet: current, storage } = latest.current;
-      const { file, disk } = storage;
-      if (disk.confirmOverwrite && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
-        title: "디스크의 회로를 덮어쓸까요?",
-        message: "다른 곳에서 저장한 변경을 화면의 회로로 덮어씁니다.",
-        confirmLabel: "덮어쓰기",
-      }))) return;
-      try {
-        const saved = await adapter.call("save", {
-          file, document: current.rootDocument, expectedDiskRevision: disk.diskRevision,
-        });
-        updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
-        rememberRecentCircuit(file);
-        return true;
-      } catch (failure) {
-        if (failure.code === "diskRevisionConflict") await refreshDisk();
-        throw failure;
-      }
-    });
-    // A queued edit may have arrived while the core was writing the saved snapshot.
-    const { sheet: current, storage } = latest.current;
-    return Boolean(saved && waiting.current === 0 && !isDiskDirty(current.revision, storage));
+  function save() {
+    return saveCircuit({ withCommittedInputs, refreshDisk, latest, adapter, updateStorage, waiting, rememberRecentCircuit });
   }
 
   function updateRun(next, file = runFile.current) {
@@ -1564,40 +1482,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function startRun() {
-    withCommittedInputs(async () => {
-      if (!(await refreshDisk())) return;
-      const { sheet: current, storage: { file } } = latest.current;
-      const requestedAt = Date.now();
-      const attempt = { id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), at: requestedAt };
-      try {
-        const layout = current.scope ? await adapter.call("layout", { document: current.rootDocument }) : current.layout;
-        const started = await adapter.call("start", { file, document: current.rootDocument, expectedRevision: current.revision });
-        const at = Date.now();
-        lockedUntil.current = at + RUN_REVEAL_MS;
-        setStart(startNotice(started.runId, layout.labelWarnings));
-        updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
-      } catch (error) {
-        lockedUntil.current = Date.now() + RUN_REVEAL_MS;
-        if (error?.code === "runInProgress") return setError(runInProgressText(error, file));
-        setStart(null);
-        updateRun(observeRun(null, { state: "failed", error, attempt }, Date.now(), requestedAt), file);
-      }
-    });
-  }
-
-  function acceptRunStatus(status, revealAt, { fromPoll = false } = {}) {
-    const current = latestRun.current;
-    if (!current || current.runId !== status.runId || current.timing.revealAt !== revealAt) return;
-    const next = observeRun(current, status, Date.now());
-    if (next === current) return;
-    updateRun(next);
-    if (fromPoll && next.attempt && waveformRequestedFor.current !== next.attempt
-        && next.state !== "failed" && (next.state === "completed" || Number.isFinite(next.writtenTime))) {
-      waveformRequestedFor.current = next.attempt;
-      showWaveform(runFile.current, undefined, { ifAbsent: true, preserveFocus: true });
-    }
-  }
+  const { startRun, acceptRunStatus, showWaveform } = runCommands({
+    adapter, withCommittedInputs, refreshDisk, latest, lockedUntil, setStart, updateRun,
+    setError, latestRun, runFile, waveformRequestedFor,
+  });
 
   async function stopRun({ runId, timing: { revealAt } }) {
     stopRequest.current = revealAt;
@@ -1795,13 +1683,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     circuitWaveTargets(adapter, file, partPath, latest).then(targets => {
       if (request === menuRequest.current) setWaveMenu(targets);
     }).catch(() => {}); // The editing menu remains available without run history.
-  }
-
-  function showWaveform(file, runId, options) {
-    const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
-    return opening.then(opened => {
-      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
-    }, failure => setError(failureText(failure)));
   }
 
   function sceneFromClient(x, y) {

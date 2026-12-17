@@ -19,6 +19,48 @@ export async function run(page, work, log, expect) {
   await button(circuit, "전체 보기").click();
   log(await checkTrace(page, wave, log));
 
+  const tools = wave.getByRole("button", { name: /^그래프 1( 그림 복사|에 신호 추가| 축·격자| 삭제)$/ });
+  await expect(tools).toHaveCount(4);
+  const glyphs = [
+    ["그래프 1 그림 복사", ["rect", "path"]],
+    ["그래프 1에 신호 추가", ["path", "path"]],
+    ["그래프 1 축·격자", ["path", "path", "rect"]],
+    ["그래프 1 삭제", Array(5).fill("path")],
+  ];
+  for (const [index, [name, shapes]] of glyphs.entries()) {
+    const tool = tools.nth(index);
+    await expect(tool).toHaveAccessibleName(name);
+    const icon = tool.locator("svg");
+    await expect(icon).toBeVisible();
+    await expect(icon).toHaveAttribute("viewBox", "0 0 24 24");
+    await expect(icon).toHaveAttribute("fill", "none");
+    await expect(icon).toHaveAttribute("stroke", "currentColor");
+    await expect(icon).toHaveAttribute("stroke-width", "2");
+    await expect(icon).toHaveAttribute("stroke-linecap", "round");
+    await expect(icon).toHaveAttribute("stroke-linejoin", "round");
+    await expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(await icon.evaluate(svg => svg.matches("[width],[height],[class]"))).toBe(false);
+    expect(await icon.evaluate(svg => [...svg.children].filter(shape => shape.getTotalLength() > 0)
+      .map(shape => shape.localName)), name).toEqual(shapes);
+  }
+  // Observe the success icon without overwriting the desktop clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, "write", {
+      configurable: true, value: async ([item]) => { await item.getType("image/png"); },
+    });
+  });
+  try {
+    const copy = button(wave, "그래프 1 그림 복사");
+    await copy.click();
+    await expect(copy.locator("svg > *"), "복사 성공 표시").toHaveCount(1);
+    await expect(copy.locator("svg > path")).toBeVisible();
+  } finally {
+    await page.evaluate(() => { delete navigator.clipboard.write; });
+  }
+  await button(wave, "조작 안내").click();
+  await expect(page.getByText("그래프를 더블클릭해 신호 목록 열기")).toBeVisible();
+  await expect(wave.getByText("[⋯]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
   const graph = wave.getByLabel(/^그래프 1:/);
   const box = await graph.boundingBox();
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
