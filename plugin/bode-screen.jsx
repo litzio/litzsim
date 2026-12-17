@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { coreCall, postSignal, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { coreCall, postSignal, fileName, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
 import { Location, Signals, PairError } from "./ac-sweep.jsx";
 import { acMessage, directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
+import { readableRun, useRunList } from "./run-progress.jsx";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { CompensatorRow, useCompensator } from "./compensator.jsx";
 
@@ -31,19 +32,8 @@ function Bode({ ui, adapter, file, request }) {
   const [revision, setRevision] = useState({});
   const [result, setResult] = useState();
   const [error, setError] = useState();
-  const [runs, setRuns] = useState();
-  async function listRuns() {
-    const reply = await adapter.call("runs", { file });
-    return new Map(reply.runs.map(r => [r.runId, r]));
-  }
-  useEffect(() => {
-    let live = true;
-    const refresh = () => listRuns().then(list => { if (live) setRuns(list); },
-      e => { if (live) setError(e); });
-    if (result) refresh();
-    window.addEventListener("focus", refresh);
-    return () => { live = false; window.removeEventListener("focus", refresh); };
-  }, [adapter, file, result?.sweepId, result?.counts?.completed, result?.done]);
+  const { runs, showWave, error: runError } = useRunList(adapter, file,
+    result && [result.sweepId, result.counts?.completed, result.done].join());
   useEffect(() => watchCircuitRevision(adapter, file, (value, simulationRevision, editor) => {
     setRevision(known => known.value === value && known.simulationRevision === simulationRevision && known.editor === editor
       ? known : { value, simulationRevision, editor });
@@ -68,16 +58,8 @@ function Bode({ ui, adapter, file, request }) {
     return () => { ++generation; clearTimeout(timer); unsubscribe?.(); };
   }, [adapter, file, request]);
 
-  async function showWave(point) {
-    try {
-      const current = await listRuns();
-      setRuns(current);
-      if (!readable(current.get(point.runId))) return;
-      if (!await openCircuitWaveform(adapter, file, point.runId)) throw Error("파형 탭을 열 수 없습니다.");
-    } catch (e) { setError(e); }
-  }
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
-    {error && <span role="alert" style={{ color: danger }}>{acMessage(error)}</span>}
+    {(error ?? runError) && <span role="alert" style={{ color: danger }}>{acMessage(error ?? runError)}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
     {result && <ResponseView key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
       stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}
@@ -173,8 +155,6 @@ function ResponseView({ ui, result: original, adapter, file, revision, stale, ..
   </Result>;
 }
 
-const readable = run => run?.channels?.length && run.rows > 0;
-
 function Result({ children, ui, result, runs, showWave, stale, adapter, file, revision }) {
   const { settings, peakSelection, rows, counts } = result;
   const [cursor, setCursor] = useState(null);
@@ -255,7 +235,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
             <td>{number(r.frequency_Hz)}</td><td>{number(r.gain_dB)}</td><td>{number(r.unwrappedPhase_deg)}</td>
             <td style={{ color: bad ? danger : warnings ? warning : muted }} title={bad ? pointState(r) : undefined}>
               {[pointState(r), warnings && "△ " + warnings].filter(Boolean).join(" · ") || "—"}</td>
-            <td>{!pruned && readable(run) ? <ui.Button size="sm" variant="ghost" onClick={() => showWave(r)}>파형</ui.Button>
+            <td>{!pruned && readableRun(run) ? <ui.Button size="sm" variant="ghost" onClick={() => showWave(r.runId)}>파형</ui.Button>
               : pruned ? "실행 정리됨" : run ? "기록 없음" : "—"}</td>
           </tr>;
         })}</tbody>

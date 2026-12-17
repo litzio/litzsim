@@ -1,7 +1,26 @@
+import { renameSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseSI } from "../plugin/parts.js";
 
 export const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+// Hide only this flow's completed runs, then put them back before opening the waveform.
+export async function checkRunRefresh(page, work, expect, open, missing) {
+  const runs = join(work, "runs");
+  const hidden = join(work, "hidden");
+  const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(open).toBeEnabled();
+  renameSync(runs, hidden);
+  try {
+    await focus();
+    await expect(missing, "초점 복귀 후 정리된 실행 표시").toBeVisible();
+  } finally {
+    renameSync(hidden, runs);
+  }
+  await focus();
+  await expect(open, "초점 복귀 후 파형 열기 복원").toBeEnabled();
+}
 
 export async function start(page, work, action) {
   await button(page.getByRole("navigation", { name: "앱" }), "폴더 열기…").click();

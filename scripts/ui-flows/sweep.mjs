@@ -1,8 +1,9 @@
-import { button, checkTrace, cursorAverage, start } from "../ui-actions.mjs";
+import { button, checkRunRefresh, checkTrace, cursorAverage, start } from "../ui-actions.mjs";
 
 export const feature = "파라미터 스윕 실행과 결과 열기";
 export const expected = "두 저항값의 측정값이 표에 채워지고 고른 조건의 파형이 같은 전류를 보인다";
 export const files = [
+  "plugin/run-progress.jsx",
   "plugin/editor.jsx", "plugin/sweep.jsx", "plugin/rules.js", "plugin/value-fields.js",
   "plugin/run-progress.js", "plugin/waveform.jsx",
 ];
@@ -34,6 +35,7 @@ export async function run(page, work, log, expect) {
     log(`Case ${row} average ${average} A`);
   }
 
+  await checkRunRefresh(page, work, expect, button(cell(1, 4), "열기"), cell(1, 3).getByText("정리됨"));
   await button(cell(1, 4), "열기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   log(await checkTrace(page, wave, log, "L1_A"));
