@@ -23,10 +23,9 @@
           }
         },
         "Deliver": {
-          "type": "mathFunction",
+          "type": "gain",
           "parameters": {
-            "expression": "-x1",
-            "inputCount": 1.0
+            "gain": -1.0
           }
         },
         "DeltaHz": {
@@ -69,10 +68,10 @@
           }
         },
         "ERR": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "x1-x2",
-            "inputCount": 2.0
+            "iconShape": "round",
+            "inputs": "|+-"
           }
         },
         "FreqPath": {
@@ -238,7 +237,7 @@
         ],
         "net22": [
           "Tagchg.p",
-          "Deliver.in1"
+          "Deliver.in"
         ],
         "net23": [
           "Tagib.p",
@@ -380,7 +379,8 @@
         },
         "Tagchg": {
           "x": 72,
-          "y": 7
+          "y": 7,
+          "mirror": "horizontal"
         },
         "Tagfb": {
           "x": 9,
