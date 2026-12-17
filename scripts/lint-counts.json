@@ -29,7 +29,7 @@
   "plugin/ac-sweep.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 6},
   "plugin/bode-screen.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 7, "lifecycle/useLayoutEffect": 2},
   "plugin/compensator.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 2, "lifecycle/useEffect": 3, "lifecycle/useLayoutEffect": 1},
-  "plugin/editor.jsx": {"lifecycle/requestAnimationFrame": 12, "lifecycle/setInterval": 2, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 19, "lifecycle/useLayoutEffect": 4},
+  "plugin/editor.jsx": {"lifecycle/requestAnimationFrame": 10, "lifecycle/setInterval": 2, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 19, "lifecycle/useLayoutEffect": 3},
   "plugin/extract-variable.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/useEffect": 1},
   "plugin/field-commit.jsx": {"lifecycle/useLayoutEffect": 2},
   "plugin/measurement-view.jsx": {"lifecycle/useLayoutEffect": 1},
@@ -46,5 +46,5 @@
   "plugin/transfer-function-panel.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
   "plugin/tuning-map.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
   "plugin/variable-table.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 5},
-  "plugin/waveform.jsx": {"lifecycle/requestAnimationFrame": 2, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 18, "lifecycle/useLayoutEffect": 5}
+  "plugin/waveform.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 17, "lifecycle/useLayoutEffect": 5}
 }

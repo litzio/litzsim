@@ -225,7 +225,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
       return { ...response, document, layout };
     } };
     const queue = ref(Promise.resolve()), waiting = ref(0);
-    const frame = ref(null), screenRoot = ref(null), fitPending = ref(false);
+    const screenRoot = ref(null), fitPending = ref(false);
     const request = ref(null), form = ref(null);
     const drafts = new Map(), lastField = ref("value");
     const commits = fieldCommits();

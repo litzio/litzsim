@@ -953,10 +953,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   viewState.current ??= waveViewSession(adapter.storage, viewPath);
   // Live drawing state, read by native input handlers between React renders.
   const live = useRef({
-    sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
-    waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
+    sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0,
+    waiting: false, measuring: false, measureAgain: false, measureSeq: 0, drag: null, width: 0, closed: false,
     stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
-    drawFrame: null, frameTiming: null,
+    drawFrame: null,
     extremes: new Map(), extremesThrough: new Map(), growingRanges: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
   const result = waveOpen ? { waveFile: waveOpen.path } : circuitFile
@@ -1006,7 +1006,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => {
       live.closed = true;
       if (live.drawFrame !== null) cancelAnimationFrame(live.drawFrame);
-      live.drawFrame = live.frameTiming = null;
+      live.drawFrame = null;
     };
   }, []);
 
@@ -1293,8 +1293,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     }
   }
 
-  function drawAll(timing) {
-    if (timing) live.frameTiming = timing;
+  function drawAll() {
     if (live.drawFrame !== null) return;
     live.drawFrame = requestAnimationFrame(() => {
       live.drawFrame = null;
@@ -1304,9 +1303,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         if (canvas?.clientWidth) drawGraph(canvas, graph, live);
       }
       live.onPlotFrame?.();
-      const timing = live.frameTiming;
-      live.frameTiming = null;
-      if (timing?.seq === live.seq) shown(timing.seq, timing.sent, timing.received);
     });
   }
 
@@ -1368,7 +1364,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const view = [...live.view];
     live.waiting = true;
     setFramePending(true);
-    const sent = performance.now();
     const params = {
       ...live.target, channels, from_s: view[0], to_s: view[1], pixels,
     };
@@ -1380,7 +1375,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       coversRange ? null : extremaQuery(params, range, streaming, trace.writtenTime)
     )).then(frame => {
       if (!frame || !canApply()) return;
-      const received = performance.now();
       const { trace } = frame;
       const extrema = coversRange ? trace : frame.extrema;
       const resized = extrema && applyExtrema(extrema, streaming);
@@ -1392,7 +1386,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         measurePlotAxes();
         live.width = plotWidth();
       }
-      drawAll({ seq, sent, received });
+      drawAll();
     }).catch(failure => {
       if (canApply() && !(streaming && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
     })
@@ -1401,22 +1395,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         if (seq !== live.seq || (live.streaming && live.writtenTime > Math.max(writtenTime, live.exact?.writtenTime ?? -1))) fetchExact();
         if (!live.closed && !live.waiting) setFramePending(false);
       });
-  }
-
-  /** Record the first frame that shows the exact reply for an input (stale replies never get here). */
-  function shown(seq, sent, received) {
-    const input = live.input;
-    if (!input || input.seq !== seq) return;
-    live.input = null;
-    const drawn = performance.now();
-    requestAnimationFrame(() => {
-      const frame = performance.now();
-      live.frames += 1;
-      rootRef.current?.setAttribute("data-wave-frame", JSON.stringify({
-        n: live.frames, kind: input.kind, totalMs: frame - input.at, queuedMs: sent - input.at,
-        coreMs: received - sent, drawMs: drawn - received,
-      }));
-    });
   }
 
   /** Cursor values and statistics from the core for A (from) and B (to); a reply for older cursors is dropped. */
@@ -1452,28 +1430,27 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       });
   }
 
-  function setView(view, kind, at) {
+  function setView(view) {
     live.view = view;
     live.onView?.(view);
     live.seq += 1;
-    live.input = { seq: live.seq, kind, at };
     drawAll();
     fetchExact();
     saveView();
   }
 
-  function fullView(at) {
+  function fullView() {
     resetPlotRanges(live.autoRanges, live.graphs);
     setGraphs(list => list.map(graph => ({
       ...graph, settings: { ...graph.settings, left: { ...graph.settings.left, auto: true }, right: { ...graph.settings.right, auto: true } },
     })));
-    setView([...live.full], "full", at);
+    setView([...live.full]);
   }
 
   const minimumSpan = () => (live.run ? ((live.run.timeRange[1] - live.run.timeRange[0]) / Math.max(1, live.run.rows - 1)) * 4 : 0);
 
-  function zoomTime(factor, at, event) {
-    setView(zoomRange(live.view, factor, at, live.full, minimumSpan()), "wheel", event.timeStamp);
+  function zoomTime(factor, at) {
+    setView(zoomRange(live.view, factor, at, live.full, minimumSpan()));
   }
 
   /** Shift+wheel: zoom the graph's vertical axes about the pointer, which makes them manual. */
@@ -1506,7 +1483,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         zoomValues(graphId, factor, (box.y1 - (event.clientY - rect.top)) / (box.y1 - box.y0));
         return;
       }
-      zoomTime(factor, timeAt(box, live.view, event.clientX - rect.left), event);
+      zoomTime(factor, timeAt(box, live.view, event.clientX - rect.left));
     },
     pointerdown(graphId, canvas, event) {
       if (event.button !== 0 || !live.run) return;
@@ -1538,7 +1515,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       }
       const shift = (-delta / drag.width) * (drag.view[1] - drag.view[0]);
       const next = panRange(drag.view, shift, live.full);
-      if (next[0] !== live.view[0]) setView(next, "drag", event.timeStamp);
+      if (next[0] !== live.view[0]) setView(next);
     },
     pointerup(graphId, canvas, event) {
       if (live.drag?.moved && live.drag.cursor !== undefined) saveView();
@@ -1559,9 +1536,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     keydown(graphId, canvas, event) {
       if (!live.run) return;
       const middle = (live.view[0] + live.view[1]) / 2;
-      if (event.key === "Home") fullView(event.timeStamp);
-      else if (event.key === "+" || event.key === "=") zoomTime(1 / 1.25, middle, event);
-      else if (event.key === "-") zoomTime(1.25, middle, event);
+      if (event.key === "Home") fullView();
+      else if (event.key === "+" || event.key === "=") zoomTime(1 / 1.25, middle);
+      else if (event.key === "-") zoomTime(1.25, middle);
       else return;
       event.preventDefault();
     },
@@ -1569,7 +1546,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   function releaseDrag() {
     if (!live.drag) return;
     live.drag = null;
-    if (live.input?.seq === live.seq) live.input.seq += 1;
     live.seq += 1;
     fetchExact();
     fetchMeasure();
@@ -1730,11 +1706,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => observer.disconnect();
   }, []);
 
-  // Verification hook: the exact reply the canvases draw, for comparison with original rows.
-  useEffect(() => {
-    if (rootRef.current) rootRef.current.litzsimWave = () => live.exact;
-  });
-
   function addGraph(signals = []) {
     const id = nextId.current++;
     setGraphs(list => list.length >= MAX_GRAPHS ? list : [...list, { id, ...newWaveGraph(signals) }]);
@@ -1776,12 +1747,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   function applyTimeAxis(range, step) {
     setTimeStep(step);
-    setView(range, "axis", performance.now());
+    setView(range);
   }
 
   function autoTimeAxis() {
     setTimeStep(null);
-    setView([...live.full], "axis", performance.now());
+    setView([...live.full]);
   }
 
   function applySettings(graphId, settings, moved, all) {
@@ -1960,7 +1931,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} />}
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
-        <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
+        <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={fullView} />
         {wideHeader && <IconButton ui={ui} {...copyAll} label={copyAllLabel} />}
         <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" disabled={graphs.length >= MAX_GRAPHS} onClick={() => addGraph()} />
         <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
