@@ -3,6 +3,7 @@ import { formatSI } from "./parts.js";
 import { failureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
+import { readableRun, useRunList } from "./run-progress.jsx";
 import { observeRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 const labels = { average: "평균", rms: "RMS", minimum: "최소", maximum: "최대", ripple: "리플" };
@@ -319,37 +320,12 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const inProgress = new Set(running);
   const [selected, select] = useState(null);
   const [confirm, setConfirm] = useState(false);
-  const [listing, setListing] = useState(null);
-  const available = listing?.count === rows.length && listing.active === active ? listing.runs : null;
-  const setAvailable = runs => setListing({ runs, count: rows.length, active });
-  const [problem, setProblem] = useState("");
+  const { runs: available, showWave, error: problem } = useRunList(adapter, file, [rows.length, active, runId].join(), open);
   const current = selected === null ? null : byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");
   const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
   const errors = rows.filter(r => r.status === "failed");
-  const readable = (runs, id) => runs?.get(id)?.channels?.length && runs.get(id).rows > 0;
-  async function list() {
-    const reply = await adapter.call("runs", { file });
-    return new Map(reply.runs.map(r => [r.runId, r]));
-  }
-  useEffect(() => {
-    let live = true;
-    function refresh() {
-      list().then(runs => { if (live) { setAvailable(runs); setProblem(""); } },
-        error => { if (live) { setAvailable(null); setProblem(failureText(error)); } });
-    }
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => { live = false; window.removeEventListener("focus", refresh); };
-  }, [adapter, file, rows.length, active, runId]);
-  async function show(id) {
-    try {
-      const runs = await list();
-      setAvailable(runs);
-      if (readable(runs, id)) open(file, id);
-    } catch (error) { setProblem(failureText(error)); }
-  }
   return <>
     <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
       <strong>{"조건 " + values.length + "개"}</strong>
@@ -380,15 +356,15 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
                 n && Math.abs(n) < 0.0001 ? n.toExponential(4) : n.toFixed(4)}</td>;
             })}
             <td style={{ ...cell, ...(r?.error && r.status === "failed" && danger) }}>{state}</td>
-            <td style={cell}><ui.Button size="sm" variant="ghost" disabled={!!pruned || !readable(available, id)}
-              onClick={() => show(id)}>열기</ui.Button></td>
+            <td style={cell}><ui.Button size="sm" variant="ghost" disabled={!!pruned || !readableRun(available?.get(id))}
+              onClick={() => showWave(id)}>열기</ui.Button></td>
           </tr>;
         })}</tbody>
       </table>
     </div>
     {errors.map(r => <div key={r.caseId} style={danger}>{value(r.requested.x)} · {stages[r.stage]} 실패 · {target.op.key && r.error?.message === target.op.key + " must be positive"
       ? target.label + " 값은 0보다 커야 합니다." : failureText(r.error)}</div>)}
-    {problem && <div role="alert" style={danger}>{problem}</div>}
+    {problem && <div role="alert" style={danger}>{failureText(problem)}</div>}
     {slope && rows.map(r => r.slopes.map(s => <div style={between} key={r.caseId}>
       <strong>{value(r.requested.x)}에서 {labels[s.measure]} 기울기</strong>
       {s.reason ? <span style={danger}>{s.reason}</span> : formatSI(s.value, {

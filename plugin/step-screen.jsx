@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { coreCall, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { coreCall, failureText, fileName, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 import { CompensatorRow, editorRequest, useCompensator } from "./compensator.jsx";
 import { MapOrStep } from "./tuning-map.jsx";
-import { RunButton, useRunDisplay } from "./run-progress.jsx";
+import { RunButton, readableRun, useRunDisplay, useRunList } from "./run-progress.jsx";
 import { RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { autoRange, niceStep, ticks } from "./plot.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
@@ -219,27 +219,7 @@ function Conditions({ ui, current, loop, form, setForm }) {
 }
 
 function Results({ step, ui, adapter, file, request }) {
-  const [runs, setRuns] = useState();
-  const [error, setError] = useState();
-  async function list() {
-    const reply = await adapter.call("runs", { file });
-    return new Set(reply.runs.filter(r => r.rows > 0 && r.channels?.length).map(r => r.runId));
-  }
-  useEffect(() => {
-    if (!step.done) return;
-    let live = true;
-    const refresh = () => list().then(result => { if (live) setRuns(result); }, e => { if (live) setError(e); });
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => { live = false; window.removeEventListener("focus", refresh); };
-  }, [adapter, file, request, step.done]);
-  async function showWave(id) {
-    try {
-      const current = await list();
-      setRuns(current);
-      if (current.has(id) && !await openCircuitWaveform(adapter, file, id)) throw Error("파형 탭을 열 수 없습니다.");
-    } catch (e) { setError(e); }
-  }
+  const { runs, showWave, error } = useRunList(adapter, file, step.done && "request " + request);
   const { rows, unit } = step;
   const completed = rows.filter(r => r.status === "completed" && r.averages?.length);
   const messages = new Set(rows.flatMap(r => r.warnings.map(w => w.message)));
@@ -274,8 +254,8 @@ function Results({ step, ui, adapter, file, request }) {
       <div style={{ ...row, marginLeft: "auto" }}>
         {rows.map(r => r.runId && <div key={r.caseId} style={pair}>
           {r.rawRange && <span>마지막 주기 {r.rawRange.map(v => number(v, 4)).join("–")} {unit}</span>}
-          <ui.Button variant="ghost" size="sm" disabled={!runs?.has(r.runId)} onClick={() => showWave(r.runId)}>
-            {name(r, step)} {runs && !runs.has(r.runId) ? "원본 없음" : "파형"}</ui.Button>
+          <ui.Button variant="ghost" size="sm" disabled={!readableRun(runs?.get(r.runId))} onClick={() => showWave(r.runId)}>
+            {name(r, step)} {runs && !readableRun(runs.get(r.runId)) ? "원본 없음" : "파형"}</ui.Button>
         </div>)}
       </div>
     </div>}

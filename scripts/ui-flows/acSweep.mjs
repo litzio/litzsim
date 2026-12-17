@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkCurves, start } from "../ui-actions.mjs";
+import { button, checkRunRefresh, checkCurves, start } from "../ui-actions.mjs";
 
 export const feature = "도면에서 AC 스윕과 보상기 조정";
 export const expected = "보드선도에 이득·위상과 여유가 나오고 Kp로 예상 여유가 바뀌며 측정점 파형이 열린다";
 export const files = [
+  "plugin/run-progress.jsx",
   "plugin/editor.jsx", "plugin/ac-sweep.jsx", "plugin/ac-sweep.js", "plugin/bode-screen.jsx",
   "plugin/compensator.jsx", "plugin/compensator.js", "plugin/waveform.jsx", "plugin/waveform-screen.jsx",
 ];
@@ -35,6 +36,7 @@ export async function run(page, work, log, expect) {
   const file = readdirSync(folder).find(name => name.endsWith(".json"));
   const [point] = JSON.parse(readFileSync(join(folder, file), "utf8")).rows;
   const row = bode.getByRole("row").filter({ has: page.getByRole("cell", { name: point.frequency_Hz.toFixed(2), exact: true }) });
+  await checkRunRefresh(page, work, expect, button(row, "파형"), row.getByText("실행 정리됨"));
   await button(row, "파형").click();
   const wave = page.getByRole("tabpanel", { name: /^파형 · buck-ac-sweep/ });
   await expect(wave.getByText(/개 신호 · 원본 .*행/), "측정점 파형 열기").toBeVisible();
