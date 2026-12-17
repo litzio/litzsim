@@ -217,7 +217,7 @@ macro_rules! define_part_terminals {
         pub const PART_KINDS: &[&str] = &[$($($kind),+),+];
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(crate) enum PartKind { $($($variant),+),+ }
+        pub enum PartKind { $($($variant),+),+ }
 
         impl PartKind {
             pub(super) fn parse(name: &str) -> Option<Self> {
@@ -227,7 +227,7 @@ macro_rules! define_part_terminals {
                 }
             }
 
-            pub(super) fn as_str(self) -> &'static str {
+            pub fn as_str(self) -> &'static str {
                 match self { $($( Self::$variant => $kind, )+)+ }
             }
         }
@@ -416,7 +416,7 @@ impl std::fmt::Display for PartType {
     }
 }
 
-// String consumers include layout and solver, migrated in later steps.
+// The solver still borrows the file name.
 impl std::ops::Deref for PartType {
     type Target = str;
     fn deref(&self) -> &str {
@@ -430,6 +430,11 @@ impl PartialEq<&str> for PartType {
     }
 }
 
+impl Serialize for PartKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
 use PartKind::*;
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
@@ -437,7 +442,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
 }
 
 impl PartKind {
-    pub(super) fn definition(self) -> PartDefinition {
+    pub(crate) fn definition(self) -> PartDefinition {
         let kind = self;
         use PinKind::{Electrical, SignalInput, SignalOutput};
 
@@ -564,23 +569,35 @@ impl PartKind {
                 }
             },
             id_prefix,
-            voltage_source: matches!(kind, Dc | Sine | SignalVoltage),
+            voltage_source: match kind {
+                Dc | Sine | SignalVoltage => true,
+                SignalCurrent | Resistor | VariableResistor | Inductor | Capacitor
+                | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
+                | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+                | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+                | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+                | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
+                | InputPort | OutputPort | Subcircuit => false,
+            },
             duty_update_timing: (kind == DutyPwm).then_some("cycleStart"),
-            choices: if kind == DigitalPwm {
-                &[
+            choices: match kind {
+                DigitalPwm => &[
                     ("socEvent", &["zero", "prd"]),
                     ("shadowLoad", &["zero", "prd", "both"]),
-                ]
-            } else if matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc) {
-                &[("zeroSequence", &["off", "on"])]
-            } else if matches!(kind, AlphaBetaToDq | DqToAlphaBeta) {
-                &[("alignment", &["cos", "sin"])]
-            } else if kind == Sine {
-                &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])]
-            } else if matches!(kind, Port | InputPort | OutputPort) {
-                &[("side", &PORT_SIDES)]
-            } else {
-                &[]
+                ],
+                AbcToAlphaBeta | AlphaBetaToAbc => &[("zeroSequence", &["off", "on"])],
+                AlphaBetaToDq | DqToAlphaBeta => &[("alignment", &["cos", "sin"])],
+                Sine => &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])],
+                Port | InputPort | OutputPort => &[("side", &PORT_SIDES)],
+                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+                | DutyPwm | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter
+                | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+                | Multiply | Divide | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi
+                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Subcircuit => {
+                    &[]
+                }
             },
             arrays: if kind == TransferFunction {
                 &[
@@ -687,7 +704,13 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
             ))
         }
         Limiter | Integrator | Pi if number("min") > number("max") => {
-            let name = if kind == Limiter { "Limiter" } else if kind == Integrator { "Integrator" } else { "PI" };
+            let name = if kind == Limiter {
+                "Limiter"
+            } else if kind == Integrator {
+                "Integrator"
+            } else {
+                "PI"
+            };
             Some(("min", format!("{name} min must not exceed max")))
         }
         Carrier if !matches!(number("waveform"), 0.0 | 1.0) => Some((
@@ -761,7 +784,13 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 None
             }
         }
-        Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
+        Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos
+        | TimedSwitch | Pwm | DutyPwm | Comparator | Voltmeter | Ammeter | VoltageProbe
+        | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
+        | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+        | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => None,
     };
     match violation {
         Some((key, message)) => {

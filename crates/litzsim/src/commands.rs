@@ -1223,7 +1223,10 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 let labels: Vec<_> = layout
                     .labels
                     .iter()
-                    .filter(|label| label.terminal_id.is_some() || kind == "label")
+                    .filter(|label| {
+                        label.terminal_id.is_some()
+                            || layout.symbols[0].kind == circuit::PartKind::Label
+                    })
                     .collect();
                 previews.insert(
                     kind,
