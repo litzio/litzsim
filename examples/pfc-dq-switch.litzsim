@@ -27,17 +27,17 @@
           }
         },
         "Duty": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "x1+x2",
-            "inputCount": 2.0
+            "iconShape": "round",
+            "inputs": "++"
           }
         },
         "Ed": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "x1-x2",
-            "inputCount": 2.0
+            "iconShape": "round",
+            "inputs": "|+-"
           }
         },
         "Eq": {
@@ -283,10 +283,16 @@
           }
         },
         "Verror": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "400-x1",
-            "inputCount": 1.0
+            "iconShape": "round",
+            "inputs": "|+-"
+          }
+        },
+        "Vref": {
+          "type": "constant",
+          "parameters": {
+            "value": 400.0
           }
         },
         "bus": {
@@ -313,7 +319,7 @@
         ],
         "net11": [
           "Taglink.p",
-          "Verror.in1"
+          "Verror.in2"
         ],
         "net12": [
           "Tagdc.p",
@@ -386,7 +392,7 @@
         ],
         "net27": [
           "Mod.out",
-          "Duty.in1"
+          "Duty.in2"
         ],
         "net28": [
           "FastH.g",
@@ -416,11 +422,11 @@
         "net33": [
           "SlowHcmd.out",
           "Tagsh.p",
-          "Duty.in2"
+          "Duty.in1"
         ],
         "net34": [
-          "Duty.out",
-          "FastHcmd.plus"
+          "FastHcmd.plus",
+          "Duty.out"
         ],
         "net35": [
           "Carrier.out",
@@ -434,6 +440,10 @@
         "net37": [
           "FastLcmd.out",
           "Tagfl.p"
+        ],
+        "net38": [
+          "Vref.out",
+          "Verror.in1"
         ],
         "net4": [
           "Choke.n",
@@ -473,10 +483,10 @@
         },
         "Duty": {
           "x": 70,
-          "y": 21
+          "y": 20
         },
         "Ed": {
-          "x": 31,
+          "x": 34,
           "y": 27
         },
         "Eq": {
@@ -597,8 +607,9 @@
           "y": 0
         },
         "Taglink": {
-          "x": 6,
-          "y": 20
+          "x": 9,
+          "y": 24,
+          "mirror": "horizontal"
         },
         "Tagphase": {
           "x": 7,
@@ -631,6 +642,10 @@
         },
         "Verror": {
           "x": 14,
+          "y": 21
+        },
+        "Vref": {
+          "x": 7,
           "y": 21
         },
         "bus": {

@@ -23,10 +23,10 @@
           }
         },
         "Ed": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "x1-x2",
-            "inputCount": 2.0
+            "iconShape": "round",
+            "inputs": "|+-"
           }
         },
         "Eq": {
@@ -47,16 +47,13 @@
           }
         },
         "Idc": {
-          "type": "mathFunction",
-          "parameters": {
-            "expression": "-x1*x2",
-            "inputCount": 2.0
-          }
+          "type": "multiply",
+          "parameters": {}
         },
         "Inject": {
           "type": "signalCurrent",
           "parameters": {
-            "gain": 1.0
+            "gain": -1.0
           }
         },
         "Inverse": {
@@ -236,17 +233,20 @@
           }
         },
         "Vac": {
-          "type": "mathFunction",
-          "parameters": {
-            "expression": "x1*x2",
-            "inputCount": 2.0
-          }
+          "type": "multiply",
+          "parameters": {}
         },
         "Verror": {
-          "type": "mathFunction",
+          "type": "sum",
           "parameters": {
-            "expression": "400-x1",
-            "inputCount": 1.0
+            "iconShape": "round",
+            "inputs": "|+-"
+          }
+        },
+        "Vref": {
+          "type": "constant",
+          "parameters": {
+            "value": 400.0
           }
         },
         "bus": {
@@ -273,12 +273,12 @@
         ],
         "net11": [
           "Taglink.p",
-          "Verror.in1"
+          "Verror.in2"
         ],
         "net12": [
           "Tagdc.p",
           "Mod.in1",
-          "Vac.in2"
+          "Vac.a"
         ],
         "net13": [
           "Sense.p",
@@ -345,8 +345,8 @@
         ],
         "net27": [
           "Mod.out",
-          "Vac.in1",
-          "Idc.in1"
+          "Vac.b",
+          "Idc.a"
         ],
         "net28": [
           "Bridge.in",
@@ -361,16 +361,20 @@
           "Tagphase.p"
         ],
         "net30": [
-          "Vac.out",
-          "TagVac.p"
+          "TagVac.p",
+          "Vac.out"
         ],
         "net31": [
-          "Idc.in2",
-          "Tagig.p"
+          "Tagig.p",
+          "Idc.b"
         ],
         "net32": [
-          "Idc.out",
-          "TagIdc.p"
+          "TagIdc.p",
+          "Idc.out"
+        ],
+        "net33": [
+          "Vref.out",
+          "Verror.in1"
         ],
         "net4": [
           "Choke.n",
@@ -408,7 +412,7 @@
           "y": 4
         },
         "Ed": {
-          "x": 31,
+          "x": 34,
           "y": 27
         },
         "Eq": {
@@ -489,24 +493,27 @@
           "y": 9
         },
         "Tagdc": {
-          "x": 54,
-          "y": 25
+          "x": 56,
+          "y": 24,
+          "mirror": "horizontal"
         },
         "Tagdraw": {
           "x": 26,
           "y": 9
         },
         "Tagig": {
-          "x": 68,
-          "y": 37
+          "x": 69,
+          "y": 34,
+          "mirror": "horizontal"
         },
         "Tagline": {
           "x": 14,
           "y": 0
         },
         "Taglink": {
-          "x": 6,
-          "y": 20
+          "x": 9,
+          "y": 24,
+          "mirror": "horizontal"
         },
         "Tagphase": {
           "x": 7,
@@ -535,6 +542,10 @@
         },
         "Verror": {
           "x": 14,
+          "y": 21
+        },
+        "Vref": {
+          "x": 7,
           "y": 21
         },
         "bus": {
