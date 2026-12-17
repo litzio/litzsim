@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { clippy, compare, dependencies, screen } from './lint.mjs';
 
@@ -33,7 +34,22 @@ test('only screen entries can call Host APIs directly, Node stays in host.mjs', 
   }
 });
 
-test('count cross-module paths, including grouped imports and production code after tests', () => {
+test('only reverse dependencies count when modules split or regroup imports', () => {
+  const root = 'crates/litzsim-core/src/';
+  const paths = 'use crate::{circuit, layout, solver, waves};';
+  for (const [file, targets] of [
+    ['circuit/mod.rs', ['layout', 'solver', 'waves']],
+    ['layout/mod.rs', ['solver', 'waves']],
+    ['waves.rs', ['layout', 'solver']],
+    ['solver.rs', ['layout']],
+  ]) {
+    assert.deepEqual(rules(dependencies, root + file, paths), targets.map(to => 'dependency/' + to));
+  }
+  assert.deepEqual(rules(dependencies, root + 'solver/observe.rs',
+    'use crate::waves::Channel; use crate::circuit::Document; fn f() { crate::waves::write() }'), []);
+});
+
+test('count reverse paths, including grouped imports and production code after tests', () => {
   const source = [
     'use crate::{solver, waves::{self, Channel}, circuit::Error};',
     '// crate::layout',
@@ -47,6 +63,14 @@ test('count cross-module paths, including grouped imports and production code af
     ['dependency/solver', 'dependency/waves', 'dependency/solver', 'dependency/layout']);
   assert.deepEqual(rules(dependencies, root + 'tests.rs', source), []);
   assert.deepEqual(rules(dependencies, root + 'other.rs', '#![cfg(test)]\n' + source), []);
+});
+
+test('an unavailable Clippy fails with the installation command', () => {
+  const result = spawnSync(process.execPath, ['scripts/lint.mjs'], {
+    encoding: 'utf8', env: { ...process.env, PATH: '' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /rustup component add clippy/);
 });
 
 test('Clippy filters unrelated diagnostics and normalizes Windows input paths', () => {

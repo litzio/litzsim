@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
-import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary } from './pr-verify.mjs';
+import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary, verifyRust } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -26,8 +27,10 @@ test('reads only a fully passing local verification line', () => {
   assert.deepEqual(gate.verificationRecord(`독립 리뷰: 생략 — x\n${line}\n`), { head, main });
   assert.equal(gate.verificationRecord(line.replace('9/9', '8/9')), null);
   assert.equal(gate.verificationRecord('로컬 검증: 통과'), null);
-  const cargo = `로컬 검증: head ${head} on main ${main} — cargo Release 빌드, 시험 42/42 통과 (빌드 1.0분, 시험 3.0 s)`;
+  const cargo = `로컬 검증: head ${head} on main ${main} — cargo Release 빌드, 린트 통과, 시험 42/42 통과 (빌드 1.0분, 시험 3.0 s)`;
   assert.deepEqual(gate.verificationRecord(cargo), { head, main });
+  assert.equal(gate.verificationRecord(cargo.replace('린트 통과, ', '')), null);
+  assert.equal(gate.verificationRecord(cargo.replace('린트 통과', '린트 실패')), null);
   assert.equal(gate.verificationRecord(cargo.replace('42/42', '41/42')), null);
   const plugin = cargo.replace('42/42 통과', '42/42 통과, 플러그인 시험 2/2 통과');
   assert.deepEqual(gate.verificationRecord(plugin), { head, main });
@@ -64,6 +67,24 @@ test('accepts a docs-only record only for the current head and main', () => {
   assert.deepEqual(gate.verificationProblems(line, head, main), []);
   assert.match(gate.verificationProblems(line, 'c'.repeat(40), main)[0], /PR head is c{10}/);
   assert.match(gate.verificationProblems(line, head, 'd'.repeat(40))[0], /origin\/main is d{10}/);
+});
+
+test('lint runs on the merged tree after build and a failure stops verification', () => {
+  const commands = [];
+  verifyRust('merged', (_, command, args, { cwd, env }) => {
+    assert.equal(cwd, 'merged');
+    assert.equal(env.CARGO_TARGET_DIR, path.join('merged', 'target'));
+    commands.push([command, ...args]);
+  });
+  assert.deepEqual(commands, [
+    ['cargo', 'build', '--release', '--workspace', '--all-targets'],
+    [process.execPath, 'scripts/lint.mjs'],
+    ['cargo', 'test', '--release', '--workspace'],
+  ]);
+  assert.throws(() => verifyRust('merged', label => {
+    if (label === 'lint') throw new Error('lint failed');
+    assert.equal(label, 'cargo build');
+  }), /lint failed/);
 });
 
 test('sums every cargo test result line', () => {

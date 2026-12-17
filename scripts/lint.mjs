@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 
@@ -127,15 +127,25 @@ function production(source) {
   return result;
 }
 
+// Only reverse references have a budget. Splitting callers that consume circuit
+// data or emit solver output to waves must not require new allowances.
+const reverse = {
+  circuit: ['layout', 'solver', 'waves'],
+  layout: ['solver', 'waves'],
+  waves: ['solver', 'layout'],
+  solver: ['layout'],
+};
+
 export function dependencies(file, source, report) {
   const path = file.slice(core.length).replace(/\.rs$/, '').split('/');
   const from = path[0];
-  const modules = ['circuit', 'layout', 'solver', 'waves'];
-  if (!modules.includes(from) || path.includes('tests')) return;
+  if (!Object.hasOwn(reverse, from) || path.includes('tests')) return;
   const depth = path.length - Number(path.at(-1) === 'mod');
   const words = production(source);
   const record = to => {
-    if (to === '*' || (modules.includes(to) && to !== from)) report(file, 'dependency/' + to);
+    for (const target of reverse[from]) {
+      if (to === '*' || to === target) report(file, 'dependency/' + target);
+    }
   };
   for (let i = 0; i < words.length; i++) {
     if (words[i + 1] !== '::') continue;
@@ -192,6 +202,10 @@ export function collect() {
 }
 
 if (import.meta.main) {
+  if (spawnSync('cargo', ['clippy', '--version'], { stdio: ['ignore', 'ignore', 'inherit'] }).status !== 0) {
+    console.error('Clippy를 실행할 수 없습니다. 현재 툴체인에 `rustup component add clippy`로 설치하세요.');
+    process.exit(1);
+  }
   const errors = compare(JSON.parse(read(baseline)), collect());
   for (const error of errors) console.error(error);
   if (errors.length) process.exitCode = 1;
