@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
 async function start(page, work, action) {
@@ -49,15 +51,36 @@ function observeTrace(canvas) {
   };
 }
 
+async function waitForRun(circuit) {
+  const status = circuit.getByRole("status").filter({ hasText: /^(완료|실행 실패|중지됨)/ });
+  const progress = circuit.getByRole("progressbar", { name: "해석 진행", exact: true });
+  const started = performance.now();
+  let lastProgress = started, highest = 0;
+  do {
+    if (await status.count()) {
+      const result = await status.textContent();
+      if (!result.startsWith("완료")) throw new Error(result);
+      return;
+    }
+    // The progress element appears only for longer runs. Its value retains
+    // advances too small to change the rounded percentage on the button.
+    const value = await progress.evaluateAll(elements => elements[0]?.value);
+    if (value > highest) {
+      highest = value;
+      lastProgress = performance.now();
+    }
+    await delay(250);
+  } while (performance.now() - lastProgress < 10_000 && performance.now() - started < 120_000);
+  throw new Error(`Run timed out at ${highest * 100}% after ${Math.round(performance.now() - started)} ms`);
+}
+
 async function waveform(page, work, log) {
   await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: "buck.litzsim", exact: true });
   await button(circuit, "부품").click();
   await circuit.getByRole("button", { name: /^속성 패널 숨기기/ }).click();
   await button(circuit, "실행").click();
-  const status = circuit.getByRole("status").filter({ hasText: /^(완료|실행 실패|중지됨)/ });
-  await status.waitFor({ state: "attached" });
-  if (!(await status.textContent()).startsWith("완료")) throw new Error(await status.textContent());
+  await waitForRun(circuit);
   await button(circuit, "파형 보기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   await button(circuit, "전체 보기").click();
