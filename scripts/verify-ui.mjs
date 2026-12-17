@@ -5,24 +5,48 @@ import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, 
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { flows } from "./ui-flows.mjs";
+import { affectedFlows, flows } from "./ui-flows.mjs";
 
 const revision = "2d3835b9217a7d641b0601a5b008a4f051e46910";
 const root = resolve(import.meta.dirname, "..");
 const tmp = join(root, "tmp");
 const source = join(tmp, "lz-" + revision.slice(0, 10));
 const cli = join(source, "packages/cli/dist/cli.mjs");
-const flow = process.argv[2] ?? "waveform";
-if (!Object.hasOwn(flows, flow)) throw new Error("Choose " + Object.keys(flows).join(", "));
+
+function select(args) {
+  if (args.length === 1 && args[0] === "--list") {
+    for (const [id, flow] of flows) console.log(`${id}  ${flow.feature} — ${flow.expected}\n  ${flow.files.join(", ")}`);
+    return [];
+  }
+  if (args.length === 1 && args[0] === "--all") return [...flows.keys()];
+  if (args.length === 1 && args[0] === "--changed") {
+    const paths = args => execFileSync("git", [...args, "-z", "--", "plugin"], { cwd: root, encoding: "utf8" }).split("\0");
+    const changed = [...paths(["diff", "--name-only", "--no-renames", "origin/main"]),
+      ...paths(["ls-files", "--others", "--exclude-standard"])]
+      .filter(file => file && !file.endsWith(".test.mjs"));
+    const { selected, uncovered } = affectedFlows(changed);
+    for (const file of uncovered) console.log("No flow covers " + file);
+    console.log("Selected: " + (selected.join(", ") || "(none)"));
+    return selected;
+  }
+  for (const id of args) {
+    if (!flows.has(id)) throw new Error("Choose --list, --all, --changed or " + [...flows.keys()].join(", "));
+  }
+  return args.length ? [...new Set(args)] : ["waveform"];
+}
+
+const selected = select(process.argv.slice(2));
+if (!selected.length) process.exit(0);
+
 mkdirSync(tmp, { recursive: true });
-const output = mkdtempSync(join(tmp, flow + "-"));
+const output = mkdtempSync(join(tmp, "verify-ui-"));
 const log = message => {
   console.log(message);
   appendFileSync(join(output, "verify.log"), message + "\n");
 };
 const start = performance.now();
 let interrupted = false;
-let browser, page, host, identity, origin, runtime;
+let browser, host, identity, origin, runtime;
 process.on("SIGINT", () => {
   interrupted = true;
   process.exitCode = 130;
@@ -115,33 +139,63 @@ async function verify() {
     TEMP: runtime, TMP: runtime,
   });
   await step("Host", () => launch(work, env));
+  const pluginCommand = (action, target) =>
+    execFileSync(process.execPath, [cli, "plugins", action, target, "--host", origin, "--json"],
+      { cwd: runtime, env, encoding: "utf8" });
   await step("Plugin", () => {
     const plugin = join(env.LITZIO_DATA_DIR, "plugins/litzsim");
     cpSync(join(root, "target/plugin/litzsim"), plugin, { recursive: true });
-    const result = execFileSync(process.execPath, [cli, "plugins", "install", plugin, "--host", origin, "--json"],
-      { cwd: runtime, env, encoding: "utf8" });
-    writeFileSync(join(output, "install.json"), result);
+    writeFileSync(join(output, "install.json"), pluginCommand("install", plugin));
   });
+  process.env.TEMP = process.env.TMP = runtime;
+  const { chromium, expect } = createRequire(join(source, "package.json"))("@playwright/test");
   await step("Edge", async () => {
-    process.env.TEMP = process.env.TMP = runtime;
-    const { chromium } = createRequire(join(source, "package.json"))("@playwright/test");
-    browser = await chromium.launchPersistentContext(join(runtime, "profile"), {
-      channel: "msedge", headless: false, locale: "ko-KR", colorScheme: "light",
-      viewport: { width: 1440, height: 900 }, handleSIGINT: false,
-    });
-    page = browser.pages()[0];
+    browser = await chromium.launch({ channel: "msedge", headless: false, handleSIGINT: false });
+  });
+  for (const id of selected) {
+    if (interrupted) break;
+    // Browser contexts isolate tabs and preferences. Plugin storage belongs to the Host.
+    pluginCommand("storage-clear", "local.litzsim");
+    const folder = join(work, id, "work");
+    mkdirSync(folder, { recursive: true });
+    await step(id, () => verifyFlow(id, folder, expect));
+  }
+}
+
+async function verifyFlow(id, work, expect) {
+  const evidence = join(output, id);
+  mkdirSync(evidence);
+  const context = await browser.newContext({
+    locale: "ko-KR", colorScheme: "light", viewport: { width: 1440, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
     page.setDefaultTimeout(10000);
-    const errors = join(output, "console.log");
+    const errors = join(evidence, "console.log");
     writeFileSync(errors, "");
     page.on("console", msg => {
       if (msg.type() === "error") appendFileSync(errors, msg.text() + "\n");
     });
     page.on("pageerror", error => appendFileSync(errors, error.stack + "\n"));
     await page.goto(origin);
-  });
-  const result = await step(flow, () => flows[flow](page, work, log));
-  if (result) log(result);
-  await step("Capture", () => page.screenshot({ path: join(output, "screen.png") }));
+    const result = await flows.get(id).run(page, work, log, expect);
+    if (result) log(result);
+    await page.screenshot({ path: join(evidence, "screen.png") });
+    log("PASS " + id);
+  } catch (error) {
+    if (interrupted) throw error;
+    process.exitCode = 1;
+    log(`FAIL ${id}: ${error.stack}`);
+    const page = context.pages()[0];
+    if (page) {
+      for (const alert of await page.getByRole("alert").allTextContents().catch(() => [])) log(alert);
+      const snapshot = await page.locator("body").ariaSnapshot().catch(() => "");
+      writeFileSync(join(evidence, "failure.txt"), snapshot);
+      await page.screenshot({ path: join(evidence, "failure.png") }).catch(() => {});
+    }
+  } finally {
+    await context.close();
+  }
 }
 
 try {
@@ -149,12 +203,6 @@ try {
 } catch (error) {
   process.exitCode = interrupted ? 130 : 1;
   log(interrupted ? "Ctrl+C" : error.stack);
-  if (page && !page.isClosed()) {
-    for (const alert of await page.getByRole("alert").allTextContents().catch(() => [])) log(alert);
-    const snapshot = await page.locator("body").ariaSnapshot().catch(() => "");
-    writeFileSync(join(output, "failure.txt"), snapshot);
-    await page.screenshot({ path: join(output, "failure.png") }).catch(() => {});
-  }
 } finally {
   const at = performance.now();
   try {

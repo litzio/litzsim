@@ -6,21 +6,25 @@ Windows x64에서 Edge, Node.js 24.22.3, pnpm 12.5.1, Git, [Rust GNU 툴체인](
 node scripts/verify-ui.mjs
 ```
 
-[실행 스크립트](../../scripts/verify-ui.mjs)는 매번 `cargo xtask plugin`을 실행한다. 처음에는 [고정한 Litzio](https://github.com/litzio/litzio/commit/2d3835b9217a7d641b0601a5b008a4f051e46910)를 내려받아 별도 작업 트리에서 잠금 파일대로 설치하고 Editor와 CLI를 빌드한다. 다음부터는 같은 빌드와 그 안의 Playwright를 쓴다. Host는 전용 루프백 포트와 빈 폴더로, Edge는 새 프로필로 열린다. 실행 종료나 Ctrl+C 때 창과 Host를 닫고 세션 폴더를 지운다.
+[실행 스크립트](../../scripts/verify-ui.mjs)는 실행할 흐름이 있으면 한 번 `cargo xtask plugin`을 실행한다. 처음에는 [고정한 Litzio](https://github.com/litzio/litzio/commit/2d3835b9217a7d641b0601a5b008a4f051e46910)를 내려받아 별도 작업 트리에서 잠금 파일대로 설치하고 Editor와 CLI를 빌드한다. 다음부터는 같은 빌드와 그 안의 Playwright를 쓴다. 한 명령에서 Host와 Edge는 한 번만 시작한다. 각 흐름에는 전용 작업 폴더와 새 브라우저 컨텍스트를 주고, 전용 Host의 LitzSim 저장소도 매번 비운다. 실행 종료나 Ctrl+C 때 창과 Host를 닫고 세션 폴더를 지운다.
 
-출력 첫 줄의 증거 폴더에서 `screen.png`, 단계별 시간(`verify.log`), 브라우저 오류(`console.log`), `host.log`, 설치 응답(`install.json`)을 확인한다. 실패하면 종료 코드가 0이 아니며 열린 페이지가 있으면 `failure.png`와 접근성 트리(`failure.txt`)도 남긴다. 로그와 실패 화면에는 로컬 정보가 들어갈 수 있다.
+출력의 `Evidence` 폴더에 단계별 시간(`verify.log`), `host.log`, 설치 응답(`install.json`)이 남는다. 각 흐름의 하위 폴더에는 캡처(`screen.png`)와 브라우저 오류(`console.log`)가 남는다. 실패한 페이지는 `failure.png`와 접근성 트리(`failure.txt`)를 남긴다. 남은 흐름은 계속 실행하며 하나라도 실패하면 종료 코드는 0이 아니다. 로그와 실패 화면에는 로컬 정보가 들어갈 수 있다.
 
 ## 기능 지도
 
-[자리 지도](../ui-rules.md#자리-지도) · [직접 조작하는 코드](../../scripts/ui-flows.mjs)
+```powershell
+node scripts/verify-ui.mjs --list
+node scripts/verify-ui.mjs editHistory variables
+node scripts/verify-ui.mjs --all
+node scripts/verify-ui.mjs --changed
+```
 
-| 사용자 이름 | 들어가는 방법과 찾는 기준 | 관련 파일 |
-| --- | --- | --- |
-| 예제 회로 | 탐색기에서 **폴더 열기…** → **경로 입력**으로 전용 폴더 열기 → 작업 막대 **LitzSim** → 단추 **개루프 벅 컨버터 사본 만들기** → 대화상자 **만들기** | [시작 화면](../../plugin/start-screen.jsx) · [회로 만들기](../../plugin/editor.jsx) |
-| 실행과 파형 보기 | 탭 패널 **buck.litzsim** → 단추 **실행** → 상태 **완료** → **파형 보기** → 탭 패널 **파형 · buck.litzsim** → **그래프 1에 신호 추가** → 체크 상자 **VC_V** → Esc | [실행 상태](../../plugin/run-progress.jsx) · [그래프](../../plugin/waveform.jsx) |
-| 빠른 삽입 | 시작 화면에서 미리보기가 뜨면 **새 회로…** → **만들기** → 응용 프로그램 **회로도 편집 영역**의 빈 격자 더블클릭 → 텍스트 상자 **삽입할 소자 검색**에 초점 → Esc | [편집기](../../plugin/editor.jsx) |
-| 도선 삭제 | **폐루프(이중루프) 벅 컨버터 사본 만들기** → **만들기** → **전체 보기** → 두 소자와 도선 복수 선택 → 도선 우클릭 → 메뉴 항목 **도선 삭제**. SVG는 `data-part`와 `data-net`으로 찾는다. | [편집기](../../plugin/editor.jsx) |
+- `--list`는 [흐름 파일](../../scripts/ui-flows/)에서 이름, 확인할 결과, 관련 파일을 읽어 출력한다. 빌드나 Host 실행은 하지 않는다. 화면에서 각 기능의 위치는 [자리 지도](../ui-rules.md#자리-지도)를 본다.
+- 이름을 나열하면 지정한 순서로, `--all`은 모든 흐름을 파일 이름순으로 실행한다. 인자가 없으면 `waveform`으로 개루프 벅을 실행해 첫 그래프의 VC_V 선을 확인한다. 파형의 수치 정확도는 판정하지 않는다.
+- `--changed`는 로컬 `origin/main`과 현재 작업 트리에서 달라진 `plugin/` 파일을 기준으로 고른다. 추적하지 않는 새 파일도 포함하고 무시된 파일과 `*.test.mjs`는 제외한다. 어떤 흐름도 덮지 않는 파일은 이름을 표시한다. 해당 흐름이 없으면 빌드 없이 끝난다.
 
-기본 흐름 `waveform`은 첫 그래프에서 VC_V를 켠 뒤 시간과 값이 변하는 표본을 선으로 그린 호출을 검사한다. 파형의 수치 정확도는 판정하지 않는다. 다른 두 흐름은 명령 끝에 `quickInsert` 또는 `wireMenu`를 붙인다.
+### 흐름 추가
 
-흐름을 추가하려면 `scripts/ui-flows.mjs`에 `async function myFlow(page, work, log)`를 작성하고 맨 아래 `flows`에 등록한다. `await start(page, work, "새 회로…")`로 시작하면 빈 회로의 도면을 돌려받는다. 역할과 이름으로 대상을 찾고, 기대한 결과가 아니면 오류를 던진다. `node scripts/verify-ui.mjs myFlow`로 실행해 캡처를 확인한 뒤 위 표에 추가한다.
+[scripts/ui-flows/quickInsert.mjs](../../scripts/ui-flows/quickInsert.mjs)처럼 `scripts/ui-flows/<이름>.mjs` 파일 하나를 만든다. 파일 이름이 실행 이름이다. 사용자 기능 `feature`, 성공 조건 `expected`, 관련 파일 경로 배열 `files`, 비동기 함수 `run(page, work, log, expect)`를 내보낸다.
+
+[공통 조작](../../scripts/ui-actions.mjs)의 `await start(page, work, "새 회로…")`는 빈 회로의 도면을 돌려준다. 역할과 이름으로 대상을 찾고 화면이 바뀔 때까지 기다린다. 결과는 Playwright의 `expect`로 확인하거나 오류를 던진다. `node --test "scripts/*.test.mjs"`로 선언과 파일 경로를 검사하고 `node scripts/verify-ui.mjs <이름>`으로 실행해 캡처를 확인한다.
