@@ -13,7 +13,7 @@ import {
   openCircuitWaveform, panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -282,11 +282,7 @@ function PartValuePopover({ session, fields, close, restore }) {
         if (event.target.matches("input, select")) lastField.current = event.target;
       }}
       onSubmit={event => event.preventDefault()}
-      onKeyDown={event => {
-        if (event.key !== "Enter" || isComposing(event)) return;
-        event.preventDefault();
-        if (!event.repeat) void dismiss("enter");
-      }}>
+      onKeyDown={fieldKeys(event => { if (!event.repeat) void dismiss("enter"); })}>
       <span className="type-item-name">{id} · {partLabel(sheet.document.parts[id].type)}</span>
       <FieldCommits.Provider value={commits}>
         <PartValueDrafts.Provider value={drafts}>
@@ -2272,7 +2268,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function onQuickInsertKey(event) {
     event.stopPropagation();
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === "Escape") closeQuickInsert();
     else if (event.key === "Enter") insertQuickPart(quickParts[quickInsert.index]);
     else if (event.key === "ArrowUp" || event.key === "ArrowDown") {

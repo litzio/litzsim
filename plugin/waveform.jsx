@@ -1,4 +1,5 @@
 import React from "react";
+import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
@@ -102,12 +103,10 @@ function SignalEdit({ ui, signal, onSignal, close }) {
       {unit ? `${signal.name} (${unit})` : signal.name}</span>
     <ui.Input compact size={1} autoFocus aria-label={`${signal.name} 표시 이름`} placeholder={signal.name}
       value={draft} autoComplete="off" spellCheck={false} onFocus={event => event.currentTarget.select()}
-      onChange={event => setDraft(event.target.value)} onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.key !== "Enter") return;
-        event.preventDefault();
+      onChange={event => setDraft(event.target.value)} onKeyDown={fieldKeys(() => {
         onSignal(item => [renamePlotSignal(item, draft)]);
         close();
-      }} />
+      })} />
     <div role="group" aria-label="축" style={styles.pair}>
       {AXES.map(axis => <ui.Button key={axis} size="sm" variant={signal.axis === axis ? "outline" : "ghost"}
         aria-pressed={signal.axis === axis} style={{ flex: 1 }}
@@ -257,6 +256,12 @@ function MenuButton({ ui, icon, danger, style, children, ...props }) {
   </ui.Button>;
 }
 
+const closeOnEscape = close => event => {
+  if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
+  event.stopPropagation();
+  close();
+};
+
 function WavePopover({ ui, icon, triggerStyle, label, hint, side, align, compact, menuStyle = styles.menu, children, ...props }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
@@ -268,12 +273,7 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, align, compact
     <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} hint={hint} {...props} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} compact={compact} align={align} label={label}>
-      {open && <div style={menuStyle} onKeyDown={event => {
-        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          event.stopPropagation();
-          close();
-        }
-      }}>{children(close)}</div>}
+      {open && <div style={menuStyle} onKeyDown={closeOnEscape(close)}>{children(close)}</div>}
     </ui.Popover>
   </>;
 }
@@ -342,12 +342,10 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
 
   return <>
     <ui.Input compact autoFocus size={1} type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색"
-      value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.key !== "Enter") return;
-        event.preventDefault();
+      value={query} onChange={event => setQuery(event.target.value)} onKeyDown={fieldKeys(() => {
         const first = matches.find(channel => !selected.has(channel.name));
         if (first) onSelect([first], true);
-      }} />
+      })} />
     <div style={{ ...signalRow, borderTop: "none", justifyContent: "space-between" }}>
       <label style={{ ...styles.pair, fontWeight: "var(--font-weight-semibold)" }}>
         <input type="checkbox" style={signalCheck} checked={all} disabled={!matches.length}
@@ -405,12 +403,7 @@ function LegendLabel({ ui, signal, onSignal, onReveal }) {
       <span className="litzsim-wave-hint" aria-hidden="true">{text}</span>
     </button>
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side="bottom" align="start" compact label={`${signal.name} 신호 설정`}>
-      {open && <div onKeyDown={event => {
-        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-          event.stopPropagation();
-          close();
-        }
-      }}>
+      {open && <div onKeyDown={closeOnEscape(close)}>
         <SignalEdit ui={ui} signal={signal} onSignal={onSignal} close={close} />
         {onReveal && <ui.Button size="sm" variant="ghost" onClick={() => { close(); onReveal(); }}>회로에서 보기</ui.Button>}
       </div>}
@@ -729,9 +722,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
         setDraft(current => ({ ...current, [key]: text }));
         setProblems(current => ({ ...current, [key]: undefined }));
       }}
-      onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); apply(); }
-      }} />
+      onKeyDown={fieldKeys(apply)} />
     <span>s</span>
     </span>
   </React.Fragment>;

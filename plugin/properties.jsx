@@ -7,7 +7,7 @@ import {
   PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
-import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
+import { fieldKeys, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
@@ -91,10 +91,12 @@ function useValueDraft({ shown, document, owner, restoreVersion, variableRename,
       return !result?.problem;
     });
   }
+  const compact = React.useContext(CompactValues);
   const failure = feedback?.problem;
   const problem = failure ? expressionProblem(failure) : null;
   const target = batch && failure?.targetId;
   return {
+    onKeyDown: fieldKeys(submit, compact ? undefined : () => change(null)),
     draft: draft?.text ?? shown, change, submit, hasDraft: () => field.current.draft !== null,
     problem: target && !problem.includes(target) ? `${target}: ${problem}` : problem,
     notice: feedback?.notices?.join(" "),
@@ -142,10 +144,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
       compact={compact || undefined} size={compact ? 1 : undefined} title={compact && resultText || undefined}
       data-circuit-draft={draft !== shown || undefined}
       placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
-      onKeyDown={event => {
-        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
-        if (event.key === "Escape" && !compact) change(null);
-      }} />
+      onKeyDown={submission.onKeyDown} />
   </ValueField>;
 }
 
@@ -227,7 +226,8 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
   const [problem, setProblem] = React.useState(null);
   const owner = React.useRef(id);
   const fieldCommit = useFieldCommit();
-  React.useEffect(() => { owner.current = id; setDraft(value); setProblem(null); fieldCommit.clear(); }, [id, value]);
+  function change(text) { setDraft(text); setProblem(null); fieldCommit.clear(); }
+  React.useEffect(() => { owner.current = id; change(value); }, [id, value]);
   function commit() {
     if (draft === value) return;
     return fieldCommit.run(async () => {
@@ -241,13 +241,8 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
     <ui.Input value={draft} disabled={disabled} aria-invalid={problem ? true : undefined}
       data-circuit-draft={draft !== value || undefined}
       data-name={labelText === undefined ? id : undefined} data-parameter={labelText === undefined ? undefined : "text"}
-      spellCheck={false} autoComplete="off" onChange={event => {
-        setDraft(event.target.value); setProblem(null); fieldCommit.clear();
-      }} onBlur={commit}
-      onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { setDraft(value); setProblem(null); fieldCommit.clear(); }
-      }} />
+      spellCheck={false} autoComplete="off" onChange={event => change(event.target.value)}
+      onBlur={commit} onKeyDown={fieldKeys(commit, () => change(value))} />
     {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
   </label>;
 }
@@ -299,10 +294,7 @@ function SumProperties({ ui, fields, scope, disabled }) {
     <ValueField text={inputField.label} below={problem && <FormulaProblem message={problem} />}>
       <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!problem}
         data-circuit-draft={draft !== inputs || undefined}
-        onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={event => {
-          if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
-          if (event.key === "Escape" && !compact) change(null);
-        }} />
+        onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={submission.onKeyDown} />
     </ValueField>
     <ParameterField ui={ui} scope={scope} field={shape} disabled={disabled} />
   </>;
@@ -324,10 +316,7 @@ function ArrayField({ ui, name, value, scope, disabled }) {
   </>}>
     <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
       data-circuit-draft={draft !== shown || undefined}
-      onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={event => {
-        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
-        if (event.key === "Escape" && !compact) change(null);
-      }} />
+      onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={submission.onKeyDown} />
   </ValueField>;
 }
 
