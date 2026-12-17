@@ -92,7 +92,17 @@ jobs:
           });
       - name: Test plugin with release CLI
         if: steps.docs.outputs.result != 'true'
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: node --test --test-reporter=tap "plugin/*.test.mjs"
+      - name: Compare example saves on both drives
+        if: steps.docs.outputs.result != 'true'
+        run: |
+          node --test --test-reporter=tap --test-name-pattern="every example survives" plugin/rules.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          node --test --test-reporter=tap --test-name-pattern="every example survives" plugin/rules.test.mjs
       - name: Test repository and skill scripts
         if: steps.docs.outputs.result != 'true'
         run: node --test --test-reporter=tap "scripts/*.test.mjs" ".agents/skills/*/scripts/*.test.mjs"
