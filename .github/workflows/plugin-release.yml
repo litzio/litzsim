@@ -27,6 +27,10 @@ jobs:
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - name: Check tag and package plugin
         run: cargo xtask plugin --zip --tag $env:GITHUB_REF_NAME
+      - name: Build reference CLI
+        run: cargo build --release --locked --package litzsim --target-dir target
+      - name: Compare packaged and release waveforms
+        run: node scripts/check-dist-waveforms.mjs
       - name: Create a new Release with both assets
         env:
           GH_TOKEN: ${{ github.token }}

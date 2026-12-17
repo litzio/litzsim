@@ -36,7 +36,7 @@ cargo xtask plugin
 2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
 3. 작업 막대에서 **LitzSim**을 엽니다. 처음에는 **예제**가 열립니다. 도면이 있는 카드를 눌러 사본을 만들거나 **새 회로…**로 파일을 만듭니다. 기존 회로는 Litzio에서 해당 폴더를 열고 탐색기에서 `.litzsim` 파일을 누르면 편집 탭에서 바로 열립니다.
 
-`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.56.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. [배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)을 만들 때는 `cargo xtask plugin --zip`을 실행합니다. 전체 링크 최적화로 첫 빌드가 더 오래 걸립니다([작업 4개 기준 CLI 빌드 80초 → 213초](https://github.com/litzio/litzsim/issues/904)). 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.56.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 ### `link.exe`를 찾을 수 없을 때
 
