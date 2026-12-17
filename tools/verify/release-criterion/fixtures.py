@@ -42,8 +42,10 @@ def solver_fixture(name):
 
 def cases():
     dual = example("buck-dual-loop")
+    parameters(dual, "L1", initialCurrent_A=0.25)
     parameters(dual, "LOAD", before=100, after=100)
     pi = example("buck-analog-pi")
+    parameters(pi, "L1", initialCurrent_A=1.85)
     for part in ("R1", "R2"):
         parameters(pi, part, resistance_ohm=200)
     boost = example("boost-dcm")

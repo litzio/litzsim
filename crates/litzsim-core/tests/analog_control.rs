@@ -1991,11 +1991,13 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
 #[test]
 fn comparator_pi_buck_tracks_five_volts_through_a_ccm_load_step() {
     let example = include_bytes!("../../../examples/buck-analog-pi.litzsim");
-    let published = Document::from_bytes(example).unwrap();
-    let mut finer: Value = serde_json::from_slice(example).unwrap();
-    assert_eq!(finer["simulation"]["timeStep_s"], json!(PERIOD / 128.0));
-    finer["simulation"]["timeStep_s"] = json!(PERIOD / 512.0);
-    for (intervals, circuit) in [(128, published), (512, document(&finer))] {
+    let mut input: Value = serde_json::from_slice(example).unwrap();
+    // Keep the original CCM operating point for both time steps.
+    input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.85);
+    assert_eq!(input["simulation"]["timeStep_s"], json!(PERIOD / 128.0));
+    for intervals in [128, 512] {
+        input["simulation"]["timeStep_s"] = json!(PERIOD / f64::from(intervals));
+        let circuit = document(&input);
         let start = std::time::Instant::now();
         let wave = simulate(&circuit, || false).unwrap();
         println!(
