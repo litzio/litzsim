@@ -144,3 +144,23 @@ export async function checkCurves(plot, expect, label) {
       && getComputedStyle(path).stroke !== "none";
   }).length), { message: label }).toBe(2);
 }
+
+// Keep one core operation in flight while the user continues editing.
+export async function holdOperation(page, operation, expect) {
+  let held;
+  const url = "**/api/plugins*";
+  const intercept = async route => {
+    if (held || !route.request().postDataJSON()?.operation?.endsWith("." + operation)) return route.continue();
+    held = route;
+  };
+  await page.route(url, intercept);
+  return async during => {
+    await expect.poll(() => Boolean(held), operation + " 요청").toBe(true);
+    const data = held.request().postDataJSON();
+    const before = JSON.stringify(data);
+    await during(data.input);
+    const postData = JSON.stringify(data);
+    await held.continue(postData === before ? {} : { postData });
+    await page.unroute(url, intercept);
+  };
+}

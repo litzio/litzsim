@@ -48,17 +48,6 @@ export async function apply(sheet, ops) {
   return { document: response.document, revision: response.layout.revision, layout: response.layout };
 }
 
-// Run the screen's JSX-free functions in isolation.
-export function sourceFunction(source, name) {
-  const head = new RegExp(`^ *(?:async )?function ${name}\\(`, "m").exec(source);
-  assert.ok(head, name);
-  const body = source.slice(head.index);
-  const indent = /^ */.exec(body)[0];
-  const end = new RegExp(`^${indent}}$`, "m").exec(body);
-  assert.ok(end, name);
-  return body.slice(0, end.index + end[0].length);
-}
-
 export function memoryStorage() {
   const kept = new Map();
   return { kept, get: async key => kept.get(key), set: async (key, value) => { kept.set(key, structuredClone(value)); } };

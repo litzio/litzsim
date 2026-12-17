@@ -3,7 +3,7 @@ import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
+  addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
@@ -1757,7 +1757,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     setEditing(null);
   }
 
-  const choices = (circuitFile ? runs : runs?.filter(item => item.state === "completed")) ?? [];
+  const choices = waveformChoices(runs, circuitFile);
   const runOptions = choices.map(item => {
     const date = new Date(item.startedAt);
     const time = date.toLocaleTimeString("ko-KR", runClock);

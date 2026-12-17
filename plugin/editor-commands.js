@@ -1,0 +1,132 @@
+import { repeatSettings } from "./compensator.js";
+import { failureText, isDiskDirty, openCircuitWaveform, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
+import { activeRun, observeRun, RUN_REVEAL_MS } from "./run-progress.js";
+
+// File-bound tabs keep the Host's exact spelling of the path.
+export function circuitTab(file) {
+  return ["main", { file }];
+}
+
+export function waveformTab(file, { ifAbsent, preserveFocus } = {}) {
+  return [WAVEFORM_SCREEN, { beside: true, file, ifAbsent, preserveFocus }];
+}
+
+export function fileCommands({ adapter, perform, setError }) {
+  function openCircuit() {
+    perform(async () => {
+      const path = await adapter.pickCircuit();
+      if (path) openCircuitTab(path);
+    }, { switchCircuit: true });
+  }
+
+  function openCircuitTab(path) {
+    if (!adapter.openCircuit(path)) setError("회로 탭을 열 수 없습니다. 탐색기에서 회로를 열어 주세요.");
+  }
+
+  return { openCircuit, openCircuitTab };
+}
+
+export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, adapter, updateStorage, waiting, rememberRecentCircuit }) {
+  const saved = await withCommittedInputs(async () => {
+    if (!(await refreshDisk())) return;
+    const { sheet: current, storage } = latest.current;
+    const { file, disk } = storage;
+    if (disk.confirmOverwrite && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
+      title: "디스크의 회로를 덮어쓸까요?",
+      message: "다른 곳에서 저장한 변경을 화면의 회로로 덮어씁니다.",
+      confirmLabel: "덮어쓰기",
+    }))) return;
+    try {
+      const saved = await adapter.call("save", {
+        file, document: current.rootDocument, expectedDiskRevision: disk.diskRevision,
+      });
+      updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
+      rememberRecentCircuit(file);
+      return true;
+    } catch (failure) {
+      if (failure.code === "diskRevisionConflict") await refreshDisk();
+      throw failure;
+    }
+  });
+  // A queued edit may have arrived while the core was writing the saved snapshot.
+  const { sheet: current, storage } = latest.current;
+  return Boolean(saved && waiting.current === 0 && !isDiskDirty(current.revision, storage));
+}
+
+export async function runTuningCommand(message, {
+  latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
+}) {
+  const hasDraft = () => latest.current.tuningDraftPending || !!screenRoot.current?.querySelector("[data-circuit-draft]");
+  const notice = "회로 탭에 입력 중인 값이 있습니다. 확정하거나 취소한 뒤 다시 적용하세요.";
+  if (hasDraft()) return notice;
+  const ok = await withCommittedInputs(async () => {
+    if (hasDraft() || !await refreshDisk({ hasDraft })) return;
+    const { sheet: current, storage } = latest.current;
+    const { token, sweepId, revision } = message;
+    if (!sameFile(storage.file, message.file) || current.revision !== revision) return;
+    const needsSweep = message.type !== "applyTuning" || sweepId != null;
+    if (needsSweep && (!ac.result?.done || sweepId !== ac.result.sweepId)) return;
+    const plan = message.mapId
+      ? await adapter.call("mapPlan", { file, revision, mapId: message.mapId, caseId: message.caseId })
+      : await adapter.call("tuningPlan", { file, token, sweepId, revision });
+    if (hasDraft()) return;
+    if (message.type === "applyTuning") {
+      return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
+    }
+    if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
+    if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings, ac.result.target), comparison: { token, sweepId } })) {
+      updateRun(null);
+      return true;
+    }
+  });
+  return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
+}
+
+export function runCommands({
+  adapter, withCommittedInputs, refreshDisk, latest, lockedUntil, setStart, updateRun,
+  setError, latestRun, runFile, waveformRequestedFor,
+}) {
+  function startRun() {
+    withCommittedInputs(async () => {
+      if (!(await refreshDisk())) return;
+      const { sheet: current, storage: { file } } = latest.current;
+      const requestedAt = Date.now();
+      const attempt = { id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), at: requestedAt };
+      try {
+        const layout = current.scope ? await adapter.call("layout", { document: current.rootDocument }) : current.layout;
+        const started = await adapter.call("start", { file, document: current.rootDocument, expectedRevision: current.revision });
+        const at = Date.now();
+        lockedUntil.current = at + RUN_REVEAL_MS;
+        setStart(startNotice(started.runId, layout.labelWarnings));
+        updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
+      } catch (error) {
+        lockedUntil.current = Date.now() + RUN_REVEAL_MS;
+        if (error?.code === "runInProgress") return setError(runInProgressText(error, file));
+        setStart(null);
+        updateRun(observeRun(null, { state: "failed", error, attempt }, Date.now(), requestedAt), file);
+      }
+    });
+  }
+
+  function acceptRunStatus(status, revealAt, { fromPoll = false } = {}) {
+    const current = latestRun.current;
+    if (!current || current.runId !== status.runId || current.timing.revealAt !== revealAt) return;
+    const next = observeRun(current, status, Date.now());
+    if (next === current) return;
+    updateRun(next);
+    if (fromPoll && next.attempt && waveformRequestedFor.current !== next.attempt
+        && next.state !== "failed" && (next.state === "completed" || Number.isFinite(next.writtenTime))) {
+      waveformRequestedFor.current = next.attempt;
+      showWaveform(runFile.current, undefined, { ifAbsent: true, preserveFocus: true });
+    }
+  }
+
+  function showWaveform(file, runId, options) {
+    const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
+    return opening.then(opened => {
+      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
+    }, failure => setError(failureText(failure)));
+  }
+
+  return { startRun, acceptRunStatus, showWaveform };
+}

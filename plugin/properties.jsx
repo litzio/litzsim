@@ -7,7 +7,7 @@ import {
   PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
-import { fieldKeys, keepValueDraft, partFieldOwner } from "./field-edits.js";
+import { fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
@@ -52,52 +52,24 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
 function useValueDraft({ shown, document, owner, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch }) {
   const [draft, setDraft] = React.useState(null);
   const [feedback, setFeedback] = React.useState(null);
-  const field = React.useRef({ draft: null, applied: null });
   const fieldCommit = useFieldCommit();
-  const confirmed = React.useRef({ owner, value: confirmedValue, restoreVersion });
-  function change(text) {
-    field.current.draft = text === null ? null : { text };
-    setDraft(field.current.draft);
-    setFeedback(null);
-    fieldCommit.clear();
-  }
+  const [field] = React.useState(() => valueDraft({ owner, value: confirmedValue, restoreVersion }, fieldCommit,
+    (draft, feedback) => {
+      setDraft(draft);
+      setFeedback(feedback);
+    }));
+  const { change, hasDraft } = field;
+  const submit = () => field.submit(editValue, operations);
   React.useLayoutEffect(() => {
-    const previous = confirmed.current;
-    const current = { owner, value: confirmedValue, restoreVersion, variableRename };
-    confirmed.current = current;
-    // A reused panel field gets a new owner. Work already queued retains its original draft record.
-    if (previous.owner !== owner) field.current = { draft: null, applied: null };
-    if (!keepValueDraft(previous, current, field.current.applied === document)) change(null);
+    field.sync({ owner, value: confirmedValue, restoreVersion, variableRename }, document);
   }, [confirmedValue, owner, restoreVersion, document, variableRename]);
-
-  function submit() {
-    const source = field.current;
-    const requested = source.draft;
-    if (!requested) return;
-    return fieldCommit.run(async () => {
-      // Target validation can fail before the edit reads the draft.
-      let submitted = requested;
-      const result = await editValue((values, id) => {
-        submitted = source.draft;
-        return submitted ? operations(submitted.text, values, id) : [];
-      }, document => { source.applied = document; });
-      if (submitted && source.draft === submitted) {
-        if (!result?.problem) source.draft = null;
-        if (field.current === source) {
-          setDraft(source.draft);
-          setFeedback(result);
-        }
-      }
-      return !result?.problem;
-    });
-  }
   const compact = React.useContext(CompactValues);
   const failure = feedback?.problem;
   const problem = failure ? expressionProblem(failure) : null;
   const target = batch && failure?.targetId;
   return {
     onKeyDown: fieldKeys(submit, compact ? undefined : () => change(null)),
-    draft: draft?.text ?? shown, change, submit, hasDraft: () => field.current.draft !== null,
+    draft: draft?.text ?? shown, change, submit, hasDraft,
     problem: target && !problem.includes(target) ? `${target}: ${problem}` : problem,
     notice: feedback?.notices?.join(" "),
   };
