@@ -1363,7 +1363,7 @@ impl Circuit {
                     (false, None) => None,
                 };
                 let id = next_id(definition.id_prefix, &self.parts);
-                let mut parameters = definition.new_parameters(kind, &id);
+                let mut parameters = definition.new_parameters(&id);
                 if kind == "label" {
                     let text = (0..)
                         .map(|suffix| {
@@ -1399,7 +1399,7 @@ impl Circuit {
                 self.parts.insert(
                     id,
                     Part {
-                        kind: kind.clone(),
+                        kind: definition.kind.into(),
                         definition: block_definition.clone(),
                         parameters,
                         record: Default::default(),
@@ -1530,7 +1530,7 @@ impl Circuit {
                     }
                     value.clone()
                 } else if value.is_string()
-                    && part_definition(&part.kind).is_some_and(|definition| {
+                    && part.kind.definition().is_some_and(|definition| {
                         definition.defaults.iter().any(|(name, _)| name == key)
                     })
                 {
@@ -1564,7 +1564,7 @@ impl Circuit {
                 enabled,
             } => {
                 let part = self.require_part(id)?;
-                let definition = part_definition(&part.kind).expect("validated part");
+                let definition = part.kind.definition().expect("validated part");
                 if !definition
                     .recordable(super::theta_output_enabled(&part.parameters))
                     .contains(quantity)
@@ -1576,7 +1576,11 @@ impl Circuit {
             }
             Operation::SetState { id, state } => {
                 let part = self.require_part(id)?;
-                super::part_catalog::validate_state(id, &part.kind, *state)?;
+                super::part_catalog::validate_state(
+                    id,
+                    part.kind.known().expect("validated part"),
+                    *state,
+                )?;
                 self.parts.get_mut(id).unwrap().state = *state;
             }
             Operation::SetShowName { id, show } => {
@@ -1755,8 +1759,11 @@ impl Circuit {
         }
         let mut ids = BTreeMap::new();
         for (old, entry) in &fragment.parts {
-            let definition =
-                part_definition(&entry.part.kind).ok_or_else(|| Error::unknown_part_type(old))?;
+            let definition = entry
+                .part
+                .kind
+                .definition()
+                .ok_or_else(|| Error::unknown_part_type(old))?;
             let id = next_id(definition.id_prefix, &self.parts);
             let mut placement = entry.placement;
             let overflow = || Error::invalid(old, "paste position is outside the grid range");
@@ -1989,7 +1996,7 @@ fn transfer_parameter(id: &str, part: &Part, key: &str, value: &Value) -> Result
         revised.parameters.insert(key.into(), value.clone());
         return Ok(revised);
     }
-    let definition = part_definition(&part.kind).expect("validated part");
+    let definition = part.kind.definition().expect("validated part");
     let Some(&(_, default)) = definition.arrays.iter().find(|(name, _)| *name == key) else {
         return Err(Error::invalid(id, format!("unknown parameter: {key}")));
     };
@@ -2291,7 +2298,7 @@ fn receipt(
         .parts
         .iter()
         .filter(|(id, part)| {
-            let definition = part_definition(&part.kind).unwrap();
+            let definition = part.kind.definition().unwrap();
             let shorted = |connections: &super::Connections<'_>, id: &str| {
                 let Some([first, second]) = definition.recording_pins else {
                     return false;

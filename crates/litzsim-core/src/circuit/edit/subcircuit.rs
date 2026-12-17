@@ -6,7 +6,7 @@ use crate::circuit::subcircuit::{
     is_port,
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
-use crate::circuit::{Part, SUBCIRCUIT_KIND, identifier, part_definition, variables};
+use crate::circuit::{Part, SUBCIRCUIT_KIND, identifier, variables};
 use crate::layout::Wires;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -893,7 +893,7 @@ impl Circuit {
                 variables::normalize_variable_source(value);
             }
             for (id, part) in &mut incoming.parts {
-                if part_definition(&part.kind).is_none() {
+                if part.kind.definition().is_none() {
                     return Err(Error::invalid(
                         id,
                         format!("unsupported part type: {}", part.kind),
