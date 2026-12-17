@@ -63,6 +63,9 @@ jobs:
         run: cargo test --release --workspace
       - name: Test plugin with release CLI
         if: steps.docs.outputs.result != 'true'
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: node --test --test-reporter=tap "plugin/*.test.mjs"
       - name: Test repository and skill scripts
         if: steps.docs.outputs.result != 'true'

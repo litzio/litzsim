@@ -91,10 +91,12 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let notes = tag
         .map(|_| release_notes(&fs::read_to_string(root.join("CHANGELOG.md"))?, &version))
         .transpose()?;
+    let profile = if zip { "dist" } else { "release" };
     let build = Command::new(env!("CARGO"))
         .args([
             "build",
-            "--release",
+            "--profile",
+            profile,
             "--locked",
             "--package",
             "litzsim",
@@ -108,7 +110,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         .stderr(Stdio::inherit())
         .output()?;
     if !build.status.success() {
-        return Err(format!("LitzSim release build failed ({})", build.status).into());
+        return Err(format!("LitzSim {profile} build failed ({})", build.status).into());
     }
     let executable = String::from_utf8(build.stdout)?
         .lines()

@@ -12,3 +12,8 @@ litzsim-core = { path = "crates/litzsim-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

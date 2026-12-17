@@ -218,9 +218,21 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
       measures: ["average", "ripple"].map(stat => ({ id: stat, stat, channel: "VC_V", from_s, to_s })),
     };
     const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch });
-    return waitFor(async () => {
+    // batchStatus reports finished rows separately from the active run.
+    const times = new Map();
+    let finished = 0;
+    return waitFor(async advanced => {
       const status = await call("batchStatus", { batchId });
-      return status.done && status.rows;
+      if (status.done) return status.rows;
+      if (status.rows.length > finished) {
+        finished = status.rows.length;
+        advanced();
+      }
+      const current = status.current;
+      if (current && current.simulatedTime > (times.get(current.runId) ?? 0)) {
+        times.set(current.runId, current.simulatedTime);
+        advanced();
+      }
     });
   }
   assert.deepEqual((await sweep({})).map(row => row.status), ["completed", "completed", "completed"]);
@@ -700,11 +712,7 @@ test("Host respawns after the real core is killed, recovers the run status and s
   source.simulation.outputStep_s = 1;
   writeFileSync(file, JSON.stringify(source));
   const host = await activate();
-  const call = async (op, payload) => {
-    const response = await host.operations[op](payload);
-    assert.equal(response.ok, true, JSON.stringify(response.error));
-    return response;
-  };
+  const call = coreCall((op, input) => host.operations[op](input));
   try {
     const opened = await call("inspect", { file });
     const edited = await call("apply", {
@@ -756,18 +764,22 @@ test("Host respawns after the real core is killed, recovers the run status and s
 });
 
 test("Host closes a timed-out core before the next request and never replays the failed call", async t => {
-  const children = trackCore(t, (options, index) => {
-    if (index !== 0) return realSpawn(executable, ["serve"], options);
-    return fakeCore(`
-      import { createInterface } from "node:readline";
-      setInterval(() => {}, 1000); // Stay alive even after the Host closes stdin.
-      for await (const line of createInterface({ input: process.stdin })) {
-        const { op } = JSON.parse(line);
-        if (op === "ping") console.log(JSON.stringify({ ok: true, version: "fixture" }));
-        else setTimeout(() => console.log(JSON.stringify({ ok: true, late: op })), 3200);
-      }
-    `, options);
-  });
+  // Measure the delayed request without charging Node startup to the initial ping.
+  const fixture = fakeCore(`
+    import { createInterface } from "node:readline";
+    setInterval(() => {}, 1000); // Stay alive even after the Host closes stdin.
+    process.stderr.write("!");
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op } = JSON.parse(line);
+      if (op === "ping") console.log(JSON.stringify({ ok: true, version: "fixture" }));
+      else setTimeout(() => console.log(JSON.stringify({ ok: true, late: op })), 3200);
+    }
+  `, { windowsHide: true });
+  t.after(() => fixture.kill("SIGKILL"));
+  const [ready] = await once(fixture.stderr, "data", { signal: AbortSignal.timeout(5000) });
+  assert.equal(ready.toString(), "!");
+  const children = trackCore(t, (options, index) =>
+    index === 0 ? fixture : realSpawn(executable, ["serve"], options));
   const host = await activate();
   try {
     assert.equal((await host.operations.ping()).version, "fixture");
