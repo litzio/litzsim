@@ -14,4 +14,5 @@
 
 - PowerShell에서 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`로 선택하고 `rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt`를 실행한다. [Windows 툴체인 안내](README.md#linkexe를-찾을-수-없을-때) · [CLI 빠른 시작](README.md#cli-빌드와-빠른-시작)
 - `cargo fmt --all -- --check`, `cargo build --release --workspace --all-targets`, `cargo test --release --workspace` 순으로 실행한다.
+- Clippy 구성 요소가 있는 같은 툴체인에서 `node scripts/lint.mjs`를 실행한다.
 - Node.js 24에서 `node --test "plugin/*.test.mjs"`, `node --test "scripts/*.test.mjs" ".agents/skills/*/scripts/*.test.mjs"`, `node scripts/issues.mjs forms --check`를 실행한다.
