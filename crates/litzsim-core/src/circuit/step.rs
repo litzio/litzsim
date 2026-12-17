@@ -127,21 +127,31 @@ impl<'a> Network<'a> {
     // sources such as the periodic load command in digital-pwm-buck.
     fn clock(&self) -> Result<(&'a str, &'a str), Error> {
         let parts = &self.numeric.0.parts;
-        for (kind, reason, message) in [
-            (
-                PartKind::PhaseShiftPwm,
-                "variablePwm",
-                "Variable frequency PWM",
-            ),
-            (
-                PartKind::Sine,
+        // Variable PWM takes precedence over line ripple, irrespective of part order.
+        let mut sine = None;
+        for (id, part) in parts {
+            use PartKind::*;
+            match part.kind() {
+                PhaseShiftPwm => return Err(refusal(id, "variablePwm", "Variable frequency PWM")),
+                Sine => {
+                    sine.get_or_insert(id);
+                }
+                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+                | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+                | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+                | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+                | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
+                | InputPort | OutputPort | Subcircuit => {}
+            }
+        }
+        if let Some(id) = sine {
+            return Err(refusal(
+                id,
                 "sinusoidalSource",
                 "Sinusoidal source: line-cycle ripple needs a separate window",
-            ),
-        ] {
-            if let Some((id, _)) = parts.iter().find(|(_, p)| p.kind() == kind) {
-                return Err(refusal(id, reason, message));
-            }
+            ));
         }
         let mut drives: Vec<_> = parts
             .iter()

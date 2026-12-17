@@ -1097,7 +1097,7 @@ pub(super) fn geometry<'a>(
             .keys()
             .filter(|_| kind != Subcircuit)
             .filter_map(|key| {
-                crate::circuit::parameter_unit(kind.as_str(), key).map(|unit| (key.as_str(), unit))
+                crate::circuit::parameter_unit(kind, key).map(|unit| (key.as_str(), unit))
             })
             .collect(),
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),

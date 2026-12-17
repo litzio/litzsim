@@ -19,8 +19,7 @@ pub(crate) use finite_switch::branch_tick;
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, IntegrationMethod, PHASE_SHIFT_PWM_KIND, Part,
-    Record, RecordQuantity, part_definition,
+    Connections, Document, Error, IntegrationMethod, Part, PartKind, Record, RecordQuantity,
 };
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
@@ -616,7 +615,7 @@ struct SampledDuty {
 impl<'a> Clock<'a> {
     fn from_part(id: &'a str, part: &Part, output: usize) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
-        if part.kind == DIGITAL_PWM_KIND {
+        if part.kind() == PartKind::DigitalPwm {
             let settings = crate::circuit::timing::DigitalSettings::read(id, part)?;
             return Ok(Self {
                 id,
@@ -633,7 +632,7 @@ impl<'a> Clock<'a> {
         if frequency <= 0.0 {
             return Err(Error::invalid(id, "frequency_Hz must be positive"));
         }
-        let sampled = part.kind == "dutyPwm";
+        let sampled = part.kind() == PartKind::DutyPwm;
         let duty = if sampled { 0.0 } else { param("duty") };
         if !sampled && !(0.0 < duty && duty < 1.0) {
             return Err(Error::invalid(id, "PWM duty must be in (0, 1)"));
@@ -951,9 +950,9 @@ fn check_probe_reference(
     signal_probes: &BTreeMap<&str, &str>,
 ) -> Result<(), Error> {
     let parts = &document.circuit().parts;
-    if !parts.values().any(|part| part.kind == "ground")
+    if !parts.values().any(|part| part.kind() == PartKind::Ground)
         && let Some((id, _)) = parts.iter().find(|(id, part)| {
-            part.kind == "voltageProbe" && !signal_probes.contains_key(id.as_str())
+            part.kind() == PartKind::VoltageProbe && !signal_probes.contains_key(id.as_str())
         })
     {
         return Err(Error::invalid(
@@ -1042,7 +1041,7 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
 }
 
 fn checked_series_resistance(id: &str, part: &Part) -> Result<f64, Error> {
-    let definition = part_definition(&part.kind).expect("validated part");
+    let definition = part.kind().definition();
     let Some((key, _)) = definition.series_resistance() else {
         return Ok(0.0);
     };
@@ -1105,23 +1104,24 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
             Err(Error::invalid(id, format!("{key} must be positive")))
         }
     };
-    Ok(match part.kind.as_str() {
-        "resistor" => Kind::Resistance {
+    use PartKind::*;
+    Ok(match part.kind() {
+        Resistor => Kind::Resistance {
             ohms: positive("resistance_ohm")?,
             input: None,
         },
-        "capacitor" => Kind::Storage(Storage::new(
+        Capacitor => Kind::Storage(Storage::new(
             Variable::Voltage,
             positive("capacitance_F")?,
             param("initialVoltage_V"),
         )),
-        "inductor" => Kind::Storage(Storage::new(
+        Inductor => Kind::Storage(Storage::new(
             Variable::Current,
             positive("inductance_H")?,
             param("initialCurrent_A"),
         )),
-        "dc" => Kind::Dc(param("voltage_V")),
-        "sine" => {
+        Dc => Kind::Dc(param("voltage_V")),
+        Sine => {
             let amplitude = param("amplitude_V");
             let frequency = param("frequency_Hz");
             let (a, b) = sine_coefficients(amplitude, param("phase_deg"));
@@ -1131,8 +1131,8 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
                 Kind::Sine(a, frequency, b)
             }
         }
-        "diode" => Kind::Diode(param("forwardVoltage_V")),
-        "timedSwitch" => {
+        Diode => Kind::Diode(param("forwardVoltage_V")),
+        TimedSwitch => {
             let closed = param("initiallyClosed");
             if closed != 0.0 && closed != 1.0 {
                 return Err(Error::invalid(id, "initiallyClosed must be 0 or 1"));
@@ -1141,17 +1141,22 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
             if at < 0.0 {
                 return Err(Error::invalid(id, "switchTime_s must be nonnegative"));
             }
-            Kind::TimedSwitch(TimedSwitch {
+            Kind::TimedSwitch(self::TimedSwitch {
                 at,
                 initially_closed: closed == 1.0,
             })
         }
-        "voltmeter" | "voltageProbe" | "voltageSensor" => Kind::Voltmeter,
-        "ammeter" | "currentSensor" => Kind::Ammeter,
-        kind => {
+        Voltmeter | VoltageProbe | VoltageSensor => Kind::Voltmeter,
+        Ammeter | CurrentSensor => Kind::Ammeter,
+        SignalVoltage | SignalCurrent | VariableResistor | IdealTransformer | Ground | Nmos
+        | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
+        | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+        | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => {
             return Err(Error::invalid(
                 id,
-                format!("Unsupported solver device: {kind}"),
+                format!("Unsupported solver device: {}", part.kind().as_str()),
             ));
         }
     })

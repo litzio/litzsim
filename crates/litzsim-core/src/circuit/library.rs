@@ -132,7 +132,16 @@ impl PartDefinition {
     }
 
     pub(crate) fn is_control(self) -> bool {
-        !self.voltage_source && !self.port && self.pin_kinds.contains(&PinKind::SignalOutput)
+        match self.kind {
+            Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
+            | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum
+            | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
+            | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not
+            | Sin | Cos => true,
+            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
+            | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => false,
+        }
     }
 
     pub(crate) fn always_recorded(self) -> Option<RecordQuantity> {
@@ -191,25 +200,12 @@ impl PartDefinition {
     }
 }
 
-pub(crate) const TRANSFORMER_KIND: &str = "idealTransformer";
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
-pub(crate) const PHASE_SHIFT_PWM_KIND: &str = "phaseShiftPwm";
 pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gateD"];
-pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
-pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
-pub(crate) const SIGNAL_VOLTAGE_KIND: &str = "signalVoltage";
-pub(crate) const SIGNAL_CURRENT_KIND: &str = "signalCurrent";
-pub(crate) const AC_INJECTION_KIND: &str = "acInjection";
-pub(crate) const NOT_KIND: &str = "not";
 #[cfg(test)]
 pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
 pub(crate) const PORT_SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
-
-pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
-pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
-
-use super::math_block::KIND as MATH_FUNCTION;
 
 // File names, catalogue order and terminals come from the same declaration.
 macro_rules! define_part_terminals {
@@ -256,7 +252,7 @@ define_part_terminals! {
                 ("internalResistance_ohm", 0.0),
             ],
         ),
-        SignalVoltage(SIGNAL_VOLTAGE_KIND) | SignalCurrent(SIGNAL_CURRENT_KIND) => (&["p", "n", "in"], &[("gain", 1.0)]),
+        SignalVoltage("signalVoltage") | SignalCurrent("signalCurrent") => (&["p", "n", "in"], &[("gain", 1.0)]),
         Resistor("resistor") => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
         VariableResistor("variableResistor") => (&["p", "n", "r"], &[]),
         Inductor("inductor") => (
@@ -271,7 +267,7 @@ define_part_terminals! {
                 ("esr_ohm", 1e-6),
             ],
         ),
-        IdealTransformer(TRANSFORMER_KIND) => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
+        IdealTransformer("idealTransformer") => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
         Ground("ground") => (&["ref"], &[]),
         Diode("diode") => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
         Nmos("nmos") => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
@@ -281,7 +277,7 @@ define_part_terminals! {
         ),
         Pwm("pwm") => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
         DutyPwm("dutyPwm") => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
-        PhaseShiftPwm(PHASE_SHIFT_PWM_KIND) => (
+        PhaseShiftPwm("phaseShiftPwm") => (
             &[
                 "frequency",
                 "phase",
@@ -296,7 +292,7 @@ define_part_terminals! {
                 ("deadTime_s", 0.0),
             ],
         ),
-        DigitalPwm(DIGITAL_PWM_KIND) => (
+        DigitalPwm("digitalPwm") => (
             &["duty", "gateA", "gateB"],
             &[
                 ("frequency_Hz", 100000.0),
@@ -357,9 +353,9 @@ define_part_terminals! {
                 ("max", 1.0),
             ],
         ),
-        MathFunction(MATH_FUNCTION) => (&["in1", "out"], &[]),
-        TransferFunction(TRANSFER_FUNCTION_KIND) => (&["in", "out"], &[]),
-        AcInjection(AC_INJECTION_KIND) | Not(NOT_KIND) | Sin("sin") | Cos("cos") => (&["in", "out"], &[]),
+        MathFunction("mathFunction") => (&["in1", "out"], &[]),
+        TransferFunction("transferFunction") => (&["in", "out"], &[]),
+        AcInjection("acInjection") | Not("not") | Sin("sin") | Cos("cos") => (&["in", "out"], &[]),
         Port("port") | InputPort("inputPort") | OutputPort("outputPort") => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
         Subcircuit("subcircuit") => (&[], &[]),
@@ -413,20 +409,6 @@ impl Serialize for PartType {
 impl std::fmt::Display for PartType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
-    }
-}
-
-// The solver still borrows the file name.
-impl std::ops::Deref for PartType {
-    type Target = str;
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl PartialEq<&str> for PartType {
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
     }
 }
 

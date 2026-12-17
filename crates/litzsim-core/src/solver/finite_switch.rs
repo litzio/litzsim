@@ -1575,7 +1575,7 @@ fn initial<'a>(
     let coarse_step = coarse_step_warning(document, control.as_ref(), &devices, step);
     let phase_shift = document
         .control_parts()
-        .filter(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
+        .filter(|(_, part)| part.kind() == PartKind::PhaseShiftPwm)
         .map(|(id, part)| {
             let output = control
                 .as_ref()

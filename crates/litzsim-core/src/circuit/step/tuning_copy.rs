@@ -643,7 +643,17 @@ fn disturbance(part: &Part) -> Disturbance {
 }
 
 fn checks_saturation(part: &Part) -> bool {
-    matches!(part.kind(), PartKind::Pi | PartKind::Limiter)
+    use PartKind::*;
+    match part.kind() {
+        Pi | Limiter => true,
+        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
+        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
+        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+        | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | Sampler | Gain | Integrator | MathFunction | TransferFunction
+        | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => false,
+    }
 }
 
 fn unsettled(id: &str) -> Error {
