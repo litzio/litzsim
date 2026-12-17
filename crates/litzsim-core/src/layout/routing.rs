@@ -7,7 +7,7 @@ use super::{
     GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, RouteTree,
     Segment, Target, add, lead_direction, scene,
 };
-use crate::circuit::Document;
+use crate::circuit::{Document, PartKind};
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -445,7 +445,7 @@ fn prepare_board<'a, 'b>(
     // A net label's terminal is on the flat end of its tag, not on a lead.
     let leads: BTreeMap<&str, Axis> = symbols
         .iter()
-        .filter(|symbol| symbol.kind != "label")
+        .filter(|symbol| symbol.kind != PartKind::Label)
         .flat_map(|symbol| {
             pins.iter()
                 .filter(move |(_, pin)| pin.part_id == symbol.id)

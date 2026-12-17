@@ -32,7 +32,9 @@ pub(crate) use file::StagedFile;
 pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot, write_export};
 pub(crate) use library::PinKind;
 pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
-pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
+pub use library::{
+    Measurement, PART_KINDS, PartDefinition, PartKind, RecordQuantity, part_definition,
+};
 pub use part_catalog::PartMeasurement;
 pub(crate) use part_catalog::parameter_unit;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
@@ -55,7 +57,7 @@ pub(crate) use library::{
     SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND,
     TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
 };
-use library::{PORT_KINDS, PORT_SIDES, PartKind};
+use library::{PORT_KINDS, PORT_SIDES};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -363,15 +365,8 @@ impl Part {
             self.show_name = None;
         }
         let definition = self.kind.definition().expect("validated part");
-        if matches!(
-            definition.kind,
-            PartKind::Sine
-                | PartKind::AbcToAlphaBeta
-                | PartKind::AlphaBetaToAbc
-                | PartKind::AlphaBetaToDq
-                | PartKind::DqToAlphaBeta
-        ) {
-            for &(key, allowed) in definition.choices {
+        for &(key, allowed) in definition.choices {
+            if optional_choice(key) {
                 self.parameters
                     .entry(key.into())
                     .or_insert_with(|| allowed[0].into());
@@ -796,6 +791,10 @@ pub struct ClockMode<'a> {
     pub references: Option<Vec<&'a str>>,
 }
 
+fn optional_choice(key: &str) -> bool {
+    matches!(key, "zeroSequence" | "alignment" | "thetaOutput")
+}
+
 impl Part {
     pub(crate) fn supports_sample_clock(&self) -> bool {
         matches!(
@@ -871,7 +870,7 @@ pub(crate) struct LayoutPart<'a> {
     pub state: Option<PartState>,
     pub bypass_pins: Option<[&'static str; 2]>,
     pub id: &'a str,
-    pub kind: &'a str,
+    pub kind: PartKind,
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
     pub sum: Option<Sum>,
@@ -891,7 +890,7 @@ impl Document {
                     .pins()
             }),
             id,
-            kind: &part.kind,
+            kind: part.kind.known().expect("validated part"),
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             sum: part.sum(),
@@ -1427,9 +1426,10 @@ impl Circuit {
                 }
             }
             for key in definition.defaults.iter().map(|(key, _)| key).chain(
-                definition.choices.iter().filter_map(|(key, _)| {
-                    (!matches!(*key, "zeroSequence" | "alignment" | "thetaOutput")).then_some(key)
-                }),
+                definition
+                    .choices
+                    .iter()
+                    .filter_map(|(key, _)| (!optional_choice(key)).then_some(key)),
             ) {
                 if !part.parameters.contains_key(*key)
                     && !definition.optional_numbers().any(|(name, _)| name == *key)
