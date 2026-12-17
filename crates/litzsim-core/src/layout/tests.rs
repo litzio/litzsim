@@ -1312,7 +1312,11 @@ fn fixed_wires_displace_labels_but_report_symbols_and_required_bends() {
     assert_ne!(caption(&layout(&doc)), caption(&drawing));
     let through = input(&[[0, 1], [0, 2], [3, 2], [3, 1]]);
     let blocked = layout_with_routes(&doc, &through).unwrap();
-    let conflict = blocked.check_route_conflicts().unwrap_err();
+    let conflict = blocked
+        .issues
+        .iter()
+        .find(|issue| issue.code == "routeConflict")
+        .unwrap();
     assert_eq!(
         conflict.targets.each_ref().map(|t| t.id.as_str()),
         ["input", "V1"]
@@ -1322,7 +1326,11 @@ fn fixed_wires_displace_labels_but_report_symbols_and_required_bends() {
     file["bends"] = json!({"R1.n":{"x":1,"y":1}});
     let doc = document(&file);
     let blocked = layout_with_routes(&doc, &around).unwrap();
-    let conflict = blocked.check_route_conflicts().unwrap_err();
+    let conflict = blocked
+        .issues
+        .iter()
+        .find(|issue| issue.code == "routeConflict")
+        .unwrap();
     assert_eq!(
         conflict.targets.each_ref().map(|t| t.id.as_str()),
         ["input", "output"]
@@ -1432,7 +1440,6 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
         both.insert(horizontal.into(), corner.clone());
         let collision = layout_with_routes(&document, &both).unwrap();
         assert!(collision.jumps.is_empty());
-        assert!(collision.check_route_conflicts().is_err());
         assert!(
             collision
                 .issues
