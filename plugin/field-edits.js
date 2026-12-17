@@ -111,7 +111,7 @@ export function labelDraftSubmission() {
 }
 
 export function labelSubmitKey(event) {
-  if (event.key !== "Enter") return;
+  if (event.key !== "Enter" || isComposing(event)) return;
   if (!event.repeat && event.target.type !== "checkbox") return;
   event.preventDefault();
   if (!event.repeat) event.currentTarget.requestSubmit();
@@ -132,4 +132,12 @@ export async function dismissPartValues(reason, apply, restore) {
 
 export function isComposing(event) {
   return event.nativeEvent.isComposing || event.keyCode === 229;
+}
+
+export function fieldKeys(submit, cancel) {
+  return event => {
+    if (isComposing(event)) return;
+    if (event.key === "Enter") { event.preventDefault(); submit(event); }
+    if (event.key === "Escape") cancel?.();
+  };
 }

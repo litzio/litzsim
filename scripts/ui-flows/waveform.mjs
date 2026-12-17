@@ -1,4 +1,4 @@
-import { button, checkTrace, start, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, composeHangul, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "예제 실행과 파형 확대·이동";
 export const expected = "첫 그래프에 VC_V 선이 그려지고 확대와 이동마다 새 구간의 응답이 그려진다";
@@ -67,4 +67,11 @@ export async function run(page, work, log, expect) {
   const full = await redraw("전체 보기", () => button(wave, "전체 보기").click());
   expect(full[0]).toBeLessThan(moved[0]);
   expect(full[1]).toBeGreaterThan(zoomed[1]);
+  await button(wave, "파형 도구").click();
+  const from = page.getByLabel("X축 시작 (s)");
+  await composeHangul(from, expect);
+  expect(await from.getAttribute("aria-invalid"), "조합 중 X축 검사").toBeNull();
+  await from.press("Enter");
+  await expect(from).toHaveAttribute("aria-invalid", "true");
+  await from.press("Escape");
 }

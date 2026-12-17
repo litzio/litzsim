@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
-import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, fieldKeys, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
@@ -96,6 +96,7 @@ test("part values open for one selected part with fields when there is no connec
   assert.equal(isComposing({ nativeEvent: { isComposing: true } }), true);
   assert.equal(isComposing({ nativeEvent: {}, keyCode: 229 }), true);
   assert.equal(isComposing({ nativeEvent: {}, keyCode: 13 }), false);
+  fieldKeys(assert.fail, assert.fail)({ key: "Escape", nativeEvent: {}, keyCode: 229 });
 });
 
 test("tuning refuses unsubmitted fields and drafts started while awaiting the plan", async () => {
@@ -390,12 +391,12 @@ function renderValueField(name, ui, props) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview", "ownEntry",
+    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview", "ownEntry", "fieldKeys",
     `${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
     (_, submission) => ui.registerDraft(submission), null, PARAMETER_LABELS, setParameter, keepValueDraft, expressionProblem,
-    formatSI, parseSI, scalarInput, () => null, ownEntry,
+    formatSI, parseSI, scalarInput, () => null, ownEntry, fieldKeys,
   );
   return (id = "R1") => {
     cursor = 0;
@@ -692,7 +693,7 @@ test("label merge requires a visible warning and repeated Enter never submits", 
     let prevented = false;
     let submitted = false;
     const event = {
-      key: "Enter", repeat: true, target: { type },
+      key: "Enter", nativeEvent: {}, repeat: true, target: { type },
       preventDefault: () => { prevented = true; },
       currentTarget: { requestSubmit: () => { submitted = true; } },
     };

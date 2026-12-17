@@ -95,6 +95,17 @@ export async function submit(input, value) {
   await input.press("Enter");
 }
 
+export async function composeHangul(input, expect) {
+  const session = await input.page().context().newCDPSession(input.page());
+  await input.fill("");
+  await session.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
+  await expect(input).toHaveValue("한");
+  await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229 });
+  await session.send("Input.insertText", { text: "한" });
+  await session.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await session.detach();
+}
+
 export async function placeResistor(page, work) {
   await start(page, work, "새 회로…");
   await button(page, "저항 R").press("Enter");

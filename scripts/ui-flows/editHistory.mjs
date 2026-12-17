@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, placeResistor, submit } from "../ui-actions.mjs";
+import { button, composeHangul, placeResistor, submit } from "../ui-actions.mjs";
 
 export const feature = "저항 배치와 값 편집·되돌리기·다시 실행·저장";
 export const expected = "Enter로 적용한 470 Ω을 되돌리면 기본값이 되고 다시 실행한 값이 파일과 다시 연 탭에 남는다";
@@ -12,10 +12,19 @@ export const files = [
 export async function run(page, work, log, expect) {
   const resistance = await placeResistor(page, work);
   await expect(resistance).toHaveValue("1k");
+  const name = page.locator('input[data-name="R1"]');
+  let renames = 0;
+  page.on("request", request => {
+    if (request.url().includes("/api/plugins") && request.postDataJSON()?.input?.ops?.some(op => op.op === "rename")) renames++;
+  });
+  await composeHangul(name, expect);
+  await name.press("Escape");
+  await expect(name).toHaveValue("R1");
   await submit(resistance, "470");
   // Clicking Undo would also commit on blur. Check the drawing while the field still has focus.
   const drawing = page.getByRole("application", { name: "회로도 편집 영역" });
   await expect(drawing.getByText("470 Ω", { exact: true }), "Enter로 도면에 저항값 적용").toBeVisible();
+  expect(renames, "조합 중 이름 변경 요청").toBe(0);
   await button(page, "되돌리기").click();
   await expect(resistance, "되돌린 저항").toHaveValue("1k");
   await button(page, "다시 실행").click();

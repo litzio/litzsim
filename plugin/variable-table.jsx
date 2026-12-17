@@ -7,7 +7,7 @@ import { PARAMETER_LABELS, formatSI } from "./parts.js";
 import { duplicateVariableName, expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
-import { variableRowKeys } from "./field-edits.js";
+import { fieldKeys, variableRowKeys } from "./field-edits.js";
 import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -166,11 +166,7 @@ function VariableName({ ui, compact, name, variable, disabled, commit, drafts, c
       readOnly={disabled || pending} spellCheck={false} autoComplete="off"
       onChange={event => update(event.target.value)}
       onBlur={event => { if (editing.current && !keepDraft(event.relatedTarget)) submit(); }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || pending) return;
-        if (event.key === "Enter") { event.preventDefault(); submit(); }
-        if (event.key === "Escape") update(name);
-      }} />
+      onKeyDown={pending ? undefined : fieldKeys(submit, () => update(name))} />
     {renameError && <span role="alert" id={errorId} style={errorStyle}>{renameError}</span>}
   </>;
 }
@@ -279,11 +275,7 @@ function VariableRow({ ui, compact, names, reveal, context, variables, name, dis
           value={newName} readOnly={disabled} spellCheck={false} autoComplete="off"
           data-circuit-draft={!!newName || undefined}
           onChange={event => updateInput("newName", event.target.value)}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter") { event.preventDefault(); valueInput.current?.focus(); }
-            if (event.key === "Escape") cancel();
-          }} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
+          onKeyDown={fieldKeys(() => valueInput.current?.focus(), cancel)} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
     </td>
@@ -302,11 +294,7 @@ function VariableRow({ ui, compact, names, reveal, context, variables, name, dis
           onBlur={adding ? undefined : event => {
             if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
           }}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter") { event.preventDefault(); commitValue(); }
-            if (event.key === "Escape") cancel();
-          }} />
+          onKeyDown={fieldKeys(commitValue, cancel)} />
       </div>
     </td>
     {resultCell}
