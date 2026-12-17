@@ -1,7 +1,7 @@
 import { CHOICES, PARAMETER_LABELS, formatSI, orderedParameters, sinePeakFromInput } from "./parts.js";
 import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
-  initialClock, samplingPositions, sumParameterOps,
+  initialClock, samplingPositions,
 } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 
@@ -50,7 +50,6 @@ export function parameterFields(part, symbol) {
         operations: (next, values, id) => setParameter(id, name, next, values),
       };
       if (part.type === "sum") {
-        field.operations = (next, values, id) => next === values[name] ? [] : sumParameterOps(id, name, next);
         if (name === "inputs") return { ...field, label: "입력 부호", textExpression: true };
         if (name === "iconShape") return { ...field, label: "모양", options: [
           { value: "round", label: "원형" }, { value: "rectangular", label: "사각형" },

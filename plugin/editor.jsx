@@ -525,7 +525,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const libraryDrag = useRef(null);
   const pointer = useRef(null);
   const circuitClipboard = useRef({ pending: null, local: null });
-  const frame = useRef(null);
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
   // The circuit file of the run being polled (the editor can show another circuit by
@@ -1036,22 +1035,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     setPanning(true);
   }
 
-  // Record the first frame that shows a confirmed edit, from the input handler.
-  useLayoutEffect(() => {
-    const sample = frame.current;
-    if (!sample) return undefined;
-    frame.current = null;
-    const id = requestAnimationFrame(() => {
-      const shown = performance.now();
-      requestAnimationFrame(() => {
-        if (svgRef.current) svgRef.current.dataset.edit = JSON.stringify({
-          kind: sample.kind, revision: sample.revision, totalMs: shown - sample.started, coreMs: sample.received - sample.started,
-        });
-      });
-    });
-    return () => cancelAnimationFrame(id);
-  }, [sheet]);
-
   function keepSelection(next, createdId, renamed) {
     setSelected(current => createdId ? { ...EMPTY_SELECTION, parts: [createdId] } : {
       parts: renamedIds(current.parts, renamed).filter(id => next.document.parts[id]),
@@ -1081,7 +1064,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
+  async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
@@ -1096,13 +1079,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     const next = await restoreSheet(response.document, before, response.layout, scope);
     if (hasDraft?.()) return;
     const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
-    return acceptEdit(before, next, response.receipt, undoable, { kind, started, scope, onApplied, variableRename });
+    return acceptEdit(before, next, response.receipt, undoable, { kind, scope, onApplied, variableRename });
   }
 
-  function acceptEdit(before, next, receipt, undoable, { kind, started, scope, onApplied, variableRename }) {
+  function acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename }) {
     const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
-    frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
     onApplied?.(next.document);
     followVariableRename(next, scope, variableRename);
@@ -1839,10 +1821,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     return gridOf(sceneFromClient(box.left + box.width / 2, box.top + box.height / 2) ?? [0, 0]);
   }
 
-  async function place(type, grid, started, definition) {
+  async function place(type, grid, definition) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
-    const next = await edit([{ op: "add", type, grid: at, definition }], { kind: "add", started });
+    const next = await edit([{ op: "add", type, grid: at, definition }], { kind: "add" });
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
@@ -1855,20 +1837,19 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Connect two terminals; if the core reports a newly shorted voltage source, ask first. */
-  function connect(op, started) {
+  function connect(op) {
     return edit([op], {
       kind: "connect",
-      started,
       trialResult,
       review: confirmShortedSources,
     });
   }
 
-  async function acceptSuggestion(started = performance.now()) {
+  async function acceptSuggestion() {
     const { a, b } = suggestion;
     const partId = sheet.layout.pins[a].partId;
     setSuggestion(null);
-    const next = await connect({ op: "connect", a, b }, started);
+    const next = await connect({ op: "connect", a, b });
     if (next) setSuggestion(nearestPair(next.layout, partId));
   }
 
@@ -1906,7 +1887,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     showWire();
   }
 
-  function finishWire(target, started) {
+  function finishWire(target) {
     const { source, viaGrid } = drawing.current;
     clearWire();
     if (!target || (source.pin !== undefined && !sheet.layout.pins[source.pin])) return;
@@ -1916,7 +1897,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const op = connectOp(source, target, sheet.layout, viaGrid);
     if (!op) return setError(attachmentNotice);
-    connect(op, started);
+    connect(op);
   }
 
   /** While a clicked terminal waits, only empty grid clicks extend the draft. */
@@ -1931,7 +1912,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const target = at && wireTarget(sheet.layout, at, active.source, zoom);
     if (target) {
       event.stopPropagation();
-      finishWire(target, performance.now());
+      finishWire(target);
       return;
     }
     // The transparent part hit box also covers empty grid corners (e.g. Q1).
@@ -2116,7 +2097,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (svgRef.current.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
       if (drawn.mode === "drag") {
         const at = sceneFromClient(event.clientX, event.clientY);
-        finishWire(at && wireTarget(sheet.layout, at, drawn.source, zoom), performance.now());
+        finishWire(at && wireTarget(sheet.layout, at, drawn.source, zoom));
       } else if (drawn.source.pin !== undefined) {
         // A terminal clicked without dragging waits for the terminal or wire clicked next.
         drawn.mode = "click";
@@ -2129,7 +2110,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const active = drag.current;
     if (!active) return;
-    const started = event.timeStamp;
     drag.current = null;
     if (svgRef.current.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
     setPreview(null);
@@ -2146,14 +2126,14 @@ export function Editor({ ui, adapter, fileOpen }) {
         const { document, layout, receipt } = check.response;
         setError("");
         acceptEdit(sheet, editorSheet(document, layout, sheet.trail), receipt, latest.current.history,
-          { kind: active.ops[0].op, started, scope: sheet.scope });
-      } else await edit(active.ops, { started, trialResult });
+          { kind: active.ops[0].op, scope: sheet.scope });
+      } else await edit(active.ops, { trialResult });
       return;
     }
     if (active.revision !== sheet.revision) return;
     if (active.moved) {
       if (active.dx || active.dy) {
-        const next = await edit(active.ops, { started, trialResult });
+        const next = await edit(active.ops, { trialResult });
         if (next && active.ids.length === 1) setSuggestion(nearestPair(next.layout, active.id));
       }
       symbolClick.current.down = null;
@@ -2287,7 +2267,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function insertQuickPart(part) {
     if (!part) return;
     closeQuickInsert();
-    place(part.type, quickInsert.grid, undefined, part.definition);
+    place(part.type, quickInsert.grid, part.definition);
   }
 
   function onQuickInsertKey(event) {
@@ -2325,13 +2305,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     libraryDrag.current = null;
     setGhost(null);
     if (!active) return;
-    const started = performance.now();
     if (!active.moved) {
-      place(active.part.type, freeSpot(sheet.layout, visibleCenter()), started, active.part.definition);
+      place(active.part.type, freeSpot(sheet.layout, visibleCenter()), active.part.definition);
       return;
     }
     const at = sceneFromClient(event.clientX, event.clientY);
-    if (at) place(active.part.type, gridOf(at), started, active.part.definition);
+    if (at) place(active.part.type, gridOf(at), active.part.definition);
   }
 
   function copySelection(partIds) {
@@ -2491,7 +2470,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const contextNet = wire && menuWire === wire ? wire.netId : null;
   const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
-  const runReason = running || sweep.active || ac.active ? null : runBlockReason({ running, hasParts });
+  const runReason = running || sweep.active || ac.active ? null : runBlockReason(hasParts);
   const appliedStep = integrationStepText(run?.integrationStep);
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
@@ -2507,7 +2486,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       data-library={part.type} data-definition={part.definition}
       title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
       onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-      onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), undefined, part.definition); }} />;
+      onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), part.definition); }} />;
     return part.definition ? <ui.ContextMenu trigger={tile} actions={[
       { id: "remove-definition", label: "정의 삭제", icon: null, danger: true, disabled: busy,
         run: () => removeDefinition(part.definition) },
@@ -2751,7 +2730,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} onEditLabel={openNameEdit} />
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
-                  <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
+                  <ui.Button size="sm" disabled={busy} onClick={acceptSuggestion}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
               </div>
             </div>} />

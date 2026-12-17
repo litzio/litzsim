@@ -15,7 +15,7 @@ import {
   EMPTY_SELECTION, GRID, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
-  sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
+  undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, exampleGroups, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
@@ -258,17 +258,12 @@ test("a recovered registry orders heartbeats by the screen's last activity", () 
 test("clearing a local command clock keeps a saved control circuit runnable", async () => {
   const file = `${root}examples/buck-dual-loop.litzsim`;
   const opened = await call("inspect", { file });
-  const settings = { running: false, hasParts: true };
-  const reason = overrides => runBlockReason({ ...settings, ...overrides });
   assert.ok(opened.document.parts.REF.parameters.sampleClock);
   const cleared = await apply(opened, clockParameterOps("REF", "sampleClock", initialClock("default")));
   assert.equal(Object.hasOwn(cleared.document.parts.REF.parameters, "sampleClock"), false);
-  assert.equal(reason(), null);
-  assert.deepEqual(reason({ hasParts: false }), {
+  assert.equal(runBlockReason(true), null);
+  assert.deepEqual(runBlockReason(false), {
     label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다.",
-  });
-  assert.deepEqual(reason({ running: true }), {
-    label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다.",
   });
 });
 
@@ -976,16 +971,16 @@ test("the control library, recording and wire styles follow the core layout", as
 
   assert.ok(sum.strokes.some(stroke => stroke.kind === "circle"));
   assert.deepEqual(sheet.document.parts.SUM1.parameters, { inputs: "|+-", iconShape: "round" });
-  const signs = sumParameterOps("SUM1", "inputs", "|++-");
-  const shape = sumParameterOps("SUM1", "iconShape", "rectangular");
-  assert.deepEqual(signs, [{ op: "setParameter", id: "SUM1", key: "inputs", value: "|++-" }]);
-  assert.deepEqual(shape, [{ op: "setParameter", id: "SUM1", key: "iconShape", value: "rectangular" }]);
-  const changed = await apply(sheet, [...signs, ...shape]);
+  const changed = await apply(sheet, [
+    { op: "setParameter", id: "SUM1", key: "inputs", value: "|++-" },
+    { op: "setParameter", id: "SUM1", key: "iconShape", value: "rectangular" },
+  ]);
   assert.deepEqual(changed.document.parts.SUM1.parameters, { inputs: "|++-", iconShape: "rectangular" });
   assert.equal(changed.layout.pins["SUM1.in3"].signalDirection, "input");
   assert.equal(changed.layout.symbols.find(symbol => symbol.id === "SUM1").strokes.some(stroke => stroke.kind === "circle"), false);
   const invalid = await send("apply", {
-    document: sheet.document, expectedRevision: sheet.revision, ops: sumParameterOps("SUM1", "inputs", "|"),
+    document: sheet.document, expectedRevision: sheet.revision,
+    ops: [{ op: "setParameter", id: "SUM1", key: "inputs", value: "|" }],
   });
   assert.equal(invalid.ok, false);
   assert.equal(invalid.error.targetId, "SUM1");
