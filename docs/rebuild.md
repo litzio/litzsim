@@ -40,10 +40,16 @@ Rust 기반 아키텍처 설계에서 판정한다.
 - Rust 코어를 플러그인에 싣는 방식: WASM, 플러그인에 동봉한 실행 파일(상주 프로세스), Node 네이티브 모듈. Litzio는 플러그인 설치 때 네이티브 빌드를 하지 않는다.
 - 단독 앱 껍데기(Electron 또는 Tauri)는 단독 배포를 결정할 때 정한다.
 
+## 빌드와 시험
+
+2026-12-17 [소유자 결정 #876](https://github.com/litzio/litzsim/issues/876)으로 [1차 MVP 계획](mvp.md)의 CI 도입 보류를 해제했다. [CI](../.github/workflows/ci.yml)는 `main` 대상 PR과 `main` push마다 Windows GNU 환경에서 `LitzSim Windows` 검사를 실행한다. [서식 검사·Release 빌드·시험 명령](../AGENTS.md#windows-빌드와-시험)은 로컬에서도 같은 순서로 실행할 수 있다.
+
+변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다. 병합 전에는 기존대로 현재 `main`과 PR을 합친 결과를 로컬에서 검증하고 기록한다.
+
 ## Windows x64 플러그인 배포
 
 [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. 배포 전에는 Windows x64에서 `cargo xtask plugin --zip --tag v0.1.0`처럼 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙여 검사한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다. 태그를 주면 [변경 내역](../CHANGELOG.md)에서 그 버전의 절을 찾아 `litzsim-<버전>-notes.md`로 쓰고, 절이 없으면 실패한다. 버전을 올리는 PR에서 그 버전의 절을 함께 쓴다(`cargo test -p xtask`가 플러그인 버전의 절이 있는지 확인한다).
 
 태그를 푸시하기 전에 배포용 ZIP을 풀고 실행 중인 Litzio Host를 지정해 `litzio plugins validate <압축을 푼 폴더> --host <origin> --json`을 실행한다. 결과의 `valid`가 `true`인지 확인한다.
 
-소유자 승인 후 새 버전 태그를 푸시하면 [릴리스 작업](../.github/workflows/plugin-release.yml)이 두 파일을 GitHub Release에 올리고, 그 버전의 변경 내역 절을 Release 설명으로 쓴다. 기존 릴리스는 덮어쓰지 않는다. 공식 카탈로그 등록은 공개된 ZIP의 태그와 SHA-256을 고정하는 별도 PR로 진행한다.
+소유자 승인 후 새 버전 태그를 푸시하면 [릴리스 작업](../.github/workflows/plugin-release.yml)이 같은 CI를 호출한다. 태그에서는 전체 검사를 통과해야 ZIP과 체크섬을 만들고 GitHub Release에 올린다. 그 버전의 변경 내역 절을 Release 설명으로 쓴다. 기존 릴리스는 덮어쓰지 않는다. 공식 카탈로그 등록은 공개된 ZIP의 태그와 SHA-256을 고정하는 별도 PR로 진행한다.

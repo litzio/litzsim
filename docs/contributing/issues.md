@@ -96,7 +96,7 @@ node scripts/issues.mjs create --input issue.json --publish
 영역과 decision 상태 라벨을 맞추고 누락은 `status:needs-info`와 수정 안내로 표시한다.
 안내는 이슈당 하나의 bot comment를 갱신하며 수정 후 검사 통과를 표시한다. 닫힌 이슈와 PR은 처리하지 않는다.
 모든 GitHub 등록 경로에서 사전에 등록을 차단하는 기능은 아니다.
-이 Actions 워크플로는 이슈 이벤트에만 실행되며 [MVP 계획](../mvp.md)의 빌드·시험 CI 도입 보류는 유지한다.
+이 워크플로는 이슈 이벤트에만 실행된다. [빌드·시험 CI](../../.github/workflows/ci.yml)는 전체 검사 때 이슈 정책 시험과 폼 drift 검사도 실행한다.
 
 신규 이슈와 현재 열린 이슈부터 적용한다. 닫힌 과거 이슈의 형식을 일괄 변경하지 않는다.
 기존 제보를 정리할 때 관찰 사실·미확인 사항·사용자의 범위와 관련 링크를 보존한다.
