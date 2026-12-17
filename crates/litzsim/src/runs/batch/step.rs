@@ -113,17 +113,6 @@ pub(super) struct Plan {
     averages: bool,
 }
 
-pub(super) fn check(source: &Document, expected: &str) -> Result<(), Value> {
-    let actual = source.revision();
-    if actual != expected {
-        return Err(
-            json!({"code":"revisionConflict","message":"Circuit revision conflict",
-            "expected":expected,"actual":actual}),
-        );
-    }
-    Ok(())
-}
-
 fn parse_settings(raw: &str) -> Result<Settings, Value> {
     if !raw.trim_start().starts_with('{') {
         return Err(invalid("Expected a step response settings object"));
@@ -133,7 +122,7 @@ fn parse_settings(raw: &str) -> Result<Settings, Value> {
 
 // Use the same effective-edit checks before Apply as for an independent copy.
 pub fn tuning_preview(source: &Document, expected: &str, raw: &str) -> Response {
-    check(source, expected)?;
+    litzsim_core::circuit::check_revision(source, expected).map_err(|e| json!(e))?;
     let settings = parse_settings(raw)?;
     let choices = step::candidates(source).map_err(|e| json!(e))?;
     let path = choices
@@ -165,7 +154,7 @@ pub fn tuning_preview(source: &Document, expected: &str, raw: &str) -> Response 
 }
 
 pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan, Value> {
-    check(source, expected)?;
+    litzsim_core::circuit::check_revision(source, expected).map_err(|e| json!(e))?;
     let settings = parse_settings(raw)?;
     let analysis = step::Analysis::new(source).map_err(|e| json!(e))?;
     plan_for(&analysis, expected, settings)
@@ -287,7 +276,7 @@ pub fn execute(
     preview_only: bool,
 ) -> Response {
     if preview_only {
-        check(source, expected)?;
+        litzsim_core::circuit::check_revision(source, expected).map_err(|e| json!(e))?;
         return preview(source);
     }
     let plan = plan(source, expected, raw)?;
