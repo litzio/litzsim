@@ -56,13 +56,40 @@ function processAlive(pid) {
 }
 
 async function waitFor(check) {
-  const deadline = performance.now() + 5000;
+  const started = performance.now();
+  let lastProgress = started;
+  const advanced = () => { lastProgress = performance.now(); };
   do {
-    const done = await check();
+    const done = await check(advanced);
     if (done) return done;
     await delay(20);
-  } while (performance.now() < deadline);
+  } while (performance.now() - lastProgress < 5000 && performance.now() - started < 120_000);
   assert.fail("Timed out waiting for the run's process or status");
+}
+
+// Background solves can take longer than five seconds under CPU contention.
+// Repeated or regressing reports must never reset the idle clock.
+function waitForJob(read, statusOf) {
+  const maxima = new Map();
+  return waitFor(async advanced => {
+    const result = await read();
+    const job = statusOf(result);
+    if (job.done) return result;
+    function observe(key, value) {
+      if (value > (maxima.get(key) ?? 0)) {
+        maxima.set(key, value);
+        advanced();
+      }
+    }
+    // Maps reuse row indices across stages and omit rows during the sweep.
+    observe("stage", ["preparing", "baseline", "sweep", "cells"].indexOf(job.stage));
+    observe("points", job.pointsCompleted);
+    job.rows.forEach((row, i) => {
+      const key = `${job.stage}:${i}`;
+      observe(`${key}:status`, ["notRun", "running", "completed"].indexOf(row.status));
+      observe(key, row.simulatedTime);
+    });
+  });
 }
 
 function fakeCore(script, options) {
@@ -497,10 +524,7 @@ test("map operations share the working document and cancel through the owning co
   const started = await call("startMap", { ...base,
     settings: { frequencies_Hz: [100], phaseMargins_deg: [90], sweep: { to_Hz: 100 } } });
   const read = () => call("readMap", { file });
-  const map = await waitFor(async () => {
-    const { map } = await read();
-    return map.result.done && map;
-  });
+  const { map } = await waitForJob(read, result => result.map.result);
   assert.deepEqual((await read()).map, map);
   assert.equal(map.mapId, started.mapId);
   const measured = map.result;
@@ -550,10 +574,8 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
   await call("stepResponseStart", { ...base, settings, version, comparison: { sweepId: null, token: edit.token },
     snapshot: { form } });
   const read = () => call("readStep", { file });
-  const session = await waitFor(async () => {
-    const result = await read();
-    return result.step.done && result;
-  });
+  const finish = () => waitForJob(read, result => result.step);
+  const session = await finish();
   assert.deepEqual(session.step.rows.map(r => r.status), ["completed", "completed"]);
   assert.equal(session.step.rows[1].preAverages.length, 20);
   assert.deepEqual(await read(), session);
@@ -577,10 +599,7 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
   assert.equal(lost.step, null);
   assert.equal((await read()).step, null);
   await call("stepResponseStart", single);
-  const restarted = await waitFor(async () => {
-    const result = await read();
-    return result.step.done && result;
-  });
+  const restarted = await finish();
   assert.equal(stepStale(restarted, revision, form, { ops: [] }), false);
 });
 

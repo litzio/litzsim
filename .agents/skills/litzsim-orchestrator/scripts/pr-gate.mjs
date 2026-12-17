@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Check that a LitzSim PR may be merged into main; optionally record the note and merge it.
-// LitzSim has no CI or merge queue, so the note must carry a local verification line
+// In addition to CI, the note must carry a local verification line
 // (from pr-verify.mjs) that names the current PR head and the current origin/main.
 // Usage: node pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]
 import { execFileSync } from 'node:child_process';
@@ -39,6 +39,7 @@ export const reviewDecision = note => /^독립 리뷰: (APPROVE [0-9a-f]{7,64}|�
 export function verificationRecord(note) {
   const line = note.match(/^로컬 검증: head ([0-9a-f]{40}) on main ([0-9a-f]{40}) — (.*)$/m);
   if (!line) return null;
+  if (line[3].startsWith('cargo ') && !line[3].startsWith('cargo Release 빌드, 린트 통과, ')) return null;
   if (!/^빌드 대상 없음/.test(line[3]) && !/^문서만 변경\(\d+개\), 빌드·시험 생략$/.test(line[3])) {
     const counts = [...line[3].matchAll(/(?:CTest|시험) (\d+)\/(\d+) 통과/g)];
     if (!counts.length || counts.some(([, passed, total]) => passed !== total || passed === '0')) return null;

@@ -4,7 +4,7 @@
 // without committing, verifies the result, then removes the worktree. A docs-only diff skips builds
 // and tests. Other changes use cargo and any plugin tests, CMake/CTest, or record no build target.
 // On success the last line is the record that pr-gate.mjs requires:
-//   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 시험 n/n 통과 (…)
+//   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 린트 통과, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -77,6 +77,14 @@ function step(label, command, args, options, failureDetails) {
   return { output, seconds };
 }
 
+export function verifyRust(dir, runStep = step) {
+  const options = { cwd: dir, env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') } };
+  const compile = runStep('cargo build', 'cargo', ['build', '--release', '--workspace', '--all-targets'], options);
+  runStep('lint', process.execPath, ['scripts/lint.mjs'], options);
+  const test = runStep('cargo test', 'cargo', ['test', '--release', '--workspace'], options);
+  return { compile, test };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const i = argv.indexOf('--pr');
@@ -127,9 +135,7 @@ async function main() {
       return;
     }
     if (existsSync(path.join(dir, 'Cargo.toml'))) {
-      const cargoEnv = { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') };
-      const compile = step('cargo build', 'cargo', ['build', '--release', '--workspace', '--all-targets'], { cwd: dir, env: cargoEnv });
-      const test = step('cargo test', 'cargo', ['test', '--release', '--workspace'], { cwd: dir, env: cargoEnv });
+      const { compile, test } = verifyRust(dir);
       const summary = cargoSummary(test.output);
       if (!summary || summary.passed !== summary.total || summary.total === 0) {
         console.error(test.output.split('\n').slice(-30).join('\n'));
@@ -155,7 +161,7 @@ async function main() {
           pluginTime = `, 플러그인 ${plugin.seconds.toFixed(1)} s`;
         }
       }
-      console.log(`${prefix} cargo Release 빌드, 시험 ${summary.passed}/${summary.total} 통과${pluginCount} (빌드 ${(compile.seconds / 60).toFixed(1)}분, 시험 ${test.seconds.toFixed(1)} s${pluginTime}${merged})`);
+      console.log(`${prefix} cargo Release 빌드, 린트 통과, 시험 ${summary.passed}/${summary.total} 통과${pluginCount} (빌드 ${(compile.seconds / 60).toFixed(1)}분, 시험 ${test.seconds.toFixed(1)} s${pluginTime}${merged})`);
     } else if (existsSync(path.join(dir, 'CMakeLists.txt'))) {
       const configure = step('configure', 'cmake', ['-S', dir, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release'], { env });
       const compile = step('build', 'cmake', ['--build', build], { env });

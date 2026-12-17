@@ -8,8 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  verify:
     if: github.event.created && !github.event.deleted
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: verify
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:

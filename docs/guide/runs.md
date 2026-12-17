@@ -64,7 +64,9 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `stop`의 접수 응답은 `stopping`과 그 시점의 `writtenTime`을 반환합니다. 해석 프로세스가 종료되면 그 시각까지의 완전한 행만 `result.litzwave`로 확정하고 상태를 `canceled`로 게시합니다. 이후 `status`와 다시 호출한 `stop`에서도 같은 `writtenTime`을 반환합니다. 첫 기록 전에 중지하면 결과 파일을 만들지 않습니다. 실행 중 첫 행 묶음이 게시되기 전에는 `waveformNotReady`를 반환합니다. 파형을 남기지 않은 중지 실행이나 실패한 실행을 조회하면 `runNotCompleted`를 반환합니다.
 
-완료 상태의 `warnings`와 적용 해석 간격 `integrationStep.applied_s`는 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행의 `warnings`에는 접수 시점에 계산한 경고가 들어 있습니다.
+일반 실행의 `status.json`과 `status`, `runs` 응답에서 `build.version`은 해석 엔진 버전이고 `build.sha256`은 해석에 사용한 실행 파일의 SHA-256입니다. 해석 프로세스가 해시를 기록하기 전이거나 해시를 구하지 못한 경우와 이전 기록에서는 `build`가 생략됩니다.
+
+`integrationStep.requested_s`는 요청한 해석 간격이고 `integrationStep.applied_s`는 실제 적용 간격입니다(초). 완료 상태의 `warnings`와 적용 간격은 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행에는 접수 시점에 계산한 경고와 해석 간격이 남습니다.
 
 [나눗셈 또는 수식 블록](control.md#나눗셈-블록)에서 수락된 해석 스텝에 0으로 나누면 `warnings`에 `divisionByZero`가 블록마다 한 번씩 기록됩니다. `partIds`에는 블록 ID가, `message`에는 처음 발생한 시각(초)과 적용한 처리 방식이 표시됩니다.
 
