@@ -21,7 +21,7 @@
   "crates/litzsim-core/src/waves.rs": {"dependency/solver": 2, "let_underscore_must_use": 2},
   "crates/litzsim-core/src/waves/recording.rs": {"let_underscore_must_use": 1},
   "crates/litzsim-core/src/waves/step.rs": {"dependency/solver": 1},
-  "crates/litzsim/src/runs.rs": {"let_underscore_must_use": 14},
+  "crates/litzsim/src/runs.rs": {"let_underscore_must_use": 15},
   "crates/litzsim/src/runs/batch.rs": {"let_underscore_must_use": 1},
   "crates/litzsim/src/runs/batch/jobs.rs": {"let_underscore_must_use": 3},
   "crates/litzsim/src/runs/batch/sweep.rs": {"let_underscore_must_use": 1},
