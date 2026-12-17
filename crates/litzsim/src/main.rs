@@ -10,6 +10,7 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
+    runs::capture_executable();
     let mut output = io::BufWriter::with_capacity(64 * 1024, output);
     let mut runs = runs::Runs::default();
     for line in input.lines() {

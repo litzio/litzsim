@@ -247,10 +247,17 @@ struct Branches<'a> {
     point: OnceLock<Result<solver::BranchPoint<'a>, Value>>,
 }
 
-fn build_info() -> Result<Value, Value> {
-    let exe = std::env::current_exe().map_err(io_error)?;
-    let digest = Sha256::digest(std::fs::read(exe).map_err(io_error)?);
-    Ok(json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")}))
+pub(super) fn build_info() -> Result<Value, Value> {
+    static BUILD: OnceLock<Result<Value, Value>> = OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let mut exe = super::EXECUTABLE.as_ref().map_err(io_error)?;
+            let mut hash = Sha256::new();
+            std::io::copy(&mut exe, &mut hash).map_err(io_error)?;
+            let digest = hash.finalize();
+            Ok(json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")}))
+        })
+        .clone()
 }
 
 impl<'a> Branches<'a> {

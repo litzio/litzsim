@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread;
@@ -22,6 +22,15 @@ mod compute;
 pub mod sweeps;
 
 type Response = Result<Value, Value>;
+
+// Keep the file open so a later replacement at the same path cannot change
+// the identity of this process. Only hash it when a run needs it.
+static EXECUTABLE: LazyLock<io::Result<File>> =
+    LazyLock::new(|| std::env::current_exe().and_then(File::open));
+
+pub fn capture_executable() {
+    LazyLock::force(&EXECUTABLE);
+}
 
 const SNAPSHOT: &str = "circuit.litzsim";
 const RESULT: &str = "result.litzwave";
@@ -73,6 +82,8 @@ struct Status {
     revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     simulation_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<Value>,
     state: State,
     simulated_time: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -662,6 +673,7 @@ impl RunGroup {
             started_at: Some(unix_ms(started)),
             revision,
             simulation_revision: Some(document.simulation_revision()),
+            build: None,
             state: State::Running,
             simulated_time: 0.0,
             written_time: None,
@@ -1415,12 +1427,28 @@ fn rename_staged(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub fn solve(path: &Path) -> bool {
-    let result = solve_staged(path);
+    // The supervisor launches a fresh executable by path. Identify the actual
+    // worker, in parallel with solving, before the supervisor publishes exit.
+    let result = thread::scope(|scope| {
+        if !path.join("case.json").exists() {
+            capture_executable();
+            let _ = thread::Builder::new().spawn_scoped(scope, || record_build(path));
+        }
+        solve_staged(path)
+    });
     if let Err(error) = result {
         let _ = fs::write(path.join(WORKER_ERROR), error.to_string());
         return false;
     }
     true
+}
+
+fn record_build(path: &Path) -> Result<(), Value> {
+    let build = batch::build_info()?;
+    let _control = control(path)?;
+    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    status.build = Some(build);
+    write_status(path, &status).map_err(io_error)
 }
 
 fn solve_staged(path: &Path) -> Result<(), Value> {

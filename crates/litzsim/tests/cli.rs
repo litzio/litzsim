@@ -3662,6 +3662,11 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(stopping["state"], "stopping");
     let canceled = terminal(&folder, run, "canceled");
     assert_eq!(canceled["solverPid"], running["solverPid"]);
+    assert_eq!(canceled["build"]["version"], litzsim_core::VERSION);
+    assert_eq!(
+        canceled["integrationStep"],
+        json!({"requested_s":1e-5,"applied_s":1e-5})
+    );
     // Publishing Stopping under the status lock freezes the last published
     // boundary, even if the worker writes more bytes before it exits.
     assert_eq!(
@@ -4018,6 +4023,11 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let failed_dir = started["runDirectory"].as_str().unwrap();
     let failed = terminal(&folder, failed_dir, "failed");
     assert_eq!(failed["error"]["targetId"], "VC.p");
+    assert_eq!(failed["build"]["version"], litzsim_core::VERSION);
+    assert_eq!(
+        failed["integrationStep"],
+        json!({"requested_s":1e-7,"applied_s":1e-7})
+    );
     assert_eq!(
         wave_request(&folder, failed_dir, false, "0", "1", "10")["error"]["code"],
         "runNotCompleted"
@@ -4653,6 +4663,10 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     assert_eq!(listed[11]["circuit"], "a.litzsim");
     assert_eq!(listed[12]["circuit"], Value::Null);
     assert_eq!(listed[12]["startedAt"], 0.0);
+    assert!(listed[12].get("build").is_none());
+    let old = folder.run(&["status", root.join(legacy).to_str().unwrap()], true);
+    assert_eq!(old["state"], "canceled");
+    assert!(old.get("build").is_none());
     // Listing settled the stale run as failed; it is now an old, finished run.
     assert_eq!(listed[11]["state"], "failed");
     let all = folder.run(&["runs", "."], true);
@@ -6161,6 +6175,18 @@ fn batch_branch_replays_the_pwm_boundary_against_a_single_load_step() {
     source["parts"]["VR1"]["type"] = json!("resistor");
     source["parts"]["VR1"]["parameters"] = json!({"resistance_ohm":2.5});
     fs::write(folder.0.join("buck.litzsim"), source.to_string()).unwrap();
+    let started = folder.run(&["start", "buck.litzsim"], true);
+    let dir = started["runDirectory"].as_str().unwrap();
+    let status = terminal(&folder, dir, "completed");
+    let disk: Value =
+        serde_json::from_slice(&fs::read(Path::new(dir).join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["build"]["version"], litzsim_core::VERSION);
+    assert_eq!(status["build"]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(disk["build"], status["build"]);
+    assert_eq!(
+        folder.run(&["runs", "buck.litzsim"], true)["runs"][0]["build"],
+        status["build"]
+    );
     let list = json!({
         "version":1, "commonUntil_s":0.001,
         "targets":{"r":{"op":"setParameter","id":"VR1","key":"resistance_ohm"}},
@@ -6191,6 +6217,7 @@ fn batch_branch_replays_the_pwm_boundary_against_a_single_load_step() {
         let case: Value =
             serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
         assert_eq!(case["before"]["r"], 2.5);
+        assert_eq!(case["build"], status["build"]);
         assert_eq!(case["replay"]["cases"], json!([cases[i]]));
         fs::write(folder.0.join("one.json"), case["replay"].to_string()).unwrap();
         let replay = folder.run(
