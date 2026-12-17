@@ -1,0 +1,22 @@
+{
+  "version": 20,
+  "simulation": {"timeStep_s": 5e-09, "stopTime_s": 0.0002, "outputStep_s": 5e-09},
+  "layout": {},
+  "parts": {
+    "G": {"type": "ground", "parameters": {}},
+    "Vs": {"type": "dc", "parameters": {"voltage_V": 12}},
+    "L1": {"type": "inductor", "parameters": {"inductance_H": 1e-05, "initialCurrent_A": 0, "dcr_ohm": 0.1}, "record": {"current": true}},
+    "Q1": {"type": "nmos", "parameters": {"onResistance_ohm": 1e-05}},
+    "PWM": {"type": "pwm", "parameters": {"frequency_Hz": 100000, "duty": 0.3}},
+    "D1": {"type": "diode", "parameters": {"onResistance_ohm": 0.05, "forwardVoltage_V": 0.7}, "record": {"current": true, "voltage": true}},
+    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 1e-05, "initialVoltage_V": 20, "esr_ohm": 0}, "record": {"voltage": true}},
+    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 100}}
+  },
+  "nets": {
+    "g": ["G.ref", "Vs.n", "Q1.s", "C1.n", "R1.n"],
+    "src": ["Vs.p", "L1.p"],
+    "sw": ["L1.n", "Q1.d", "D1.a"],
+    "gate": ["Q1.g", "PWM.out"],
+    "out": ["D1.k", "C1.p", "R1.p"]
+  }
+}
