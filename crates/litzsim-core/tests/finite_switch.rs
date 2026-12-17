@@ -1,5 +1,6 @@
 use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
 mod example_observables;
+mod time_response;
 
 #[test]
 fn default_kernel_finishes_every_example() {
