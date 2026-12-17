@@ -3,8 +3,9 @@
 // In addition to CI, the note must carry a local verification line
 // (from pr-verify.mjs) that names the current PR head and the current origin/main.
 // Usage: node pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { hostname, userInfo } from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 const REPO = 'litzio/litzsim';
@@ -56,6 +57,63 @@ export function verificationProblems(note, head, main) {
   return problems;
 }
 
+// Account and host names of this PC. The account must match by case: a public GitHub login may differ from it only by case.
+const localNames = () => [
+  { kind: 'account name', value: userInfo().username },
+  { kind: 'PC name', value: hostname(), ignoreCase: true },
+].filter(({ value }) => value);
+
+// A name that the base tree already uses as a word (say "runner") cannot be told apart from a leak.
+export const distinctNames = (names, tree, cwd) => names.filter(({ kind, value, ignoreCase }) => {
+  const { status } = spawnSync('git', ['grep', '-qwF', ...(ignoreCase ? ['-i'] : []), '-e', value, tree], { cwd });
+  if (status === 0) console.error(`note: this PC's ${kind} is an ordinary word in the repository, so it is not searched for`);
+  return status !== 0;
+});
+
+// Added lines of a `git diff -U0`. Hunk counts keep an added "++ b/x" from looking like a file header.
+export function addedLines(diff) {
+  const added = [];
+  let file, line, removals = 0, additions = 0;
+  for (const text of diff.split('\n')) {
+    const hunk = text.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (removals && text.startsWith('-')) removals--;
+    else if (additions && text.startsWith('+')) {
+      added.push({ file, line: line++, text: text.slice(1) });
+      additions--;
+    } else if (text.startsWith('+++ ')) file = text.slice(4).trimEnd().replace(/^b\//, '');
+    else if (hunk) [removals, line, additions] = [Number(hunk[1] ?? 1), Number(hunk[2]), Number(hunk[3] ?? 1)];
+  }
+  return added;
+}
+
+// A user profile or a drive's temporary folder; placeholders such as <name> or %USERNAME% pass.
+const LOCAL_PATH = /(?:\b[a-z]:[\\/]+|(?<![\w.-])\/(?:mnt\/)?[a-z]\/)(?:users|(?:windows[\\/]+)?te?mp)[\\/]+[^\s\\/<>%$*.…]/i;
+// Only a line that starts with the phrase counts, so a PR may still discuss it.
+const ATTRIBUTION = /^[ \t]*co-authored-by[ \t]*:|(?:^[ \t>*_-]*|🤖[ \t]*)generated with\b/iu;
+
+// Problems name the place, never the local value that was found there.
+export function contentProblems({ title, body, commits, added, names }) {
+  const patterns = [['local path', LOCAL_PATH], ...names.map(({ kind, value, ignoreCase }) =>
+    // ASCII boundaries, so that an attached Korean particle does not hide the name.
+    [kind, new RegExp(`(?<![A-Za-z0-9_])${RegExp.escape(value)}(?![A-Za-z0-9_])`, ignoreCase ? 'i' : '')])];
+  const written = [['PR title', title], ['PR body', body],
+    ...commits.map(({ sha, message }) => [`commit ${sha.slice(0, 10)} message`, message])]
+    .flatMap(([where, text]) => text.split('\n').map((line, i) => ({ where: `${where} line ${i + 1}`, text: line })));
+  const problems = written.filter(({ text }) => ATTRIBUTION.test(text))
+    .map(({ where }) => `${where} has a "Co-Authored-By" or "Generated with" notice (delete it; the AI-Agent and AI-Model trailers record authorship)`);
+  for (const { where, text } of [...written, ...added.map(({ file, line, text }) => ({ where: `${file}:${line}`, text }))]) {
+    for (const [kind, pattern] of patterns) {
+      if (pattern.test(text)) problems.push(`${where} exposes a ${kind} (use a repository-relative path or a placeholder; it is already public, so report to the parent agent before rewriting it)`);
+    }
+  }
+  // A release PR gathers finished issues, so raising the workspace version replaces the link.
+  const release = added.some(({ file, text }) => file === 'Cargo.toml' && /^version = "/.test(text));
+  if (!release && !/\b(?:closes|refs):?[ \t]+#\d+/i.test(body)) {
+    problems.push('PR body links no issue (add "Closes #N", or "Refs #N" if the issue stays open)');
+  }
+  return problems;
+}
+
 export function checkProblems(checks) {
   const state = check => check.conclusion || check.state || check.status || '';
   const pending = checks.filter(check => !state(check) || ['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED'].includes(state(check)));
@@ -84,7 +142,7 @@ async function main() {
   const root = git(['rev-parse', '--show-toplevel']);
 
   const view = JSON.parse(gh(['pr', 'view', String(pr), '--repo', REPO, '--json',
-    'state,isDraft,title,headRefName,headRefOid,baseRefName,mergeable,statusCheckRollup']));
+    'state,isDraft,title,body,headRefName,headRefOid,baseRefName,mergeable,statusCheckRollup']));
   const problems = [];
   if (view.state !== 'OPEN') problems.push(`PR is ${view.state}`);
   if (view.baseRefName !== BASE) problems.push(`base is ${view.baseRefName}, not ${BASE}`);
@@ -109,11 +167,16 @@ async function main() {
   if (fetched !== view.headRefOid) problems.push(`remote branch ${fetched} differs from PR head ${view.headRefOid}`);
   else {
     const base = git(['merge-base', main, view.headRefOid], { cwd: root });
-    const commits = git(['rev-list', `${base}..${view.headRefOid}`], { cwd: root }).split('\n').filter(Boolean);
-    for (const sha of commits) {
-      const problem = trailerProblem(git(['show', '-s', '--format=%B', sha], { cwd: root }), root);
+    const commits = git(['rev-list', `${base}..${view.headRefOid}`], { cwd: root }).split('\n').filter(Boolean)
+      .map(sha => ({ sha, message: git(['show', '-s', '--format=%B', sha], { cwd: root }) }));
+    for (const { sha, message } of commits) {
+      const problem = trailerProblem(message, root);
       if (problem) problems.push(`trailer ${sha.slice(0, 10)}: ${problem}`);
     }
+    const diff = git(['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', base, view.headRefOid],
+      { cwd: root, maxBuffer: 2 ** 29 });
+    problems.push(...contentProblems({ title: view.title, body: view.body, commits, added: addedLines(diff),
+      names: distinctNames(localNames(), base, root) }));
   }
 
   if (noteFile) {

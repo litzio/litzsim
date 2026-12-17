@@ -16,6 +16,63 @@ test('accepts exactly one canonical AI trailer pair in the final block', () => {
   assert.match(gate.trailerProblem('제목\n\nAI-Agent: Codex\n\n본문\n\nAI-Model: openai/x\n'), /AI-Agent/);
 });
 
+// Local paths are joined here so that this file does not itself trip the gate.
+const profile = ['C:', 'Users', 'gildong', 'x.log'].join('\\');
+const names = [{ kind: 'account name', value: 'gilDong' }, { kind: 'PC name', value: 'DESKTOP-7Q', ignoreCase: true }];
+const content = changes => gate.contentProblems({
+  title: '제목', body: '본문\n\nCloses #1', commits: [{ sha: head, message: '제목\n\n본문' }], added: [], names, ...changes,
+});
+
+test('rejects attribution notices in the PR body and commit messages', () => {
+  assert.deepEqual(content({}), []);
+  for (const notice of ['Co-Authored-By: A <a@example.com>', '🤖 Generated with [Claude Code](https://claude.com/claude-code)', '본문 끝. 🤖 Generated with Codex']) {
+    assert.match(content({ body: `Closes #1\n\n${notice}` })[0], /^PR body line 3 .*delete it/);
+    assert.match(content({ commits: [{ sha: head, message: `제목\n\n${notice}` }] })[0], /^commit a{10} message line 3 .*delete it/);
+  }
+  assert.deepEqual(content({ body: 'Closes #1\n`Co-Authored-By`와 "Generated with" 문구를 검사한다.' }), []);
+});
+
+test('rejects local paths and names without repeating them', () => {
+  const leaks = [profile, profile.replaceAll('\\', '\\\\'), profile.replaceAll('\\', '/'), ['', 'c', 'Users', 'gildong'].join('/'),
+    ['D:', 'Temp', 'x.log'].join('\\'), 'gilDong의 PC', 'desktop-7q에서 실행'];
+  for (const text of leaks) {
+    const problems = [
+      ...content({ title: text }), ...content({ body: `Closes #1\n${text}` }),
+      ...content({ commits: [{ sha: head, message: text }] }), ...content({ added: [{ file: 'a.md', line: 7, text }] }),
+    ];
+    assert.deepEqual(problems.map(problem => problem.split(' exposes')[0]),
+      ['PR title line 1', 'PR body line 2', `commit ${'a'.repeat(10)} message line 1`, 'a.md:7'], text);
+    assert.ok(problems.every(problem => /placeholder/.test(problem) && !/gildong|desktop-7q|x\.log/i.test(problem)), text);
+  }
+  const allowed = [profile.replace('gildong', '<name>'), profile.replace('gildong', '%USERNAME%'), 'https://api.github.com/users/gildong',
+    '@GilDong', 'gilDongs', 'tmp/x.log', '%TEMP%\\x.log'];
+  for (const text of allowed) assert.deepEqual(content({ title: text }), [], text);
+});
+
+test('does not search for a name that is an ordinary word in the repository', t => {
+  t.mock.method(console, 'error', () => {});
+  const missing = { kind: 'PC name', value: ['no', 'such', 'word', 'here'].join('') };
+  assert.deepEqual(gate.distinctNames([{ kind: 'account name', value: 'description' }, missing], 'HEAD'), [missing]);
+});
+
+test('requires an issue link unless the PR raises the workspace version', () => {
+  assert.match(content({ body: '본문 #1' })[0], /add "Closes #N", or "Refs #N"/);
+  assert.deepEqual(content({ body: 'Refs #12' }), []);
+  const bump = { file: 'Cargo.toml', line: 6, text: 'version = "0.13.0"' };
+  assert.deepEqual(content({ body: '버전을 올린다', added: [bump] }), []);
+  for (const other of [{ ...bump, file: 'xtask/Cargo.toml' }, { ...bump, text: 'serde = { version = "1" }' }]) {
+    assert.equal(content({ body: '본문', added: [other] }).length, 1);
+  }
+});
+
+test('reads added lines with their file and line number from a zero-context diff', () => {
+  const diff = ['diff --git a/문서.md b/문서.md', '--- a/문서.md', '+++ b/문서.md', '@@ -2 +2,2 @@ 제목', '--- 옛 줄', '+새 줄', '+++ b/가짜.md',
+    '@@ -9,2 +10,0 @@', '-지운 줄', '-지운 줄', 'diff --git a/new b/new', '--- /dev/null', '+++ b/new', '@@ -0,0 +1 @@', '+끝', '\\ No newline at end of file'];
+  assert.deepEqual(gate.addedLines(diff.join('\n')), [
+    { file: '문서.md', line: 2, text: '새 줄' }, { file: '문서.md', line: 3, text: '++ b/가짜.md' }, { file: 'new', line: 1, text: '끝' },
+  ]);
+});
+
 test('requires a written review decision on the first line', () => {
   assert.ok(gate.reviewDecision(`﻿독립 리뷰: APPROVE ${head}\n`));
   assert.ok(gate.reviewDecision('독립 리뷰: 생략 — 문서만 바뀜\n'));
