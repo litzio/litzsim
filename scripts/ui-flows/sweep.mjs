@@ -1,0 +1,44 @@
+import { button, checkTrace, cursorAverage, start } from "../ui-actions.mjs";
+
+export const feature = "파라미터 스윕 실행과 결과 열기";
+export const expected = "두 저항값의 측정값이 표에 채워지고 고른 조건의 파형이 같은 전류를 보인다";
+export const files = [
+  "plugin/editor.jsx", "plugin/sweep.jsx", "plugin/rules.js", "plugin/value-fields.js",
+  "plugin/run-progress.js", "plugin/waveform.jsx",
+];
+
+export async function run(page, work, log, expect) {
+  await start(page, work, "개루프 벅 컨버터 사본 만들기");
+  const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
+  await button(circuit, "스윕").click();
+  const panel = circuit.getByRole("region", { name: "스윕", exact: true });
+  await button(panel, "바꿀 값").click();
+  const picker = page.getByRole("dialog", { name: "바꿀 값 찾기" });
+  await picker.getByRole("textbox", { name: "소자나 변수 검색" }).fill("R1");
+  await picker.getByRole("button", { name: /^R1/ }).click();
+  await panel.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("2, 4");
+  await panel.getByRole("combobox", { name: "측정 채널" }).selectOption("L1_A");
+  await panel.getByRole("textbox", { name: "구간 시작 (ms)" }).fill("0.6");
+  await button(panel, "2개 실행").click();
+
+  const table = panel.getByRole("table", { name: "스윕 결과" });
+  const cell = (row, column) => table.getByRole("row").nth(row).getByRole("cell").nth(column);
+  const finished = circuit.getByText(/^(스윕 완료|스윕 중지됨|스윕 확인 불가|\d+개 실패)$/);
+  await finished.waitFor({ timeout: 60_000 });
+  await expect(finished, "스윕 종료 상태").toHaveText("스윕 완료", { timeout: 0 });
+  // Columns: value, average, ripple, state, waveform. 5 V drives 2.5 A through 2 Ω and 1.25 A through 4 Ω.
+  for (const [row, current] of [[1, 2.5], [2, 1.25]]) {
+    await expect(cell(row, 3), `조건 ${row} 상태`).toHaveText("완료");
+    const average = Number(await cell(row, 1).innerText());
+    expect(average, `조건 ${row} 평균 전류`).toBeCloseTo(current, 0);
+    log(`Case ${row} average ${average} A`);
+  }
+
+  await button(cell(1, 4), "열기").click();
+  const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
+  log(await checkTrace(page, wave, log, "L1_A"));
+  await button(wave, "커서").click();
+  await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "2 Ω 조건의 파형" }).toBeCloseTo(2.5, 0);
+  await button(cell(2, 4), "열기").click();
+  await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "4 Ω 조건의 파형" }).toBeCloseTo(1.25, 0);
+}
