@@ -41,7 +41,7 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 - 첫 커밋 전에 `paseo inspect $env:PASEO_AGENT_ID --json`(PowerShell)으로 자신의 실행 provider·model을 확인한다. 확인할 수 없으면 추측하지 말고 부모에게 보고한다.
 - 커밋은 UTF-8 메시지 파일(`git commit --file`)로 만들고 제목과 본문을 한국어로 쓴다. merge 커밋까지 마지막 trailer 블록은 `AI-Agent: <agent>`, `AI-Model: <openai|anthropic|google>/<model>`이다(Codex는 `AI-Agent: Codex`, `AI-Model: openai/…`). Co-authored-by와 "Generated with" 문구는 커밋·PR·댓글에 넣지 않는다.
 - main을 base로 PR을 만든다. 본문에 `Closes #<N>`(일부만 해결하면 `Refs #<N>`), 변경 요약, 실행한 검증(명령과 결과, 시험 통과 수)을 쓴다. 재생성 가능한 대용량 결과 파일은 커밋하지 않는다.
-- PR을 올린 뒤 `node .agents/skills/litzsim-orchestrator/scripts/pr-gate.mjs --pr <PR 번호>`를 실행해 `problems`가 빌 때까지 고친다. trailer, 충돌, `LitzSim Windows` 결과를 함께 검사한다. CI가 실패하면 원인과 실행 링크를 보고한다. 병합 전 로컬 검증과 병합은 오케스트레이터가 맡는다. 지시문이 설명 문서 자동 병합을 맡긴 때만 적힌 `--low-risk` 명령으로 직접 병합한다.
+- PR을 올린 뒤 `node .agents/skills/litzsim-orchestrator/scripts/pr-gate.mjs --pr <PR 번호>`를 실행해 `problems`가 빌 때까지 고친다. trailer, 충돌, `LitzSim Windows` 결과를 함께 검사한다. CI가 실패하면 원인과 실행 링크를 보고한다. 병합 전 로컬 검증과 병합은 오케스트레이터가 맡는다.
 - 끝나면 직접 띄운 LitzSim 창과 프로세스를 정리한다. 최종 보고에는 PR URL, head SHA, 변경 요약, 검증 결과, 남은 프로세스 여부, 범위 밖 발견을 포함한다. 한국어 정상 문장으로 보고한다.
 - 완료 보고는 최종 답변에 한 번만 작성한다. Paseo의 자동 finish 알림으로 전달되므로 부모에게 `send_agent_prompt`나 CLI 메시지로 같은 완료 보고를 별도 전송하지 않는다. 부모 또는 동료에게 보내는 직접 메시지는 중간 질문·차단 사항·진행에 필요한 인계에만 사용하며, 상대의 `serverId`를 확인한 뒤 `notifyOnFinish: false`로 보낸다. 최종 답변은 그 메시지를 읽지 않아도 결과와 남은 일을 알 수 있게 작성한다.
 ```

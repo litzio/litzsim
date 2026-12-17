@@ -135,17 +135,3 @@ test('parses the CTest summary', () => {
   assert.deepEqual(ctestSummary('89% tests passed, 1 tests failed out of 9\n'), { passed: 8, total: 9 });
   assert.equal(ctestSummary('No tests were found!!!'), null);
 });
-
-test('merges without the orchestrator only for explanatory documents with a passing required check', () => {
-  const passed = [{ name: 'LitzSim Windows', conclusion: 'SUCCESS' }];
-  const guide = ['docs/guide/runs.md', 'docs/spikes/2026-12-17-x.md', 'docs/README.md'];
-  assert.deepEqual(gate.lowRiskProblems(guide, passed), []);
-  for (const file of ['AGENTS.md', 'README.md', 'docs/purpose.md', 'docs/ui-rules.md', 'docs/guide/file-format.md',
-    '.agents/skills/litzsim-orchestrator/SKILL.md', 'docs/reviews/run.mjs', 'docs/reviews/assets/x.png', 'docs/spikes/rc.litzsim', 'plugin/rules.js', '.github/workflows/ci.yml']) {
-    assert.match(gate.lowRiskProblems([...guide, file], passed)[0], /not low risk/, file);
-  }
-  for (const checks of [[], [{ name: 'other', conclusion: 'SUCCESS' }], [{ name: 'LitzSim Windows', conclusion: 'SKIPPED' }]]) {
-    assert.match(gate.lowRiskProblems(guide, checks)[0], /has not passed/);
-  }
-  assert.equal(gate.lowRiskProblems([], passed).length, 1);
-});

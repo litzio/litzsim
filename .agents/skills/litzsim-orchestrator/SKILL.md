@@ -138,7 +138,6 @@ node <skill>/scripts/pr-verify.mjs --pr <N>          # 병합 결과 검증
 node <skill>/scripts/pr-gate.mjs --pr <N> --merge --note-file <note.md> --ai-agent "<도구>" --ai-model "<provider>/<model>"
 ```
 
-- **설명 문서 자동 병합.** `docs/guide`(파일 형식 제외)·`docs/reviews`·`docs/spikes`의 `.md`와 문서 색인만 바꾼 PR은 작업자가 `LitzSim Windows` 통과 뒤 `pr-gate.mjs --pr <N> --merge --low-risk --ai-agent … --ai-model …`로 직접 병합한다. 지시문에 이 명령을 적은 경우에만 맡긴다. 규칙·제품 결정·파일 형식·공개 소개 글·캡처와 코드는 아래 절차를 따른다. 범위를 넓힐 때는 그 종류의 PR에서 오케스트레이터 확인이 실제로 잡아낸 문제가 있었는지 먼저 본다.
 - `pr-verify`에 앞서 `pr-gate`로 열린 main 대상 PR인지 확인하고 충돌·Draft·미해결 스레드·커밋 trailer 등을 점검한다.
 - `pr-verify`는 임시 worktree에서 현재 `origin/main`과 PR head를 합친 결과를 검증한다. `Cargo.toml`이 있으면 cargo Release 빌드와 전체 시험을 마친 뒤 `plugin/*.test.mjs`가 있으면 실행한다. 성공 시 마지막 `로컬 검증:` 줄을 기록 파일에 그대로 옮긴다.
 - 현재 `origin/main`과 병합 결과 사이에서 바뀐 경로가 모두 `docs/` 안이거나 `.md`로 끝나면(삭제 경로와 이름 변경 전후 경로 포함) `pr-verify`는 빌드·시험을 생략하고 `문서만 변경(N개), 빌드·시험 생략`을 기록한다.
