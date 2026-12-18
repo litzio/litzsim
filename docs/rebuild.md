@@ -46,6 +46,8 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다. 병합 전에는 기존대로 현재 `main`과 PR을 합친 결과를 로컬에서 검증하고 기록한다.
 
+`node scripts/orchestration/pr-gate.mjs --pr <번호>`로 병합 조건을 확인한다. 문서만 바꾼 PR도 `LitzSim Windows` 검사가 정확히 하나 있어야 하며 결과는 `SUCCESS`여야 한다. `--note-file`로 전달하는 기록의 첫 줄에는 `독립 리뷰: APPROVE <head>`의 `<head>` 자리에 현재 PR의 40자리 커밋 SHA 전체를 쓴다. 리뷰를 생략하면 `독립 리뷰: 생략 — <사유>`로 이유를 남긴다.
+
 ## Windows x64 플러그인 배포
 
 [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. 배포 전에는 Windows x64에서 `cargo xtask plugin --zip --tag v0.1.0`처럼 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙여 검사한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다. 태그를 주면 [변경 내역](../CHANGELOG.md)에서 그 버전의 절을 찾아 `litzsim-<버전>-notes.md`로 쓰고, 절이 없으면 실패한다. 버전을 올리는 PR에서 그 버전의 절을 함께 쓴다(`cargo test -p xtask`가 플러그인 버전의 절이 있는지 확인한다).

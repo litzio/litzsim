@@ -40,7 +40,12 @@ export function trailerProblem(message, cwd = process.cwd()) {
 }
 
 // The record must state the review decision so that skipping a review is always a written judgment.
-export const reviewDecision = note => /^독립 리뷰: (APPROVE [0-9a-f]{7,64}|생략 — \S)/.test(note.replace(/^﻿/, '').trimStart());
+export function reviewDecision(note, head) {
+  const start = note.trimStart();
+  if (/^독립 리뷰: 생략 — \S/.test(start)) return true;
+  const approval = start.match(/^독립 리뷰: APPROVE ([0-9a-f]{40})(?=\s|$)/);
+  return approval !== null && approval[1] === head;
+}
 
 // Returns { head, main } from the "로컬 검증:" line written by pr-verify.mjs, or null.
 export function verificationRecord(note) {
@@ -127,6 +132,10 @@ export function checkProblems(checks) {
   const problems = [];
   if (pending.length) problems.push(`checks pending: ${pending.map(check => check.name ?? check.context).join(', ')}`);
   if (failed.length) problems.push(`checks failed: ${failed.map(check => `${check.name ?? check.context}=${state(check)}`).join(', ')}`);
+  const required = checks.filter(check => check.name === 'LitzSim Windows');
+  if (required.length !== 1 || state(required[0]) !== 'SUCCESS') {
+    problems.push('exactly one LitzSim Windows check must report SUCCESS for the current head');
+  }
   return problems;
 }
 
@@ -188,7 +197,7 @@ async function main() {
 
   if (noteFile) {
     const note = readFileSync(noteFile, 'utf8');
-    if (!reviewDecision(note)) problems.push('note must start with "독립 리뷰: APPROVE <head>" or "독립 리뷰: 생략 — <사유>"');
+    if (!reviewDecision(note, view.headRefOid)) problems.push('note must start with "독립 리뷰: APPROVE <head>" (current 40-character PR head) or "독립 리뷰: 생략 — <사유>"');
     problems.push(...verificationProblems(note, view.headRefOid, main));
   } else if (merge) problems.push('missing note file');
 

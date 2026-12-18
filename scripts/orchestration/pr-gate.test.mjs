@@ -78,9 +78,20 @@ test('reads added lines with their file and line number from a zero-context diff
 });
 
 test('requires a written review decision on the first line', () => {
-  assert.ok(gate.reviewDecision(`﻿독립 리뷰: APPROVE ${head}\n`));
-  assert.ok(gate.reviewDecision('독립 리뷰: 생략 — 문서만 바뀜\n'));
-  assert.ok(!gate.reviewDecision('작업자: x\n독립 리뷰: 생략 — 문서만 바뀜\n'));
+  assert.ok(gate.reviewDecision(`﻿독립 리뷰: APPROVE ${head}\n`, head));
+  assert.ok(gate.reviewDecision('독립 리뷰: 생략 — 문서만 바뀜\n', head));
+  assert.ok(!gate.reviewDecision('작업자: x\n독립 리뷰: 생략 — 문서만 바뀜\n', head));
+  assert.ok(!gate.reviewDecision('독립 리뷰: 생략 — ', head));
+});
+
+test('rejects approval of a different head', () => {
+  assert.ok(!gate.reviewDecision(`독립 리뷰: APPROVE ${main}`, head));
+});
+
+test('rejects abbreviated and overlong approval SHAs', () => {
+  for (const sha of [head.slice(0, 7), head.slice(0, 39), head + 'a']) {
+    assert.ok(!gate.reviewDecision(`독립 리뷰: APPROVE ${sha}`, head), sha);
+  }
 });
 
 test('reads only a fully passing local verification line', () => {
@@ -101,10 +112,25 @@ test('reads only a fully passing local verification line', () => {
   assert.deepEqual(gate.verificationRecord(`로컬 검증: head ${head} on main ${main} — 빌드 대상 없음 (Cargo.toml·CMakeLists.txt 없음)`), { head, main });
 });
 
-test('blocks pending or failing GitHub checks but allows none', () => {
-  assert.deepEqual(gate.checkProblems([]), []);
-  assert.equal(gate.checkProblems([{ name: 'build', conclusion: 'FAILURE' }]).length, 1);
-  assert.equal(gate.checkProblems([{ name: 'build', status: 'IN_PROGRESS' }]).length, 1);
+const windows = { name: 'LitzSim Windows', conclusion: 'SUCCESS' };
+
+test('requires exactly one LitzSim Windows check', () => {
+  assert.deepEqual(gate.checkProblems([windows]), []);
+  for (const checks of [[], [{ name: 'build', conclusion: 'SUCCESS' }], [windows, windows]]) {
+    assert.match(gate.checkProblems(checks)[0], /LitzSim Windows/);
+  }
+});
+
+test('requires success even when the Windows check is skipped or neutral', () => {
+  for (const result of [{ status: 'IN_PROGRESS' }, { state: 'PENDING' }, { conclusion: 'FAILURE' },
+    { conclusion: 'CANCELLED' }, { conclusion: 'SKIPPED' }, { conclusion: 'NEUTRAL' }]) {
+    assert.match(gate.checkProblems([{ name: windows.name, ...result }])[0], /LitzSim Windows/);
+  }
+});
+
+test('blocks pending or failing GitHub checks alongside Windows success', () => {
+  assert.equal(gate.checkProblems([windows, { name: 'build', conclusion: 'FAILURE' }]).length, 1);
+  assert.equal(gate.checkProblems([windows, { name: 'build', status: 'IN_PROGRESS' }]).length, 1);
 });
 
 test('skips full verification for docs paths and Markdown anywhere', () => {
