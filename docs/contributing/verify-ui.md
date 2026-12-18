@@ -1,6 +1,6 @@
 # 실제 Host에서 화면 확인하기
 
-Windows x64에서 Edge, Node.js 24.22.3, pnpm 12.5.1, Git, [Rust GNU 툴체인](../../README.md#linkexe를-찾을-수-없을-때)을 준비한다. 저장소 루트에서 실행한다.
+Windows x64에서 Edge, [`.node-version`](../../.node-version)에 지정된 버전의 Node.js, pnpm 12.5.1, Git, [Rust GNU 툴체인](../../README.md#linkexe를-찾을-수-없을-때)을 준비한다. 저장소 루트에서 실행한다.
 
 ```powershell
 node scripts/verify-ui.mjs
