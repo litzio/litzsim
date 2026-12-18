@@ -44,7 +44,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: steps.docs.outputs.result != 'true'
         with:
-          node-version: '24'
+          node-version-file: .node-version
           package-manager-cache: false
       - name: Install Windows x64 toolchain
         if: steps.docs.outputs.result != 'true'
