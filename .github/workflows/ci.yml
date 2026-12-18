@@ -32,7 +32,7 @@ jobs:
             try {
               const { execFileSync } = require('node:child_process');
               const { pathToFileURL } = require('node:url');
-              const { isDocsOnly } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/.agents/skills/litzsim-orchestrator/scripts/pr-verify.mjs').href);
+              const { isDocsOnly } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/orchestration/pr-verify.mjs').href);
               const base = context.payload.pull_request?.base.sha ?? context.payload.before;
               const paths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
                 '--ignore-submodules=none', base, 'HEAD', '--'], { encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -67,9 +67,9 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: node --test --test-reporter=tap "plugin/*.test.mjs"
-      - name: Test repository and skill scripts
+      - name: Test repository and orchestration scripts
         if: steps.docs.outputs.result != 'true'
-        run: node --test --test-reporter=tap "scripts/*.test.mjs" ".agents/skills/*/scripts/*.test.mjs"
+        run: node --test --test-reporter=tap "scripts/*.test.mjs" "scripts/orchestration/*.test.mjs"
       - name: Check issue forms
         if: steps.docs.outputs.result != 'true'
         run: node scripts/issues.mjs forms --check

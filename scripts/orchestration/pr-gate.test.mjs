@@ -109,7 +109,7 @@ test('blocks pending or failing GitHub checks but allows none', () => {
 
 test('skips full verification for docs paths and Markdown anywhere', () => {
   assert.ok(isDocsOnly(['docs/images/waveform.png', 'docs/guide/editor.md']));
-  assert.ok(isDocsOnly(['README.md', '.agents/skills/litzsim-orchestrator/SKILL.md']));
+  assert.ok(isDocsOnly(['README.md', 'site/README.md']));
   assert.ok(isDocsOnly(['docs/images/waveform.png', 'README.md']));
   assert.ok(isDocsOnly([]));
 });
