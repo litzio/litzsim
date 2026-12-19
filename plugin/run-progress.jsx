@@ -1,7 +1,7 @@
 import React from "react";
 import { openCircuitWaveform } from "./rules.js";
 import { formatSI } from "./parts.js";
-import { activeRun, RUN_COMPLETE_MS, runDisplay } from "./run-progress.js";
+import { activeRun, RUN_COMPLETE_MS, runDisplay, runListReader } from "./run-progress.js";
 
 const size = "calc(4 * var(--size-control))";
 const accent = "var(--id-color-accent)";
@@ -12,31 +12,22 @@ export const readableRun = run => run?.channels?.length && run.rows > 0;
 // A missing run only means it was pruned after we have listed this result.
 export function useRunList(adapter, file, key, open) {
   const [listing, setListing] = React.useState({});
-  const generation = React.useRef(0);
-  async function read(id) {
-    const seq = ++generation.current;
-    let runs;
-    try {
-      const reply = await adapter.call("runs", { file });
-      if (seq !== generation.current) return;
-      runs = new Map(reply.runs.map(r => [r.runId, r]));
-      setListing({ key, runs });
-      if (!readableRun(runs.get(id))) return;
-      if (open) open(file, id);
-      else if (!await openCircuitWaveform(adapter, file, id)) throw Error("파형 탭을 열 수 없습니다.");
-    } catch (error) {
-      if (seq === generation.current) setListing({ key, runs, error });
-    }
-  }
+  const reader = React.useMemo(() => runListReader(adapter, file, setListing), [adapter, file]);
+  // Returning to a previous key still needs a fresh list and error state.
+  const result = React.useMemo(() => key && { key }, [reader, key]);
   React.useEffect(() => {
-    if (!key) return;
-    const refresh = () => read();
+    if (!result) return;
+    const refresh = () => reader.read(result);
     refresh();
     window.addEventListener("focus", refresh);
-    return () => { ++generation.current; window.removeEventListener("focus", refresh); };
-  }, [adapter, file, key]);
-  const { runs, error } = listing.key === key ? listing : {};
-  return { runs, error, showWave: id => read(id) };
+    return () => { reader.cancel(); window.removeEventListener("focus", refresh); };
+  }, [reader, result]);
+  const { runs, error } = result && listing.key === result ? listing : {};
+  const showWave = id => reader.read(result, async (_, current) => {
+    if (open) return open(file, id, undefined, current);
+    if (!await openCircuitWaveform(adapter, file, id, undefined, current)) throw Error("파형 탭을 열 수 없습니다.");
+  }, latest => readableRun(latest.get(id)));
+  return { runs, error, showWave };
 }
 
 export function useRunDisplay(run, stopPending) {

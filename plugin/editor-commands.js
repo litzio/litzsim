@@ -121,11 +121,11 @@ export function runCommands({
     }
   }
 
-  function showWaveform(file, runId, options) {
-    const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
+  function showWaveform(file, runId, options, current = () => true) {
+    const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId, undefined, current);
     return opening.then(opened => {
-      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
-    }, failure => setError(failureText(failure)));
+      if (current() && opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
+    }, failure => { if (current()) setError(failureText(failure)); });
   }
 
   return { startRun, acceptRunStatus, showWaveform };
