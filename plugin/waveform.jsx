@@ -1291,15 +1291,17 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   function drawAll() {
     if (live.drawFrame !== null) return;
-    live.drawFrame = requestAnimationFrame(() => {
-      live.drawFrame = null;
-      if (live.closed) return;
-      for (const graph of live.graphs) {
-        const canvas = canvases.current.get(graph.id);
-        if (canvas?.clientWidth) drawGraph(canvas, graph, live);
-      }
-      live.onPlotFrame?.();
-    });
+    live.drawFrame = requestAnimationFrame(paintAll);
+  }
+
+  function paintAll() {
+    live.drawFrame = null;
+    if (live.closed) return;
+    for (const graph of live.graphs) {
+      const canvas = canvases.current.get(graph.id);
+      if (canvas?.clientWidth) drawGraph(canvas, graph, live);
+    }
+    live.onPlotFrame?.();
   }
 
   function plotWidth() {
@@ -1382,7 +1384,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         measurePlotAxes();
         live.width = plotWidth();
       }
-      drawAll();
+      // The exact reply supersedes any queued preview. Paint before the next frame.
+      if (live.drawFrame !== null) cancelAnimationFrame(live.drawFrame);
+      paintAll();
     }).catch(failure => {
       if (canApply() && !(streaming && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
     })
