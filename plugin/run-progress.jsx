@@ -26,9 +26,9 @@ export function useRunList(adapter, file, resultId, revision, open) {
     };
   }, [reader, result]);
   const { runs, error } = result && listing.key === result ? listing : {};
-  const showWave = id => reader.read(result, async (_, current) => {
-    if (open) return open(file, id, undefined, current);
-    if (!await openCircuitWaveform(adapter, file, id, undefined, current)) throw Error("파형 탭을 열 수 없습니다.");
+  const showWave = id => reader.read(result, async (_, selection) => {
+    if (open) return open(file, id, undefined, selection);
+    if (!await openCircuitWaveform(adapter, file, id, undefined, selection)) throw Error("파형 탭을 열 수 없습니다.");
   }, latest => readableRun(latest.get(id)));
   return { runs, error, showWave };
 }

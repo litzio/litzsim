@@ -938,12 +938,22 @@ test("screen wave points survive JSON transport without changing ordinary wave r
       const wire = JSON.parse(JSON.stringify(await host.operations[op](input)));
       if (wire.ok) {
         assert.equal(typeof wire.channels[0].points, "string");
+        // A round trip alone cannot detect matching layout changes on both sides.
+        const bytes = Buffer.from(wire.channels[0].points, "base64");
+        assert.equal(bytes.length, points.length * 24);
+        for (const [i, point] of points.entries()) {
+          assert.equal(bytes.readDoubleLE(i * 24), point.row);
+          assert.equal(bytes.readDoubleLE(i * 24 + 8), point.t_s);
+          assert.equal(bytes.readDoubleLE(i * 24 + 16), point.value);
+        }
         assert.equal(wire.channels[0].name, "X1/전압");
       } else assert.deepEqual(wire, failure);
       return wire;
     });
     const read = input => readWaveFrame(call, input, () => true, () => null);
     assert.deepEqual(await read(params), { trace: reply, extrema: null });
+    const truncated = async () => ({ channels: [{ points: Buffer.alloc(23).toString("base64") }] });
+    await assert.rejects(readWaveFrame(truncated, params, () => true, () => null), RangeError);
     await assert.rejects(read({ waveFile: "missing" }), failure.error);
   } finally {
     await host.dispose();

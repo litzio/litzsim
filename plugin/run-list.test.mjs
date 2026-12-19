@@ -138,8 +138,8 @@ test("the original preparation survives progress and completion only while its s
         async openScreen(target) { opened.push(broker.read({ file: target }).selection.runId); return true; },
       };
       const runs = [{ runId: "1" }];
-      const click = read({ resultId: "A", revision: 1 }, (_, current) =>
-        openCircuitWaveform(adapter, file, "1", undefined, current), list => list.has("1"));
+      const click = read({ resultId: "A", revision: 1 }, (_, selection) =>
+        openCircuitWaveform(adapter, file, "1", undefined, selection), list => list.has("1"));
       requests[0].resolve({ runs });
       await started.promise;
       detach();
@@ -191,8 +191,8 @@ test("a prepared tab waits for the latest outstanding list before opening its ru
     };
     const runs = [{ runId: "1" }, { runId: "2" }];
     const key = { resultId: "A", revision: 1 };
-    const click = id => read(key, (_, current) =>
-      openCircuitWaveform(adapter, file, id, undefined, current), list => list.has(id));
+    const click = id => read(key, (_, selection) =>
+      openCircuitWaveform(adapter, file, id, undefined, selection), list => list.has(id));
     const first = click("1");
     requests[0].resolve({ runs });
     await prepared.promise;
@@ -263,8 +263,8 @@ test("a delayed prepare cannot replace a later selection before or after its tab
     };
     const { read, requests } = screen();
     function click(id) {
-      const result = read("done", (runs, current) =>
-        openCircuitWaveform(adapter, id === "1" ? alias : file, id, undefined, current));
+      const result = read("done", (runs, selection) =>
+        openCircuitWaveform(adapter, id === "1" ? alias : file, id, undefined, selection));
       requests.at(-1).resolve({ runs: [{ runId: id }] });
       return result;
     }
@@ -302,7 +302,7 @@ test("a stale sweep open cannot retry an alias or clear another tab's token", as
   };
   const { showWaveform } = runCommands({ adapter, setError: error => errors.push(error) });
   const { read, requests, cancel } = screen();
-  const click = read("done", (_, current) => showWaveform(alias, "1", undefined, current));
+  const click = read("done", (_, selection) => showWaveform(alias, "1", undefined, selection));
   requests[0].resolve({ runs: [{ runId: "1" }] });
   await started.promise;
   cancel();
