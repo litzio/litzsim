@@ -107,19 +107,33 @@ pub(super) struct State {
     retained: HashMap<String, usize>,
 }
 
-impl State {
-    // Protect even terminal runs until their measurements have been copied.
-    // The most recently admitted run, not the last finisher, gets the size exception.
-    pub fn prune(&mut self, group: &RunGroup) {
-        for id in prune_except(
+impl Progress {
+    // Admission keeps latest and pins stable. Let status and stop through
+    // while the scan waits for older records, then hold progress from the
+    // first eviction check through removal and publication of pruned paths.
+    pub fn prune(&self, group: &RunGroup, state: MutexGuard<'_, State>) {
+        let latest = state.latest.clone();
+        let current = state.current.clone();
+        drop(state);
+        let mut eviction = None;
+        let pruned = prune_except(
             &group.root,
             &group.circuit,
-            &self.latest,
+            &latest,
             KEEP_BYTES,
-            |path| self.current.values().any(|p| p == path),
-        ) {
-            if let Some(index) = self.retained.remove(&id)
-                && let Some(row) = self.rows.get_mut(&index)
+            |path, running| {
+                let state = eviction.get_or_insert_with(|| self.lock());
+                // A row scanned as running may have finished meanwhile. Defer
+                // its bytes to its own prune so it cannot displace a newer row.
+                // For terminal rows protect only measurements still in progress.
+                let protected = if running { &current } else { &state.current };
+                protected.values().any(|p| p == path)
+            },
+        );
+        let Some(mut state) = eviction else { return };
+        for id in pruned {
+            if let Some(index) = state.retained.remove(&id)
+                && let Some(row) = state.rows.get_mut(&index)
             {
                 row["runDirectory"] = Value::Null;
                 row["runDirectoryReason"] = json!("pruned");
@@ -210,7 +224,7 @@ impl Progress {
             } else if let Ok(_admission) = admission_lock(&group.root) {
                 // As in admit_record, lock progress second. Another row may
                 // have been admitted while we waited, so use the latest state.
-                self.lock().prune(group);
+                self.prune(group, self.lock());
             }
         }
     }
@@ -636,6 +650,85 @@ fn stop_during_admission_wait_skips_the_waiting_row() {
 #[test]
 fn status_and_stop_during_prune_wait_see_the_finished_row() {
     check_admission_wait(true);
+}
+
+#[cfg(test)]
+fn check_history_wait(finishing: bool) {
+    use crate::runs::{self, SaveMode, circuit, solver};
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("rc.litzsim");
+    let doc = Document::from_bytes(include_bytes!("../../../../../examples/rc.litzsim")).unwrap();
+    circuit::save(&file, &doc, SaveMode::New).unwrap();
+    let group = RunGroup::acquire(&file).unwrap();
+    let progress = Arc::new(Progress::reporting());
+    progress.begin_stage(&json!({"rows":[{}, {}, {"status":"notRun"}]}));
+    let admit = |i| {
+        super::admit_record(&group, i, &progress, &doc, doc.numeric(), json!({}), None).unwrap()
+    };
+    let (old, id) = admit(0).unwrap();
+    runs::stage_simulation(&old, &Default::default(), |observe| {
+        solver::simulate_with_details(doc.numeric(), observe)
+    })
+    .unwrap();
+    let (status, control) = runs::publish_result(&old, |_| Ok(())).unwrap();
+    drop(control);
+    assert!(status.state == runs::State::Completed);
+    progress.finished(
+        0,
+        Some(&json!({"status":"completed","runId":id})),
+        Some(&group),
+    );
+
+    let second = finishing.then(|| {
+        let (path, id) = admit(1).unwrap();
+        stop_request(&path).unwrap();
+        drop(runs::publish_result(&path, |_| Ok(())).unwrap());
+        id
+    });
+    // Only the first record is scanned. The newest run is counted separately.
+    let owner = runs::control(&old).unwrap();
+    let reader = progress.clone();
+    runs::ON_STATUS_WAIT.set(Some(Box::new(move || {
+        assert!(
+            reader.state.try_lock().is_ok(),
+            "progress locked during history scan"
+        );
+        let table = reader.sweep_snapshot().unwrap();
+        assert_eq!(table["rows"][0]["status"], "completed");
+        assert_eq!(
+            table["rows"][1]["status"],
+            if finishing { "canceled" } else { "running" }
+        );
+        reader.stop().unwrap();
+        drop(owner);
+    })));
+    if let Some(id) = second {
+        progress.finished(
+            1,
+            Some(&json!({"status":"canceled","runId":id})),
+            Some(&group),
+        );
+    } else {
+        let (path, _) = admit(1).unwrap();
+        assert!(read_status(&path).unwrap().state == runs::State::Stopping);
+    }
+    assert!(progress.stopping());
+    let sequence = group.root.join(runs::RUN_SEQUENCE);
+    let before = std::fs::read(&sequence).unwrap();
+    assert!(admit(2).is_none());
+    assert_eq!(std::fs::read(sequence).unwrap(), before);
+}
+
+#[test]
+fn stop_during_history_wait_reaches_the_newly_admitted_row() {
+    check_history_wait(false);
+}
+
+#[test]
+fn status_and_stop_during_history_wait_see_the_finished_row() {
+    check_history_wait(true);
 }
 
 #[test]

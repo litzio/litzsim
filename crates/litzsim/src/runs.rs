@@ -694,7 +694,7 @@ fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
 /// `*.deleting` folders are retried at later admissions and completions.
 /// Runs without a recorded circuit are never removed here.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
-    prune_except(root, circuit, current_id, max_bytes, |_| false)
+    prune_except(root, circuit, current_id, max_bytes, |_, _| false)
 }
 
 fn prune_except(
@@ -702,7 +702,7 @@ fn prune_except(
     circuit: &str,
     current_id: &str,
     max_bytes: u64,
-    protected: impl Fn(&Path) -> bool,
+    mut protected: impl FnMut(&Path, bool) -> bool,
 ) -> Vec<String> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -751,13 +751,16 @@ fn prune_except(
             if index < slots && total.is_none_or(|bytes| bytes <= max_bytes) {
                 return None;
             }
-            if protected(&root.join(&id)) {
+            // The batch takes progress on the first eviction check. Keep
+            // all status reads above this loop, before that lock is taken.
+            let running = matches!(state, State::Running | State::Stopping);
+            if protected(&root.join(&id), running) {
                 // Defer this eviction until measurement. Do not evict a
                 // newer result in its place just because it finished first.
                 total = total.zip(size).map(|(bytes, size)| bytes - size);
                 return None;
             }
-            if matches!(state, State::Running | State::Stopping) {
+            if running {
                 return None;
             }
             // A locked folder still occupies its eviction slot. Defer its
@@ -959,6 +962,7 @@ fn supervisor_alive(pid: u32) -> io::Result<bool> {
 #[cfg(test)]
 thread_local! {
     static ON_ADMISSION_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static ON_STATUS_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn admission_lock(root: &Path) -> Result<File, Value> {
@@ -1784,6 +1788,11 @@ fn control(path: &Path) -> Result<File, Value> {
         .write(true)
         .open(path.join(CONTROL))
         .map_err(io_error)?;
+    #[cfg(test)]
+    if let Some(on_wait) = ON_STATUS_WAIT.take() {
+        assert!(matches!(file.try_lock(), Err(TryLockError::WouldBlock)));
+        on_wait();
+    }
     file.lock().map_err(io_error)?;
     Ok(file)
 }
@@ -1872,7 +1881,7 @@ mod tests {
             .sum();
         // A finished but unmeasured older case must survive the byte check
         // without displacing a newer result that will fit after measurement.
-        assert!(prune_except(&root, circuit, &current_id, cap, |p| p == old).is_empty());
+        assert!(prune_except(&root, circuit, &current_id, cap, |p, _| p == old).is_empty());
         assert!(old.is_dir() && newer.is_dir());
         #[cfg(windows)]
         {
