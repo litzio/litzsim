@@ -1012,11 +1012,12 @@ export function sameFile(a, b) {
   return text(a) && text(b) && fileKey(a) === fileKey(b);
 }
 
+export const WAVEFORM_OPEN_MS = 30_000;
 let waveformSource;
 let waveformSequence = 0;
 
 /** Open the circuit-keyed tab; its file-open event reads the request from our Host. */
-export async function openCircuitWaveform(adapter, file, runId, options, current = () => true) {
+export async function openCircuitWaveform(adapter, file, runId, options, selection = {}) {
   if (!/\.litzsim$/i.test(file ?? "")) return adapter.openScreen(file);
   const input = { file, runId };
   if (runId) {
@@ -1024,18 +1025,18 @@ export async function openCircuitWaveform(adapter, file, runId, options, current
     input.order = { source: waveformSource, sequence: ++waveformSequence, sent: Date.now() };
   }
   const admission = await adapter.call("prepareWaveformOpen", input);
-  let opened = false;
+  const { isCurrent = () => true, pendingRefresh } = selection;
+  // The screen only knows dispatch time, which bounds the Host's token lifetime.
+  const unexpired = () => !input.order || Date.now() < input.order.sent + WAVEFORM_OPEN_MS;
   async function open(target) {
-    for (;;) {
-      // Bound the Host's 30 s token lifetime conservatively from dispatch.
-      if (input.order && Date.now() >= input.order.sent + 30_000) return;
-      const ready = current(true);
-      if (!ready) return;
-      if (ready === true) return adapter.openScreen(target, options);
-      // Another refresh or click can intervene before this wait resumes.
-      await ready;
+    while (unexpired() && isCurrent()) {
+      const refresh = pendingRefresh?.();
+      // Open in the same turn as the last check, including on alias retry.
+      if (!refresh) return adapter.openScreen(target, options);
+      await refresh;
     }
   }
+  let opened = false;
   try {
     if (admission.superseded) return;
     opened = await open(admission.file);
@@ -1130,6 +1131,8 @@ export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }
 
+export const WAVE_POINT = Object.freeze({ format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16 });
+
 // Decode only current replies. Empty channels keep their original points array.
 function unpackWavePoints(trace) {
   for (const channel of trace.channels) {
@@ -1143,12 +1146,13 @@ function unpackWavePoints(trace) {
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     }
     const data = new DataView(bytes.buffer);
-    const points = new Array(bytes.length / 24);
+    const points = new Array(bytes.length / WAVE_POINT.bytes);
     for (let i = 0; i < points.length; i++) {
+      const offset = i * WAVE_POINT.bytes;
       points[i] = {
-        row: data.getFloat64(i * 24, true),
-        t_s: data.getFloat64(i * 24 + 8, true),
-        value: data.getFloat64(i * 24 + 16, true),
+        row: data.getFloat64(offset + WAVE_POINT.row, true),
+        t_s: data.getFloat64(offset + WAVE_POINT.t_s, true),
+        value: data.getFloat64(offset + WAVE_POINT.value, true),
       };
     }
     channel.points = points;
@@ -1158,7 +1162,7 @@ function unpackWavePoints(trace) {
 /** Read visible traces and any missing extrema as one update of the current view. */
 export async function readWaveFrame(call, params, current, extremaQuery) {
   if (!current()) return null;
-  const trace = await call("wave", { ...params, pointFormat: "f64le" });
+  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format });
   if (!current()) return null;
   unpackWavePoints(trace);
   const query = extremaQuery(trace);

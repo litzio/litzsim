@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fileKey, moveWaveView, sameFile } from "./rules.js";
+import { fileKey, moveWaveView, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from "./rules.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 
@@ -23,7 +23,6 @@ export function waveformOpens(now = Date.now) {
   const paths = new Map();
   const pending = new Map();
   const latest = new Map();
-  const lifetime = 30_000;
   let serial = 0;
   const key = file => fileKey(path.normalize(file));
   function requestFor(circuit) {
@@ -50,12 +49,12 @@ export function waveformOpens(now = Date.now) {
       if (order) {
         const sender = JSON.stringify([circuit, order.source]);
         for (const [id, entry] of latest) if (entry.expires <= at) latest.delete(id);
-        if (order.sent + lifetime <= at || order.sequence <= latest.get(sender)?.sequence) {
+        if (order.sent + WAVEFORM_OPEN_MS <= at || order.sequence <= latest.get(sender)?.sequence) {
           return { ok: true, file: admitted, superseded: true };
         }
-        latest.set(sender, { sequence: order.sequence, expires: at + lifetime });
+        latest.set(sender, { sequence: order.sequence, expires: at + WAVEFORM_OPEN_MS });
       }
-      const request = { file: admitted, runId, token: ++serial, at, expires: at + lifetime };
+      const request = { file: admitted, runId, token: ++serial, at, expires: at + WAVEFORM_OPEN_MS };
       pending.set(circuit, request);
       for (const circuit of pending.keys()) requestFor(circuit);
       return { ok: true, file: admitted, token: request.token };
@@ -219,12 +218,13 @@ function packWavePoints(reply) {
     const { points } = channel;
     if (!points.length) continue;
     if (!points.every(p => Number.isSafeInteger(p.row) && Number.isFinite(p.t_s) && Number.isFinite(p.value))) continue;
-    const bytes = Buffer.alloc(points.length * 24);
+    const bytes = Buffer.alloc(points.length * WAVE_POINT.bytes);
     for (let i = 0; i < points.length; i++) {
       const { row, t_s, value } = points[i];
-      bytes.writeDoubleLE(row, i * 24);
-      bytes.writeDoubleLE(t_s, i * 24 + 8);
-      bytes.writeDoubleLE(value, i * 24 + 16);
+      const offset = i * WAVE_POINT.bytes;
+      bytes.writeDoubleLE(row, offset + WAVE_POINT.row);
+      bytes.writeDoubleLE(t_s, offset + WAVE_POINT.t_s);
+      bytes.writeDoubleLE(value, offset + WAVE_POINT.value);
     }
     channel.points = bytes.toString("base64");
   }
@@ -564,12 +564,17 @@ export async function activate({ storage } = {}) {
     return { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true };
   }
 
+  function canRecoverAcSweep(result, file, sweepId) {
+    if (!result.ok || result.sweepId !== sweepId || !sameFile(result.circuit, path.basename(file))) return false;
+    if (!["completed", "failed", "canceled", "incomplete"].includes(result.state)) return false;
+    const { rows } = result;
+    if (!Array.isArray(rows) || !rows.length || !rows.every(row => Number.isFinite(row?.frequency_Hz))) return false;
+    return result.state !== "completed" || (result.sweepOk && rows.every(row => row.status === "completed"));
+  }
+
   async function recoverAcSweep(file, sweepId) {
     const result = await savedAcSweep(file, sweepId);
-    if (!result.ok || result.sweepId !== sweepId || !sameFile(result.circuit, path.basename(file)) ||
-        !["completed", "failed", "canceled", "incomplete"].includes(result.state) ||
-        !Array.isArray(result.rows) || !result.rows.length || !result.rows.every(row => Number.isFinite(row?.frequency_Hz)) ||
-        (result.state === "completed" && (!result.sweepOk || result.rows.some(row => row.status !== "completed")))) {
+    if (!canRecoverAcSweep(result, file, sweepId)) {
       return { ok: false, error: { code: "unknownSweep", message: "AC 스윕 실행이 끊겼습니다. 이번 실행의 기록을 읽을 수 없습니다." } };
     }
     return result.state === "incomplete" ? { ...result, interrupted: true } : result;
@@ -645,7 +650,7 @@ export async function activate({ storage } = {}) {
 
   function wave(payload) {
     const input = startRequest(payload);
-    if (input.pointFormat !== "f64le") return background.invoke("wave", input);
+    if (input.pointFormat !== WAVE_POINT.format) return background.invoke("wave", input);
     delete input.pointFormat;
     return background.invoke("wave", input).then(packWavePoints);
   }

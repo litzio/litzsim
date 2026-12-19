@@ -135,19 +135,18 @@ export function runListReader(adapter, file, setListing) {
     const launch = click.open;
     if (!launch) return;
     click.open = undefined;
-    // Only a refresh requested after this validation can supersede it.
-    // read handles both outcomes and may start a trailing refresh.
-    function current(waitForList = false) {
-      if (!attached || selection !== click) return false;
-      if (waitForList && seq !== generation && refreshing) return refreshing.catch(() => {});
-      return true;
+    const isCurrent = () => attached && selection === click;
+    function pendingRefresh() {
+      // Ignore reads older than this validation. read handles errors and
+      // may start a trailing refresh before the opener resumes.
+      if (seq !== generation) return refreshing?.catch(() => {});
     }
     try {
-      await launch(runs, current);
+      await launch(runs, { isCurrent, pendingRefresh });
     } catch (error) {
-      if (current() && seq === generation) setListing({ file, key, runs, error });
+      if (isCurrent() && seq === generation) setListing({ file, key, runs, error });
     } finally {
-      if (current()) selection = undefined;
+      if (isCurrent()) selection = undefined;
     }
   }
   return { read, cancel };
