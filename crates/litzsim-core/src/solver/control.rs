@@ -881,6 +881,12 @@ struct Block<'a> {
     deferred: bool,
     clock: Option<LocalClock>,
     observed: bool,
+    /// Captured or scheduled outside evaluate, even at accepted boundaries.
+    held: bool,
+    /// Continuous input evaluated while locating comparator edges.
+    trial_input: bool,
+    /// Accept may reuse a trial result if every input still matches bitwise.
+    reusable: bool,
     /// Evaluated for the left limit of a sampler input.
     sample_input: bool,
 }
@@ -957,7 +963,6 @@ pub(super) struct Control<'a> {
     electrical_sensors: bool,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
     comparator_event_paths: BTreeMap<usize, Vec<usize>>,
-    trial_inputs: Vec<bool>,
     /// Sampler input values evaluated before the boundary.
     scratch: Scratch<'a>,
     drives_power: Vec<bool>,
@@ -1225,6 +1230,9 @@ impl<'a> Control<'a> {
                 deferred: false,
                 clock: None,
                 observed: part.record.output,
+                held: false,
+                trial_input: false,
+                reusable: false,
                 sample_input: false,
             });
         }
@@ -1251,6 +1259,9 @@ impl<'a> Control<'a> {
                 deferred: part.kind() == PartKind::PhaseShiftPwm,
                 clock: None,
                 observed: part.record.output,
+                held: false,
+                trial_input: false,
+                reusable: false,
                 sample_input: false,
             });
         }
@@ -1644,8 +1655,30 @@ impl<'a> Control<'a> {
             .into_iter()
             .map(|members| members.into_iter().map(FeedbackBlock::new).collect())
             .collect();
-        for (block, &used) in blocks.iter_mut().zip(&sample_inputs) {
-            block.sample_input = used;
+        for (i, block) in blocks.iter_mut().enumerate() {
+            block.held = matches!(
+                block.equation,
+                Equation::Sampler
+                    | Equation::ScheduledOutput
+                    | Equation::PhaseShiftPwm { .. }
+                    | Equation::Not { digital: true }
+            );
+            // Comparator and clocked outputs stay at their accepted values
+            // until the earliest crossing has been located.
+            let continuous =
+                block.clock.is_none() && !matches!(block.equation, Equation::Comparator);
+            block.sample_input = sample_inputs[i] && continuous;
+            block.trial_input = ancestors[i] && continuous;
+            block.reusable = block.trial_input
+                && (block.equation.is_combinational()
+                    || block.equation.is_time_source()
+                    || matches!(
+                        block.equation,
+                        Equation::Sensor(..)
+                            | Equation::Integrator { .. }
+                            | Equation::Pi { .. }
+                            | Equation::TransferFunction(_)
+                    ));
         }
         let mut clocked_blocks = [Vec::new(), Vec::new()];
         let mut discontinuous_sources = Vec::new();
@@ -1687,7 +1720,6 @@ impl<'a> Control<'a> {
             electrical_sensors,
             comparator_paths,
             comparator_event_paths,
-            trial_inputs: ancestors,
             scratch: Scratch::default(),
             right_probe_outputs,
             initial_probe_scale: circuit
@@ -2407,7 +2439,7 @@ impl<'a> Control<'a> {
                         && !(if sample {
                             self.blocks[first].sample_input
                         } else {
-                            self.trial_inputs[first]
+                            self.blocks[first].trial_input
                         })
                     || matches!(
                         evaluation,
@@ -2433,35 +2465,29 @@ impl<'a> Control<'a> {
                 break;
             }
             let block = &self.blocks[index];
-            let passthrough = block.equation.is_combinational();
-            if matches!(
-                block.equation,
-                Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } | Equation::Not { digital: true }
-            )
+            if block.held
                 || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
-                || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
-                || evaluation == Evaluation::Prepare && block.deferred
-                || evaluation == Evaluation::Finish && !block.deferred
-                // Comparator outputs are held during a trial. The earliest
-                // crossing is accepted first, then its right value propagates
-                // through the evaluation order at that boundary.
-                || trial && (!(if sample { block.sample_input } else { self.trial_inputs[index] })
-                    || block.clock.is_some()
-                    || matches!(block.equation, Equation::Comparator))
-                || matches!(
-                    evaluation,
-                    Evaluation::RightProbe {
-                        preparing: true,
-                        ..
+                || match evaluation {
+                    Evaluation::Accept => false,
+                    Evaluation::Trial => !block.trial_input,
+                    Evaluation::Sample => !block.sample_input,
+                    Evaluation::RightProbe { preparing, .. } => {
+                        !block.trial_input || preparing && block.deferred
                     }
-                ) && block.deferred
-                || evaluation == Evaluation::Late
-                    && block.clock.is_none()
-                    && (!passthrough
-                        || !block
-                            .inputs
-                            .iter()
-                            .any(|&driver| self.late_affected[driver]))
+                    Evaluation::Prepare => block.deferred,
+                    Evaluation::Finish => !block.deferred,
+                    Evaluation::Observe => {
+                        self.drives_power[index] && matches!(block.equation, Equation::Comparator)
+                    }
+                    Evaluation::Late => {
+                        block.clock.is_none()
+                            && (!block.equation.is_combinational()
+                                || !block
+                                    .inputs
+                                    .iter()
+                                    .any(|&driver| self.late_affected[driver]))
+                    }
+                }
             {
                 continue;
             }
@@ -2541,17 +2567,7 @@ impl<'a> Control<'a> {
             // same bits. Clocked blocks and feedback components use their
             // ordinary acceptance path.
             let reusable = endpoint.filter(|trial| {
-                self.trial_inputs[index]
-                    && block.clock.is_none()
-                    && (passthrough
-                        || block.equation.is_time_source()
-                        || matches!(
-                            block.equation,
-                            Equation::Sensor(..)
-                                | Equation::Integrator { .. }
-                                | Equation::Pi { .. }
-                                | Equation::TransferFunction(_)
-                        ))
+                block.reusable
                     && block
                         .inputs
                         .iter()
@@ -3266,10 +3282,11 @@ mod transfer_tests {
                 "D":{"type":"transferFunction","parameters":{"expression":"(-s-1)/s"}},
                 "Y":{"type":"transferFunction","parameters":{"expression":"(s+1)/s"}},
                 "U":{"type":"step","parameters":{"stepTime_s":0.125,"before":0,"after":2}},
-                "C":{"type":"comparator","parameters":{}}
+                "C":{"type":"comparator","parameters":{}},
+                "Z":{"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":2.6666666666666665,"phase_deg":120}}}
             },
             "nets":{"x":["X.out","D.in","Y.in"],"d":["D.out","X.in"],
-                "y":["Y.out","C.plus"],"u":["U.out","C.minus"]}
+                "y":["Y.out","C.plus","Z.in"],"u":["U.out","C.minus"]}
         }"#,
         )
         .unwrap();
@@ -3309,6 +3326,11 @@ mod transfer_tests {
                 .unwrap();
             trial.reset_trial(&control);
             trial.trial_differences(time, h, sense, &mut [0.]).unwrap();
+            // At both SOCs (0.125 and 0.5), sample the same feedback path
+            // as the comparator without advancing its accepted state.
+            control.capture(time, h, false, sense).unwrap();
+            let z = control.output_index("Z");
+            assert_eq!(control.values[z].to_bits(), trial.values[y].to_bits());
             control
                 .run_step(&[], time, h, false, &[], None, Some(&trial), sense)
                 .unwrap();
