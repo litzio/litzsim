@@ -1308,7 +1308,7 @@ test("dragging defers visible traces and extrema through partial, completed and 
   };
   for (const state of ["running", "completed", "canceled"]) {
     const calls = [];
-    const response = { writtenTime: state === "completed" ? 1 : 0.5, complete: state === "completed" };
+    const response = { channels: [], writtenTime: state === "completed" ? 1 : 0.5, complete: state === "completed" };
     const pendingExtrema = Promise.withResolvers();
     const read = async (op, params) => {
       calls.push([op, params]);
@@ -1328,7 +1328,7 @@ test("dragging defers visible traces and extrema through partial, completed and 
     live.drag = null;
     live.seq += 1;
     assert.deepEqual(await start(read), { trace: response, extrema: response });
-    assert.deepEqual(calls, [["wave", view], ["wave", { ...view, ...extrema }]]);
+    assert.deepEqual(calls, [["wave", { ...view, pointFormat: "f64le" }], ["wave", { ...view, ...extrema }]]);
   }
 
   const pendingTrace = Promise.withResolvers();

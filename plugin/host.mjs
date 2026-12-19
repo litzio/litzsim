@@ -198,6 +198,26 @@ export async function exampleDrawings(invoke, directory, files) {
   return { ok: true, drawings };
 }
 
+// Only the screen opts in. Keep metadata, text and errors visible to the Host.
+// Each point is three little-endian doubles, in the core's original order.
+function packWavePoints(reply) {
+  if (!reply.ok) return reply;
+  for (const channel of reply.channels) {
+    const { points } = channel;
+    if (!points.length) continue;
+    if (!points.every(p => Number.isSafeInteger(p.row) && Number.isFinite(p.t_s) && Number.isFinite(p.value))) continue;
+    const bytes = Buffer.alloc(points.length * 24);
+    for (let i = 0; i < points.length; i++) {
+      const { row, t_s, value } = points[i];
+      bytes.writeDoubleLE(row, i * 24);
+      bytes.writeDoubleLE(t_s, i * 24 + 8);
+      bytes.writeDoubleLE(value, i * 24 + 16);
+    }
+    channel.points = bytes.toString("base64");
+  }
+  return reply;
+}
+
 // Keep the fast path to one round trip. The Host times out the entire RPC,
 // including time spent queued. Poll the same promise, never resubmit a write.
 function shortCalls() {
@@ -577,6 +597,13 @@ export async function activate({ storage } = {}) {
     // The next request can try a fresh connection.
   }
 
+  function wave(payload) {
+    const input = startRequest(payload);
+    if (input.pointFormat !== "f64le") return background.invoke("wave", input);
+    delete input.pointFormat;
+    return background.invoke("wave", input).then(packWavePoints);
+  }
+
   const { respond, pollResult } = shortCalls();
   return {
     status: () => owner.status(),
@@ -661,7 +688,7 @@ export async function activate({ storage } = {}) {
       unpin: payload => respond(changePin("unpin", payload)),
       delete: payload => respond(invoke("delete", startRequest(payload))),
       waveInfo: payload => respond(background.invoke("waveInfo", payload)),
-      wave: payload => respond(background.invoke("wave", startRequest(payload))),
+      wave: payload => respond(wave(payload)),
       measure: payload => respond(background.invoke("measure", startRequest(payload))),
     },
     async dispose() {
