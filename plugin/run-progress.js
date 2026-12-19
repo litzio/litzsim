@@ -78,16 +78,21 @@ export function runListReader(adapter, file, setListing) {
   let refreshing = false;
   let pending;
   let selection;
+  let attached = false;
 
-  function cancel() {
+  // Effect cleanup runs both on unmount and immediately before a new
+  // revision reads the same result. No preparation may open while detached.
+  function cancel({ keepSelection = false } = {}) {
     ++generation;
     pending = undefined;
-    selection = undefined;
+    attached = false;
+    if (!keepSelection) selection = undefined;
   }
 
   async function read(key, open, available = () => true) {
     const seq = ++generation;
-    // Progress invalidates the list, but only a different result replaces the selection.
+    attached = true;
+    // A progress refresh can resume the same selection across revisions.
     const resultId = key.resultId ?? key;
     if (selection?.resultId !== resultId) selection = undefined;
     if (open) selection = { resultId, open, available };
@@ -129,7 +134,7 @@ export function runListReader(adapter, file, setListing) {
     const launch = click.open;
     if (!launch) return;
     click.open = undefined;
-    const current = () => selection === click;
+    const current = () => attached && selection === click;
     try {
       await launch(runs, current);
     } catch (error) {

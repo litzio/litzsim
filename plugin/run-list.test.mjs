@@ -118,8 +118,9 @@ test("progress and completion can finish a pending click with only the latest li
 test("the original preparation survives progress and completion only while its source is current", async () => {
   const file = path.resolve("buck.litzsim");
   for (const stage of ["delivery", "reply"]) {
-    for (const change of ["kept", "pruned", "replaced", "unmounted"]) {
+    for (const change of ["kept", "pruned", "replaced", "disabled", "unmounted"]) {
       const { read, requests, cancel } = screen();
+      const detach = () => cancel({ keepSelection: true });
       const broker = waveformOpens();
       const started = Promise.withResolvers(), resume = Promise.withResolvers();
       const prepared = [], opened = [];
@@ -141,13 +142,21 @@ test("the original preparation survives progress and completion only while its s
         openCircuitWaveform(adapter, file, "1", undefined, current), list => list.has("1"));
       requests[0].resolve({ runs });
       await started.promise;
+      detach();
       const progress = read({ resultId: "A", revision: 2 });
       requests[1].resolve({ runs });
       await progress;
+      detach();
       const done = read({ resultId: change === "replaced" ? "B" : "A", revision: "done" });
       requests[2].resolve({ runs: change === "pruned" ? [] : runs });
       await done;
-      if (change === "unmounted") cancel();
+      if (change === "unmounted") detach();
+      if (change === "disabled") {
+        cancel();
+        const restored = read({ resultId: "A", revision: "done" });
+        requests[3].resolve({ runs });
+        await restored;
+      }
       resume.resolve();
       await click;
       assert.deepEqual(prepared, ["1"]);

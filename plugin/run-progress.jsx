@@ -15,13 +15,15 @@ export function useRunList(adapter, file, resultId, revision, open) {
   const reader = React.useMemo(() => runListReader(adapter, file, setListing), [adapter, file]);
   // Returning to a previous key still needs a fresh list and error state.
   const result = React.useMemo(() => resultId && { resultId, revision }, [reader, resultId, revision]);
-  React.useLayoutEffect(() => reader.cancel, [reader]);
-  React.useLayoutEffect(() => {
+  React.useEffect(() => {
     if (!result) return reader.cancel();
     const refresh = () => reader.read(result);
     refresh();
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return () => {
+      reader.cancel({ keepSelection: true });
+      window.removeEventListener("focus", refresh);
+    };
   }, [reader, result]);
   const { runs, error } = result && listing.key === result ? listing : {};
   const showWave = id => reader.read(result, async (_, current) => {
