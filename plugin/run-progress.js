@@ -70,3 +70,85 @@ export function runDisplay(run, now, stopPending = false) {
     remaining: !stopping && active ? timing?.remaining ?? null : null,
   };
 }
+
+// One automatic list read per screen and file. A newer request invalidates
+// the reply immediately, even when its own read has to wait.
+export function runListReader(adapter, file, setListing) {
+  let generation = 0;
+  let refreshing;
+  let pending;
+  let selection;
+  let attached = false;
+
+  // Effect cleanup runs both on unmount and immediately before a new
+  // revision reads the same result. No preparation may open while detached.
+  function cancel({ keepSelection = false } = {}) {
+    ++generation;
+    pending = undefined;
+    attached = false;
+    if (!keepSelection) selection = undefined;
+  }
+
+  async function read(key, open, available = () => true) {
+    const seq = ++generation;
+    attached = true;
+    // A progress refresh can resume the same selection across revisions.
+    const resultId = key.resultId ?? key;
+    if (selection?.resultId !== resultId) selection = undefined;
+    if (open) selection = { resultId, open, available };
+    if (!open && refreshing) {
+      pending = key;
+      return;
+    }
+    // Opening a waveform always checks the source afresh and supersedes
+    // any earlier focus or progress refresh.
+    pending = undefined;
+    let runs;
+    try {
+      const request = adapter.call("runs", { file });
+      if (!open) refreshing = request;
+      const reply = await request;
+      if (seq !== generation) return;
+      runs = new Map(reply.runs.map(r => [r.runId, r]));
+      setListing({ file, key, runs });
+    } catch (error) {
+      if (seq === generation) {
+        selection = undefined;
+        setListing({ file, key, error });
+      }
+      return;
+    } finally {
+      if (!open) {
+        refreshing = undefined;
+        if (pending) read(pending);
+      }
+    }
+
+    // A newer refresh can verify the click. Consume it once, but keep
+    // checking its source until the asynchronous tab preparation finishes.
+    const click = selection;
+    if (!click) return;
+    if (!click.available(runs)) {
+      selection = undefined;
+      return;
+    }
+    const launch = click.open;
+    if (!launch) return;
+    click.open = undefined;
+    // Only a refresh requested after this validation can supersede it.
+    // read handles both outcomes and may start a trailing refresh.
+    function current(waitForList = false) {
+      if (!attached || selection !== click) return false;
+      if (waitForList && seq !== generation && refreshing) return refreshing.catch(() => {});
+      return true;
+    }
+    try {
+      await launch(runs, current);
+    } catch (error) {
+      if (current() && seq === generation) setListing({ file, key, runs, error });
+    } finally {
+      if (current()) selection = undefined;
+    }
+  }
+  return { read, cancel };
+}

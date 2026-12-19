@@ -32,8 +32,8 @@ function Bode({ ui, adapter, file, request }) {
   const [revision, setRevision] = useState({});
   const [result, setResult] = useState();
   const [error, setError] = useState();
-  const { runs, showWave, error: runError } = useRunList(adapter, file,
-    result && [result.sweepId, result.counts?.completed, result.done].join());
+  const { runs, showWave, error: runError } = useRunList(adapter, file, result?.sweepId,
+    result && [result.counts?.completed, result.done].join());
   useEffect(() => watchCircuitRevision(adapter, file, (value, simulationRevision, editor) => {
     setRevision(known => known.value === value && known.simulationRevision === simulationRevision && known.editor === editor
       ? known : { value, simulationRevision, editor });
