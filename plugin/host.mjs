@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fileKey, moveWaveView } from "./rules.js";
+import { fileKey, moveWaveView, sameFile } from "./rules.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 
@@ -485,6 +485,10 @@ export async function activate({ storage } = {}) {
       ? await request("acSweepStatus", { sweepId: sweep.sweepId })
       : await request("batchStatus", { batchId: sweep.batchId });
     if (status.done) sweep.result = status;
+    if (sweep.sweepId && status.error?.code === "unknownSweep") {
+      sweep.published = null;
+      sweep.result = status;
+    }
     return status;
   }
 
@@ -521,7 +525,24 @@ export async function activate({ storage } = {}) {
     });
   }
 
-  async function readAcSweep({ file, editor }) {
+  async function savedAcSweep(file, sweepId) {
+    const saved = await interactive.invoke("runs", { file, sweepId });
+    if (!saved.ok) return saved;
+    return { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true };
+  }
+
+  async function recoverAcSweep(file, sweepId) {
+    const result = await savedAcSweep(file, sweepId);
+    if (!result.ok || result.sweepId !== sweepId || !sameFile(result.circuit, path.basename(file)) ||
+        !["completed", "failed", "canceled", "incomplete"].includes(result.state) ||
+        !Array.isArray(result.rows) || !result.rows.length || !result.rows.every(row => Number.isFinite(row?.frequency_Hz)) ||
+        (result.state === "completed" && (!result.sweepOk || result.rows.some(row => row.status !== "completed")))) {
+      return { ok: false, error: { code: "unknownSweep", message: "AC 스윕 실행이 끊겼습니다. 이번 실행의 기록을 읽을 수 없습니다." } };
+    }
+    return result.state === "incomplete" ? { ...result, interrupted: true } : result;
+  }
+
+  async function readAcSweep({ file, editor }, recovered) {
     const key = sweepKey(file);
     // Restoring from disk must not hold the owner queue. A start during
     // the read takes precedence over the saved result.
@@ -531,18 +552,23 @@ export async function activate({ storage } = {}) {
       if (!list.ok) return list;
       const sweepId = list.sweeps[0];
       if (sweepId) {
-        const saved = await interactive.invoke("runs", { file, sweepId });
-        if (!saved.ok) return saved;
-        restored = { sweepId, result: { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true } };
+        const result = await savedAcSweep(file, sweepId);
+        if (!result.ok) return result;
+        restored = { sweepId, result };
       }
     }
-    return enqueue(async () => {
+    const reply = await enqueue(async () => {
       if (restored && !acSweeps.has(key)) acSweeps.set(key, restored);
       const session = acSweeps.get(key);
       if (!session) return { ok: true, sweep: null };
+      if (session === recovered?.lost) {
+        if (!recovered.result.ok) return recovered.result;
+        session.result = recovered.result;
+      }
       // Both screens show the same sample. Without the editor, the plot polls on its own.
       const recent = !editor && !session.result && session.published && Date.now() - session.publishedAt < RUN_POLL_MS;
       const sweep = recent ? session.published : await readStatus(session);
+      if (!sweep.ok && sweep.error?.code === "unknownSweep") return { lost: session };
       if (!sweep.ok) return sweep;
       if (editor) {
         session.published = sweep.done ? null : sweep;
@@ -554,6 +580,13 @@ export async function activate({ storage } = {}) {
       return { ok: true, sweep, snapshot: session.snapshot, open,
         ...(!editor && sweep.done && session.comparison && { comparison: session.comparison }) };
     });
+    const { lost } = reply;
+    if (!lost) return reply;
+    // Only this ID can supersede the lost owner. Share the disk read outside
+    // the owner queue, then recheck the session before publishing anything.
+    lost.recovery ??= recoverAcSweep(file, lost.sweepId).finally(() => { lost.recovery = null; });
+    const result = await lost.recovery;
+    return readAcSweep({ file, editor }, { lost, result });
   }
 
   async function batchStatus({ batchId }) {
