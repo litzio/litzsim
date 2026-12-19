@@ -2194,7 +2194,9 @@ impl<'a> Query<'a, '_> {
             }
             first
         };
-        self.view_window(end - start, pixels);
+        let mut peaks = self
+            .view_window(end - start, pixels)
+            .then(|| Vec::with_capacity(2 * columns.len()));
         let mut begin = start;
         let mut next_edge = f64::NEG_INFINITY;
         let mut extremes = vec![Extremes::at(start, 0.0); columns.len()];
@@ -2207,7 +2209,7 @@ impl<'a> Query<'a, '_> {
             };
             if time >= next_edge {
                 if row > begin {
-                    self.emit(start..end, &columns, &extremes, &mut series)?;
+                    self.emit(start..end, &columns, &extremes, &mut series, peaks.as_mut())?;
                 }
                 begin = row;
                 let next = bucket(time) + 1;
@@ -2267,7 +2269,7 @@ impl<'a> Query<'a, '_> {
             row += 1;
         }
         if begin < end {
-            self.emit(start..end, &columns, &extremes, &mut series)?;
+            self.emit(start..end, &columns, &extremes, &mut series, peaks.as_mut())?;
             for (&column, series) in columns.iter().zip(&mut series) {
                 self.push_point(series, end - 1, column)?;
             }
@@ -2496,8 +2498,14 @@ impl<'a> Query<'a, '_> {
         columns: &[usize],
         extremes: &[Extremes],
         series: &mut [Series<'_>],
+        mut peaks: Option<&mut Vec<(usize, usize)>>,
     ) -> io::Result<()> {
-        for ((&column, extremes), series) in columns.iter().zip(extremes).zip(series) {
+        for (slot, ((&column, extremes), series)) in columns
+            .iter()
+            .zip(extremes)
+            .zip(series.iter_mut())
+            .enumerate()
+        {
             let Extremes {
                 low: (low, minimum),
                 high: (high, maximum),
@@ -2507,43 +2515,69 @@ impl<'a> Query<'a, '_> {
             if series.points.is_empty() {
                 self.push_point(series, visible.start, column)?;
             }
+            // A flat or single-row bucket selects the same original row twice.
             for row in [low.min(high), low.max(high)] {
-                // Include the immediate neighbors of a sharp peak, even when
-                // one of the neighbors belongs to a different pixel bucket.
-                // Two rows at one time are both sides of a discontinuity; a
-                // peak there is judged against the rows around the pair.
-                let rows = self.count;
-                let time = self.row(row)?[0];
-                let start = if row > 0 && self.row(row - 1)?[0] == time {
-                    row - 1
+                if let Some(pending) = &mut peaks {
+                    pending.push((row, slot));
                 } else {
-                    row
-                };
-                let end = if row + 1 < rows && self.row(row + 1)?[0] == time {
-                    row + 1
-                } else {
-                    row
-                };
-                if start > 0 && end + 1 < rows {
-                    let before = self.row(start - 1)?[column];
-                    let value = self.row(row)?[column];
-                    let after = self.row(end + 1)?[column];
-                    let level = self.row(start)?[column] == self.row(end)?[column];
-                    if level
-                        && ((value > before && value > after) || (value < before && value < after))
-                    {
-                        let first = (start - 1).max(visible.start);
-                        let last = (end + 1).min(visible.end - 1);
-                        for sample in first..=last {
-                            self.push_point(series, sample, column)?;
-                        }
-                        continue;
-                    }
+                    self.emit_peak(&visible, series, row, column)?;
                 }
-                self.push_point(series, row, column)?;
+                if low == high {
+                    break;
+                }
             }
         }
+        if let Some(pending) = peaks {
+            // Interleave channels in file order. Within each series the two
+            // extrema still arrive in the original order, including ties.
+            pending.sort_unstable();
+            for (i, &(row, slot)) in pending.iter().enumerate() {
+                self.prefetch_peaks(&pending[i..])?;
+                self.emit_peak(&visible, &mut series[slot], row, columns[slot])?;
+            }
+            pending.clear();
+        }
         Ok(())
+    }
+
+    fn emit_peak(
+        &mut self,
+        visible: &Range<usize>,
+        series: &mut Series<'_>,
+        row: usize,
+        column: usize,
+    ) -> io::Result<()> {
+        // Include the immediate neighbors of a sharp peak, even when
+        // one of the neighbors belongs to a different pixel bucket.
+        // Two rows at one time are both sides of a discontinuity; a
+        // peak there is judged against the rows around the pair.
+        let rows = self.count;
+        let time = self.row(row)?[0];
+        let start = if row > 0 && self.row(row - 1)?[0] == time {
+            row - 1
+        } else {
+            row
+        };
+        let end = if row + 1 < rows && self.row(row + 1)?[0] == time {
+            row + 1
+        } else {
+            row
+        };
+        if start > 0 && end + 1 < rows {
+            let before = self.row(start - 1)?[column];
+            let value = self.row(row)?[column];
+            let after = self.row(end + 1)?[column];
+            let level = self.row(start)?[column] == self.row(end)?[column];
+            if level && ((value > before && value > after) || (value < before && value < after)) {
+                let first = (start - 1).max(visible.start);
+                let last = (end + 1).min(visible.end - 1);
+                for sample in first..=last {
+                    self.push_point(series, sample, column)?;
+                }
+                return Ok(());
+            }
+        }
+        self.push_point(series, row, column)
     }
 
     fn push_point(&mut self, series: &mut Series<'_>, row: usize, column: usize) -> io::Result<()> {

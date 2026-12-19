@@ -290,7 +290,7 @@ impl<'a> Recording<'a> {
         Query {
             channels: self.channels(),
             count: self.index.rows,
-            source: Source::File(self, Window::default(), Window::default()),
+            source: Source::File(self, ReadWindows::default()),
         }
     }
 
@@ -335,13 +335,42 @@ impl<'a> Recording<'a> {
 #[derive(Default)]
 struct Window {
     start: usize,
-    bytes: usize,
+    end: usize,
     samples: Vec<f64>,
+}
+
+impl Window {
+    fn contains(&self, row: usize) -> bool {
+        self.start <= row && row < self.end
+    }
+
+    fn fill(&mut self, recording: &Recording<'_>, start: usize, rows: usize) -> io::Result<()> {
+        let width = recording.channels().len();
+        self.start = start;
+        self.end = start + rows.min(recording.index.rows - start);
+        let len = (self.end - start) * width;
+        if len > self.samples.capacity() {
+            self.samples.reserve_exact(len - self.samples.len());
+        }
+        self.samples.resize(len, 0.);
+        let offset = recording.index.offset + (start * width * 8) as u64;
+        read_values(&mut self.samples, |bytes| {
+            read_at(&recording.file, offset, bytes)
+        })
+    }
+}
+
+#[derive(Default)]
+struct ReadWindows {
+    main: Window,
+    neighbor: Window,
+    scan_rows: usize,
+    keep_previous: bool,
 }
 
 enum Source<'a> {
     Memory(&'a Waveform),
-    File(&'a Recording<'a>, Window, Window),
+    File(&'a Recording<'a>, ReadWindows),
 }
 
 pub(super) struct Query<'a, 'b> {
@@ -377,28 +406,65 @@ impl<'a, 'b> Query<'a, 'b> {
             .then_some(&r.index.full)
     }
     pub(super) fn window(&mut self, bytes: usize) {
-        if let Source::File(_, w, _) = &mut self.source {
-            *w = Window {
-                bytes,
-                ..Window::default()
+        if let Source::File(_, w) = &mut self.source {
+            w.main = Window::default();
+            w.scan_rows = if bytes == 0 {
+                0
+            } else {
+                (bytes / (8 * self.channels.len())).max(1)
             };
         }
     }
 
-    pub(super) fn view_window(&mut self, rows: usize, pixels: u32) {
-        if let Source::File(r, w, _) = &mut self.source {
-            // At high zoom scan sequentially. Otherwise fetch a pixel boundary
-            // block at a time, with room for adjacent discontinuity pairs.
-            let n = r.index.block_rows;
-            *w = Window::default();
-            w.bytes = if rows / pixels as usize <= 2 * n {
-                128 * 1024
-            } else {
-                (n + 6)
-                    .saturating_mul(8 * self.channels.len())
-                    .min(FILE_BATCH_BYTES)
-            };
+    // Only sparse views need to gather extrema across channels. At high
+    // zoom the sequential scan already brings the peaks into memory.
+    pub(super) fn view_window(&mut self, rows: usize, pixels: u32) -> bool {
+        let Source::File(r, w) = &mut self.source else {
+            return false;
+        };
+        let n = r.index.block_rows;
+        let sparse = rows / pixels as usize > 2 * n;
+        let stride = 8 * self.channels.len();
+        let bytes = if sparse {
+            (n + 6).saturating_mul(stride).min(FILE_BATCH_BYTES)
+        } else {
+            128 * 1024
+        };
+        // Two interchangeable buffers share the existing batch budget.
+        // Keep the original single scan window for exceptionally wide rows
+        // or blocks. The peak order takes at most four rows of storage.
+        w.main = Window::default();
+        w.scan_rows = (bytes / stride).max(1);
+        w.keep_previous = bytes <= FILE_BATCH_BYTES / 2 && w.scan_rows >= 7;
+        sparse && w.keep_previous
+    }
+
+    pub(super) fn prefetch_peaks(&mut self, peaks: &[(usize, usize)]) -> io::Result<()> {
+        let Source::File(r, w) = &mut self.source else {
+            return Ok(());
+        };
+        let first = peaks[0].0;
+        if first >= w.main.start || w.neighbor.contains(first) {
+            return Ok(());
         }
+        // A peak can reach three rows either way via a tied timestamp
+        // and the opposite limit of an adjacent step. Bound both the gap
+        // we read through and the total span, independent of pixel width.
+        const MAX_GAP_BYTES: usize = 4 * 1024;
+        const MAX_SPAN_BYTES: usize = 32 * 1024;
+        let stride = self.channels.len() * 8;
+        let mut last = first;
+        for &(row, _) in &peaks[1..] {
+            if row >= w.main.start
+                || row - last > 7 + MAX_GAP_BYTES / stride
+                || row - first + 7 > MAX_SPAN_BYTES / stride
+            {
+                break;
+            }
+            last = row;
+        }
+        w.neighbor
+            .fill(r, first.saturating_sub(3), last - first + 7)
     }
 
     pub(super) fn search_range(&self, before: &impl Fn(f64) -> bool) -> (usize, usize) {
@@ -443,28 +509,29 @@ impl<'a, 'b> Query<'a, 'b> {
     }
 
     pub(super) fn row(&mut self, row: usize) -> io::Result<&[f64]> {
-        let (recording, main, neighbor) = match &mut self.source {
+        let (recording, w) = match &mut self.source {
             Source::Memory(wave) => return Ok(wave.row(row)),
-            Source::File(r, w, other) => (r, w, other),
+            Source::File(r, w) => (r, w),
         };
         let width = self.channels.len();
-        let stride = width * 8;
-        // Looking back at a peak must not evict the boundary being scanned.
-        let window = if row < main.start { neighbor } else { main };
-        if row < window.start || row - window.start >= window.samples.len() / width {
-            let bytes = if window.bytes == 0 {
-                7 * stride
-            } else {
-                window.bytes
-            };
-            window.start = row.saturating_sub(3.min(bytes / stride / 2));
-            let n = (bytes / stride).max(1).min(self.count - window.start);
-            window.samples.resize(n * width, 0.);
-            let offset = recording.index.offset + (window.start * stride) as u64;
-            read_values(&mut window.samples, |bytes| {
-                read_at(&recording.file, offset, bytes)
-            })?;
-        }
+        let window = if row < w.main.start {
+            if !w.neighbor.contains(row) {
+                w.neighbor.fill(recording, row.saturating_sub(3), 7)?;
+            }
+            &w.neighbor
+        } else {
+            if row >= w.main.end {
+                // The next pixel may still need peaks from the previous
+                // boundary. Reuse its storage without copying sample data.
+                if w.keep_previous {
+                    std::mem::swap(&mut w.main, &mut w.neighbor);
+                }
+                let n = if w.scan_rows == 0 { 7 } else { w.scan_rows };
+                w.main
+                    .fill(recording, row.saturating_sub(3.min(n / 2)), n)?;
+            }
+            &w.main
+        };
         Ok(&window.samples[(row - window.start) * width..][..width])
     }
 }
@@ -546,6 +613,15 @@ mod tests {
                         .unwrap()
                 );
             }
+        }
+        // Reverse the channel order and straddle the sparse/scan threshold.
+        // Both paths must emit the same peaks as a direct row sweep.
+        let reversed = [names[1].clone(), names[0].clone()];
+        for pixels in [800, 8192] {
+            assert_eq!(
+                serde_json::to_vec(&file.view(&reversed, jump, end, pixels).unwrap()).unwrap(),
+                serde_json::to_vec(&wave.view(&reversed, jump, end, pixels).unwrap()).unwrap()
+            );
         }
         assert!(
             file.index.blocks.capacity() * size_of::<Extremes>()
