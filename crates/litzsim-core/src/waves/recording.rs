@@ -360,6 +360,11 @@ impl Window {
     }
 }
 
+// A tied timestamp and the opposite limit of an adjacent step can
+// extend a peak lookup by three rows on either side.
+const PEAK_RADIUS_ROWS: usize = 3;
+const PEAK_WINDOW_ROWS: usize = 2 * PEAK_RADIUS_ROWS + 1;
+
 #[derive(Default)]
 struct ReadWindows {
     main: Window,
@@ -425,17 +430,21 @@ impl<'a, 'b> Query<'a, 'b> {
         let n = r.index.block_rows;
         let sparse = rows / pixels as usize > 2 * n;
         let stride = 8 * self.channels.len();
+        const SCAN_WINDOW_BYTES: usize = 128 * 1024;
         let bytes = if sparse {
-            (n + 6).saturating_mul(stride).min(FILE_BATCH_BYTES)
+            (n + 2 * PEAK_RADIUS_ROWS)
+                .saturating_mul(stride)
+                .min(FILE_BATCH_BYTES)
         } else {
-            128 * 1024
+            SCAN_WINDOW_BYTES
         };
         // Two interchangeable buffers share the existing batch budget.
         // Keep the original single scan window for exceptionally wide rows
         // or blocks. The peak order takes at most four rows of storage.
         w.main = Window::default();
         w.scan_rows = (bytes / stride).max(1);
-        w.keep_previous = bytes <= FILE_BATCH_BYTES / 2 && w.scan_rows >= 7;
+        let fits_two_windows = bytes <= FILE_BATCH_BYTES / 2;
+        w.keep_previous = fits_two_windows && w.scan_rows >= PEAK_WINDOW_ROWS;
         sparse && w.keep_previous
     }
 
@@ -447,24 +456,26 @@ impl<'a, 'b> Query<'a, 'b> {
         if first >= w.main.start || w.neighbor.contains(first) {
             return Ok(());
         }
-        // A peak can reach three rows either way via a tied timestamp
-        // and the opposite limit of an adjacent step. Bound both the gap
-        // we read through and the total span, independent of pixel width.
+        // Bound both the gap we read through and the total span,
+        // independent of pixel width.
         const MAX_GAP_BYTES: usize = 4 * 1024;
         const MAX_SPAN_BYTES: usize = 32 * 1024;
         let stride = self.channels.len() * 8;
         let mut last = first;
         for &(row, _) in &peaks[1..] {
             if row >= w.main.start
-                || row - last > 7 + MAX_GAP_BYTES / stride
-                || row - first + 7 > MAX_SPAN_BYTES / stride
+                || row - last > PEAK_WINDOW_ROWS + MAX_GAP_BYTES / stride
+                || row - first + PEAK_WINDOW_ROWS > MAX_SPAN_BYTES / stride
             {
                 break;
             }
             last = row;
         }
-        w.neighbor
-            .fill(r, first.saturating_sub(3), last - first + 7)
+        w.neighbor.fill(
+            r,
+            first.saturating_sub(PEAK_RADIUS_ROWS),
+            last - first + PEAK_WINDOW_ROWS,
+        )
     }
 
     pub(super) fn search_range(&self, before: &impl Fn(f64) -> bool) -> (usize, usize) {
@@ -516,7 +527,11 @@ impl<'a, 'b> Query<'a, 'b> {
         let width = self.channels.len();
         let window = if row < w.main.start {
             if !w.neighbor.contains(row) {
-                w.neighbor.fill(recording, row.saturating_sub(3), 7)?;
+                w.neighbor.fill(
+                    recording,
+                    row.saturating_sub(PEAK_RADIUS_ROWS),
+                    PEAK_WINDOW_ROWS,
+                )?;
             }
             &w.neighbor
         } else {
@@ -526,9 +541,13 @@ impl<'a, 'b> Query<'a, 'b> {
                 if w.keep_previous {
                     std::mem::swap(&mut w.main, &mut w.neighbor);
                 }
-                let n = if w.scan_rows == 0 { 7 } else { w.scan_rows };
-                w.main
-                    .fill(recording, row.saturating_sub(3.min(n / 2)), n)?;
+                let n = if w.scan_rows == 0 {
+                    PEAK_WINDOW_ROWS
+                } else {
+                    w.scan_rows
+                };
+                let start = row.saturating_sub(PEAK_RADIUS_ROWS.min(n / 2));
+                w.main.fill(recording, start, n)?;
             }
             &w.main
         };

@@ -16,6 +16,11 @@ const MARGIN_FLOOR: f64 = -1e-10;
 const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
 const INSTANT_CACHE_SIZE: usize = 128;
+// Short TR trials keep the active factor for BDF2. Bound the storage
+// for older factors and the number of u64 words compared per key.
+const OLDER_TRIAL_SLOTS: usize = 3;
+const SHORT_TR_MAX_DIMENSION: usize = 32;
+const SHORT_TR_MAX_KEY_WORDS: usize = 32;
 const INSTANT_PROBE_FRACTION: f64 = 1e-4;
 const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
 /// TR-BDF2 splits a step at `GAMMA`. Its BDF2 stage then has the same
@@ -294,7 +299,7 @@ struct Rows {
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
     trial_key: Option<Vec<u64>>,
-    // Only short, uniform TR stages may enter the three older slots.
+    // Only short, uniform TR stages may enter the older slots.
     trial_width: Option<u64>,
     older_trials: Vec<(u64, Vec<u64>, factor::Factors)>,
     next_trial: usize,
@@ -659,7 +664,7 @@ impl Rows {
                 self.older_trials
                     .push((0, Vec::new(), factor::Factors::default()));
             }
-            self.next_trial = (index + 1) % 3;
+            self.next_trial = (index + 1) % OLDER_TRIAL_SLOTS;
             index
         });
         let (h, key, factor) = &mut self.older_trials[index];
@@ -711,11 +716,14 @@ impl Rows {
             &mut self.factors
         };
         let cached = cacheable.then(|| cache.find(&self.key)).flatten();
-        // Limit the extra storage and lookup work. Compare the original TR
-        // width as well as the effective widths and all mode coefficients.
-        let short_tr = UNIFORM_TR && !cacheable && self.x.len() <= 32 && self.key.len() <= 32;
+        let short_tr = UNIFORM_TR
+            && !cacheable
+            && self.x.len() <= SHORT_TR_MAX_DIMENSION
+            && self.key.len() <= SHORT_TR_MAX_KEY_WORDS;
         let previous = !cacheable && self.trial_key.as_ref() == Some(&self.key);
         let rotate = short_tr && !previous && self.trial_width.is_some();
+        // Older trials must match the original TR width as well as the
+        // effective widths and all mode coefficients.
         let earlier = if rotate {
             self.older_trials
                 .iter()
