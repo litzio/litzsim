@@ -401,8 +401,80 @@ test("tuning keeps the instance path, coefficient sources and only the latest dr
   assert.equal(currentPreview(reply, "r2", "s", draft), null);
 });
 
+test("lost AC sessions reject unrelated records and a restart wins during recovery", async t => {
+  const file = "loop.litzsim";
+  const reading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const children = trackCore(t, options => fakeCore(`
+    import { createInterface } from "node:readline";
+    let id = 0, reads = 0, unavailable = true;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op, sweepId } = JSON.parse(line);
+      let reply = { ok: true, version: "fixture" };
+      if (op === "acSweepStart") {
+        reads = 0;
+        reply.sweepId = String(++id);
+      }
+      if (op === "acSweepStatus") {
+        ++reads;
+        if (reads === 1) Object.assign(reply, { sweepId, done: false, counts: { completed: 0 } });
+        else reply = { ok: false, error: { code: reads === 2 ? "unknownSweep" : "duplicate" } };
+      }
+      if (op === "runs") {
+        const sweep = { ok: true, state: "completed", circuit: "loop.litzsim", sweepId,
+          rows: [{ frequency_Hz: 1000, status: "completed" }] };
+        if (!sweepId) reply.sweeps = ["0"];
+        else if (sweepId === "1" || (sweepId === "5" && unavailable)) {
+          unavailable = sweepId !== "5";
+          reply = { ok: false, error: { code: "ioError" } };
+        } else if (sweepId === "2") reply.sweep = { ...sweep, sweepId: "0" };
+        else if (sweepId === "3") reply.sweep = { ...sweep, circuit: "other.litzsim" };
+        else if (sweepId === "4") reply.sweep = { ...sweep, rows: null };
+        else reply.sweep = sweep;
+      }
+      console.log(JSON.stringify(reply));
+    }
+  `, options));
+  const host = await activate();
+  t.after(() => host.dispose());
+  const call = coreCall((op, input) => host.operations[op](input));
+  const start = () => call("acSweepStart", { file });
+  const read = editor => call("readAcSweep", { file, editor });
+  t.mock.method(Date, "now", () => 1000);
+  for (const id of ["1", "2", "3", "4"]) {
+    await start();
+    const live = await read(true);
+    assert.equal(live.sweep.sweepId, id);
+    assert.deepEqual((await read(false)).sweep, live.sweep);
+    for (const editor of [true, false, true]) {
+      await assert.rejects(read(editor), { code: "unknownSweep" });
+    }
+  }
+
+  await start();
+  await read(true);
+  await assert.rejects(read(true), { code: "unknownSweep" });
+  assert.equal((await read(false)).sweep.state, "completed");
+
+  // Hold the disk response until a new start has passed through the owner queue.
+  const stream = children[1].child.stdin;
+  const write = stream.write.bind(stream);
+  t.mock.method(stream, "write", line => {
+    reading.resolve();
+    release.promise.then(() => write(line));
+    return true;
+  });
+  await start();
+  await read(true);
+  const old = read(true);
+  await Promise.race([reading.promise, old.then(() => assert.fail("missing recovery"))]);
+  const next = await start();
+  release.resolve();
+  assert.equal((await old).sweep.sweepId, next.sweepId);
+});
+
 test("AC readers share one final reply, reopen by circuit and restore the latest saved sweep", async t => {
-  trackCore(t);
+  const children = trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-ac-"));
   const file = path.join(folder, "loop.litzsim");
   const other = path.join(folder, "other.litzsim");
@@ -423,8 +495,45 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
     const { sweep } = await read();
     return sweep.done && sweep;
   });
-  await start();
-  await finish();
+  // The owner can exit after publication but before either screen collects the table.
+  const first = await start();
+  const saved = async sweepId => (await call("runs", { file, sweepId })).sweep;
+  await waitFor(async () => (await call("runs", { file, sweeps: true })).sweeps.includes(first.sweepId)
+    && (await saved(first.sweepId)).state === "completed");
+  const disconnect = async owner => {
+    assert.equal(owner.child.kill("SIGKILL"), true);
+    await owner.closed;
+  };
+  await disconnect(children[0]);
+  const alias = process.platform === "win32" ? file.toUpperCase() : file;
+  const completed = (await call("readAcSweep", { file: alias })).sweep;
+  assert.equal(completed.sweepId, first.sweepId);
+  assert.equal(completed.state, "completed");
+  assert.deepEqual(await finish(), completed);
+  const owner = children.at(-1);
+  const next = await call("acSweepStart", { file, document, expectedRevision: revision,
+    settings: { ...settings, to_Hz: 5000, points: 81, jobs: 1 } });
+  const editor = () => call("readAcSweep", { file, editor: true });
+  await waitFor(async () => (await editor()).sweep.counts.completed > 0);
+  await disconnect(owner);
+  const partial = await saved(next.sweepId);
+  assert.equal(partial.state, "incomplete");
+  const [lost, plot] = await Promise.all([editor(), read()]);
+  assert.equal(lost.sweep.done, true);
+  assert.equal(lost.sweep.sweepId, next.sweepId);
+  assert.equal(lost.sweep.state, "incomplete");
+  assert.equal(acState(lost.sweep), "실행 연결 끊김 · 미완료");
+  assert.deepEqual(lost.sweep.rows, partial.rows);
+  assert.deepEqual(plot.sweep, lost.sweep);
+  assert.deepEqual((await read()).sweep, lost.sweep);
+  const fresh = await activate();
+  try {
+    const cold = await coreCall((op, input) => fresh.operations[op](input))("readAcSweep", { file });
+    assert.equal(cold.sweep.sweepId, next.sweepId);
+    assert.equal(acState(cold.sweep), "미완료");
+  } finally {
+    await fresh.dispose();
+  }
   const { sweepId } = await start();
   assert.equal((await read()).sweep.sweepId, sweepId);
   assert.equal((await call("readAcSweep", { file: other })).sweep, null);

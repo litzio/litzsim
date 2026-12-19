@@ -128,5 +128,5 @@ export function acState(result) {
   }
   if (result.stage === "warmup") return "기동 · 피크 결정 중";
   return { running: "실행 중", stopping: "중지하는 중", completed: "완료",
-    canceled: "중지됨", incomplete: "미완료" }[result.state];
+    canceled: "중지됨", incomplete: result.interrupted ? "실행 연결 끊김 · 미완료" : "미완료" }[result.state];
 }
