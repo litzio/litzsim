@@ -182,6 +182,8 @@ $saved.rows[0]
 
 미리보기에 `settings.blockId`를 지정하면 주입 직전·직후 채널, `reference_Hz`, `defaults`, 끝점을 포함한 `frequencies_Hz`와 `count`를 받습니다. `aboveRecommendedBand`는 기준의 1/10 초과, `frequencyOutOfRange`는 절반 이상인 주파수 목록(Hz)입니다. 후자는 실행하면 그 점만 실패합니다. 설정 오류는 미리보기 응답의 `error`에 있습니다. `defaults.validRange`가 거짓이면 기본 끝값이 100 Hz보다 작으므로 `from_Hz` 또는 `to_Hz`를 바꿉니다.
 
+진행 중인 스윕이 같은 폴더의 다른 작업 때문에 실행 기록을 만들거나 정리할 차례를 기다리는 동안에도 상태를 조회하고 중지를 요청할 수 있습니다. 이때 중지하면 접수를 기다리던 점은 실행 기록을 만들지 않고 `notRun`으로 남습니다. 이미 측정한 점의 기록 정리가 끝날 때까지 최종 응답은 늦어질 수 있습니다.
+
 상태 응답의 `stage`는 자동 피크 결정 중 `warmup`, 점 실행 중 `points`, 종료 후 `done`입니다. `peak`와 `peakSelection`은 결정 전까지 `null`입니다. `rows`는 주파수 순서이며 `counts`는 `completed`, `running`, `notRun`, `failed`, `canceled`별 점 수입니다. 실행 중인 행에는 `simulatedTime`과 `stopTime`(초), `pointStage`(`warmup`·`settling`·`measurement`), 재측정 횟수 `retryCount`가 있습니다. 완료된 행은 명령행 JSON과 같습니다.
 
 `gainCrossings`, `phaseCrossings`, `summary`는 완료된 이웃끼리만 계산합니다. `gainCrossingStatus`, `phaseCrossingStatus`와 여유 상태는 값이 있으면 `available`, 아직 없으면 `measuring`, 끝까지 없으면 `none`, 적용 대상이 아니면 `notApplicable`입니다. `state`는 `running`·`stopping`에서 `completed`·`failed`·`canceled` 중 하나로 바뀝니다. 상주 요청으로 중지하면 기동 중에도 요약이 남으며, 이미 완료된 값과 중지된 점, 미실행 점을 구분합니다.
