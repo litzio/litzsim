@@ -321,7 +321,8 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const inProgress = new Set(running);
   const [selected, select] = useState(null);
   const [confirm, setConfirm] = useState(false);
-  const { runs: available, showWave, error: problem } = useRunList(adapter, file, [rows.length, active, runId].join(), open);
+  const { runs: available, showWave, error: problem } = useRunList(adapter, file, result.batchId,
+    [rows.length, active, runId].join(), open);
   const current = selected === null ? null : byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");

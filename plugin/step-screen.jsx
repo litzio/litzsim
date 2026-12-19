@@ -218,7 +218,8 @@ function Conditions({ ui, current, loop, form, setForm }) {
 }
 
 function Results({ step, ui, adapter, file, request }) {
-  const { runs, showWave, error } = useRunList(adapter, file, step.done && "request " + request);
+  // Results is already keyed by session.id. Reopening the tab only refreshes the list.
+  const { runs, showWave, error } = useRunList(adapter, file, step.done, request);
   const { rows, unit } = step;
   const completed = rows.filter(r => r.status === "completed" && r.averages?.length);
   const messages = new Set(rows.flatMap(r => r.warnings.map(w => w.message)));

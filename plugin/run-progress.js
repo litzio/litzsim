@@ -87,8 +87,10 @@ export function runListReader(adapter, file, setListing) {
 
   async function read(key, open, available = () => true) {
     const seq = ++generation;
-    if (selection?.key !== key) selection = undefined;
-    if (open) selection = { key, open, available };
+    // Progress invalidates the list, but only a different result replaces the selection.
+    const resultId = key.resultId ?? key;
+    if (selection?.resultId !== resultId) selection = undefined;
+    if (open) selection = { resultId, open, available };
     if (!open && refreshing) {
       pending = key;
       return;
@@ -116,7 +118,7 @@ export function runListReader(adapter, file, setListing) {
       }
     }
 
-    // A newer focus read can verify the click. Consume it once, but keep
+    // A newer refresh can verify the click. Consume it once, but keep
     // checking its source until the asynchronous tab preparation finishes.
     const click = selection;
     if (!click) return;

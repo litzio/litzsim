@@ -10,17 +10,18 @@ const textColor = "var(--id-color-text)";
 export const readableRun = run => run?.channels?.length && run.rows > 0;
 
 // A missing run only means it was pruned after we have listed this result.
-export function useRunList(adapter, file, key, open) {
+export function useRunList(adapter, file, resultId, revision, open) {
   const [listing, setListing] = React.useState({});
   const reader = React.useMemo(() => runListReader(adapter, file, setListing), [adapter, file]);
   // Returning to a previous key still needs a fresh list and error state.
-  const result = React.useMemo(() => key && { key }, [reader, key]);
-  React.useEffect(() => {
-    if (!result) return;
+  const result = React.useMemo(() => resultId && { resultId, revision }, [reader, resultId, revision]);
+  React.useLayoutEffect(() => reader.cancel, [reader]);
+  React.useLayoutEffect(() => {
+    if (!result) return reader.cancel();
     const refresh = () => reader.read(result);
     refresh();
     window.addEventListener("focus", refresh);
-    return () => { reader.cancel(); window.removeEventListener("focus", refresh); };
+    return () => window.removeEventListener("focus", refresh);
   }, [reader, result]);
   const { runs, error } = result && listing.key === result ? listing : {};
   const showWave = id => reader.read(result, async (_, current) => {

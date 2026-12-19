@@ -89,6 +89,74 @@ test("focus refresh preserves one click but never restores a run missing from th
   }
 });
 
+test("progress and completion can finish a pending click with only the latest list", async () => {
+  for (const kept of [true, false]) {
+    const { read, requests, listings } = screen();
+    const opened = [];
+    const runs = [{ runId: "1" }];
+    const click = read({ resultId: "A", revision: 1 }, () => opened.push("1"), list => list.has("1"));
+    const progress = read({ resultId: "A", revision: 2 });
+    const done = { resultId: "A", revision: "done" };
+    read(done);
+    read(done);
+    assert.equal(requests.length, 2);
+    requests[1].resolve({ runs });
+    await progress;
+    assert.equal(requests.length, 3);
+    assert.deepEqual(listings, []);
+    requests[2].resolve({ runs: kept ? runs : [] });
+    await requests[2].promise;
+    requests[0].resolve({ runs });
+    await click;
+    assert.deepEqual(opened, kept ? ["1"] : []);
+    assert.equal(listings.length, 1);
+    assert.equal(listings[0].key, done);
+    assert.equal(listings[0].runs.has("1"), kept);
+  }
+});
+
+test("the original preparation survives progress and completion only while its source is current", async () => {
+  const file = path.resolve("buck.litzsim");
+  for (const stage of ["delivery", "reply"]) {
+    for (const change of ["kept", "pruned", "replaced", "unmounted"]) {
+      const { read, requests, cancel } = screen();
+      const broker = waveformOpens();
+      const started = Promise.withResolvers(), resume = Promise.withResolvers();
+      const prepared = [], opened = [];
+      const adapter = {
+        async call(op, input) {
+          if (op === "clearWaveformOpen") return broker.clear(input);
+          assert.equal(op, "prepareWaveformOpen");
+          prepared.push(input.runId);
+          started.resolve();
+          if (stage === "delivery") await resume.promise;
+          const reply = broker.prepare(input);
+          if (stage === "reply") await resume.promise;
+          return reply;
+        },
+        async openScreen(target) { opened.push(broker.read({ file: target }).selection.runId); return true; },
+      };
+      const runs = [{ runId: "1" }];
+      const click = read({ resultId: "A", revision: 1 }, (_, current) =>
+        openCircuitWaveform(adapter, file, "1", undefined, current), list => list.has("1"));
+      requests[0].resolve({ runs });
+      await started.promise;
+      const progress = read({ resultId: "A", revision: 2 });
+      requests[1].resolve({ runs });
+      await progress;
+      const done = read({ resultId: change === "replaced" ? "B" : "A", revision: "done" });
+      requests[2].resolve({ runs: change === "pruned" ? [] : runs });
+      await done;
+      if (change === "unmounted") cancel();
+      resume.resolve();
+      await click;
+      assert.deepEqual(prepared, ["1"]);
+      assert.deepEqual(opened, change === "kept" ? ["1"] : [], stage + " " + change);
+      if (change !== "kept") assert.equal(broker.read({ file }).selection, null);
+    }
+  }
+});
+
 test("a delayed prepare cannot replace a later selection before or after its tab reads it", async () => {
   const file = path.resolve("buck.litzsim");
   const alias = file.toUpperCase().replaceAll("\\", "/");
