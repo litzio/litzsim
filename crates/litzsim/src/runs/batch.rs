@@ -363,11 +363,16 @@ fn admit_record(
     record: Value,
     base: Option<&Document>,
 ) -> Result<Option<(PathBuf, String)>, Value> {
+    if progress.stopping() {
+        return Ok(None);
+    }
+    // Always take admission before progress, including when pruning after
+    // measurement. Status and stop need progress while another owner has admission.
+    let _admission = admission_lock(group.run_root())?;
     let mut state = progress.lock();
     if progress.stopping() {
         return Ok(None);
     }
-    let _admission = admission_lock(group.run_root())?;
     let (path, status) = group.admit_with_case(
         candidate,
         numeric,
