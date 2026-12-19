@@ -294,6 +294,10 @@ struct Rows {
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
     trial_key: Option<Vec<u64>>,
+    // Only short, uniform TR stages may enter the three older slots.
+    trial_width: Option<u64>,
+    older_trials: Vec<(u64, Vec<u64>, factor::Factors)>,
+    next_trial: usize,
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
@@ -400,6 +404,9 @@ impl Rows {
             instant_factors: FactorCache::default(),
             trial_factor: factor::Factors::default(),
             trial_key: None,
+            trial_width: None,
+            older_trials: Vec::new(),
+            next_trial: 0,
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
@@ -639,6 +646,29 @@ impl Rows {
         )
     }
 
+    // Root searches can revisit an earlier width in the same mode. Keep the
+    // active factor in place for BDF2. Rotate only consecutive short TR builds
+    // on small matrices, reusing the displaced buffers even on misses.
+    fn rotate_trial(&mut self, hit: Option<usize>, width: u64) {
+        let Some(previous) = self.trial_width else {
+            return;
+        };
+        let index = hit.unwrap_or_else(|| {
+            let index = self.next_trial;
+            if index == self.older_trials.len() {
+                self.older_trials
+                    .push((0, Vec::new(), factor::Factors::default()));
+            }
+            self.next_trial = (index + 1) % 3;
+            index
+        });
+        let (h, key, factor) = &mut self.older_trials[index];
+        *h = previous;
+        std::mem::swap(key, self.trial_key.as_mut().unwrap());
+        std::mem::swap(factor, &mut self.trial_factor);
+        self.trial_width = hit.map(|_| width);
+    }
+
     /// One linear solve with the storage companions in `self.companions`.
     /// An instantaneous solve keeps the pinned variables.
     fn stage<const UNIFORM_TR: bool>(
@@ -681,7 +711,19 @@ impl Rows {
             &mut self.factors
         };
         let cached = cacheable.then(|| cache.find(&self.key)).flatten();
-        let reuse_trial = !cacheable && self.trial_key.as_ref() == Some(&self.key);
+        // Limit the extra storage and lookup work. Compare the original TR
+        // width as well as the effective widths and all mode coefficients.
+        let short_tr = UNIFORM_TR && !cacheable && self.x.len() <= 32 && self.key.len() <= 32;
+        let previous = !cacheable && self.trial_key.as_ref() == Some(&self.key);
+        let rotate = short_tr && !previous && self.trial_width.is_some();
+        let earlier = if rotate {
+            self.older_trials
+                .iter()
+                .position(|(h, key, _)| *h == sample.h.to_bits() && *key == self.key)
+        } else {
+            None
+        };
+        let reuse_trial = previous || earlier.is_some();
         self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
         // The conducting row is V(a) - V(k) - Ron * I = Vf, even on a cache hit.
@@ -782,6 +824,9 @@ impl Rows {
                 self.b[i] = self.pin_values[i];
             }
         }
+        if rotate {
+            self.rotate_trial(earlier, sample.h.to_bits());
+        }
         // Evaluate the RHS before returning even a cached failure, preserving
         // any input error that would have preceded the matrix diagnosis.
         let (cache, capacity) = if instant {
@@ -803,7 +848,8 @@ impl Rows {
                     self.a.set_gauge(i);
                 }
             }
-            self.trial_key = None;
+            self.trial_width = None;
+            let mut key = self.trial_key.take().unwrap_or_default();
             let built = self.trial_factor.build(&mut self.a);
             if cacheable {
                 if !instant && let Err(column) = built {
@@ -818,7 +864,9 @@ impl Rows {
                 cache.entries[cache.recent].1.as_ref()
             } else {
                 built.map_err(|column| StageError::Singular(column, sample))?;
-                self.trial_key = Some(self.key.clone());
+                key.clone_from(&self.key);
+                self.trial_key = Some(key);
+                self.trial_width = short_tr.then(|| sample.h.to_bits());
                 Ok(&self.trial_factor)
             }
         }
@@ -1781,5 +1829,46 @@ mod tests {
         // Both restart stages share one factorization, and both TR-BDF2
         // stages share another.
         assert_eq!(rows.factors.entries.len(), 2);
+
+        // Revisit short TR widths after the history has changed. A different
+        // resistance or even an adjacent width must not select the old matrix.
+        let resistance = |ohms| Kind::Resistance {
+            ohms,
+            input: Some(0),
+        };
+        devices[0].kind = resistance(2.);
+        let mut rows = Rows::new(2, 1., &devices);
+        for (width, ohms, hit) in [
+            (0.25, 2., false),
+            (0.125, 2., false),
+            (0.25, 4., false),
+            (0.25_f64.next_up(), 2., false),
+            (0.25, 2., true),
+            (0.125, 2., true),
+        ] {
+            devices[0].kind = resistance(ohms);
+            let mut fresh = Rows::new(2, 1., &devices);
+            for run in [&mut fresh, &mut rows] {
+                run.solve(
+                    &devices,
+                    Sample::step(width, 0.),
+                    IntegrationMethod::Trapezoidal,
+                    None,
+                )
+                .unwrap();
+            }
+            assert_eq!(!rows.stamp_matrix, hit);
+            let bits = |run: &Rows| {
+                run.stage_x
+                    .iter()
+                    .chain(&run.x)
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bits(&rows), bits(&fresh));
+            assert_eq!(rows.history[1].0.to_bits(), fresh.history[1].0.to_bits());
+            assert_eq!(rows.history[1].1.to_bits(), fresh.history[1].1.to_bits());
+            rows.commit(&mut devices);
+        }
     }
 }
