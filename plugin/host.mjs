@@ -22,6 +22,8 @@ export function startRequest({ file, ...payload }) {
 export function waveformOpens(now = Date.now) {
   const paths = new Map();
   const pending = new Map();
+  const latest = new Map();
+  const lifetime = 30_000;
   let serial = 0;
   const key = file => fileKey(path.normalize(file));
   function requestFor(circuit) {
@@ -33,7 +35,7 @@ export function waveformOpens(now = Date.now) {
     return request ?? null;
   }
   return {
-    prepare({ file, runId }) {
+    prepare({ file, runId, order }) {
       if (typeof file !== "string" || !path.isAbsolute(file) || !/\.litzsim$/i.test(file)
         || (runId !== undefined && (typeof runId !== "string" || !/^[\d-]+$/.test(runId)))) {
         return { ok: false, error: { code: "invalidRequest", message: "회로 경로와 실행 ID를 확인하세요." } };
@@ -42,7 +44,18 @@ export function waveformOpens(now = Date.now) {
       const admitted = paths.get(circuit) ?? requestFor(circuit)?.file ?? file;
       if (!runId) return { ok: true, file: admitted };
       const at = now();
-      const request = { file: admitted, runId, token: ++serial, at, expires: at + 30_000 };
+      // Delivery can race even after the tab cleared its token. Compare
+      // sequence numbers only within one sender, and expire them with the
+      // delivery window. Wall time never orders clicks.
+      if (order) {
+        const sender = JSON.stringify([circuit, order.source]);
+        for (const [id, entry] of latest) if (entry.expires <= at) latest.delete(id);
+        if (order.sent + lifetime <= at || order.sequence <= latest.get(sender)?.sequence) {
+          return { ok: true, file: admitted, superseded: true };
+        }
+        latest.set(sender, { sequence: order.sequence, expires: at + lifetime });
+      }
+      const request = { file: admitted, runId, token: ++serial, at, expires: at + lifetime };
       pending.set(circuit, request);
       for (const circuit of pending.keys()) requestFor(circuit);
       return { ok: true, file: admitted, token: request.token };

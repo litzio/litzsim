@@ -1012,14 +1012,23 @@ export function sameFile(a, b) {
   return text(a) && text(b) && fileKey(a) === fileKey(b);
 }
 
+let waveformSource;
+let waveformSequence = 0;
+
 /** Open the circuit-keyed tab; its file-open event reads the request from our Host. */
-export async function openCircuitWaveform(adapter, file, runId, options) {
+export async function openCircuitWaveform(adapter, file, runId, options, current = () => true) {
   if (!/\.litzsim$/i.test(file ?? "")) return adapter.openScreen(file);
-  const admission = await adapter.call("prepareWaveformOpen", { file, runId });
+  const input = { file, runId };
+  if (runId) {
+    waveformSource ??= Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    input.order = { source: waveformSource, sequence: ++waveformSequence, sent: Date.now() };
+  }
+  const admission = await adapter.call("prepareWaveformOpen", input);
   let opened = false;
   try {
+    if (!current() || admission.superseded) return;
     opened = await adapter.openScreen(admission.file, options);
-    if (!opened && admission.file !== file) opened = await adapter.openScreen(file, options);
+    if (!opened && admission.file !== file && current()) opened = await adapter.openScreen(file, options);
     return opened;
   } finally {
     if (!opened && admission.token !== undefined) {

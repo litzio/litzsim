@@ -77,14 +77,18 @@ export function runListReader(adapter, file, setListing) {
   let generation = 0;
   let refreshing = false;
   let pending;
+  let selection;
 
   function cancel() {
     ++generation;
     pending = undefined;
+    selection = undefined;
   }
 
-  async function read(key, open) {
+  async function read(key, open, available = () => true) {
     const seq = ++generation;
+    if (selection?.key !== key) selection = undefined;
+    if (open) selection = { key, open, available };
     if (!open && refreshing) {
       pending = key;
       return;
@@ -99,14 +103,37 @@ export function runListReader(adapter, file, setListing) {
       if (seq !== generation) return;
       runs = new Map(reply.runs.map(r => [r.runId, r]));
       setListing({ file, key, runs });
-      if (open) await open(runs);
     } catch (error) {
-      if (seq === generation) setListing({ file, key, runs, error });
+      if (seq === generation) {
+        if (selection?.open) selection = undefined;
+        setListing({ file, key, error });
+      }
+      return;
     } finally {
       if (!open) {
         refreshing = false;
         if (pending) read(pending);
       }
+    }
+
+    // A newer focus read can verify the click. Consume it once, but keep
+    // checking its source until the asynchronous tab preparation finishes.
+    const click = selection;
+    if (!click) return;
+    if (!click.available(runs)) {
+      selection = undefined;
+      return;
+    }
+    const launch = click.open;
+    if (!launch) return;
+    click.open = undefined;
+    const current = () => selection === click;
+    try {
+      await launch(runs, current);
+    } catch (error) {
+      if (current() && seq === generation) setListing({ file, key, runs, error });
+    } finally {
+      if (current()) selection = undefined;
     }
   }
   return { read, cancel };

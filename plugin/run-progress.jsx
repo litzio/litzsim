@@ -13,19 +13,20 @@ export const readableRun = run => run?.channels?.length && run.rows > 0;
 export function useRunList(adapter, file, key, open) {
   const [listing, setListing] = React.useState({});
   const reader = React.useMemo(() => runListReader(adapter, file, setListing), [adapter, file]);
+  // Returning to a previous key still needs a fresh list and error state.
+  const result = React.useMemo(() => key && { key }, [reader, key]);
   React.useEffect(() => {
-    if (!key) return;
-    const refresh = () => reader.read(key);
+    if (!result) return;
+    const refresh = () => reader.read(result);
     refresh();
     window.addEventListener("focus", refresh);
     return () => { reader.cancel(); window.removeEventListener("focus", refresh); };
-  }, [reader, key]);
-  const { runs, error } = listing.file === file && listing.key === key ? listing : {};
-  const showWave = id => reader.read(key, async latest => {
-    if (!readableRun(latest.get(id))) return;
-    if (open) open(file, id);
-    else if (!await openCircuitWaveform(adapter, file, id)) throw Error("파형 탭을 열 수 없습니다.");
-  });
+  }, [reader, result]);
+  const { runs, error } = result && listing.key === result ? listing : {};
+  const showWave = id => reader.read(result, async (_, current) => {
+    if (open) return open(file, id, undefined, current);
+    if (!await openCircuitWaveform(adapter, file, id, undefined, current)) throw Error("파형 탭을 열 수 없습니다.");
+  }, latest => readableRun(latest.get(id)));
   return { runs, error, showWave };
 }
 
