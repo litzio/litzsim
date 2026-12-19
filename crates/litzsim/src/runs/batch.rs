@@ -382,7 +382,7 @@ fn admit_record(
     state.current.insert(index, path.clone());
     if group.scratch.is_none() {
         state.latest = status.run_id.clone();
-        state.prune(group);
+        progress.prune(group, state);
     }
     Ok(Some((path, status.run_id)))
 }
