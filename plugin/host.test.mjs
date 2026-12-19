@@ -14,7 +14,7 @@ import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, ste
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
-import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
+import { coreCall, readWaveFrame, sweepInterval, waveViewSession } from "./rules.js";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
 const executable = ["litzsim.exe", "litzsim"].map(name => path.join(release, name)).find(existsSync);
@@ -904,6 +904,50 @@ test("Host closes a timed-out core before the next request and never replays the
     await host.dispose();
   }
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
+});
+
+test("screen wave points survive JSON transport without changing ordinary wave replies", async t => {
+  const points = [
+    { row: 0, t_s: 0, value: -0 },
+    { row: 4, t_s: 0.1, value: Number.MIN_VALUE },
+    { row: 5, t_s: 0.1, value: -Math.PI },
+    { row: 2 ** 32, t_s: 0.2, value: Number.MAX_VALUE },
+  ];
+  const reply = { ok: true, complete: true, writtenTime: 0.2, timeRange: [0, 0.2], channels: [
+    { name: "X1/전압", unit: "V", minimum: -Math.PI, maximum: Number.MAX_VALUE, points },
+    { name: "empty", unit: "A", minimum: null, maximum: null, points: [] },
+  ] };
+  const failure = { ok: false, error: { code: "ioError", message: "파형 읽기 실패" } };
+  // JSON.stringify would lose the sign before the fixture even reached the plugin.
+  const line = JSON.stringify(reply).replace('"value":0}', '"value":-0.0}');
+  trackCore(t, options => fakeCore(`
+    import { createInterface } from "node:readline";
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op, pointFormat, waveFile } = JSON.parse(line);
+      if (op === "ping") console.log(JSON.stringify({ ok: true, version: "fixture" }));
+      else if (pointFormat || waveFile === "missing") console.log(JSON.stringify(${JSON.stringify(failure)}));
+      else console.log(${JSON.stringify(line)});
+    }
+  `, options));
+  const host = await activate();
+  try {
+    const params = { waveFile: "data.litzwave", pixels: 500 };
+    assert.deepEqual(await host.operations.wave(params), reply);
+    assert.deepEqual(await host.operations.wave({ ...params, pointFormat: "unknown" }), failure);
+    const call = coreCall(async (op, input) => {
+      const wire = JSON.parse(JSON.stringify(await host.operations[op](input)));
+      if (wire.ok) {
+        assert.equal(typeof wire.channels[0].points, "string");
+        assert.equal(wire.channels[0].name, "X1/전압");
+      } else assert.deepEqual(wire, failure);
+      return wire;
+    });
+    const read = input => readWaveFrame(call, input, () => true, () => null);
+    assert.deepEqual(await read(params), { trace: reply, extrema: null });
+    await assert.rejects(read({ waveFile: "missing" }), failure.error);
+  } finally {
+    await host.dispose();
+  }
 });
 
 test("a first wave or measurement can take over three seconds without restarting the core", { timeout: 15000 }, async t => {

@@ -1110,11 +1110,37 @@ export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }
 
+// Decode only current replies. Empty channels keep their original points array.
+function unpackWavePoints(trace) {
+  for (const channel of trace.channels) {
+    if (typeof channel.points !== "string") continue;
+    let bytes;
+    if (Uint8Array.fromBase64) {
+      bytes = Uint8Array.fromBase64(channel.points);
+    } else {
+      const raw = atob(channel.points);
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    }
+    const data = new DataView(bytes.buffer);
+    const points = new Array(bytes.length / 24);
+    for (let i = 0; i < points.length; i++) {
+      points[i] = {
+        row: data.getFloat64(i * 24, true),
+        t_s: data.getFloat64(i * 24 + 8, true),
+        value: data.getFloat64(i * 24 + 16, true),
+      };
+    }
+    channel.points = points;
+  }
+}
+
 /** Read visible traces and any missing extrema as one update of the current view. */
 export async function readWaveFrame(call, params, current, extremaQuery) {
   if (!current()) return null;
-  const trace = await call("wave", params);
+  const trace = await call("wave", { ...params, pointFormat: "f64le" });
   if (!current()) return null;
+  unpackWavePoints(trace);
   const query = extremaQuery(trace);
   const extrema = query ? await call("wave", { ...params, ...query }) : null;
   return current() ? { trace, extrema } : null;
