@@ -70,3 +70,44 @@ export function runDisplay(run, now, stopPending = false) {
     remaining: !stopping && active ? timing?.remaining ?? null : null,
   };
 }
+
+// One automatic list read per screen and file. A newer request invalidates
+// the reply immediately, even when its own read has to wait.
+export function runListReader(adapter, file, setListing) {
+  let generation = 0;
+  let refreshing = false;
+  let pending;
+
+  function cancel() {
+    ++generation;
+    pending = undefined;
+  }
+
+  async function read(key, open) {
+    const seq = ++generation;
+    if (!open && refreshing) {
+      pending = key;
+      return;
+    }
+    // Opening a waveform always checks the source afresh and supersedes
+    // any earlier focus or progress refresh.
+    pending = undefined;
+    if (!open) refreshing = true;
+    let runs;
+    try {
+      const reply = await adapter.call("runs", { file });
+      if (seq !== generation) return;
+      runs = new Map(reply.runs.map(r => [r.runId, r]));
+      setListing({ file, key, runs });
+      if (open) await open(runs);
+    } catch (error) {
+      if (seq === generation) setListing({ file, key, runs, error });
+    } finally {
+      if (!open) {
+        refreshing = false;
+        if (pending) read(pending);
+      }
+    }
+  }
+  return { read, cancel };
+}
