@@ -166,6 +166,78 @@ test("the original preparation survives progress and completion only while its s
   }
 });
 
+test("a prepared tab waits for the latest outstanding list before opening its run", async t => {
+  const file = path.resolve("buck.litzsim");
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  for (const change of ["kept", "expired", "pruned", "failed", "unmounted", "replaced", "next", "focus"]) {
+    const { read, requests, listings, cancel } = screen();
+    const broker = waveformOpens();
+    const prepared = Promise.withResolvers(), resume = Promise.withResolvers();
+    const opened = [], cleared = [];
+    const adapter = {
+      async call(op, input) {
+        if (op === "clearWaveformOpen") {
+          cleared.push(input.token);
+          return broker.clear(input);
+        }
+        assert.equal(op, "prepareWaveformOpen");
+        const reply = broker.prepare(input);
+        prepared.resolve();
+        await resume.promise;
+        return reply;
+      },
+      async openScreen() { opened.push(broker.read({ file }).selection?.runId); return true; },
+    };
+    const runs = [{ runId: "1" }, { runId: "2" }];
+    const key = { resultId: "A", revision: 1 };
+    const click = id => read(key, (_, current) =>
+      openCircuitWaveform(adapter, file, id, undefined, current), list => list.has(id));
+    const first = click("1");
+    requests[0].resolve({ runs });
+    await prepared.promise;
+    const progress = read({ ...key, revision: 2 });
+    resume.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(cleared, []);
+
+    cancel({ keepSelection: true });
+    const done = { resultId: change === "replaced" ? "B" : "A", revision: "done" };
+    read(done);
+    read(done);
+    assert.equal(requests.length, 2);
+    requests[1].reject(Error("superseded"));
+    await progress;
+    assert.equal(requests.length, 3);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(cleared, []);
+    if (change === "kept") now += 29_999;
+    if (change === "expired") now += 30_000;
+    if (change === "unmounted") cancel({ keepSelection: true });
+    if (change === "next") {
+      const last = click("2");
+      requests[3].resolve({ runs });
+      await last;
+    }
+    if (change === "failed") requests[2].reject(Error("latest"));
+    else requests[2].resolve({ runs: change === "pruned" ? runs.slice(1) : runs });
+    if (change === "focus") {
+      // Focus can request another check between a successful read and the tab opening.
+      await requests[2].promise;
+      read(done);
+      await new Promise(setImmediate);
+      assert.deepEqual(opened, []);
+      requests[3].resolve({ runs: [] });
+    }
+    await first;
+    assert.deepEqual(opened, change === "kept" ? ["1"] : change === "next" ? ["2"] : [], change);
+    assert.deepEqual(cleared, change === "kept" ? [] : [1], change);
+    assert.equal(requests.length, change === "next" || change === "focus" ? 4 : 3);
+    if (change === "failed") assert.equal(listings.at(-1).error.message, "latest");
+  }
+});
+
 test("a delayed prepare cannot replace a later selection before or after its tab reads it", async () => {
   const file = path.resolve("buck.litzsim");
   const alias = file.toUpperCase().replaceAll("\\", "/");

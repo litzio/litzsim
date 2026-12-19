@@ -75,7 +75,7 @@ export function runDisplay(run, now, stopPending = false) {
 // the reply immediately, even when its own read has to wait.
 export function runListReader(adapter, file, setListing) {
   let generation = 0;
-  let refreshing = false;
+  let refreshing;
   let pending;
   let selection;
   let attached = false;
@@ -103,22 +103,23 @@ export function runListReader(adapter, file, setListing) {
     // Opening a waveform always checks the source afresh and supersedes
     // any earlier focus or progress refresh.
     pending = undefined;
-    if (!open) refreshing = true;
     let runs;
     try {
-      const reply = await adapter.call("runs", { file });
+      const request = adapter.call("runs", { file });
+      if (!open) refreshing = request;
+      const reply = await request;
       if (seq !== generation) return;
       runs = new Map(reply.runs.map(r => [r.runId, r]));
       setListing({ file, key, runs });
     } catch (error) {
       if (seq === generation) {
-        if (selection?.open) selection = undefined;
+        selection = undefined;
         setListing({ file, key, error });
       }
       return;
     } finally {
       if (!open) {
-        refreshing = false;
+        refreshing = undefined;
         if (pending) read(pending);
       }
     }
@@ -134,7 +135,13 @@ export function runListReader(adapter, file, setListing) {
     const launch = click.open;
     if (!launch) return;
     click.open = undefined;
-    const current = () => attached && selection === click;
+    // Only a refresh requested after this validation can supersede it.
+    // read handles both outcomes and may start a trailing refresh.
+    function current(waitForList = false) {
+      if (!attached || selection !== click) return false;
+      if (waitForList && seq !== generation && refreshing) return refreshing.catch(() => {});
+      return true;
+    }
     try {
       await launch(runs, current);
     } catch (error) {

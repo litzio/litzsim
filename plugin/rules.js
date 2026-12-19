@@ -1025,10 +1025,21 @@ export async function openCircuitWaveform(adapter, file, runId, options, current
   }
   const admission = await adapter.call("prepareWaveformOpen", input);
   let opened = false;
+  async function open(target) {
+    for (;;) {
+      // Bound the Host's 30 s token lifetime conservatively from dispatch.
+      if (input.order && Date.now() >= input.order.sent + 30_000) return;
+      const ready = current(true);
+      if (!ready) return;
+      if (ready === true) return adapter.openScreen(target, options);
+      // Another refresh or click can intervene before this wait resumes.
+      await ready;
+    }
+  }
   try {
-    if (!current() || admission.superseded) return;
-    opened = await adapter.openScreen(admission.file, options);
-    if (!opened && admission.file !== file && current()) opened = await adapter.openScreen(file, options);
+    if (admission.superseded) return;
+    opened = await open(admission.file);
+    if (!opened && admission.file !== file) opened = await open(file);
     return opened;
   } finally {
     if (!opened && admission.token !== undefined) {
