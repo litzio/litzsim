@@ -956,8 +956,18 @@ fn supervisor_alive(pid: u32) -> io::Result<bool> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ON_ADMISSION_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 fn admission_lock(root: &Path) -> Result<File, Value> {
     let lock = folder_lock(root, ADMISSION)?;
+    #[cfg(test)]
+    if let Some(on_wait) = ON_ADMISSION_WAIT.take() {
+        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+        on_wait();
+    }
     lock.lock().map_err(io_error)?;
     Ok(lock)
 }

@@ -201,13 +201,16 @@ impl Progress {
         if let Some(path) = state.current.remove(&index)
             && let Some(group) = group
         {
+            // Publish the measured row and retire its path together. Readers
+            // have finished with the path before we release progress here.
+            drop(state);
             if group.scratch.is_some() {
-                // Readers hold this state lock until they finish reading status.
-                drop(state);
                 // The workspace guard also cleans up if a file is still busy.
                 let _ = std::fs::remove_dir_all(path);
             } else if let Ok(_admission) = admission_lock(&group.root) {
-                state.prune(group);
+                // As in admit_record, lock progress second. Another row may
+                // have been admitted while we waited, so use the latest state.
+                self.lock().prune(group);
             }
         }
     }
@@ -567,6 +570,72 @@ impl<K> Drop for Jobs<K> {
             let _ = job.worker.join();
         }
     }
+}
+
+#[cfg(test)]
+fn check_admission_wait(finishing: bool) {
+    use crate::runs::{self, SaveMode, circuit};
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("rc.litzsim");
+    let doc = Document::from_bytes(include_bytes!("../../../../../examples/rc.litzsim")).unwrap();
+    circuit::save(&file, &doc, SaveMode::New).unwrap();
+    let group = RunGroup::acquire(&file).unwrap();
+    let progress = Arc::new(Progress::reporting());
+    progress.begin_stage(&json!({"rows":[{"status":"notRun"},{"status":"notRun"}]}));
+    let admit = |i| {
+        super::admit_record(&group, i, &progress, &doc, doc.numeric(), json!({}), None).unwrap()
+    };
+    let (path, id) = admit(0).unwrap();
+    let sequence = group.root.join(runs::RUN_SEQUENCE);
+    let before = std::fs::read(&sequence).unwrap();
+    if finishing {
+        stop_request(&path).unwrap();
+        drop(runs::publish_result(&path, |_| Ok(())).unwrap());
+    }
+
+    // Release a second handle only after observing real contention. A blocking
+    // snapshot alone would hang the test on a lock-order regression.
+    let owner = admission_lock(&group.root).unwrap();
+    let reader = progress.clone();
+    runs::ON_ADMISSION_WAIT.set(Some(Box::new(move || {
+        assert!(
+            reader.state.try_lock().is_ok(),
+            "progress locked during admission wait"
+        );
+        let table = reader.sweep_snapshot().unwrap();
+        assert_eq!(
+            table["rows"][0]["status"],
+            if finishing { "canceled" } else { "running" }
+        );
+        assert_eq!(table["rows"][1]["status"], "notRun");
+        reader.stop().unwrap();
+        drop(owner);
+    })));
+    if finishing {
+        progress.finished(
+            0,
+            Some(&json!({"status":"canceled","runId":id})),
+            Some(&group),
+        );
+    } else {
+        assert!(admit(1).is_none());
+        assert!(read_status(&path).unwrap().state == runs::State::Stopping);
+    }
+    assert!(progress.stopping());
+    assert_eq!(progress.lock().latest, id);
+    assert_eq!(std::fs::read(sequence).unwrap(), before);
+}
+
+#[test]
+fn stop_during_admission_wait_skips_the_waiting_row() {
+    check_admission_wait(false);
+}
+
+#[test]
+fn status_and_stop_during_prune_wait_see_the_finished_row() {
+    check_admission_wait(true);
 }
 
 #[test]
