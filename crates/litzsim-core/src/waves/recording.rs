@@ -153,16 +153,37 @@ impl WaveIndex {
             if max_blocks == 0 {
                 return;
             }
-            for row in samples.chunks_exact(width) {
-                if next.is_multiple_of(block_rows) {
-                    blocks.extend(row.iter().map(|&v| Extremes::at(next, v)));
+            // A batch can start or end inside a block.
+            let mut rest = samples;
+            while !rest.is_empty() {
+                let offset = next % block_rows;
+                let count = (block_rows - offset).min(rest.len() / width);
+                let (part, tail) = rest.split_at(count * width);
+                if offset == 0 {
+                    blocks.extend(part[..width].iter().map(|&v| Extremes::at(next, v)));
+                }
+                let start = blocks.len() - width;
+                let skip = usize::from(offset == 0);
+                let block = &mut blocks[start..];
+                if stride >= 4 * 1024 {
+                    // Avoid jumping a page or more per sample on wide rows.
+                    for (i, row) in part.chunks_exact(width).enumerate().skip(skip) {
+                        for (extreme, &v) in block.iter_mut().zip(row) {
+                            extreme.merge(Extremes::at(next + i, v));
+                        }
+                    }
                 } else {
-                    let start = blocks.len() - width;
-                    for (extreme, &v) in blocks[start..].iter_mut().zip(row) {
-                        extreme.merge(Extremes::at(next, v));
+                    // Keep one column's extrema local, still in row order.
+                    for (column, extreme) in block.iter_mut().enumerate() {
+                        let mut bounds = *extreme;
+                        for (i, &v) in part[column..].iter().step_by(width).enumerate().skip(skip) {
+                            bounds.merge(Extremes::at(next + i, v));
+                        }
+                        *extreme = bounds;
                     }
                 }
-                next += 1;
+                next += count;
+                rest = tail;
             }
         };
         let mut read = |samples: &mut Vec<f64>| -> io::Result<bool> {
@@ -170,8 +191,14 @@ impl WaveIndex {
                 return Ok(false);
             }
             let n = (rows - self.rows).min(batch);
-            samples.clear();
-            self.last = read_rows_into(file, samples, width, n as u64, self.last)?;
+            // Retain initialized values between batches. read_exact overwrites
+            // the whole slice before validation, including a shorter last batch.
+            let len = n * width;
+            samples
+                .try_reserve_exact(len.saturating_sub(samples.len()))
+                .map_err(|_| invalid("waveform too large to read into memory"))?;
+            samples.resize(len, 0.);
+            self.last = read_batch(file, samples, width, self.last)?;
             if self.rows == 0 {
                 self.first = samples[0];
             }
@@ -209,7 +236,8 @@ impl WaveIndex {
                 let mut previous = Vec::new();
                 let mut i = 0;
                 for samples in ready {
-                    for row in samples.chunks_exact(width) {
+                    let mut batch = samples.chunks_exact(width);
+                    while let Some(row) = batch.next() {
                         if i == 0 || (full.is_empty() && row[0] == previous[0]) {
                             previous.clear();
                             previous.extend_from_slice(row);
@@ -225,13 +253,27 @@ impl WaveIndex {
                                 }));
                             }
                             let h = row[0] - previous[0];
-                            // Stop at the left limit of the final timestamp.
-                            if i + 1 < rows || h != 0. {
-                                for (stat, &value) in full.iter_mut().zip(row) {
-                                    stat.add(h, value, None)
+                            // Use each accumulator twice before writing it back.
+                            // Leave the final row separate for the left-limit check.
+                            if i + 2 < rows
+                                && let Some(second) = batch.next()
+                            {
+                                let h2 = second[0] - row[0];
+                                for ((stat, &a), &b) in full.iter_mut().zip(row).zip(second) {
+                                    stat.add(h, a, None);
+                                    stat.add(h2, b, None);
                                 }
+                                previous[0] = second[0];
+                                i += 1;
+                            } else {
+                                // Stop at the left limit of the final timestamp.
+                                if i + 1 < rows || h != 0. {
+                                    for (stat, &value) in full.iter_mut().zip(row) {
+                                        stat.add(h, value, None)
+                                    }
+                                }
+                                previous[0] = row[0];
                             }
-                            previous[0] = row[0];
                         }
                         i += 1;
                     }
@@ -669,6 +711,22 @@ mod tests {
                 serde_json::to_vec(&original.view(&names, 0., end, 17).unwrap()).unwrap()
             );
         }
+        fs::remove_file(&path).unwrap();
+
+        // Now the final pair falls together in a four-row tail. Only its
+        // left limit belongs to the integral, but the view must show both.
+        wave.push(end + 1., [0., 0.].into_iter());
+        wave.push(end + 2., [2000., 0.].into_iter());
+        wave.push(end + 2., [3000., 0.].into_iter());
+        stage(&path, &wave).unwrap();
+        let file = index.open(&path).unwrap();
+        let measured = file
+            .measure_with_frequency(&names, 0., end + 2., None)
+            .unwrap();
+        assert_eq!(measured.channels[0].maximum, Some(2000.));
+        let view = file.view(&names, 0., end + 2., 1).unwrap();
+        assert_eq!(view.channels[0].maximum, Some(3000.));
+        drop(file);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }

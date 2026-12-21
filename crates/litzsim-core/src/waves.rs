@@ -1612,26 +1612,35 @@ fn read_rows_into(
         let batch = remaining.min(chunk_rows);
         let start = samples.len();
         samples.resize(start + batch * width, 0.0);
-        let added = &mut samples[start..];
-        read_values(added, |bytes| input.read_exact(bytes))?;
-        for row in added.chunks_exact(width) {
-            let time = row[0];
-            if !time.is_finite() {
-                return Err(invalid("non-finite waveform value"));
-            }
-            // Two rows at the same time are the left and right limits of a discontinuity.
-            let repeated = time == last.0;
-            if time < last.0 || (repeated && last.1) {
-                return Err(invalid(
-                    "waveform time must increase, with at most two rows at one time",
-                ));
-            }
-            last = (time, repeated);
-            if row[1..].iter().any(|value| !value.is_finite()) {
-                return Err(invalid("non-finite waveform value"));
-            }
-        }
+        last = read_batch(input, &mut samples[start..], width, last)?;
         remaining -= batch;
+    }
+    Ok(last)
+}
+
+fn read_batch(
+    input: &mut impl Read,
+    added: &mut [f64],
+    width: usize,
+    mut last: (f64, bool),
+) -> io::Result<(f64, bool)> {
+    read_values(added, |bytes| input.read_exact(bytes))?;
+    for row in added.chunks_exact(width) {
+        let time = row[0];
+        if !time.is_finite() {
+            return Err(invalid("non-finite waveform value"));
+        }
+        // Two rows at the same time are the left and right limits of a discontinuity.
+        let repeated = time == last.0;
+        if time < last.0 || (repeated && last.1) {
+            return Err(invalid(
+                "waveform time must increase, with at most two rows at one time",
+            ));
+        }
+        last = (time, repeated);
+        if row[1..].iter().any(|value| !value.is_finite()) {
+            return Err(invalid("non-finite waveform value"));
+        }
     }
     Ok(last)
 }
