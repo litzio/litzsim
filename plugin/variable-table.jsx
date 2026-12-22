@@ -9,6 +9,7 @@ import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { addRowKeys, fieldKeys, pastedRowsText, pastedVariableEdits, pastedVariableRows, variableRowKeys } from "./field-edits.js";
 import { useFieldCommit } from "./field-commit.jsx";
+import { FormulaEditor, formulaCandidates, formulaMode, locateProblem, needsEditor, oneLine, problemText } from "./formula-editor.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
 const errorStyle = { ...muted, color: "var(--id-color-danger)" };
@@ -81,18 +82,19 @@ function useVariableResult({ result, variables, names, preview, focused, error, 
       <span style={{ ...muted, color: "var(--id-color-text-selected)" }}>{result.order}차</span>
     </div> : number}
   </td>;
+  const detailContent = detail && <div style={line}>
+    {preview && <span style={{ ...muted, flex: "none" }}>미리보기</span>}
+    <div style={{ overflowX: "auto", minWidth: 0, paddingBlock: "var(--space-1)" }}>
+      {transfer ? equation ?? "s-수식 " + result.order + "차" : number}
+    </div>
+    {preview && <span style={{ ...muted, flex: "none" }}>Enter 적용 · Esc 취소</span>}
+  </div>;
   const detailRow = (detail || error) && <tr style={{ background: error ? "var(--id-color-surface-danger)" : selected.background }}>
     <td colSpan={5} style={compactCell}>
-      {error || <div style={line}>
-        {preview && <span style={{ ...muted, flex: "none" }}>미리보기</span>}
-        <div style={{ overflowX: "auto", minWidth: 0, paddingBlock: "var(--space-1)" }}>
-          {transfer ? equation ?? "s-수식 " + result.order + "차" : number}
-        </div>
-        {preview && <span style={{ ...muted, flex: "none" }}>Enter 적용 · Esc 취소</span>}
-      </div>}
+      {error || detailContent}
     </td>
   </tr>;
-  return { resultCell, detailRow };
+  return { resultCell, detailRow, detailContent };
 }
 
 function VariableUses({ ui, paths, jumpToPart, compact }) {
@@ -111,7 +113,7 @@ function VariableUses({ ui, paths, jumpToPart, compact }) {
   </ul>;
 }
 
-const keepDraft = target => target?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize]");
+const keepDraft = target => target?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize], [data-formula-editor]");
 
 function renameProblem(problem) {
   const { message, path } = problem;
@@ -162,7 +164,7 @@ function VariableName({ ui, compact, name, variable, disabled, commit, drafts, c
   return <>
     <ui.Input compact={compact} aria-label={name + " 이름"} title="Enter로 적용, Esc로 취소" value={rename}
       aria-invalid={!!renameError} aria-describedby={renameError ? errorId : undefined}
-      data-variable-name={name} data-circuit-draft={changed || undefined}
+      data-variable-name={name} data-circuit-draft={changed || undefined} data-row-name=""
       readOnly={disabled || pending} spellCheck={false} autoComplete="off"
       onChange={event => update(event.target.value)}
       onBlur={event => { if (editing.current && !keepDraft(event.relatedTarget)) submit(); }}
@@ -171,7 +173,7 @@ function VariableName({ ui, compact, name, variable, disabled, commit, drafts, c
   </>;
 }
 
-function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
+function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft, bar }) {
   const adding = name === undefined;
   const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
@@ -206,14 +208,26 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
     : previewError ?? (previewFailure?.revision === context.revision ? previewFailure.problem : null);
   const nameRefused = adding && problem?.message === "Invalid or reserved variable name";
   const nameError = nameRefused ? expressionProblem(problem) : (newName.trim() || attempted) && intent.nameError;
-  const valueError = problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
+  // SPIKE #959: Korean message and place, mocked from the core's English text and byte offset.
+  const located = problem && !nameRefused ? locateProblem(problem, draft) : null;
+  const valueError = located ? problemText(located) : problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
   const deleteError = failure?.action === "delete" ? expressionProblem(failure.problem) : "";
   const [focused, setFocused] = React.useState(false);
+  const mode = formulaMode();
+  const [expanded, setExpanded] = React.useState(null);
+  const suppressExpand = React.useRef(false);
+  const composingValue = React.useRef(false);
+  const editorRef = React.useRef(null);
+  const listOpen = React.useRef(false);
+  const rowRef = React.useRef(null);
+  const valueCell = React.useRef(null);
+  const candidates = React.useMemo(() => formulaCandidates(variables, adding ? newName.trim() : name),
+    [variables, adding, newName, name]);
   const candidate = ownEntry(preview?.response?.variables, intent.op?.name);
-  const { resultCell, detailRow } = useVariableResult({
+  const { resultCell, detailRow, detailContent } = useVariableResult({
     result: candidate ?? (!changed ? variable : null), variables: preview?.response?.variables ?? variables,
     names, preview: !!candidate, focused, compact,
-    error: valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>,
+    error: !expanded && valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>,
   });
   const style = compact ? compactCell : cell;
 
@@ -254,6 +268,7 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
   // waits. A refusal brings the draft back only if the row is still empty.
   async function add(op) {
     const submitted = { newName, draft };
+    setExpanded(null);
     changeDraft(undefined, undefined, () => undefined);
     addNameInput.current?.focus();
     const result = await commit([op]);
@@ -305,7 +320,58 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
     if (intent.nameError) addNameInput.current?.focus();
   }
 
-  return <><tr data-variable-added={added || undefined} onFocus={() => setFocused(true)}
+  function tryExpand(input) {
+    if (suppressExpand.current) { suppressExpand.current = false; return; }
+    if (!composingValue.current && needsEditor(input, draft)) setExpanded({ caret: draft.includes("\n") ? draft.length : input.selectionStart ?? draft.length });
+  }
+  // Typing past the cell's width opens the editor at the same caret, after any composition ends.
+  React.useLayoutEffect(() => {
+    if (!expanded && document.activeElement === valueInput.current && !composingValue.current
+      && needsEditor(valueInput.current, draft)) setExpanded({ caret: valueInput.current.selectionStart ?? draft.length });
+  }, [draft]);
+  function collapse(focusCell) {
+    setExpanded(null);
+    if (focusCell) {
+      suppressExpand.current = true;
+      valueInput.current?.focus();
+    }
+  }
+  function nextNameInput() {
+    const inputs = [...rowRef.current.closest("table").querySelectorAll("input[data-row-name]")];
+    const own = rowRef.current.querySelector("input[data-row-name]");
+    return inputs[inputs.indexOf(own) + 1];
+  }
+  const editor = expanded && <FormulaEditor ui={ui} value={draft} caret={expanded.caret} openList={expanded.list} candidates={candidates}
+    problem={located} editorRef={editorRef} listOpenRef={listOpen}
+    label={(adding ? newName.trim() || "새 변수" : name) + " 수식 편집"}
+    onChange={value => { editedSinceFocus.current = true; updateInput("draft", value); }}
+    onApply={() => { commitValue(); }}
+    onCancel={() => { cancel(); collapse(true); }}
+    onTab={event => {
+      event.preventDefault();
+      if (event.shiftKey) {
+        setExpanded(null);
+        return rowRef.current.querySelector("input[data-row-name]")?.focus();
+      }
+      if (adding && (newName.trim() || draft.trim())) return commitValue();
+      if (!adding && editedSinceFocus.current) commitValue();
+      setExpanded(null);
+      nextNameInput()?.focus();
+    }}
+    onLeave={event => {
+      if (event.relatedTarget === valueInput.current) return;
+      setExpanded(null);
+      if (!adding && editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
+    }} />;
+  // C registers the editor in the table's formula bar instead of rendering it in the row.
+  React.useLayoutEffect(() => {
+    if (mode !== "C") return;
+    if (expanded) bar.show(name ?? "", editor, adding ? newName.trim() || "새 변수" : name);
+    else bar.hide(name ?? "");
+  });
+  React.useEffect(() => () => { if (mode === "C") bar.hide(name ?? ""); }, []);
+
+  return <><tr ref={rowRef} data-variable-added={added || undefined} onFocus={() => setFocused(true)}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
     style={changed ? { background: valueError ? "var(--id-color-surface-danger)" : selected.background } : undefined}>
     <td style={added ? { ...style, boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" } : style}>
@@ -313,21 +379,29 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
         {adding ? <ui.Input compact={compact} ref={addNameInput} aria-label="새 변수 이름" placeholder={compact ? "새 이름" : "새 변수 이름"}
           aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
           value={newName} readOnly={disabled} spellCheck={false} autoComplete="off"
-          data-circuit-draft={!!newName || undefined}
+          data-circuit-draft={!!newName || undefined} data-row-name=""
           onChange={event => updateInput("newName", event.target.value)}
           onPaste={disabled ? undefined : paste}
           onKeyDown={addRowKeys(() => valueInput.current?.focus(), cancel)} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
     </td>
-    <td style={style}>
+    <td ref={valueCell} style={style}>
       <div style={field}>
         <ui.Input compact={compact} ref={valueInput} aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"}
           data-variable-name={name}
           placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
-          aria-describedby={valueError ? valueErrorId : undefined} value={draft}
-          readOnly={disabled} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
-          onFocus={() => { editedSinceFocus.current = false; }}
+          aria-describedby={valueError ? valueErrorId : undefined} value={draft.includes("\n") ? oneLine(draft) : draft}
+          readOnly={disabled || draft.includes("\n")} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
+          style={expanded ? { outline: "var(--border-width) dashed var(--id-color-border-focus)" } : undefined}
+          onFocus={event => {
+            if (expanded) return editorRef.current?.focus();
+            editedSinceFocus.current = false;
+            tryExpand(event.target);
+          }}
+          onClick={event => { if (!expanded && needsEditor(event.target, draft)) setExpanded({ caret: event.target.selectionStart ?? draft.length }); }}
+          onCompositionStart={() => { composingValue.current = true; }}
+          onCompositionEnd={event => { composingValue.current = false; tryExpand(event.target); }}
           onChange={event => {
             editedSinceFocus.current = true;
             updateInput("draft", event.target.value);
@@ -335,7 +409,14 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
           onBlur={adding ? undefined : event => {
             if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
           }}
-          onKeyDown={adding ? addRowKeys(commitValue, cancel, !!(newName.trim() || draft.trim())) : fieldKeys(commitValue, cancel)} />
+          onKeyDown={event => {
+            // Ctrl+Space opens the same editor with the name list, also for a short value.
+            if (event.key === " " && event.ctrlKey) {
+              event.preventDefault();
+              return setExpanded({ caret: event.target.selectionStart ?? draft.length, list: true });
+            }
+            (adding ? addRowKeys(commitValue, cancel, !!(newName.trim() || draft.trim())) : fieldKeys(commitValue, cancel))(event);
+          }} />
       </div>
     </td>
     {resultCell}
@@ -346,11 +427,51 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
     <td style={compact ? { ...actionCell, paddingBlock: "var(--space-1)" } : actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
       title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={disabled}
       onClick={() => apply({ op: "removeVariable", name }, "delete")}>×</ui.Button>}</td>
-  </tr>{detailRow}{notice && <tr style={{ background: "var(--id-color-surface-danger)" }}>
+  </tr>
+  {mode === "A" && editor && <tr><td colSpan={5} style={{ ...compactCell, paddingBlock: "var(--space-2)", background: "var(--id-color-surface-subtle)" }}>{editor}</td></tr>}
+  {mode === "B" && editor && <ui.Popover anchor={valueCell.current} open side="bottom" align="start" compact label={(adding ? "새 변수" : name) + " 수식 편집"}
+    onOpenChange={(open, reason) => {
+      if (open) return;
+      if (reason === "escape") {
+        if (listOpen.current) return;
+        cancel();
+        return collapse(true);
+      }
+      setExpanded(null);
+      if (!adding && editedSinceFocus.current) commitValue();
+    }}>
+    <div style={{ width: "min(36rem, 70vw)", display: "grid", gap: "var(--space-1)" }}>{editor}{detailContent}</div>
+  </ui.Popover>}
+  {!(mode === "B" && editor) && detailRow}{notice && <tr style={{ background: "var(--id-color-surface-danger)" }}>
     <td colSpan={5} style={compactCell}>
       <span role="alert" style={{ ...errorStyle, whiteSpace: "pre-line" }}>{notice}</span>
     </td>
   </tr>}</>;
+}
+
+// SPIKE #959 C: one fixed formula bar under the table edits the focused row's value.
+function formulaBarStore() {
+  let entry = null;
+  const listeners = new Set();
+  const notify = () => listeners.forEach(listener => listener(entry));
+  return {
+    show(key, editor, label) { entry = { key, editor, label }; notify(); },
+    hide(key) { if (entry?.key === key) { entry = null; notify(); } },
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+}
+
+function FormulaBar({ store }) {
+  const [entry, setEntry] = React.useState(null);
+  React.useEffect(() => store.subscribe(setEntry), [store]);
+  return <section aria-label="수식 줄" style={{ position: "sticky", bottom: "calc(-1 * var(--space-3))", marginTop: "auto",
+    marginInline: "calc(-1 * var(--space-3))", marginBottom: "calc(-1 * var(--space-3))", padding: "var(--space-2) var(--space-3)",
+    background: "var(--id-color-surface)", borderTop: border, display: "grid", gap: "var(--space-1)", zIndex: 1 }}>
+    <span style={muted}>수식{entry ? " · " + entry.label : ""}</span>
+    {entry?.editor ?? <div style={{ ...muted, minHeight: 70, display: "grid", alignContent: "center", border: "var(--border-width) dashed var(--id-color-border)",
+      borderRadius: "var(--id-radius-sm)", paddingInline: "var(--space-2)" }}>
+      긴 수식에 초점을 두면 여기서 여러 줄로 고칩니다.</div>}
+  </section>;
 }
 
 export function VariableTable({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
@@ -387,7 +508,8 @@ export function VariableTable({ ui, panels, updatePanels, sheet, history, adapte
   const groups = { number: [], transfer: [] };
   for (const name of Object.keys(variables).sort()) groups[variables[name].kind].push(name);
   const compact = groups.transfer.length > 0;
-  const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft,
+  const bar = React.useMemo(formulaBarStore, []);
+  const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft, bar,
     compact, names: panels.showVariableNames, reveal, revealAdded };
   React.useLayoutEffect(() => { addNameInput.current?.focus({ preventScroll: true }); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
@@ -424,5 +546,6 @@ export function VariableTable({ ui, panels, updatePanels, sheet, history, adapte
         <VariableRow key="add-variable" {...rowProps} addNameInput={addNameInput} />
       </tbody>
     </table>
+    {formulaMode() === "C" && <FormulaBar store={bar} />}
   </>;
 }
