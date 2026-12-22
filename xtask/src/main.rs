@@ -143,6 +143,8 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "start-screen.css",
         "run-progress.js",
         "run-progress.jsx",
+        "run-changes.js",
+        "run-table.jsx",
         "properties.jsx",
         "field-commit.jsx",
         "field-edits.js",
@@ -150,7 +152,9 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "extract-variable.js",
         "extract-variable.jsx",
         "measurement-view.jsx",
-        "variable-table.jsx",
+        "formula.js",
+        "formula-editor.jsx",
+        "variable-panel.jsx",
         "sweep.jsx",
         "ac-sweep.jsx",
         "ac-markers.jsx",
@@ -193,7 +197,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::write(&path, notes)?;
         println!("{}", path.display());
     }
-    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.62.0.");
+    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.63.0.");
     println!("{}", output.display());
     Ok(())
 }

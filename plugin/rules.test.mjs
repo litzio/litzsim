@@ -14,7 +14,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
+  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -1220,6 +1220,10 @@ test("transfer function coefficients are typed as text and checked only by the c
     ops: [{ op: "removeVariable", name: "f_c" }],
   }), error => error.reason === "inUse" && error.path === "/variables/f_c"
     && error.uses.join() === "/parts/TF1/parameters/expression");
+  await assert.rejects(invoke("apply", {
+    document: redone.document, expectedRevision: redone.layout.revision,
+    ops: [{ op: "setVariable", name: "wc", value: "2*이득" }],
+  }), error => error.path === "/variables/wc" && error.expression.start === 2 && error.expression.end === 4);
 });
 
 test("properties request a preview for the selected source using the current document", async () => {
@@ -1259,6 +1263,24 @@ test("a new circuit with only a changed simulation setting is unsaved", async ()
     document: timed.document, expectedAfter: timed.revision, expectedBefore: blank.revision, previous: blank.document,
   });
   assert.equal(isDirty(undone.layout.revision, created.revision), false);
+});
+
+test("closing asks about a variable draft that would be lost, and only then", () => {
+  const Kp = { source: 0.05, value: 0.05 };
+  const storage = { disk: { revision: "saved" } };
+  let drafts = new Map();
+  const unsaved = (name, fields) => {
+    drafts = updateVariableDraft(drafts, name, name && Kp, previous => ({ ...previous, ...fields }));
+    return hasUnsavedWork("saved", storage, { variableDrafts: drafts });
+  };
+  assert.equal(hasUnsavedWork("edited", storage, { variableDrafts: drafts }), true);
+  assert.equal(hasUnsavedWork("saved", storage, { waiting: true, variableDrafts: drafts }), true, "an edit on its way");
+  assert.deepEqual([unsaved("Kp", { draft: "0.07" }), unsaved("Kp", { draft: "0.05" }), unsaved("Kp", { draft: "" })], [true, false, true]);
+  assert.equal(unsaved("Kp", { draft: undefined, attempted: true }), false, "a left field without a change");
+  assert.deepEqual([unsaved("Kp", { rename: "Kq" }), unsaved("Kp", { rename: "Kp" })], [true, false]);
+  assert.deepEqual([unsaved(undefined, { newName: "gain" }), unsaved(undefined, { draft: "2*Kp" })], [false, true],
+    "a new variable needs a name and a value");
+  assert.equal(unsaved(undefined, { newName: " " }), false);
 });
 
 test("undo after keeping local edits remains dirty against the external disk revision", async () => {
@@ -2127,6 +2149,9 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   // Polling the same failed run gives the same IDs; a new run drops the old run's cards.
   assert.deepEqual(editorNotices(null, { ...failed }, warning).map(card => card.id), ["start:r1", "fail:r1"]);
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);
+  assert.deepEqual(editorNotices(null, { ...failed, state: "canceled", interrupted: "lost" }, null),
+    [{ id: "lost:r1", message: "lost", severity: "error" }]);
+  assert.equal(failureText({ code: "coreStopped", message: "계산 프로그램이 종료되었습니다." }), "계산 프로그램이 종료되었습니다.");
   assert.deepEqual(editorNotices(null, null, null), []);
   assert.ok(editorNotices(first, failed, warning).every(card => card.id && card.message));
 
@@ -2274,7 +2299,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.deepEqual(await store.read(), { status: "none", view: null });
   const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
-    collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variablesWidth: 510 };
+    collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variableListWidth: 300, variablesWidth: 510 };
   assert.deepEqual(viewSettings({ collapsedVariables: ["other"], showVariableNames: "yes" }), DEFAULT_VIEW);
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
@@ -2387,7 +2412,8 @@ test("a variable draft discarded by undo stays gone after redo brings back the s
 });
 
 test("the toolbar waits for the blur edit and only proceeds after acceptance", async () => {
-  const commits = fieldCommits();
+  let waiting = 0;
+  const commits = fieldCommits(change => { waiting += change; });
   const actions = [];
   let reply;
   const value = new Promise(resolve => { reply = resolve; });
@@ -2397,14 +2423,17 @@ test("the toolbar waits for the blur edit and only proceeds after acceptance", a
     return accepted;
   });
   assert.equal(commits.run("field", () => assert.fail("duplicate edit")), editing);
+  assert.equal(waiting, 1, "one edit is on its way");
   const saving = commits.accepted().then(accepted => { if (accepted) actions.push("saved"); });
   assert.deepEqual(actions, []);
   reply(true);
   await saving;
   assert.deepEqual(actions, ["edited", "saved"]);
+  assert.equal(waiting, 0);
 
   commits.run("field", async () => false);
   assert.equal(await commits.accepted(), false);
+  assert.equal(waiting, 0, "a refused edit is no longer on its way");
   commits.clear("field");
   assert.equal(await commits.accepted(), true);
 });
@@ -2447,7 +2476,7 @@ test("a measurement row lists every supported quantity and stays available to re
   assert.equal(controls(redo), undefined);
 });
 
-test("variable table edits preserve the source, preview SI values, and surface core refusals", async () => {
+test("variable edits preserve the source, preview SI values, and surface core refusals", async () => {
   const original = await apply(await rc(), []);
   const add = variableEdit(original.layout.variables, undefined, "  filter_cap  ", "220u").op;
   const first = await apply(original, [add]);

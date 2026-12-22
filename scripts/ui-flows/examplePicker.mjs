@@ -24,6 +24,7 @@ export async function run(page, work, log, expect) {
   await button(circuit, "전체 보기").click();
   // An unsaved change that must survive the trip.
   await button(circuit, "변수").click();
+  await circuit.locator('[data-variable-row="Imax"]').click();
   const imax = circuit.getByRole("textbox", { name: "Imax 수식 또는 값" });
   await submit(imax, "9");
 

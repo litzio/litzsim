@@ -605,6 +605,19 @@ fn subcircuit_clocks_of_older_files_stay_on_their_own_sheet() {
 }
 
 #[test]
+fn subcircuit_clock_changes_are_listed_between_runs() {
+    let shared = shared_hold();
+    let set = json!([{"op":"setClockInput","id":"X1","input":"sync","pwm":"PB"}]);
+    let changed = edit(&shared, None, set);
+    assert_ne!(changed.simulation_revision(), shared.simulation_revision());
+    let changes = changed.run_inputs().changes_since(&shared.run_inputs());
+    assert_eq!(
+        serde_json::to_value(changes).unwrap(),
+        json!([{"kind":"clockInput","id":"X1","name":"sync","from":"PA","to":"PB"}])
+    );
+}
+
+#[test]
 fn subcircuit_clock_frequency_follows_each_blocks_values() {
     let mut source = pair_of_loops();
     source["variables"] = json!({"fsw":1e4});

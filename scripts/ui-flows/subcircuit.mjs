@@ -1,10 +1,10 @@
 import { button, checkTrace, cursorAverage, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "서브회로 만들기와 내부 편집";
-export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
+export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 정의의 변수로 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
 export const files = [
   "plugin/editor.jsx", "plugin/field-edits.js", "plugin/value-fields.js", "plugin/parts.js", "plugin/subcircuit-view.jsx", "plugin/subcircuits.js", "plugin/schematic.jsx",
-  "plugin/properties.jsx", "plugin/rules.js",
+  "plugin/properties.jsx", "plugin/rules.js", "plugin/variable-panel.jsx", "plugin/formula.js",
 ];
 
 export async function run(page, work, log, expect) {
@@ -37,7 +37,17 @@ export async function run(page, work, log, expect) {
   await expect(part("Vout"), "이름을 바꾼 포트").toBeVisible();
   await expect(circuit.getByRole("combobox", { name: "단자 쪽" }), "속성의 단자 쪽").toHaveValue("bottom");
   await part("R1").click();
-  await submit(circuit.getByRole("textbox", { name: /^저항 / }), "4");
+  // The definition's own variables, with an error located in the definition.
+  await button(circuit, "변수").click();
+  const variables = circuit.locator("[data-left-view='variables']");
+  await submit(variables.getByRole("textbox", { name: "새 변수 이름" }), "Rin");
+  const value = variables.getByRole("textbox", { name: "새 변수 수식 또는 값" });
+  await submit(value, "8/이득");
+  await expect(variables.getByRole("alert"), "정의 안 수식의 오류 자리").toHaveText("1줄 3번째 글자 · 수식에 쓸 수 없는 글자입니다: 이득");
+  await submit(value, "8/2");
+  await submit(circuit.getByRole("textbox", { name: /^저항 / }), "Rin");
+  await variables.locator('[data-variable-row="Rin"]').click();
+  await expect(button(variables, "R1 · 저항"), "정의 안의 사용처").toBeVisible();
   await expect(canvas.getByText("4 Ω", { exact: true }), "내부 도면의 저항값").toBeVisible();
   await button(path, "회로").click();
   await expect(path).toBeHidden();

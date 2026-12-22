@@ -829,6 +829,7 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
   const latest = { current: {
     sheet: { scope: "controller", document: { name: "controller" }, rootDocument: { name: "buck" }, revision: "edited" },
     storage: { file, disk: { diskRevision: "old-bytes", revision: "saved" } },
+    variableDrafts: new Map(),
   } };
   const waiting = { current: 0 };
   let finishWrite;
@@ -857,11 +858,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.62\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.63\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), ["bode", "step", WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
-  assert.match(packaged, /--min-sdk 0\.62\.0\b/);
+  assert.match(packaged, /--min-sdk 0\.63\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
   }
@@ -901,14 +902,14 @@ test("file association routes circuit and waveform files to their own screens", 
   // Runs of unknown circuit stay listed under any name and are not counted.
   const oldRuns = [
     { runId: "a", circuit: "buck.litzsim", pinned: true },
-    { runId: "b", circuit: "Buck.litzsim", pinned: false },
+    { runId: "b", circuit: "Buck.litzsim", pinned: false, name: "기준" },
     { runId: "c", circuit: "pfc.litzsim", pinned: false },
     { runId: "d", circuit: null, pinned: false },
   ];
   const moved = movedRunsNotice(circuit.path, renamed.path, oldRuns);
   assert.equal(moved.severity, "warning");
-  assert.match(moved.message, /^이전 이름의 buck\.litzsim 실행 2개\(고정 1개 포함\)는 실행 선택에 나오지 않습니다\. 회로 폴더의 runs/);
-  assert.match(movedRunsNotice(circuit.path, "C:\\work\\sub\\buck.litzsim", oldRuns.slice(1)).message,
+  assert.match(moved.message, /^이전 이름의 buck\.litzsim 실행 2개\(고정하거나 이름을 붙인 2개 포함\)는 실행 선택에 나오지 않습니다\. 회로 폴더의 runs/);
+  assert.match(movedRunsNotice(circuit.path, "C:\\work\\sub\\buck.litzsim", [{ ...oldRuns[1], name: undefined }]).message,
     /^옮기기 전 폴더의 buck\.litzsim 실행 1개는 .* 그 폴더의 runs/);
   assert.equal(movedRunsNotice(circuit.path, renamed.path, oldRuns.slice(2)), null);
   assert.equal(circuitFolder(circuit.path), "C:\\work\\");

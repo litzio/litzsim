@@ -1,4 +1,5 @@
 pub mod ac_sweep;
+mod changes;
 mod clock_ref;
 mod connections;
 mod edit;
@@ -18,13 +19,15 @@ mod tests;
 mod transfer;
 mod variables;
 
+pub use changes::{Change, ChangeKind, RunInputs};
 pub use clock_ref::{BlockClockInput, ClockInputInfo};
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
     Attachment, EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt,
     RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitSource, apply, apply_in, batch,
-    check_revision, copy, operation_schema, preview, preview_in, redo, undo,
+    check_revision, copy, is_parameter_value, is_simulation_value, is_variable_value,
+    operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
 pub use expression::{Detail as ExpressionDetail, catalog as expression_catalog};

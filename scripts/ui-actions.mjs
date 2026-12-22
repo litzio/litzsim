@@ -107,13 +107,30 @@ export async function waitForRun(circuit) {
   throw new Error(`Run timed out at ${highest * 100}% after ${Math.round(performance.now() - started)} ms`);
 }
 
+/** The waveform header button that names the shown run; `data-run-id` holds its ID. */
+export const runPicker = wave => wave.getByRole("button", { name: /^실행 기록/ });
+
+/** Open the run table. It is in the window's overlay, not in the waveform panel. */
+export async function openRuns(wave) {
+  await runPicker(wave).click();
+  const table = wave.page().getByRole("grid", { name: "실행 기록" });
+  await table.waitFor();
+  return table;
+}
+
+export async function chooseRun(wave, runId) {
+  const table = await openRuns(wave);
+  await table.locator(`[data-run-id="${runId}"]`).getByRole("gridcell").first().click();
+  await table.waitFor({ state: "hidden" });
+}
+
 export async function runAgain(circuit, wave) {
   // A short run can replace "완료" between polls. The run selected in the waveform tab
   // tells the new result from the previous one. A failed run leaves it unchanged.
-  const selected = wave.getByRole("combobox", { name: "실행 기록" });
-  const previous = await selected.inputValue();
+  const selected = runPicker(wave);
+  const previous = await selected.getAttribute("data-run-id");
   await button(circuit, "실행").click();
-  await wave.page().waitForFunction(([select, value, editor]) => select.value !== value
+  await wave.page().waitForFunction(([picker, value, editor]) => picker.dataset.runId !== value
     || [...editor.querySelectorAll('[role="status"]')].some(item => /^(실행 실패|중지됨)/.test(item.textContent)),
     [await selected.elementHandle(), previous, await circuit.elementHandle()], { timeout: 60_000 });
   await waitForRun(circuit);

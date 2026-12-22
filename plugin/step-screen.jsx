@@ -3,7 +3,7 @@ import { coreCall, failureText, fileName, sameFile, watchCircuitRevision, WAVEFO
 import { CompensatorRow, editorRequest, useCompensator } from "./compensator.jsx";
 import { MapOrStep } from "./tuning-map.jsx";
 import { RunButton, readableRun, useRunDisplay, useRunList } from "./run-progress.jsx";
-import { RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+import { lateText, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { autoRange, niceStep, ticks } from "./plot.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 
@@ -38,15 +38,14 @@ function useStepRun(adapter, file) {
   const owner = useRef();
   useEffect(() => {
     let timer, generation = 0;
-    const interrupted = "계단 응답 실행이 끊겼습니다. 다시 실행하세요.";
     async function read(commandError) {
       const n = ++generation;
       clearTimeout(timer);
       try {
         const result = await adapter.call("readStep", { file }, () => n === generation);
         if (n !== generation) return;
-        setSession(result);
-        setError(result.interrupted ? Error(interrupted) : commandError);
+        setSession({ ...result, at: Date.now() });
+        setError(result.interrupted ? Error(result.interrupted) : commandError);
         if (result.step && !result.step.done) timer = setTimeout(read, RUN_POLL_MS);
       } catch (e) {
         if (n !== generation) return;
@@ -61,8 +60,7 @@ function useStepRun(adapter, file) {
       setError(null);
       let commandError;
       try {
-        const result = await adapter.call(operation, { file, ...input });
-        if (result.interrupted) commandError = Error(interrupted);
+        await adapter.call(operation, { file, ...input });
       } catch (e) { commandError = e; }
       if (n !== generation) return;
       await read(commandError);
@@ -134,7 +132,7 @@ function Step({ ui, adapter, file, request }) {
   const progress = running && step.rows.reduce((sum, r) => sum + (r.status === "completed" ? 1 :
     r.stopTime ? r.simulatedTime / r.stopTime : 0), 0) / step.rows.length;
   const display = useRunDisplay(step && { runId: session.id, state: step.state, progress,
-    timing: { revealAt: session.startedAt + RUN_REVEAL_MS } }, run.pending);
+    timing: { revealAt: session.startedAt + RUN_REVEAL_MS, at: session.at } }, run.pending);
   const problem = !running && current?.defaults && form && (stepProblem(current, form) ||
     (compare && !tuning.preview?.ops?.length && "비교할 보상기 값을 확인하거나 원래대로 되돌리세요."));
   const disabled = run.pending || !session || (running ? !display.visible || display.stopping :
@@ -178,7 +176,7 @@ function Step({ ui, adapter, file, request }) {
           {r.stopTime > 0 && r.status === "running" && " " + number(1000 * r.simulatedTime, 1) + " / " + number(1000 * r.stopTime, 1) + " ms"}
         </span>)}
         {preview?.summary && <span>예상 교차 {number(preview.summary.gainCrossover_Hz)} Hz　위상 여유 {number(preview.summary.phaseMargin_deg)}°　이득 여유 {number(preview.summary.gainMargin_dB)} dB</span>}
-        {step && <span role="status" style={{ marginLeft: "auto" }}>{stateNames[step.state] ?? display.announcement}</span>}
+        {step && <span role="status" style={{ marginLeft: "auto" }}>{display.late ? lateText : stateNames[step.state] ?? display.announcement}</span>}
       </div>
       {step && <Results key={session.id} {...{ step, ui, adapter, file, request }} />}
     </div>

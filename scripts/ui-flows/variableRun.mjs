@@ -1,0 +1,68 @@
+import { button, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
+
+export const feature = "변수를 찾아 고치고 다시 실행하기";
+export const expected = "찾은 Kp에 값을 세 번 이어 넣어 실행하고, 새 s-수식을 전달함수 블록에 쓰며, 틀린 값이 남으면 실행하지 않고 그 변수를 다시 고른다";
+export const files = [
+  "plugin/editor.jsx", "plugin/variable-panel.jsx", "plugin/formula-editor.jsx", "plugin/formula.js", "plugin/field-commit.jsx",
+];
+
+export async function run(page, work, log, expect) {
+  const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");
+  const circuit = page.getByRole("tabpanel", { name: /^buck-s-variables\.litzsim/ });
+  const wave = page.getByRole("tabpanel", { name: /^파형 · buck-s-variables/ });
+  const panel = circuit.locator("[data-left-view='variables']");
+  const row = name => panel.locator(`[data-variable-row="${name}"]`);
+  const source = name => panel.getByRole("textbox", { name: name + " 수식 또는 값", exact: true });
+  const find = panel.getByRole("textbox", { name: "변수 찾기" });
+  await button(circuit, "전체 보기").click();
+  await button(circuit, "변수").click();
+
+  // Find once. After each run the value is still selected, so only the next value is typed.
+  await find.click();
+  await page.keyboard.type("kp");
+  await page.keyboard.press("Enter");
+  for (const [index, value] of ["0.03", "0.04", "0.05"].entries()) {
+    await expect(source("Kp"), `${index + 1}번째 값을 칠 칸`).toBeFocused();
+    await page.keyboard.type(value);
+    await expect(source("Kp"), "이전 값을 바꿔 넣음").toHaveValue(value);
+    if (index !== 1) await page.keyboard.press("Enter");
+    if (index) await runAgain(circuit, wave);
+    else {
+      await button(circuit, "실행").click();
+      await waitForRun(circuit);
+      await wave.waitFor();
+    }
+    await expect(row("Kp"), "실행한 값").toContainText(1000 * value + " m");
+  }
+
+  // Define an s-expression, use it in the block, then reach the block from the variable.
+  await find.fill("");
+  await button(panel, "새 변수").click();
+  await page.keyboard.type("Gnew");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Kp + 2*Ki/s");
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("listbox", { name: "s-수식 변수" }).locator('[data-variable-row="Gnew"]')).toBeVisible();
+  await canvas.locator('[data-part="TF1"]').dblclick();
+  const dialog = page.getByRole("dialog", { name: "전달함수 편집" });
+  await dialog.getByRole("textbox").first().fill("Gnew*Gf");
+  await button(dialog, "적용").click();
+  await dialog.waitFor({ state: "hidden" });
+  await canvas.locator('[data-part="R1"]').click();
+  await row("Gnew").click();
+  await expect(panel.getByRole("img", { name: "조판된 s-수식" })).toBeVisible();
+  await panel.getByRole("list", { name: "직접 사용처" }).getByRole("button", { name: /^TF1/ }).click();
+  await expect(circuit.locator('input[data-name="TF1"]'), "사용하는 블록을 도면에서 고름").toBeVisible();
+
+  // A wrong value keeps blocking the run after another variable is selected.
+  await submit(source("Gnew"), "Kp + 이득/s");
+  await expect(source("Gnew")).toHaveAttribute("aria-invalid", "true");
+  await row("Ki").click();
+  await expect(row("Gnew"), "목록의 오류 표시").toContainText("오류");
+  await button(circuit, "실행").click();
+  await expect(source("Gnew"), "실행하지 않고 틀린 변수를 고름").toHaveValue("Kp + 이득/s");
+  await expect(button(circuit, "실행"), "실행하지 않음").toBeVisible();
+  await source("Gnew").press("Escape");
+  await expect(source("Gnew")).toHaveValue("Kp + 2*Ki/s");
+  await runAgain(circuit, wave);
+}

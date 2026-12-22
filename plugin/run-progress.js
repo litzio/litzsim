@@ -2,6 +2,9 @@ export const RUN_POLL_MS = 250;
 export const RUN_REVEAL_MS = 300;
 export const RUN_COMPLETE_MS = 500;
 const ESTIMATE_MS = 1000;
+// A status normally arrives several times a second.
+export const RUN_LATE_MS = 3000;
+export const lateText = "계산 프로그램 응답 대기 중";
 
 export const activeRun = run => run?.state === "running" || run?.state === "stopping";
 
@@ -67,6 +70,7 @@ export function runDisplay(run, now, stopPending = false) {
     button: !visible ? "실행" : stopping ? "중지하는 중" : `■ 중지${percent}`,
     wave: stopping ? "중지하는 중" : `실행 중${percent}`,
     announcement: finish ?? (visible ? stopping ? "중지하는 중" : "실행 중" : ""),
+    late: visible && now - timing?.at >= RUN_LATE_MS,
     remaining: !stopping && active ? timing?.remaining ?? null : null,
   };
 }

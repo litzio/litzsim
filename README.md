@@ -14,9 +14,9 @@
 
 [단상 SOGI-PLL](examples/sogi-pll.litzsim)에서는 51 Hz 사인 전압에 동기화되는 과정과 [적분기 되감기](docs/guide/control.md#적분기-한계-동작)로 만든 위상을 확인할 수 있습니다.
 
-[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 표](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v27](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
+[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 보기](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v27](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
 
-변수 표에서 이름을 고치면 그 변수를 쓰는 소자 값과 수식도 함께 바뀝니다. [CLI의 `renameVariable`](docs/guide/cli.md#편집-연산)로도 같은 편집을 할 수 있습니다.
+변수 보기에서 이름을 고치면 그 변수를 쓰는 소자 값과 수식도 함께 바뀝니다. [CLI의 `renameVariable`](docs/guide/cli.md#편집-연산)로도 같은 편집을 할 수 있습니다.
 
 [스윕 탭](docs/guide/editor.md#파라미터-스윕)에서 한 부품의 값이나 숫자 변수를 바꿔 가며 측정값을 비교하고, 고른 조건의 파형을 열거나 그 값을 작업본에 적용할 수 있습니다. 회로 탭이나 창을 닫아도 Litzio Host가 실행 중이면 스윕은 계속되며, 같은 회로 파일을 다시 열면 진행 상황과 결과 표를 볼 수 있습니다.
 
@@ -26,7 +26,7 @@ C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문�
 
 ## 외부 PC에서 설치하기
 
-LitzSim 화면에는 SDK 0.62.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
+LitzSim 화면에는 SDK 0.63.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
 
 ```powershell
 git clone https://github.com/litzio/litzsim.git
@@ -38,7 +38,7 @@ cargo xtask plugin
 2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
 3. 작업 막대에서 **LitzSim**을 엽니다. 처음에는 **예제**가 열립니다. 도면이 있는 카드를 눌러 사본을 만들거나 **새 회로…**로 파일을 만듭니다. 기존 회로는 Litzio에서 해당 폴더를 열고 탐색기에서 `.litzsim` 파일을 누르면 편집 탭에서 바로 열립니다.
 
-`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. [배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)을 만들 때는 `cargo xtask plugin --zip`을 실행합니다. 전체 링크 최적화로 첫 빌드가 더 오래 걸립니다([작업 4개 기준 CLI 빌드 80초 → 213초](https://github.com/litzio/litzsim/issues/904)). 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.62.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. [배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)을 만들 때는 `cargo xtask plugin --zip`을 실행합니다. 전체 링크 최적화로 첫 빌드가 더 오래 걸립니다([작업 4개 기준 CLI 빌드 80초 → 213초](https://github.com/litzio/litzsim/issues/904)). 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.63.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 ### `link.exe`를 찾을 수 없을 때
 
