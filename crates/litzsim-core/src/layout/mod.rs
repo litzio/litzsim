@@ -31,13 +31,13 @@ impl Rect {
         }
     }
 
-    fn intersection(self, other: Self) -> Option<Self> {
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
         let min = [self.min[0].max(other.min[0]), self.min[1].max(other.min[1])];
         let max = [self.max[0].min(other.max[0]), self.max[1].min(other.max[1])];
         (min[0] <= max[0] && min[1] <= max[1]).then_some(Self { min, max })
     }
 
-    fn overlap(self, other: Self) -> Option<Self> {
+    pub(crate) fn overlap(self, other: Self) -> Option<Self> {
         self.intersection(other)
             .filter(|rect| rect.min[0] < rect.max[0] && rect.min[1] < rect.max[1])
     }
@@ -560,6 +560,27 @@ pub(crate) fn branch_cut(
         .collect();
     debug_assert!(pins.contains(&terminals[1]) && !pins.contains(&terminals[0]));
     Ok((net.to_owned(), pins))
+}
+
+/// A part's drawn box in scene units: its body and leads without captions.
+pub(crate) fn symbol_box(
+    part: &crate::circuit::Part,
+    placement: crate::circuit::Placement,
+) -> Rect {
+    let kind = part.kind();
+    let label_text = (kind == PartKind::Label)
+        .then(|| part.parameters["text"].as_str().expect("validated label"));
+    symbols::ink_bounds(
+        kind,
+        placement,
+        part.sum().as_ref(),
+        part.math_input_count(),
+        label_text,
+        crate::circuit::zero_pin_enabled(&part.parameters),
+        part.block.as_deref(),
+    )
+    .reduce(Rect::union)
+    .expect("every symbol has a stroke")
 }
 
 pub(crate) fn series_part_overlap<'a>(
