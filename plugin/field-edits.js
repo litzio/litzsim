@@ -485,12 +485,12 @@ export function refusedText(action, ids, { label, blank, reason = blank ? "비�
   return `${action} 안 함 · ${[shown, label].filter(Boolean).join(" ")}: ${reason}`;
 }
 
-/** The current parts of a field's owners as `[{ id, values }]`, or null once one is gone. */
+/** The current parts of a field's owners as `[{ id, values, part }]`, or null once one is gone. */
 export function ownedParts(owners, document, history) {
   if (!owners) return [{ values: document.simulation }];
   const ids = Object.keys(document.parts);
   const found = owners.map(owner => ids.find(id => partFieldOwner(id, history) === owner));
-  return found.includes(undefined) ? null : found.map(id => ({ id, values: document.parts[id].parameters }));
+  return found.includes(undefined) ? null : found.map(id => ({ id, values: document.parts[id].parameters, part: document.parts[id] }));
 }
 
 /**
@@ -505,7 +505,9 @@ export function refusedDrafts(changed = () => {}) {
   const discard = source => {
     source.draft = source.feedback = null;
     sources.delete(source.key);
-    source.publish?.(null, null);
+    source.view?.publish(null, null);
+    // The field on screen also keeps the refused outcome, which would still stop a command.
+    source.view?.clear();
     changed();
   };
   return {
@@ -536,7 +538,7 @@ export function refusedDrafts(changed = () => {}) {
 // `confirmed.info` describes the field: its owners, name, label and `confirm`, which reads the
 // comparable confirmed value.
 export function valueDraft(confirmed, fieldCommit, publish, store = refusedDrafts()) {
-  const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { publish });
+  const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { view: { publish, clear: fieldCommit.clear } });
   let sourceField = open(confirmed);
   function change(text, value) {
     sourceField.draft = text === null ? null : { text, value };
@@ -550,7 +552,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     confirmed = current;
     // A reused panel field gets a new owner. Work already queued retains its original draft record.
     if (previous.owner !== current.owner) {
-      sourceField.publish = null;
+      sourceField.view = null;
       sourceField = open(current);
       publish(sourceField.draft, sourceField.feedback);
       fieldCommit.clear();
@@ -567,15 +569,15 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     return fieldCommit.run(async () => {
       // Target validation can fail before the edit reads the draft.
       let submitted = requested;
-      const result = await editValue((values, id) => {
+      const result = await editValue((values, id, part) => {
         submitted = source.draft;
-        if (info?.confirm) source.seen = info.confirm(Array.isArray(id) ? id.map((id, index) => ({ id, values: values[index] })) : [{ id, values }]);
+        if (info?.confirm) source.seen = info.confirm(Array.isArray(id) ? id.map((id, index) => ({ id, values: values[index], part: part?.[index] })) : [{ id, values, part }]);
         return submitted ? operations(submitted.text, values, id, submitted.value) : [];
       }, document => { source.applied = document; });
       if (submitted && source.draft === submitted) {
         source.feedback = result;
         if (!result?.problem) source.draft = null;
-        source.publish?.(source.draft, result);
+        source.view?.publish(source.draft, result);
       }
       if (info) info.blank = Boolean(result?.problem?.blank);
       store.settle(source);

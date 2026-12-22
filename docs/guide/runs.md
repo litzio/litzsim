@@ -110,7 +110,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 - `changes`는 바뀐 항목의 배열입니다. 종류 `kind`와 소자 `id`, 변수·정의·[시계 입력](file-format.md#서브회로-경계를-넘는-샘플링) 이름 `name`, 항목 `key`, 이전 값 `from`, 새 값 `to`로 나타냅니다. 서브회로 정의 안의 변경에는 정의 이름 `in`이 붙습니다. 배선은 `wiring` 한 항목입니다. 바뀐 것이 없으면 빈 배열입니다.
 - 비교할 수 없으면 `changes` 대신 이유 `unavailable`이 나옵니다. `removed`는 앞 실행이 정리되거나 삭제된 경우, `snapshot`과 `previousSnapshot`은 그 실행 또는 앞 실행의 스냅샷을 읽을 수 없거나 `status.json`의 `revision`과 맞지 않는 경우입니다. 이전 형식의 스냅샷은 변환하기 전 파일의 해시로 확인합니다. 나머지 실행은 그대로 비교합니다.
-- 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다. `case.json`의 형식이 맞지 않으면 `case`만 생략합니다.
+- 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다. 서브회로 정의 안의 값이면 연산마다 정의 이름 `in`이 붙습니다. `case.json`의 형식이 맞지 않으면 `case`만 생략합니다.
 
 `runs FILE --current`는 저장된 회로와 비교해 `runs.<runId>.changes`(실행 값 `from` → 지금 값 `to`)를 반환합니다. 폴더를 주는 `runs DIR`은 비교하지 않습니다.
 
