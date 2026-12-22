@@ -210,11 +210,16 @@ function spawnCore(executable, replyMs) {
     }
   }
 
+  /** What happened to this core, then what became of its job. */
+  function lost(consequence) {
+    return [`${failure?.message ?? "계산 프로그램이 종료되었습니다."} ${consequence}`, tail()].filter(Boolean).join("\n");
+  }
+
   return {
     available, dispose, request,
     problem: () => failure && diagnostic(failure).message,
-    /** What happened to this core, then what became of its job. */
-    lost: consequence => [`${failure?.message ?? "계산 프로그램이 종료되었습니다."} ${consequence}`, tail()].filter(Boolean).join("\n"),
+    lost,
+    ended: consequence => closed.then(() => lost(consequence)),
   };
 }
 
@@ -408,28 +413,26 @@ export async function activate({ storage } = {}) {
       ? { ok: true } : reply;
   }
 
-  const runCores = new Map();
+  // The last run of each circuit, with what to say if its core ends.
+  const runs = new Map();
   function startRun(payload) {
     return enqueue(async () => {
       const reply = await request("start", payload);
-      if (reply.ok) runCores.set(reply.runId, owner.current());
+      if (reply.ok) runs.set(sweepKey(payload.file), { runId: reply.runId,
+        lost: owner.current().ended("진행 중이던 실행이 중단되었습니다. 다시 실행하세요.") });
       return reply;
     });
   }
 
-  // The run's own files outlive the core, so ask the next core how the run ended.
+  // A run's state and stop request are files, so neither waits behind the owner.
+  // The record tells a run its core took down from one that was stopped or failed.
   async function runStatus(op, payload) {
-    const input = startRequest(payload);
-    const direct = op === "stop" && owner.current()?.available();
-    let reply = await (direct ? request(op, input) : invoke(op, input));
-    if (reply.error?.code === CORE_STOPPED) reply = await invoke(op, input);
-    const core = runCores.get(payload.runId);
-    if (!core || !["completed", "failed", "canceled"].includes(reply.state)) return reply;
-    if (core.available() || reply.state === "completed") {
-      runCores.delete(payload.runId);
-      return reply;
-    }
-    return { ...reply, interrupted: core.lost("진행 중이던 실행이 중단되었습니다. 다시 실행하세요.") };
+    const reply = await interactive.invoke(op, startRequest(payload));
+    if (reply.state !== "canceled" || !reply.ownerClosed || !payload.file) return reply;
+    const run = runs.get(sweepKey(payload.file));
+    if (run?.runId !== payload.runId) return reply;
+    // An ending core is killed after a second. One that lives on did not take the run down by ending.
+    return { ...reply, interrupted: await Promise.race([run.lost, delay(2000)]) };
   }
   // A session lasts for one visible interval. Hold cancellation state only
   // while a query is outstanding, including between the steps of a gallery batch.
@@ -847,7 +850,7 @@ export async function activate({ storage } = {}) {
       acSweeps.clear();
       tuning.clear();
       steps.clear();
-      runCores.clear();
+      runs.clear();
       await Promise.all([owner.dispose(), interactive.dispose(), background.dispose()]);
     },
   };

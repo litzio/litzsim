@@ -58,7 +58,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 - 두 행 사이는 폭이 0이라 적분에 더하지 않고, 최소·최대에는 두 값을 모두 넣습니다.
 - 커서가 정확히 에지 시각이면 왼쪽 극한 행을, 에지 뒤면 오른쪽 극한 행을 가장 가까운 행으로 고릅니다. 두 시각이 같은 구간의 통계도 왼쪽 극한입니다.
 
-`status.json`은 `running`, `stopping`, `completed`, `canceled`, `failed`와 함께 접수 시각 `startedAt`(Unix ms)과 실행한 회로 파일 이름 `circuit`을 기록합니다. `status`와 `stop`은 현재 상태, `simulatedTime`, 조회할 수 있는 파형의 끝 시각 `writtenTime`(게시된 행이 없거나 실행이 실패했으면 생략), `stopTime`(초), 기록 시작 설정 `outputStart`(초, 기본값 0), `warnings` 배열, 실패 시 `error`를 반환합니다.
+`status.json`은 `running`, `stopping`, `completed`, `canceled`, `failed`와 함께 접수 시각 `startedAt`(Unix ms)과 실행한 회로 파일 이름 `circuit`을 기록합니다. `status`와 `stop`은 현재 상태, `simulatedTime`, 조회할 수 있는 파형의 끝 시각 `writtenTime`(게시된 행이 없거나 실행이 실패했으면 생략), `stopTime`(초), 기록 시작 설정 `outputStart`(초, 기본값 0), `warnings` 배열, 실패 시 `error`를 반환합니다. 실행을 맡은 상주 코어의 연결이 먼저 끊겨 취소된 실행에는 `ownerClosed: true`가 있고, `stop`으로 중지한 실행에는 없습니다.
 
 해석기는 시작 후 10 ms부터 첫 파형 묶음의 기록을 요청하고, 25 ms부터 첫 진행률을 게시합니다. 이후 파형 기록 요청 간격은 150 ms, 진행률 게시 간격은 100 ms입니다. `status`에서 `writtenTime`이 보이면 그 시각까지 `wave`로 조회할 수 있습니다. 짧은 회로에서는 첫 조회 때 이미 완료된 파형을 받을 수 있습니다.
 
@@ -241,4 +241,4 @@ $saved.rows[0]
 
 플러그인 Host는 `status`, `stop`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.
 
-플러그인 Host는 파형 조회(`wave`, `measure`)와 배경에서 폴더 전체를 읽는 실행 목록 조회(`runs`에 `directory` 지정)에 코어 응답을 최대 60초 기다립니다. 실행·스윕·계단 응답·AC 스윕·응답 지도의 시작, 상태 조회, 중지는 작업을 실행하는 전용 코어로 보내며 역시 60초를 기다립니다. 이 코어를 끝내면 진행 중인 작업도 끝나기 때문입니다. 편집·저장과 회로 파일별 `runs`를 포함한 다른 요청의 응답 제한은 3초입니다.
+플러그인 Host는 파형 조회(`wave`, `measure`)와 배경에서 폴더 전체를 읽는 실행 목록 조회(`runs`에 `directory` 지정)에 코어 응답을 최대 60초 기다립니다. 실행의 시작과 스윕·계단 응답·AC 스윕·응답 지도의 시작, 상태 조회, 중지는 작업을 실행하는 전용 코어로 보내며 역시 60초를 기다립니다. 이 코어를 끝내면 진행 중인 작업도 끝나기 때문입니다. 실행의 `status`와 `stop`은 기록 파일만 쓰므로 편집을 맡는 코어로 보냅니다. 편집·저장과 회로 파일별 `runs`를 포함한 다른 요청의 응답 제한은 3초입니다.

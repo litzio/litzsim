@@ -903,7 +903,18 @@ test("Host respawns after the real core is killed, recovers the run status and s
     await call("ping");
     assert.equal(children.length, 3, "the interactive reader survived the owner restart");
     assert.ok(processAlive(children[1].child.pid));
-    assert.equal((await call("status", query)).state, "canceled");
+    const lost = await call("status", query);
+    assert.equal(lost.state, "canceled");
+    assert.match(lost.interrupted, /종료되었습니다.*실행이 중단/);
+    const next = await call("start", { file, document: edited.document, expectedRevision: edited.layout.revision });
+    const stopped = { file, runId: next.runId };
+    await waitFor(() => call("status", stopped), status => status.solverPid);
+    await call("stop", stopped);
+    await waitFor(() => call("status", stopped), status => status.state === "canceled");
+    const owner = children.at(-1);
+    owner.child.kill("SIGKILL");
+    await owner.closed;
+    assert.equal((await call("status", stopped)).interrupted, undefined, "a stopped run was not lost with its core");
     const after = await call("apply", {
       document: edited.document, expectedRevision: edited.layout.revision,
       ops: [
@@ -924,15 +935,16 @@ test("Host respawns after the real core is killed, recovers the run status and s
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });
 
-// Answers every request, or holds the replies back like a core on a busy PC. The
+// Answers every request, or holds the replies back like a core on a busy PC. While
+// held it also ignores the end of its input, so only a kill can end it. The
 // parent hears of each request as it arrives, so no test waits for the clock.
-function gatedCore(options) {
+function gatedCore(options, status = { state: "running" }) {
   return fakeCore(`
     import { createInterface } from "node:readline";
     let held = false, id = 0;
     const waiting = [];
     const replies = {
-      ping: () => ({ version: "fixture" }), status: () => ({ state: "canceled" }),
+      ping: () => ({ version: "fixture" }), status: () => (${JSON.stringify(status)}),
       start: () => ({ runId: "run" + ++id, state: "running" }),
       batchStart: () => ({ batchId: process.pid * 10 + ++id }), batchStatus: () => ({ done: false, rows: [] }),
       stepResponseStart: () => ({ stepId: "s" + ++id }), acSweepStart: () => ({ sweepId: "a" + ++id }),
@@ -951,7 +963,7 @@ function gatedCore(options) {
       waiting.push(op);
       process.send(op);
       drain();
-    }).on("close", () => process.exit());
+    }).on("close", () => { if (!held) process.exit(); });
   `, { ...options, stdio: ["pipe", "pipe", "pipe", "ipc"] });
 }
 
@@ -975,6 +987,7 @@ test("a slow owner keeps its jobs, answers in order and takes a stop at once; a 
   const file = path.resolve("slow.litzsim");
   const start = () => call("batchStart", { file, snapshot: {} });
   const { batchId } = await start();
+  const { runId } = await call("start", { file });
   const [owner] = children;
 
   await setHeld(owner, true);
@@ -982,7 +995,10 @@ test("a slow owner keeps its jobs, answers in order and takes a stop at once; a 
   const { status } = await heard(owner, "batchStatus", () => ({ status: call("batchStatus", { batchId }) }));
   t.mock.timers.tick(59_000);
   const { stop } = await heard(owner, "batchStop", () => ({ stop: call("batchStop", { batchId }) }));
-  // Edits and saves go on beside the waiting owner.
+  // A run's progress and stop, the waveform tab's lookup, edits and saves go on beside the waiting owner.
+  assert.equal((await call("status", { file, runId })).op, "status");
+  assert.equal((await call("status", { directory: path.dirname(file), runId })).op, "status");
+  assert.equal((await call("stop", { file, runId })).op, "stop");
   assert.equal((await call("apply")).op, "apply");
   assert.equal((await call("save")).op, "save");
   await setHeld(owner, false);
@@ -1007,7 +1023,7 @@ test("a slow owner keeps its jobs, answers in order and takes a stop at once; a 
 test("each lost job names the ended core and itself, and starts again without reopening", { timeout: 20000 }, async t => {
   let owner;
   const children = trackCore(t, options => {
-    const child = gatedCore(options);
+    const child = gatedCore(options, { state: "canceled", ownerClosed: true });
     child.on("message", op => { if (/start$/i.test(op)) owner = child; });
     return child;
   });
