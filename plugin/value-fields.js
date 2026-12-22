@@ -1,9 +1,10 @@
 import { CHOICES, PARAMETER_LABELS, formatSI, orderedParameters, sinePeakFromInput } from "./parts.js";
 import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
-  initialClock, samplingPositions,
+  initialClock, samplingPositions, timingLabel,
 } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
+import { clockTargetOptions, NEW_CLOCK_INPUT } from "./clock-inputs.js";
 
 // Keep the editor's existing notation, including its omitted control units.
 const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "signal/s": "1/s" };
@@ -80,11 +81,13 @@ export function parameterFields(part, symbol, info) {
     });
 }
 
-export function clockFields(property, info) {
+/** With `newInput`, inside a definition, the lists also offer a clock input that does not exist yet. */
+export function clockFields(property, info, newInput = false) {
   const { key, clock } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
+  const missing = newInput ? property.newInputModes.filter(mode => !property.modes.some(entry => entry.mode === mode)) : [];
   const switchMode = (next, values, id) =>
     clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
   const item = (name, label, value, read, operations, extra) => ({
@@ -97,11 +100,17 @@ export function clockFields(property, info) {
       return clockParameterOps(id, key, { ...current, [name]: value });
     }, { unit, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
   const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
-    values => clockTiming(values[key]?.mode ?? "default"), switchMode, { options: clockOptions(property) })];
+    values => clockTiming(values[key]?.mode ?? "default"), switchMode, {
+      options: [...clockOptions(property), ...missing.map(mode => ({ value: mode, label: `${timingLabel(mode)} (새 시계 입력)` }))],
+      startsInput: next => missing.includes(next) && initialClock(next, clock),
+    })];
   if (mode === "fixed") fields.push(number("frequency_Hz", "주파수", "Hz"), number("phase_deg", "위상 (°)"));
   if (clock?.pwm) fields.push(item("pwm", clockReferenceLabel(mode), clock.pwm, values => values[key]?.pwm,
     (pwm, values, id) => clockParameterOps(id, key, { ...values[key], pwm }),
-    { options: clockReferences(property, mode).map(id => ({ value: id, label: id })) }));
+    {
+      options: [...clockTargetOptions(clockReferences(property, mode)), ...newInput ? [{ value: NEW_CLOCK_INPUT, label: "새 시계 입력…" }] : []],
+      startsInput: next => next === NEW_CLOCK_INPUT && clock,
+    }));
   if (timing === "pwm" && positions.length > 1) fields.push(item("mode", "샘플링 위치", mode,
     values => values[key]?.mode, switchMode, { options: positions }));
   if (mode === "pwm") fields.push(number("position", "주기 내 위치 (0–1)"));

@@ -1,6 +1,7 @@
 import { CHOICES, PARAMETER_LABELS, formatSI, parseSI } from "./parts.js";
 import { PART_STATE_LABELS, clockOptions, samplingPositions } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
+import { clockTargetName } from "./clock-inputs.js";
 
 // What a saved run changed, in the words of the circuit screen. The core compares the
 // circuits (`runs` against the run before, `compareRuns` against the circuit now).
@@ -31,7 +32,7 @@ const unitOf = key => /_per_/.test(key) ? "" : ownEntry(UNITS, /_([A-Za-z]+)$/.e
 function clockText(clock, exact) {
   const modes = [{ mode: clock.mode }];
   const mode = samplingPositions({ modes })[0] ?? clockOptions({ required: true, modes })[0];
-  return [mode?.label ?? clock.mode, clock.pwm, "frequency_Hz" in clock && valueText(clock.frequency_Hz, "frequency_Hz", exact),
+  return [mode?.label ?? clock.mode, clockTargetName(clock.pwm), "frequency_Hz" in clock && valueText(clock.frequency_Hz, "frequency_Hz", exact),
     "phase_deg" in clock && valueText(clock.phase_deg, "phase_deg", exact),
     "position" in clock && valueText(clock.position, "position", exact)].filter(Boolean).join(" · ");
 }
@@ -64,7 +65,7 @@ export function changeText(change) {
     variable: () => `${name} ${fromTo(change)}`,
     parameter: () => `${id} ${label(key)} ${fromTo(change, key)}`,
     blockVariable: () => `${id} ${name} ${fromTo(change)}`,
-    clockInput: () => `${id} 샘플링 기준 ${name} ${fromTo(change)}`,
+    clockInput: () => `${id} 샘플링 기준 ${name} ${fromTo({ from: clockTargetName(from), to: clockTargetName(to) })}`,
     simulation: () => `${label(key)} ${fromTo(change, key)}`,
     state: () => `${id} ${PART_STATE_LABELS[from ?? "active"] ?? from} → ${PART_STATE_LABELS[to ?? "active"] ?? to}`,
     recording: () => `${id} 기록 변경`,
