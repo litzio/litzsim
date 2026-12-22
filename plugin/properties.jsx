@@ -6,6 +6,7 @@ import {
 import {
   PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
+import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
 import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
@@ -193,7 +194,8 @@ function DefaultButton({ ui, submission: { blank, draft, change, submit }, input
     }}>기본값 {text} 넣기</ui.Button>;
 }
 
-function ValueSelect({ ui, label, value, scope, read, operations, ...props }) {
+/** `intercept` returns true for an entry that opens something instead of being a value. */
+function ValueSelect({ ui, label, value, scope, read, operations, intercept, ...props }) {
   const compact = React.useContext(CompactValues);
   const input = React.useRef(null);
   const submission = useValueDraft({ ...scope, shown: value, label, keepRefused: false,
@@ -201,7 +203,11 @@ function ValueSelect({ ui, label, value, scope, read, operations, ...props }) {
   usePartValueDraft(input, submission);
   const { draft, problem, change, submit } = submission;
   const control = <ui.Select label={label} value={problem ? value : draft} {...props} compact={compact || undefined}
-    hideLabel={compact || undefined} onValueChange={next => { change(next); submit(); }} />;
+    hideLabel={compact || undefined} onValueChange={next => {
+      if (intercept?.(next)) return;
+      change(next);
+      submit();
+    }} />;
   const error = problem && <FormulaProblem message={problem} />;
   if (!compact) return <>{control}{error}</>;
   return <div style={rowStyles.row}>
@@ -248,12 +254,13 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ParameterField({ ui, field, scope, disabled, context, resolved }) {
+function ParameterField({ ui, field, scope, disabled, context, resolved, intercept }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
     confirm, toParameter, invalidMessage } = field;
   const placeholder = mixed ? "여러 값" : field.placeholder;
   if (options) return <ValueSelect ui={ui} scope={{ ...scope, confirmedValue }} label={label}
-    value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
+    value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
+    intercept={intercept} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
     confirmedValue={confirmedValue} confirm={confirm} clearing={field} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     scalar={scalar} textExpression={textExpression} context={context} resolved={resolved}
@@ -261,18 +268,60 @@ function ParameterField({ ui, field, scope, disabled, context, resolved }) {
     toParameter={toParameter} invalidMessage={invalidMessage} />;
 }
 
-function ClockProperties({ ui, property, info, scope, disabled }) {
-  const { clock, inherited } = property;
+function ClockProperties({ ui, property, info, scope, disabled, onNewInput, followers }) {
+  const { key, clock, inherited } = property;
   const compact = React.useContext(CompactValues);
-  const [timing, ...details] = clockFields(property, info);
+  const [timing, ...details] = clockFields(property, info, Boolean(onNewInput));
+  const intercept = field => next => {
+    const start = field.startsInput?.(next);
+    if (start) onNewInput(key, start);
+    return Boolean(start);
+  };
+  const followed = clock ? clock.pwm : inherited?.clock?.pwm;
   return <>
-    <ParameterField ui={ui} field={timing} scope={scope} disabled={disabled} />
+    <ParameterField ui={ui} field={timing} scope={scope} disabled={disabled} intercept={intercept(timing)} />
     {!clock && inherited && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
       {inheritedClockText(inherited)}
     </span>}
-    {details.map(field => <ParameterField key={field.name} ui={ui} field={field} scope={scope} disabled={disabled} />)}
+    {details.map(field => <React.Fragment key={field.name}>
+      <ParameterField ui={ui} field={field} scope={scope} disabled={disabled} intercept={intercept(field)} />
+      {field.name === "pwm" && followers?.(followed)}
+    </React.Fragment>)}
+    {!clock && followers?.(followed)}
   </>;
+}
+
+/** What `@sync` means for each block: the definition alone does not tell which PWM is followed. */
+function ClockFollowers({ instances, scope, current, reference }) {
+  if (!reference?.startsWith("@")) return null;
+  const rows = clockFollowers(instances, scope, reference.slice(1));
+  return <section aria-label="블록마다 따르는 PWM" style={{ ...styles.group, ...formulaMuted }}>
+    <span>블록마다 따르는 PWM</span>
+    {!instances ? <span role="status">확인하는 중…</span>
+      : !rows.length ? <span>이 정의를 쓰는 블록이 없습니다.</span>
+      : <ul style={{ margin: 0, padding: 0, listStyle: "none", maxHeight: "8rem", overflowY: "auto" }}>
+        {rows.map(({ path, pwm }) => <li key={path} aria-current={path === current || undefined}
+          style={path === current ? { color: "var(--id-color-text)", fontWeight: "var(--font-weight-semibold)" } : undefined}>
+          {path} → {pwm ?? "정하지 않음"}</li>)}
+      </ul>}
+  </section>;
+}
+
+/** The PWM a block follows. Only a definition with several clock inputs needs their names. */
+function BlockClocks({ ui, fields, scope, disabled }) {
+  const compact = React.useContext(CompactValues);
+  const several = fields.length > 1;
+  return <FieldGroup>
+    {several && !compact && <h4 style={{ margin: 0 }}>따르는 PWM</h4>}
+    {fields.map(({ name, consumers, value, options, problem, operations }) => <React.Fragment key={name}>
+      <ValueSelect ui={ui} label={!several ? "따르는 PWM" : compact ? `따르는 PWM ${name}` : name}
+        scope={{ ...scope, confirmedValue: value }} value={value} options={options} placeholder="PWM 고르기" disabled={disabled}
+        read={() => undefined} operations={(pwm, _values, id) => operations(pwm, id)} />
+      {several && <span style={{ ...formulaMuted, ...(compact && rowStyles.below) }}>쓰는 소자 {consumers.join(", ")}</span>}
+      {problem && <span style={{ ...formulaMuted, ...(compact && rowStyles.below), color: "var(--id-color-warning)" }}>{problem}</span>}
+    </React.Fragment>)}
+  </FieldGroup>;
 }
 
 function SumProperties({ ui, fields, scope, disabled }) {
@@ -325,14 +374,15 @@ export function hasPartValues(sheet, id) {
   if (!part) return false;
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
   return Object.keys(valueParameters(sheet.document, part, ownEntry(sheet.layout.resolvedParameters, id))).length > 0
-    || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
+    || Boolean(symbol?.arrays?.length || symbol?.clockInputs?.length || clockProperty(part, symbol));
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, compact }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, compact, instances, onNewInput }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
+  const blockClocks = blockClockFields(symbol);
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
   const info = ownEntry(catalog, part.type);
@@ -367,8 +417,12 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
       {part.type === "integrator" && part.parameters.limitMode === "wrap" &&
         <span>각도는 하한과 상한을 0 ~ 2π 또는 −π ~ π로 설정하세요.</span>}
     </FieldGroup>}
+    {blockClocks.length > 0 && <BlockClocks key={fieldOwner} ui={ui} fields={blockClocks} scope={scope} disabled={busy} />}
     {clock && <FieldGroup>
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} info={info} scope={scope} disabled={busy} />
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} info={info} scope={scope} disabled={busy}
+        onNewInput={sheet.scope && onNewInput ? (key, start) => onNewInput(selectedId, key, start) : undefined}
+        followers={sheet.scope && !compact ? reference => <ClockFollowers instances={instances} scope={sheet.scope} reference={reference}
+          current={sheet.trail.map(({ id }) => id).join("/")} /> : undefined} />
     </FieldGroup>}
   </>;
   return <CompactValues.Provider value={Boolean(compact)}>
@@ -406,7 +460,7 @@ function StepGuidance({ ui, guidance, edit, busy }) {
   </div>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance, instances, onNewInput }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -520,7 +574,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       </label>}
     </div>
     {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
-      history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} catalog={catalog} />}
+      history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} catalog={catalog}
+      instances={instances} onNewInput={onNewInput} />}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
       adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}

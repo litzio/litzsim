@@ -26,7 +26,7 @@ const stepReasons = {
   sharedDefinition: "여러 블록이 같은 정의를 씁니다. 해당 블록의 링크를 끊고 펼치세요.",
   sharedSource: "신호가 여러 곳에 연결되어 있습니다. 계단 대상 전용 신호를 따로 연결하세요.",
   sourceClock: "신호의 계산 시점이 PWM 시작과 다릅니다. PWM 주기 시작에 맞추세요.",
-  digitalSoc: "디지털 지령은 같은 회로 안의 PWM과 연결하고 SOC 시점을 ZERO로 설정하세요.",
+  digitalSoc: "디지털 지령이 놓인 도면에서 이 루프의 PWM을 따를 수 있어야 합니다. 같은 도면이나 블록 안의 PWM, 또는 블록의 시계 입력에 맞추고 그 PWM의 SOC 시점을 ZERO로 설정하세요.",
   errorInputs: "오차 합산 입력이 두 개여야 합니다. 지령과 센서를 하나씩 연결하세요.",
   feedbackSensor: "전력단의 피드백을 찾지 못했습니다. 전압 또는 전류 센서를 오차 합산에 연결하세요.",
   unsupportedReference: "이 신호는 지령으로 쓸 수 없습니다. 오차 합산에 상수 지령이나 계단 지령을 연결하세요.",
