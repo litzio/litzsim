@@ -857,11 +857,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.62\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.63\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), ["bode", "step", WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
-  assert.match(packaged, /--min-sdk 0\.62\.0\b/);
+  assert.match(packaged, /--min-sdk 0\.63\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
   }

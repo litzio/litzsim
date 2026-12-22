@@ -193,7 +193,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::write(&path, notes)?;
         println!("{}", path.display());
     }
-    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.62.0.");
+    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.63.0.");
     println!("{}", output.display());
     Ok(())
 }
