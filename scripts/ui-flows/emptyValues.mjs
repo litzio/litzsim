@@ -1,0 +1,170 @@
+import { join } from "node:path";
+import { button, start, submit, waitForRun } from "../ui-actions.mjs";
+
+export const feature = "지운 값과 기본값";
+export const expected = "블록 값·저장 간격은 기본값으로 돌아가고 DCR은 기본값으로 채워지며, 저항은 단추로만 채워지고 비어 있으면 실행이 막혀 그 소자로 돌아간다";
+export const files = [
+  "plugin/editor.jsx", "plugin/editor-commands.js", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx",
+  "plugin/value-fields.js", "plugin/extract-variable.js",
+];
+
+export async function run(page, work, log, expect, evidence) {
+  const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
+  const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
+  const part = id => canvas.locator(`[data-part="${id}"]`);
+  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const field = name => panel.locator(`[data-parameter="${name}"]`);
+  const undo = button(circuit, "되돌리기");
+  const blocked = circuit.locator("[data-run-blocked]");
+  const starts = [];
+  page.on("request", request => {
+    if (!request.url().includes("/api/plugins")) return;
+    const { operation, input } = request.postDataJSON() ?? {};
+    if (operation?.endsWith(".start")) starts.push(input.document);
+  });
+  async function shot(name) {
+    for (const [width, height] of [[1920, 1080], [1366, 768]]) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({ path: join(evidence, `${name}-${width}x${height}.png`) });
+    }
+  }
+
+  // A setting that can be left out goes back to its hint.
+  const outputStep = field("outputStep_s");
+  await submit(outputStep, "1u");
+  await expect(undo).toBeEnabled();
+  await submit(outputStep, "");
+  await expect(outputStep).not.toHaveAttribute("data-circuit-draft");
+  await expect(outputStep).toHaveValue("");
+  await expect(outputStep).toHaveAttribute("placeholder", "모든 스텝");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await shot("output-step");
+  await undo.click();
+  await expect(outputStep, "되돌린 저장 간격").toHaveValue("1µ");
+  await undo.click();
+  // A required one stops the run and has no button.
+  await outputStep.press("Escape");
+  const stopTime = field("stopTime_s");
+  const originalStop = await stopTime.inputValue();
+  await stopTime.fill("");
+  await button(circuit, "실행").click();
+  await expect(blocked).toHaveText("실행 안 함 · 종료 시각: 비어 있음");
+  await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
+  await stopTime.press("Escape");
+  await expect(stopTime).toHaveValue(originalStop);
+  await expect(blocked).toHaveCount(0);
+
+  // A secondary value is filled in when the field is left, never while typing.
+  await part("L1").click();
+  const dcr = field("dcr_ohm");
+  await submit(dcr, "50m");
+  await dcr.fill("");
+  await expect(dcr).toHaveValue("");
+  await part("C1").click();
+  await expect(field("capacitance_F")).toBeVisible();
+  await part("L1").click();
+  await expect(dcr, "채워진 DCR").toHaveValue("0");
+  await dcr.focus();
+  await shot("dcr");
+  await undo.click();
+  await expect(dcr, "되돌린 DCR").toHaveValue("50m");
+
+  // The same for a field shared by two parts.
+  await part("Q1").click();
+  await part("D1").click({ modifiers: ["Control"] });
+  const shared = field("onResistance_ohm");
+  await submit(shared, "10m");
+  await expect(shared).toHaveValue("10m");
+  await submit(shared, "");
+  await expect(shared, "두 소자에 채운 온저항").toHaveValue("0");
+
+  // A main value stays empty and stops the run, even after its field has gone.
+  await part("R1").click();
+  const resistance = field("resistance_ohm");
+  await resistance.fill("");
+  await resistance.press("Enter");
+  const fill = panel.getByRole("button", { name: "기본값 1k 넣기", exact: true });
+  await expect(fill).toBeVisible();
+  await shot("resistance");
+  await part("C1").click();
+  await expect(field("capacitance_F")).toBeVisible();
+  await circuit.locator("[data-properties-hide]").click();
+  await expect(panel).toBeHidden();
+  await button(circuit, "실행").click();
+  await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
+  await expect(resistance, "막은 값의 칸").toBeFocused();
+  await expect(resistance).toHaveValue("");
+  await shot("blocked");
+  await button(page, "색상 모드: 라이트").click();
+  await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
+  await shot("blocked-dark");
+  const theme = page.getByRole("button", { name: /^색상 모드: / });
+  await expect(async () => {
+    await theme.click();
+    await expect(theme).toHaveAccessibleName("색상 모드: 라이트", { timeout: 500 });
+  }).toPass();
+  await button(circuit, "저장").click();
+  await expect(blocked).toHaveText("저장 안 함 · R1 저항: 비어 있음");
+  expect(starts, "막힌 실행").toHaveLength(0);
+  await part("C1").click();
+  await undo.click();
+  await expect(resistance, "비우기 전의 저항").toHaveValue("2");
+  await expect(blocked).toHaveCount(0);
+
+  // The value popover follows the same rules.
+  await part("R1").dblclick();
+  const popover = page.getByRole("dialog", { name: "R1 값 편집" });
+  const popoverValue = popover.locator('[data-parameter="resistance_ohm"]');
+  await popoverValue.fill("");
+  await popoverValue.press("Enter");
+  await expect(popover.getByRole("button", { name: "기본값 1k 넣기", exact: true })).toBeVisible();
+  await shot("popover");
+  await button(circuit, "실행").click();
+  await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
+  await popoverValue.press("Escape");
+  await expect(popover).toBeHidden();
+  await expect(resistance).toHaveValue("2");
+  await expect(blocked).toHaveCount(0);
+
+  await resistance.fill("");
+  await resistance.press("Enter");
+  await fill.click();
+  await expect(resistance).toHaveValue("1k");
+
+  // A block's variable goes back to its definition.
+  await part("R1").click();
+  await part("GND").click({ modifiers: ["Control"] });
+  await part("R1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
+  const naming = page.getByRole("dialog", { name: "서브회로로 만들기" });
+  await submit(naming.getByRole("textbox", { name: "정의 이름" }), "Load");
+  await naming.waitFor({ state: "hidden" });
+  const block = canvas.locator('[data-part^="X"]');
+  await block.dblclick();
+  await part("R1").click();
+  await part("R1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "값을 변수로 만들기…" }).click();
+  await submit(page.getByRole("textbox", { name: "변수 이름" }), "Rload");
+  await expect(resistance).toHaveValue("Rload");
+  await button(circuit.getByRole("navigation", { name: "회로 경로" }), "회로").click();
+  await block.click();
+  const variable = field("Rload");
+  await expect(variable).toHaveAttribute("placeholder", "기본값 1k");
+  await submit(variable, "4");
+  await expect(variable).toHaveValue("4");
+  await submit(variable, "");
+  await expect(variable).toHaveValue("");
+  await expect(variable).not.toHaveAttribute("data-circuit-draft");
+  await expect(variable).toHaveAttribute("placeholder", "기본값 1k");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await shot("block");
+  await undo.click();
+  await expect(variable, "되돌린 블록 값").toHaveValue("4");
+  await submit(variable, "");
+  await expect(variable).toHaveValue("");
+  await button(circuit, "실행").click();
+  await waitForRun(circuit);
+  expect(starts).toHaveLength(1);
+  expect(starts[0].subcircuits.Load.variables.Rload, "단추로 넣은 저항").toBe(1000);
+  expect(starts[0].parts.L1.parameters.dcr_ohm).toBe("50m");
+}

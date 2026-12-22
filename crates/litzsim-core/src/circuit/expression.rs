@@ -58,6 +58,11 @@ impl Problem {
     pub fn undefined(what: &str, name: &str) -> Self {
         if name == INFINITY {
             Self::domain(INFINITY_USE)
+        } else if misspelled_infinity(name) {
+            Self::new(
+                "undefined",
+                format!("Undefined {what}: {name}. {INFINITY_SPELLING}"),
+            )
         } else {
             Self::new("undefined", format!("Undefined {what}: {name}"))
         }
@@ -120,6 +125,14 @@ const LIMIT: &[&str] = &["limit"];
 
 pub(super) const INFINITY: &str = "inf";
 pub(super) const INFINITY_USE: &str = "inf cannot be used here. Only the limits of a pi, a limiter or a clamping integrator can be unlimited: write inf alone as max or -inf alone as min";
+
+const INFINITY_SPELLING: &str = "For no limit, write inf alone as max or -inf alone as min of a pi, a limiter or a clamping integrator";
+
+/// `Inf` or `infinity` in any case, written for the `inf` of a limit.
+fn misspelled_infinity(name: &str) -> bool {
+    name != INFINITY
+        && (name.eq_ignore_ascii_case(INFINITY) || name.eq_ignore_ascii_case("infinity"))
+}
 
 struct Constant {
     name: &'static str,
@@ -591,6 +604,7 @@ impl<'a> Expression<'a> {
     /// Points at a name `resolve` refused, by the kind of refusal.
     pub(super) fn at_name(&self, problem: Problem, name: &str) -> Problem {
         let reason = match problem.reason {
+            "undefined" if misspelled_infinity(name) => "infinitySpelling",
             "undefined" => "undefinedVariable",
             "cycle" => "cycle",
             "syntax" => "ambiguousName",

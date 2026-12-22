@@ -15,7 +15,7 @@ import {
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, ownedParts, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -27,7 +27,7 @@ import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
-import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
+import { FieldCommits, PartValueDrafts, RefusedDrafts } from "./field-commit.jsx";
 import { StartScreen } from "./start-screen.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
@@ -273,7 +273,10 @@ function PartValuePopover({ session, fields, close, restore }) {
       <span className="type-item-name">{id} · {partLabel(sheet.document.parts[id].type)}</span>
       <FieldCommits.Provider value={commits}>
         <PartValueDrafts.Provider value={drafts}>
-          <PartValueFields {...fields} selectedId={id} compact />
+          {/* The popover stays open on a refused value, so its fields keep their own drafts. */}
+          <RefusedDrafts.Provider value={undefined}>
+            <PartValueFields {...fields} selectedId={id} compact />
+          </RefusedDrafts.Provider>
         </PartValueDrafts.Provider>
       </FieldCommits.Provider>
     </form>
@@ -379,7 +382,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectionVersion = useRef(0);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
-  const common = useMemo(() => commonValueFields(sheet, selected.parts), [sheet, selected.parts]);
+  // The core's part list by type: which parts can be bypassed, and what clearing each value does.
+  const [catalog, setCatalog] = useState(null);
+  const common = useMemo(() => commonValueFields(sheet, selected.parts, catalog), [sheet, selected.parts, catalog]);
   const extraction = useMemo(() => sheet && extractionTargets(sheet, selected.parts, common), [sheet, selected.parts, common]);
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
@@ -440,7 +445,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
-  const [bypassCatalog, setBypassCatalog] = useState(null);
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
   const [nameEdit, setNameEdit] = useState(null);
@@ -469,7 +473,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [movedNotice, setMovedNotice] = useState(null);
   const errorSeq = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [inputCommits] = useState(fieldCommits);
+  const [inputCommits] = useState(() => fieldCommits(followDrafts));
+  const [valueDrafts] = useState(() => refusedDrafts(followDrafts));
+  const [hasRefused, setHasRefused] = useState(false);
+  // The command a refused value stopped: { text, live }, shown beside the run button while `live()`.
+  const [blocked, setBlocked] = useState(null);
   const command = useRef(false);
   const [commandPending, setCommandPending] = useState(false);
   const circuitSwitches = useRef(0);
@@ -530,6 +538,16 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function updatePanels(change) {
     setPanels(viewState.current.change(change));
+  }
+
+  /** `find` runs once React has drawn the change, and may return nothing to focus. */
+  function focusNextFrame(find, options) {
+    requestAnimationFrame(() => { (find() || null)?.focus(options); });
+  }
+
+  function followDrafts() {
+    setHasRefused(Boolean(valueDrafts.first()));
+    setBlocked(current => current?.live() ? current : null);
   }
 
   function togglePanel(name) {
@@ -665,9 +683,14 @@ export function Editor({ ui, adapter, fileOpen }) {
       && next.document.parts[current.id]?.type === current.type
       && (current.type !== "label" || next.document.parts[current.id].parameters.text === current.value) ? current : null);
     Object.assign(latest.current, { sheet: next, history, redoHistory });
+    valueDrafts.prune(next.document, inScope(next, history), next.variableRename);
     setSheet(next);
     setHistory(history);
     setRedoHistory(redoHistory);
+  }
+
+  function inScope(sheet, history) {
+    return history.filter(({ scope }) => (scope || undefined) === (sheet.scope || undefined));
   }
 
   function updateStorage(next) {
@@ -684,6 +707,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setDefinitionInUse(null);
     lastActiveAt.current = Date.now();
     if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
+    valueDrafts.clear();
     commit(next, []);
     updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
     setDiskProblem("");
@@ -725,7 +749,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!ready) return undefined;
     let live = true;
     adapter.call("parts").then(({ parts }) => {
-      if (live) setBypassCatalog(Object.fromEntries(parts.map(({ type, bypass }) => [type, bypass])));
+      if (live) setCatalog(Object.fromEntries(parts.map(part => [part.type, part])));
     }, failure => { if (live) setError(failureText(failure)); });
     return () => { live = false; };
   }, [adapter, ready]);
@@ -790,6 +814,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     fitPending.current = true;
     setSelected(EMPTY_SELECTION);
     setVariableDrafts(new Map());
+    valueDrafts.clear();
     setNameEdit(null);
     setTransferEditId(null);
     setQuickInsert(null);
@@ -1142,9 +1167,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function closeExtraction(session, restoreFocus = () => document.activeElement === document.body) {
     setExtractEdit(current => current === session ? null : current);
-    requestAnimationFrame(() => {
-      if (restoreFocus()) scrollRef.current?.focus({ preventScroll: true });
-    });
+    focusNextFrame(() => restoreFocus() && scrollRef.current, { preventScroll: true });
   }
 
   async function editTransferDraft(ops) {
@@ -1180,6 +1203,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   function restoreEdit(operation) {
     perform(async () => {
       if (activePartEdit.current) return;
+      // A refused draft is the latest change. Undo takes it back before any accepted edit.
+      const refused = operation === "undo" && valueDrafts.last();
+      if (refused) {
+        returnToField(refused.info);
+        valueDrafts.discard(refused);
+        return;
+      }
       const { sheet: current, history: undoable, redoHistory: redoable } = latest.current;
       const undoing = operation === "undo";
       const last = (undoing ? undoable : redoable).at(-1);
@@ -1222,7 +1252,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
   });
   // Popovers are outside the screen root. Variable drafts survive closing the table.
-  latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit);
+  latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit || hasRefused);
 
   useEffect(() => {
     if (!file) return;
@@ -1434,23 +1464,53 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // A field blur can queue an edit before the click. Keep the command clickable
   // during that edit, then wait for its outcome before adding the command to the queue.
-  async function withCommittedInputs(task) {
+  // A refused value stops the command, named by `action`, even after its field has gone.
+  async function withCommittedInputs(task, action = "진행") {
     if (command.current || circuitSwitches.current) return;
     const session = circuitSession.current;
     command.current = true;
     setCommandPending(true);
     try {
-      if (await inputCommits.accepted()) {
-        return await afterPartValues(() => perform(() => {
+      const accepted = await inputCommits.accepted();
+      const refused = valueDrafts.first();
+      if (accepted && !refused) {
+        const partSession = activePartEdit.current;
+        const result = await afterPartValues(() => perform(() => {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
         }));
+        const info = partSession?.commits.refused();
+        if (info && activePartEdit.current === partSession) noteStop(action, info, () => partSession.commits.refused() === info);
+        return result;
       }
+      const info = refused?.info ?? inputCommits.refused();
+      if (!info) return;
+      returnToField(info);
+      noteStop(action, info, refused ? () => valueDrafts.refused(refused) : () => inputCommits.refused() === info);
     } catch (failure) {
       setError(failureText(failure));
     } finally {
       command.current = false;
       setCommandPending(false);
     }
+  }
+
+  function ownersOf(info) {
+    const { sheet, history } = latest.current;
+    return ownedParts(info.owners, sheet.document, inScope(sheet, history))?.flatMap(({ id }) => id ?? []) ?? [];
+  }
+
+  function noteStop(action, info, live) {
+    setBlocked({ text: refusedText(action, ownersOf(info), info), live });
+  }
+
+  function returnToField(info) {
+    setSelected({ ...EMPTY_SELECTION, parts: ownersOf(info) });
+    setSweepWide(false);
+    updatePanels(() => ({ propertiesOpen: true }));
+    focusNextFrame(() => {
+      const panel = screenRoot.current?.querySelector("[data-panel='properties']");
+      return panel?.querySelector(`[data-parameter="${CSS.escape(info.name)}"]`) ?? (info.name === "id" ? panel?.querySelector("[data-name]") : null);
+    });
   }
 
   function save() {
@@ -1468,7 +1528,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
       if (sameFile(file, storage.file) && await ac.start(current, plan)) updateRun(null);
-    });
+    }, "실행");
   }
 
   function startSweep(plan) {
@@ -1478,7 +1538,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!sameFile(file, storage.file)) return;
       await sweep.start(current, storage.file, plan);
       updateRun(null);
-    });
+    }, "실행");
   }
 
   function applySweep(result, value) {
@@ -2086,7 +2146,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
     if (!anchor) return;
     const { sheet: before, history, redoHistory } = latest.current;
-    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits() };
+    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits(followDrafts) };
     activePartEdit.current = session;
     clearWire();
     setQuickInsert(null);
@@ -2396,7 +2456,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
   const info = ownEntry(definitionInfo, sheet.scope);
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
-  const scopeHistory = sheet.scope ? history.filter(entry => entry.scope === sheet.scope) : history.filter(entry => !entry.scope);
+  const scopeHistory = inScope(sheet, history);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
@@ -2475,7 +2535,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     ...acDrawing.actions,
     ...mapMenu.actions,
     ...blockActions,
-    ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
+    ...partStateActions(sheet.document.parts, selected.parts, catalog, busy, edit),
     ...recordingActions(sheet, selectedId, busy, edit),
     { id: "create-subcircuit", label: "서브회로로 만들기…", group: "subcircuit", visible: selected.parts.length > 1, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
@@ -2491,7 +2551,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "paste", label: "붙여넣기 (Ctrl+V)", icon: null, group: "clipboard", disabled: busy,
       run: () => pasteFromMenu(menuGrid.current) },
     { id: "extract-variable", label: extractLabel, icon: null, group: "variables", visible: extraction.ids.length > 0,
-      disabled: busy || !extraction.values.some(value => !value.problem), run: () => {
+      disabled: busy || Boolean(extraction.disabledReason), disabledReason: extraction.disabledReason, run: () => {
         const anchorId = extraction.ids.includes(extractAnchor.current) ? extractAnchor.current : extraction.ids[0];
         const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(anchorId)}"]`);
         if (anchor) setExtractEdit({ ...extraction, anchor, anchorId, sheet });
@@ -2511,19 +2571,20 @@ export function Editor({ ui, adapter, fileOpen }) {
   const markActivity = () => reportActivity.current?.();
   const clearRouteNotice = () => { if (routeNotice) setRouteNotice(null); };
   const clearExtractionNotice = () => { clearRouteNotice(); if (extractNotice) setExtractNotice(null); };
-  return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
+  return <FieldCommits.Provider value={inputCommits}><RefusedDrafts.Provider value={valueDrafts}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
     actions={<div onPointerDownCapture={clearRouteNotice} onKeyDownCapture={clearRouteNotice} onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
-      <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
+      <ui.Button disabled={busy || !(history.length || hasRefused)} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}
         disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
+      {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}
       <RunStatus ui={ui} run={shownRun} display={display} />
       {ac.active && <ui.Status label={ac.label} />}
       {!ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
@@ -2695,7 +2756,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             style={sweepPanel && sweepWide ? { display: "none" } : styles.panel}>
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
-              history={scopeHistory} common={common} blockActions={blockActions} bypassCatalog={bypassCatalog}
+              history={scopeHistory} common={common} blockActions={blockActions} catalog={catalog}
               stepGuidance={currentInspection?.stepGuidance}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
@@ -2755,8 +2816,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       close={restoreFocus => closeExtraction(extractEdit, restoreFocus)} />}
     {partEdit && <PartValuePopover session={partEdit}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
-      fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter,
+      fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter, catalog,
         editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
       }} />}
-  </ui.ScreenLayout></FieldCommits.Provider>;
+  </ui.ScreenLayout></RefusedDrafts.Provider></FieldCommits.Provider>;
 }

@@ -1064,6 +1064,20 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
         json!(saved)["simulation"],
         json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "outputStep_s": 1e-3, "outputStart_s": 8.0, "integrationMethod": "trapezoidal" })
     );
+    // null removes the optional settings and nothing else.
+    let cleared = apply(
+        &timed.document,
+        &timed.document.revision(),
+        &[
+            setting("outputStep_s", Value::Null),
+            setting("outputStart_s", Value::Null),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        json!(Document::from_bytes(&cleared.document.to_bytes()).unwrap())["simulation"],
+        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "integrationMethod": "trapezoidal" })
+    );
     for method in ["backwardEuler", "trapezoidal"] {
         let edited = apply(
             &document,
@@ -1082,6 +1096,8 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
     }
     for (ops, target) in [
         (vec![setting("timeStep_s", json!(0.0))], "timeStep_s"),
+        (vec![setting("timeStep_s", Value::Null)], "timeStep_s"),
+        (vec![setting("stopTime_s", Value::Null)], "stopTime_s"),
         (vec![setting("outputStep_s", json!(1.5e-7))], "outputStep_s"),
         (
             vec![setting("outputStart_s", json!(-1e-4))],

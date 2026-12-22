@@ -17,19 +17,27 @@ export function extractionTargets(sheet, selected, common) {
   const part = ids.length === 1 && sheet.document.parts[ids[0]];
   const fields = common?.fields ?? (part && part.type !== "transferFunction"
     ? parameterFields(part, sheet.layout.symbols.find(symbol => symbol.id === ids[0])) : []);
+  const values = fields.filter(field => field.scalar && !field.textExpression && !field.options && !field.match).map(field => {
+    const { name, label, unit } = field;
+    const sources = ids.map(id => ownEntry(sheet.document.parts[id].parameters, name));
+    const numbers = ids.map(id => ownEntry(ownEntry(sheet.layout.resolvedParameters, id), name));
+    const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literal.test(source)))];
+    const [value] = numbers;
+    const different = numbers.some(number => number !== value);
+    if (numbers.some(number => ["inf", "-inf"].includes(number))) {
+      return { name, label, unit, problem: "제한 없는 한계는 변수로 만들 수 없습니다." };
+    }
+    // The definition holds this value, so there is nothing of the block's own to move.
+    if (sources.includes(undefined)) return { name, label, unit, problem: "정의의 기본값을 쓰고 있습니다." };
+    const problem = [different && "값이 서로 다름", expressions.length && expressions.join(", ")].filter(Boolean).join(" · ")
+      || (!Number.isFinite(value) ? "숫자 값을 확인할 수 없음" : "");
+    return { name, label, unit, value, source: sources[0], problem };
+  });
+  const problems = [...new Set(values.map(({ problem }) => problem))];
   return {
-    ids,
-    values: fields.filter(field => field.scalar && !field.textExpression && !field.options && !field.match).map(field => {
-      const { name, label, unit } = field;
-      const sources = ids.map(id => ownEntry(sheet.document.parts[id].parameters, name));
-      const numbers = ids.map(id => ownEntry(ownEntry(sheet.layout.resolvedParameters, id), name));
-      const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literal.test(source)))];
-      const [value] = numbers;
-      const different = numbers.some(number => number !== value);
-      const problem = [different && "값이 서로 다름", expressions.length && expressions.join(", ")].filter(Boolean).join(" · ")
-        || (!Number.isFinite(value) ? "숫자 값을 확인할 수 없음" : "");
-      return { name, label, unit, value, source: sources[0], problem };
-    }),
+    ids, values,
+    disabledReason: values.some(({ problem }) => !problem) ? undefined
+      : problems.length === 1 ? problems[0] : "변수로 만들 수 있는 값이 없습니다.",
   };
 }
 

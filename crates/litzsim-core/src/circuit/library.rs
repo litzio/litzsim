@@ -90,7 +90,7 @@ impl PartDefinition {
             ]),
             Sampler => BTreeMap::from([(
                 "soc".into(),
-                json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 0}),
+                json!({"mode": "fixed", "frequency_Hz": DEFAULT_CLOCK.0, "phase_deg": DEFAULT_CLOCK.1}),
             )]),
             Label => BTreeMap::from([("text".into(), id.into())]),
             TransferFunction => {
@@ -200,6 +200,8 @@ impl PartDefinition {
     }
 }
 
+/// Frequency in Hz and phase in degrees of a new fixed sample clock.
+pub(super) const DEFAULT_CLOCK: (u32, u32) = (100_000, 0);
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
 pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gateD"];

@@ -33,7 +33,7 @@
   "plugin/extract-variable.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/useEffect": 1},
   "plugin/field-commit.jsx": {"lifecycle/useLayoutEffect": 2},
   "plugin/measurement-view.jsx": {"lifecycle/useLayoutEffect": 1},
-  "plugin/properties.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 2},
+  "plugin/properties.jsx": {"lifecycle/useLayoutEffect": 2},
   "plugin/recent-runs.js": {"lifecycle/setTimeout": 2},
   "plugin/rules.js": {"lifecycle/setTimeout": 5, "litzio": 2},
   "plugin/run-progress.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
