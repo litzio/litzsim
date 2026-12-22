@@ -749,9 +749,10 @@ fn kept(path: &Path) -> bool {
 
 /// Removes the circuit's oldest runs to meet the count and size limits, which
 /// leave out runs the user keeps. The caller holds the admission lock, as pinning
-/// and naming do, so a run cannot gain a mark during the pass. The new run and runs in progress count but stay. Locked runs and
-/// `*.deleting` folders are retried at later admissions and completions.
-/// Runs without a recorded circuit are never removed here.
+/// and naming do, so a run cannot gain a mark during the pass. The new run and
+/// runs in progress count but stay. Locked runs and `*.deleting` folders are
+/// retried at later admissions and completions. Runs without a recorded circuit
+/// are never removed here.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
     prune_except(root, circuit, current_id, max_bytes, |_, _| false)
 }
