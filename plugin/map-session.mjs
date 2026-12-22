@@ -1,12 +1,15 @@
+import { CORE_STOPPED } from "./rules.js";
+
 // serve releases a map on the first terminal read. Serialize reads and navigation
 // with the owner's queue so switching tabs never loses that one response.
-export function mapSessions({ enqueue, request }, interactive, tuningState) {
+export function mapSessions({ enqueue, request, askJob, current: currentCore }, interactive, tuningState) {
   async function collect(session) {
     if (session.result?.done) return session.result;
-    const status = await request("tuningMapStatus", { mapId: session.mapId });
-    if (status.error?.code === "unknownMap") {
+    const status = await askJob(session, "tuningMapStatus", { mapId: session.mapId },
+      "진행 중이던 응답 지도가 중단되었습니다. 다시 측정하세요.");
+    if (status.error?.code === CORE_STOPPED) {
       session.result = { ok: true, done: true, rows: [], cells: { total: 0 }, state: "failed", stage: "done",
-        error: { message: "지도 실행이 끊겼습니다. 다시 측정하세요." } };
+        error: { message: status.error.message } };
       session.elapsed = Date.now() - session.started;
       return session.result;
     }
@@ -40,7 +43,7 @@ export function mapSessions({ enqueue, request }, interactive, tuningState) {
       const reply = await request("tuningMapStart", { file, document, expectedRevision, blockId, settings });
       if (!reply.ok) return reply;
       if (settings?.sweepId && previous) previous.chosen = chosen;
-      state.map = { mapId: reply.mapId, started: Date.now(), revision: expectedRevision,
+      state.map = { core: currentCore(), mapId: reply.mapId, started: Date.now(), revision: expectedRevision,
         selection: check.selection, site: location.selection?.site, step: settings?.step,
         previous: settings?.sweepId ? previous : null };
       return reply;
@@ -53,7 +56,7 @@ export function mapSessions({ enqueue, request }, interactive, tuningState) {
       if (!session) return { ok: true };
       const result = await collect(session);
       if (!result.ok) return result;
-      const { previous, ...map } = session;
+      const { previous, core, ...map } = session;
       return { ok: true, map: { ...map, back: !!previous } };
     });
   }

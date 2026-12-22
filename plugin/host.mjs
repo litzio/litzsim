@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fileKey, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from "./rules.js";
+import { CORE_STOPPED, fileKey, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from "./rules.js";
 import { circuitStates } from "./circuit-state.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
@@ -112,36 +112,64 @@ export function openCircuits(now = Date.now) {
   };
 }
 
-function spawnCore(executable) {
+const REPLY_MS = 3000;
+// A long silence ends a core. The jobs it runs would end with it, so the owner gets
+// the time a busy PC needs. An idle one answers in milliseconds.
+const OWNER_REPLY_MS = 60_000;
+
+function spawnCore(executable, replyMs) {
   const child = spawn(executable, ["serve"], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   const closed = new Promise(resolve => child.once("close", resolve));
-  let pending;
+  // The core answers in order. A request keeps its place until its own reply
+  // arrives or the connection ends, so a late reply never answers another one.
+  const pending = [];
+  let clock;
   let failure;
   let stopping;
   let stderr = "";
 
-  function fail(error) {
-    failure ??= error;
-    pending?.reject(failure);
+  function reject(error) {
+    clearInterval(clock);
+    for (const request of pending.splice(0)) request.reject(error);
   }
 
+  function fail(error) {
+    failure ??= error;
+    reject(failure);
+  }
+
+  // Count seconds this Host was awake. After sleep or a stall of its own, it must
+  // read the replies already waiting before it can call the core silent.
+  function watch() {
+    clearInterval(clock);
+    if (!pending.length) return;
+    const seconds = pending[0].limit / 1000;
+    let silent = 0;
+    clock = setInterval(() => {
+      if (++silent >= seconds) fail(new Error(`계산 프로그램이 ${seconds}초 동안 응답하지 않아 종료했습니다.`));
+    }, 1000);
+  }
+
+  const tail = () => stderr.trimEnd().split(/\r?\n/).slice(-6).join("\n").trim();
   function diagnostic(error) {
-    const tail = stderr.trimEnd().split(/\r?\n/).slice(-6).join("\n").trim();
-    return tail ? new Error(`${error.message}\n${tail}`, { cause: error }) : error;
+    return tail() ? new Error(`${error.message}\n${tail()}`, { cause: error }) : error;
   }
 
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
   child.on("error", fail);
-  child.stdin.on("error", fail);
+  child.stdin.on("error", cause => fail(new Error("계산 프로그램과 연결이 끊겼습니다.", { cause })));
   child.stderr.on("error", fail);
-  child.on("close", (code, signal) => fail(new Error(`LitzSim core exited (${signal ?? code}).`)));
+  child.on("close", (code, signal) => fail(new Error(`계산 프로그램이 종료되었습니다 (종료 코드 ${signal ?? code}).`)));
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on("error", fail);
-  lines.on("line", line => pending?.resolve(line));
+  lines.on("line", line => {
+    pending.shift()?.resolve(line);
+    watch();
+  });
 
   function available() {
     return !failure && !stopping && child.exitCode === null && child.signalCode === null && child.stdin.writable;
@@ -151,22 +179,21 @@ function spawnCore(executable) {
     if (!stopping) {
       const force = setTimeout(() => child.kill("SIGKILL"), 1000);
       stopping = closed.finally(() => clearTimeout(force));
-      pending?.reject(new Error("LitzSim core is stopping."));
+      reject(new Error("LitzSim core is stopping."));
       child.stdin.end();
     }
     return stopping;
   }
 
-  async function request(op, payload) {
-    let timer;
+  async function request(op, payload, limit) {
     try {
       if (!available()) throw failure ?? new Error("LitzSim core is unavailable.");
       const line = await new Promise((resolve, reject) => {
-        pending = { resolve, reject };
         // Background folder scans can read many snapshots and waveform headers.
         const folderRuns = op === "runs" && typeof payload?.directory === "string";
-        const timeout = op === "wave" || op === "measure" || folderRuns ? 60_000 : 3000;
-        timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), timeout);
+        limit ??= op === "wave" || op === "measure" || folderRuns ? 60_000 : replyMs;
+        pending.push({ resolve, reject, limit });
+        if (pending.length === 1) watch();
         child.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
       });
       const response = JSON.parse(line);
@@ -177,16 +204,23 @@ function spawnCore(executable) {
       return response;
     } catch (error) {
       // Wait for this child and its streams. A late reply belongs to this connection.
-      failure ??= error;
+      fail(error);
       await dispose();
-      throw diagnostic(error);
-    } finally {
-      clearTimeout(timer);
-      pending = undefined;
+      throw diagnostic(failure);
     }
   }
 
-  return { available, dispose, request, problem: () => failure && diagnostic(failure).message };
+  /** What happened to this core, then what became of its job. */
+  function lost(consequence) {
+    return [`${failure?.message ?? "계산 프로그램이 종료되었습니다."} ${consequence}`, tail()].filter(Boolean).join("\n");
+  }
+
+  return {
+    available, dispose, request,
+    problem: () => failure && diagnostic(failure).message,
+    lost,
+    ended: consequence => closed.then(() => lost(consequence)),
+  };
 }
 
 // One catalog check and one Host round trip for the cards entering the viewport.
@@ -279,7 +313,7 @@ function shortCalls() {
   return { respond, pollResult };
 }
 
-function coreConnection(executable) {
+function coreConnection(executable, replyMs = REPLY_MS) {
   let core;
   let version;
   let disposed = false;
@@ -289,8 +323,8 @@ function coreConnection(executable) {
     await core?.dispose();
     if (disposed) throw new Error("LitzSim core is stopping.");
     version = undefined;
-    core = spawnCore(executable);
-    const ready = await core.request("ping");
+    core = spawnCore(executable, replyMs);
+    const ready = await core.request("ping", undefined, REPLY_MS);
     version = ready.version;
     return ready;
   }
@@ -318,6 +352,7 @@ function coreConnection(executable) {
 
   return {
     enqueue, request, invoke,
+    current: () => core,
     status() {
       const available = !disposed && version !== undefined && core.available();
       return {
@@ -341,12 +376,64 @@ export async function activate({ storage } = {}) {
   const waveOpens = waveformOpens();
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
-  // Only the owner holds supervisors and sweep sessions. Interactive reads
-  // must not wait behind the gallery, folder scans or a large waveform.
-  const owner = coreConnection(executable);
+  // Only the owner holds supervisors and sweep sessions. Interactive reads and
+  // edits must not wait behind it, the gallery, folder scans or a large waveform.
+  const owner = coreConnection(executable, OWNER_REPLY_MS);
   const interactive = coreConnection(executable);
   const background = coreConnection(executable);
-  const { enqueue, request, invoke } = owner;
+  const { enqueue } = owner;
+  let disposed = false;
+
+  // Answer with the cause. A thrown error reaches the screens without its text and
+  // reads as a broken Host call, which they would repeat against a new core.
+  async function request(op, payload) {
+    try {
+      return await owner.request(op, payload);
+    } catch (error) {
+      if (disposed) throw error;
+      return { ok: false, error: { code: CORE_STOPPED, message: error.message } };
+    }
+  }
+  const invoke = (op, payload) => enqueue(() => request(op, payload));
+
+  // A job lives in the core that accepted it. Once that core is gone, a new one knows nothing of it.
+  async function askJob({ core }, op, payload, consequence) {
+    if (core.available()) {
+      const reply = await request(op, payload);
+      if (reply.error?.code !== CORE_STOPPED) return reply;
+    }
+    return { ok: false, error: { code: CORE_STOPPED, message: core.lost(consequence) } };
+  }
+
+  // Send a stop at once, behind at most the reads already sent. A job that has
+  // finished or lost its core needs no stop; its next status tells the screen.
+  async function stopJob(op, payload) {
+    const reply = await (owner.current()?.available() ? request(op, payload) : invoke(op, payload));
+    return [CORE_STOPPED, "unknownBatch", "unknownSweep", "unknownStep", "unknownMap"].includes(reply.error?.code)
+      ? { ok: true } : reply;
+  }
+
+  // The last run of each circuit, with what to say if its core ends.
+  const runs = new Map();
+  function startRun(payload) {
+    return enqueue(async () => {
+      const reply = await request("start", payload);
+      if (reply.ok) runs.set(sweepKey(payload.file), { runId: reply.runId,
+        lost: owner.current().ended("진행 중이던 실행이 중단되었습니다. 다시 실행하세요.") });
+      return reply;
+    });
+  }
+
+  // A run's state and stop request are files, so neither waits behind the owner.
+  // The record tells a run its core took down from one that was stopped or failed.
+  async function runStatus(op, payload) {
+    const reply = await interactive.invoke(op, startRequest(payload));
+    if (reply.state !== "canceled" || !reply.ownerClosed || !payload.file) return reply;
+    const run = runs.get(sweepKey(payload.file));
+    if (run?.runId !== payload.runId) return reply;
+    // An ending core is killed after a second. One that lives on did not take the run down by ending.
+    return { ...reply, interrupted: await Promise.race([run.lost, delay(2000)]) };
+  }
   // A session lasts for one visible interval. Hold cancellation state only
   // while a query is outstanding, including between the steps of a gallery batch.
   const queries = new Set();
@@ -458,7 +545,7 @@ export async function activate({ storage } = {}) {
     return entry.preview;
   }
 
-  const maps = mapSessions(owner, interactive, tuningState);
+  const maps = mapSessions({ enqueue, request, askJob, current: owner.current }, interactive, tuningState);
   const steps = new Map();
   async function stepPreview({ file, expectedRevision, editor }) {
     const state = tuningState(file);
@@ -472,12 +559,13 @@ export async function activate({ storage } = {}) {
   }
 
   // A terminal status can be collected once. Keep it even if the requesting tab closed.
-  async function stepStatus(key, session, operation = "stepResponseStatus") {
+  async function stepStatus(key, session) {
     if (session.result) return session.result;
-    const status = await request(operation, { stepId: session.stepId });
-    if (status.error?.code === "unknownStep") {
+    const status = await askJob(session, "stepResponseStatus", { stepId: session.stepId },
+      "진행 중이던 계단 응답이 중단되었습니다. 다시 실행하세요.");
+    if (status.error?.code === CORE_STOPPED) {
       steps.delete(key);
-      return { ok: true, interrupted: true, step: null };
+      return { ok: true, interrupted: status.error.message, step: null };
     }
     if (status.done) session.result = status;
     return status;
@@ -497,7 +585,7 @@ export async function activate({ storage } = {}) {
       const plan = comparison && tuningPlan({ ...comparison, file, revision: expectedRevision });
       const reply = await request("stepResponseStart", { file, document: state.document, expectedRevision,
         settings: { ...settings, averages: true, ...(plan && { compareOps: plan.ops, blockId: plan.blockId, in: plan.in }) } });
-      if (reply.ok) steps.set(key, { stepId: reply.stepId, snapshot, startedAt: Date.now(), id: randomUUID() });
+      if (reply.ok) steps.set(key, { core: owner.current(), stepId: reply.stepId, snapshot, startedAt: Date.now(), id: randomUUID() });
       return reply;
     });
   }
@@ -514,22 +602,18 @@ export async function activate({ storage } = {}) {
     });
   }
 
-  function stopStep({ file, id }) {
-    return enqueue(() => {
-      const key = sweepKey(file);
-      const session = steps.get(key);
-      if (!session || session.id !== id || session.result) return { ok: true };
-      return stepStatus(key, session, "stepResponseStop");
-    });
+  async function stopStep({ file, id }) {
+    const session = steps.get(sweepKey(file));
+    if (!session || session.id !== id || session.result) return { ok: true };
+    return stopJob("stepResponseStop", { stepId: session.stepId });
   }
 
   async function readStatus(sweep) {
     if (sweep.result) return sweep.result;
     const status = sweep.sweepId
-      ? await request("acSweepStatus", { sweepId: sweep.sweepId })
-      : await request("batchStatus", { batchId: sweep.batchId });
-    if (status.done) sweep.result = status;
-    if (sweep.sweepId && status.error?.code === "unknownSweep") {
+      ? await askJob(sweep, "acSweepStatus", { sweepId: sweep.sweepId }, "진행 중이던 AC 스윕이 중단되었습니다. 다시 실행하세요.")
+      : await askJob(sweep, "batchStatus", { batchId: sweep.batchId }, "진행 중이던 스윕이 중단되었습니다. 다시 실행하세요.");
+    if (status.done || status.error?.code === CORE_STOPPED || (sweep.sweepId && status.error?.code === "unknownSweep")) {
       sweep.published = null;
       sweep.result = status;
     }
@@ -553,8 +637,8 @@ export async function activate({ storage } = {}) {
       }
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
       if (reply.ok) sessions.set(key, ac
-        ? { sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
-        : { batchId: reply.batchId, snapshot });
+        ? { core: owner.current(), sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
+        : { core: owner.current(), batchId: reply.batchId, snapshot });
       return reply;
     });
   }
@@ -583,12 +667,15 @@ export async function activate({ storage } = {}) {
     return result.state !== "completed" || (result.sweepOk && rows.every(row => row.status === "completed"));
   }
 
-  async function recoverAcSweep(file, sweepId) {
+  async function recoverAcSweep(file, { sweepId, result: { error } }) {
     const result = await savedAcSweep(file, sweepId);
+    const cause = error.code === CORE_STOPPED && error.message;
     if (!canRecoverAcSweep(result, file, sweepId)) {
-      return { ok: false, error: { code: "unknownSweep", message: "AC 스윕 실행이 끊겼습니다. 이번 실행의 기록을 읽을 수 없습니다." } };
+      return { ok: false, error: { code: "unknownSweep", message: cause || "AC 스윕 실행이 끊겼습니다. 이번 실행의 기록을 읽을 수 없습니다." } };
     }
-    return result.state === "incomplete" ? { ...result, interrupted: true } : result;
+    // The end of its owner cancels a sweep too, so only the core's loss tells that from a stop.
+    if (cause && result.state === "canceled") return { ...result, interrupted: cause };
+    return result.state === "incomplete" ? { ...result, interrupted: cause || true } : result;
   }
 
   async function readAcSweep({ file, editor }, recovered) {
@@ -617,7 +704,7 @@ export async function activate({ storage } = {}) {
       // Both screens show the same sample. Without the editor, the plot polls on its own.
       const recent = !editor && !session.result && session.published && Date.now() - session.publishedAt < RUN_POLL_MS;
       const sweep = recent ? session.published : await readStatus(session);
-      if (!sweep.ok && sweep.error?.code === "unknownSweep") return { lost: session };
+      if (!sweep.ok && ["unknownSweep", CORE_STOPPED].includes(sweep.error?.code)) return { lost: session };
       if (!sweep.ok) return sweep;
       if (editor) {
         session.published = sweep.done ? null : sweep;
@@ -633,7 +720,7 @@ export async function activate({ storage } = {}) {
     if (!lost) return reply;
     // Only this ID can supersede the lost owner. Share the disk read outside
     // the owner queue, then recheck the session before publishing anything.
-    lost.recovery ??= recoverAcSweep(file, lost.sweepId).finally(() => { lost.recovery = null; });
+    lost.recovery ??= recoverAcSweep(file, lost).finally(() => { lost.recovery = null; });
     const result = await lost.recovery;
     return readAcSweep({ file, editor }, { lost, result });
   }
@@ -699,22 +786,22 @@ export async function activate({ storage } = {}) {
       saveCircuitResult: ({ result }) => respond(viewFile(result?.file).then(() => states.saveResult(result)).then(stored => ({ ok: true, stored }))),
       ping: () => respond(invoke("ping")),
       parts: () => respond(interactive.invoke("parts")),
-      create: payload => respond(invoke("create", payload)),
+      create: payload => respond(interactive.invoke("create", payload)),
       exampleDrawings: ({ files }) => respond(exampleDrawings(background.invoke, examples, files)),
-      createExample: ({ file, example }) => respond(invoke("createExample", { directory: examples, file, example })),
+      createExample: ({ file, example }) => respond(interactive.invoke("createExample", { directory: examples, file, example })),
       inspect: payload => respond(interactive.invoke("inspect", payload)),
       layout: payload => respond(interactive.invoke("layout", payload)),
       librarySymbols: payload => respond(interactive.invoke("librarySymbols", payload)),
       copy: payload => respond(interactive.invoke("copy", payload)),
       prepareSubcircuitImport: payload => respond(interactive.invoke("prepareSubcircuitImport", payload)),
-      paste: payload => respond(invoke("paste", payload)),
+      paste: payload => respond(interactive.invoke("paste", payload)),
       sourcePreview: payload => respond(interactive.invoke("sourcePreview", payload)),
       preview: payload => respond(interactive.invoke("preview", payload)),
       labelRenameMerges: payload => respond(interactive.invoke("labelRenameMerges", payload)),
-      apply: payload => respond(invoke("apply", payload)),
-      undo: payload => respond(invoke("undo", payload)),
-      redo: payload => respond(invoke("redo", payload)),
-      save: payload => respond(invoke("save", payload)),
+      apply: payload => respond(interactive.invoke("apply", payload)),
+      undo: payload => respond(interactive.invoke("undo", payload)),
+      redo: payload => respond(interactive.invoke("redo", payload)),
+      save: payload => respond(interactive.invoke("save", payload)),
       shareTuningSource({ file, revision, document }) {
         Object.assign(tuningState(file), { revision, document });
         return respond({ ok: true });
@@ -726,7 +813,7 @@ export async function activate({ storage } = {}) {
       leaveMap: payload => respond(maps.leave(payload)),
       mapPlan: payload => respond(maps.plan(payload)),
       tuningMapCheck: payload => respond(interactive.invoke("tuningMapCheck", payload)),
-      tuningMapStop: payload => respond(invoke("tuningMapStop", payload)),
+      tuningMapStop: payload => respond(stopJob("tuningMapStop", payload)),
       stepResponsePreview: payload => respond(stepPreview(payload)),
       stepResponseStart: payload => respond(startStep(payload)),
       readStep: payload => respond(readStep(payload)),
@@ -739,16 +826,16 @@ export async function activate({ storage } = {}) {
       acSweepPreview: payload => respond(interactive.invoke("acSweepPreview", payload)),
       acSweepStart: payload => respond(startSweep(payload, true)),
       readAcSweep: payload => respond(readAcSweep(payload)),
-      acSweepStop: payload => respond(invoke("acSweepStop", payload)),
+      acSweepStop: payload => respond(stopJob("acSweepStop", payload)),
       sweepChannels: payload => respond(interactive.invoke("sweepChannels", payload)),
       sweepValues: payload => respond(interactive.invoke("sweepValues", payload)),
       batchStart: payload => respond(startSweep(payload)),
       readSweep: payload => respond(readSweep(payload)),
       batchStatus: payload => respond(batchStatus(payload)),
-      batchStop: payload => respond(invoke("batchStop", payload)),
-      start: payload => respond(invoke("start", payload)),
-      status: payload => respond(interactive.invoke("status", startRequest(payload))),
-      stop: payload => respond(invoke("stop", startRequest(payload))),
+      batchStop: payload => respond(stopJob("batchStop", payload)),
+      start: payload => respond(startRun(payload)),
+      status: payload => respond(runStatus("status", payload)),
+      stop: payload => respond(runStatus("stop", payload)),
       runs: payload => respond(background.invoke("runs", payload)),
       pin: payload => respond(changePin("pin", payload)),
       unpin: payload => respond(changePin("unpin", payload)),
@@ -758,10 +845,12 @@ export async function activate({ storage } = {}) {
       measure: payload => respond(background.invoke("measure", startRequest(payload))),
     },
     async dispose() {
+      disposed = true;
       sweeps.clear();
       acSweeps.clear();
       tuning.clear();
       steps.clear();
+      runs.clear();
       await Promise.all([owner.dispose(), interactive.dispose(), background.dispose()]);
     },
   };
