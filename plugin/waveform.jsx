@@ -1963,7 +1963,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           </span>}
         </HeaderDetail>
         : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
-          title={circuitTarget ?? "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
+          title={circuitTarget ? `‘${fileName(circuitTarget)}’ 회로를 엽니다.` : "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
       {run && <>
         {wideHeader && <IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
           hint={showEachTimeAxis ? "각 그래프의 X축 숨기기" : "각 그래프에 X축 표시"}
