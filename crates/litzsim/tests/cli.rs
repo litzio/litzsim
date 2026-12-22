@@ -252,15 +252,51 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
         kinds,
         litzsim_core::circuit::PART_KINDS.iter().copied().collect()
     );
+    // Clearing one of these in an editor fills in the default. Every other number asks.
+    let mut auxiliary = Vec::new();
     for part in parts {
+        let kind = part["type"].as_str().unwrap();
         for (name, metadata) in part["parameters"].as_object().unwrap() {
             assert_eq!(
                 metadata["default"], part["defaultParameters"][name],
-                "{}.{name}",
-                part["type"]
+                "{kind}.{name}"
             );
+            let fields = metadata["fields"].as_object();
+            for (name, metadata) in [(name, metadata)]
+                .into_iter()
+                .chain(fields.into_iter().flatten())
+            {
+                if metadata["auxiliary"] == true {
+                    auxiliary.push(format!("{kind}.{name}"));
+                }
+            }
         }
     }
+    auxiliary.sort();
+    assert_eq!(
+        auxiliary,
+        [
+            "capacitor.esr_ohm",
+            "capacitor.initialVoltage_V",
+            "carrier.phase_deg",
+            "dc.internalResistance_ohm",
+            "digitalPwm.initialDuty",
+            "diode.forwardVoltage_V",
+            "diode.onResistance_ohm",
+            "inductor.dcr_ohm",
+            "inductor.initialCurrent_A",
+            "integrator.initialValue",
+            "integrator.phase_deg",
+            "nmos.onResistance_ohm",
+            "pi.initialIntegral",
+            "pi.phase_deg",
+            "ramp.phase_deg",
+            "sampler.phase_deg",
+            "sine.internalResistance_ohm",
+            "sine.phase_deg",
+            "step.phase_deg",
+        ]
+    );
     let functions = folder.run(&["functions"], true);
     let (mut child, mut input, mut output) = folder.serve();
     writeln!(input, "{}", json!({"op": "functions"})).unwrap();

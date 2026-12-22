@@ -8,7 +8,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 `litzsim --help`는 명령 목록을, `litzsim COMMAND --help`는 각 명령의 사용법을 출력합니다. `litzsim apply --schema`의 JSON 응답에서 `schema`는 코어 편집 타입에서 생성한 JSON Schema입니다. `schema.examples`의 각 항목은 `--ops`에 넘길 JSON 배열 한 개입니다. 예제의 소자 ID와 좌표는 대상 회로의 `inspect`와 `layout` 결과에 맞춥니다.
 
-- `litzsim parts`는 전체 소자 종류를 `parts` 배열로 반환합니다. `litzsim parts sine`처럼 정확한 종류를 지정하면 한 항목을 `part`로 반환합니다. `idPrefix`는 새 소자의 ID 접두어입니다. `pins`는 이름과 종류, 조건부 단자의 활성화 조건을 담습니다. 새 소자의 `parameters`는 `defaultParameters`에서 시작할 수 있습니다. 조회 응답의 `parameters`는 각 파라미터의 단위, 기본값, 알려진 선택지를 설명합니다.
+- `litzsim parts`는 전체 소자 종류를 `parts` 배열로 반환합니다. `litzsim parts sine`처럼 정확한 종류를 지정하면 한 항목을 `part`로 반환합니다. `idPrefix`는 새 소자의 ID 접두어입니다. `pins`는 이름과 종류, 조건부 단자의 활성화 조건을 담습니다. 새 소자의 `parameters`는 `defaultParameters`에서 시작할 수 있습니다. 조회 응답의 `parameters`는 각 파라미터의 단위, 기본값, 알려진 선택지를 설명합니다. `auxiliary: true`는 DCR·ESR·내부 저항·온저항·순방향 전압·초기값·위상처럼 화면에서 지우면 기본값으로 채우는 보조 값입니다. 이 표시가 없으면 화면이 자동으로 채우지 않습니다. `soc`와 `sampleClock`의 `fields`는 고정 시계의 주파수·위상과 PWM 위치를 같은 형식으로 설명합니다.
 - `parts`의 `recordable`은 기본 설정에서 `record`로 켤 수 있는 항목이며, `alwaysRecorded`는 설정 없이 기록되는 항목입니다. 사인 전압원은 `thetaOutput`을 켰을 때의 항목을 `recordableWithTheta`에 표시합니다. 사인 전압원·클라크 변환·`atan2`의 `outputRecording`은 `record.output`으로 기록하는 채널의 이름과 단위, 조건부 채널의 활성화 조건을 담습니다. `measurement`는 계기의 기준 단자를, `recordingPolarity`의 두 단자는 선택 기록의 양의 전압 기준과 전류 방향을 나타냅니다. `nmos`와 `diode`의 `kernelModels.finite`는 유한 저항 모델을 설명합니다.
 - `parts voltageProbe`의 `recordingCases`에서 연결별 기록을 확인합니다. 전기 넷의 채널은 `<ID>_V`(V)입니다. 신호 넷의 채널은 `<ID>`이고 단위는 기본 `1`, 직접 구동하는 출력이 `atan2.out` 또는 `sine.theta`이면 `rad`입니다. 실행에서 사용된 이름과 단위는 `run`의 `channels`에서 확인합니다.
 - `litzsim functions`는 수식에 쓸 수 있는 함수를 `functions`, 상수를 `constants` 배열로 반환합니다. 각 항목에는 이름 `name`, 쓸 수 있는 곳 `contexts`, 영문 설명 `description`이 있고, 함수에는 별칭 `aliases`, 표기 `signature`, 인자 수 `minArguments`·`maxArguments`(상한 없음은 `null`)가 더 있습니다. `contexts`의 `numeric`은 숫자식(숫자 파라미터·숫자 변수·수식 블록), `sExpression`은 s-수식(변수와 전달함수 식), `limit`은 [PI·적분기·리미터의 한계](file-format.md#제한-없는-한계)에 단독으로 적는 `inf`입니다. `s`와 `tf`는 s-수식에서만 씁니다. s-수식 안에서도 함수의 인자에는 `s`를 쓸 수 없습니다. 목록은 계산기가 쓰는 표에서 만듭니다.
@@ -45,6 +45,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | --- | --- | --- |
 | `undefinedVariable` | 정의되지 않은 변수 또는 수식 블록의 이름 | 그 이름 |
 | `infinityNotAllowed` | `inf`를 쓸 수 없는 자리. [PI·리미터·적분기의 한계](file-format.md#제한-없는-한계)에 단독으로만 씀 | `inf` |
+| `infinitySpelling` | `Inf`, `infinity`처럼 쓴 무한대. 한계에는 소문자 `inf`만 씀 | 그 이름 |
 | `finiteLimitRequired` | 되감기 적분기의 한계가 무한대. 먼저 숫자로 정할 한계를 `message`에 모두 표시 | 한계 전체 |
 | `cycle` | 순환 참조 | 순환을 만드는 이름(`chain`도 함께 옴) |
 | `unknownFunction` | 모르는 함수 | 함수 이름 |
@@ -111,7 +112,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `disconnect` | `pin` |
 | `delete` | `id` |
 | `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`, `routes`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
-| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"` |
+| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"`. `outputStart_s`와 `outputStep_s`는 `null`로 지우며, 각각 0초부터 기록하고 모든 스텝을 저장합니다. |
 | `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 중점에 놓았을 때 고정선과 충돌하면 같은 선분 안에서 중점에 가장 가까운 빈자리를 찾습니다. 고정선을 지킬 자리가 없으면 중점에서 문제가 된 네트만 자동 배선으로 돌립니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
 

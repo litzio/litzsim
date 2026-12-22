@@ -119,10 +119,10 @@ export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, ad
       if (failure.code === "diskRevisionConflict") await refreshDisk();
       throw failure;
     }
-  });
+  }, "저장");
   // A queued edit may have arrived while the core was writing the saved snapshot.
-  const { sheet: current, storage, variableDrafts } = latest.current;
-  return Boolean(saved && waiting.current === 0 && !hasUnsavedWork(current.revision, storage, { variableDrafts }));
+  const { sheet: current, storage, variableDrafts, hasRefused } = latest.current;
+  return Boolean(saved && waiting.current === 0 && !hasUnsavedWork(current.revision, storage, { variableDrafts, hasRefused }));
 }
 
 export async function runTuningCommand(message, {
@@ -177,7 +177,7 @@ export function runCommands({
         setStart(null);
         updateRun(observeRun(null, { state: "failed", error, attempt }, Date.now(), requestedAt), file);
       }
-    });
+    }, "실행");
   }
 
   function acceptRunStatus(status, revealAt, { fromPoll = false } = {}) {

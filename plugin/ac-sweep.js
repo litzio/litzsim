@@ -10,6 +10,12 @@ export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확�
   return /[가-힣]/.test(message) ? message : fallback;
 }
 
+/** Whether two core previews describe the same sweep: its points, defaults, location and warnings. */
+export function samePreview(shown, next) {
+  const conditions = ({ document, key, revision, ...reply }) => JSON.stringify(reply);
+  return !shown.error && !next.error && conditions(shown) === conditions(next);
+}
+
 export const initialAcForm = { points: "21" };
 
 export function acSettings(form, target) {
