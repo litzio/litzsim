@@ -10,12 +10,14 @@ pub(crate) use control::injection::{SweepControl, sweep_control};
 mod digital_pwm;
 mod factor;
 mod finite_switch;
+mod limits;
 mod phase_shift_pwm;
 mod preview;
 mod resonance;
 
 pub use finite_switch::BranchPoint;
 pub(crate) use finite_switch::branch_tick;
+pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
@@ -361,6 +363,18 @@ pub fn simulate_with_command(
     command: Option<&mut CommandTrace<'_>>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    simulate_with_limits(document, injections, command, &mut None, should_stop)
+}
+
+/// Also report which blocks were cut at a limit. The report is filled when the
+/// run completes and when `should_stop` cancels it, but not when it fails.
+pub fn simulate_with_limits(
+    document: &Document,
+    injections: &[AcInjection<'_>],
+    command: Option<&mut CommandTrace<'_>>,
+    limits: &mut Option<LimitReport>,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let flat = document.flatten()?;
     let document = flat.numeric();
     let request = match injections {
@@ -377,7 +391,7 @@ pub fn simulate_with_command(
             ));
         }
     };
-    finite_switch::simulate(document, request, command, should_stop)
+    finite_switch::simulate(document, request, command, limits, should_stop)
 }
 
 fn next_discontinuity(

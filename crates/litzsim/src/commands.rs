@@ -843,8 +843,15 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     check_extension(out, "litzwave")?;
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
+    let mut limits = None;
     let ((result, write_cycles), error) = waves::stream_private(out, |stream| {
-        let result = litzsim_core::solver::simulate_with_details(&opened.document, |_| false);
+        let result = litzsim_core::solver::simulate_with_limits(
+            &opened.document,
+            &[],
+            None,
+            &mut limits,
+            |_| false,
+        );
         (result, stream.write_cycles())
     });
     let solver_thread_cycles = start_cycles
@@ -863,6 +870,7 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
         "stopTime_s": wave.last_time().expect("initial sample"),
         "warnings": warnings,
         "integrationStep": integration_step,
+        "limits": limits,
     });
     if let Some(cycles) = solver_thread_cycles {
         response["solverThreadCycles"] = cycles.into();

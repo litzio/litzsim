@@ -12,7 +12,7 @@ import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEnt
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
-  circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
+  circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
@@ -28,6 +28,8 @@ import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
+import { limitedBlocks, limitedSymbols } from "./limit-report.js";
+import { LimitLine, useLimitList } from "./limit-report.jsx";
 import { FieldCommits, PartValueDrafts, RefusedDrafts } from "./field-commit.jsx";
 import { StartScreen } from "./start-screen.jsx";
 
@@ -57,6 +59,8 @@ const styles = {
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
   status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
+  // Beside the line about limited blocks, the hint gives up its width first so that the bar stays one row.
+  shortHint: { flex: "1 1 8rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   // A folder row: the whole width folds and unfolds its group.
   groupToggle: { display: "flex", alignItems: "center", gap: "var(--space-1)", width: "100%", minHeight: "var(--size-control-compact)", padding: "0 var(--space-1)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", font: "inherit", textAlign: "start", cursor: "pointer" },
   groupCount: { marginInlineStart: "auto", fontWeight: "var(--font-weight-regular, 400)", fontVariantNumeric: "tabular-nums" },
@@ -1435,6 +1439,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { clearTimeout(timer); unsubscribe?.(); setTuning(null); };
   }, [file, adapter.channel]);
   const shownRun = ac.progress ?? sweep.progress ?? run;
+  // An edit or a newer run makes the marks and the line about this run's limits go away together.
+  const limitedRun = shownRun === run && matchesCircuit(run, sheet?.revision, sheet?.layout.simulationRevision) ? run : null;
+  const [limitsOpen, setLimitsOpen] = useLimitList(limitedRun);
   const display = useRunDisplay(shownRun, running && stoppingRun === run.timing.revealAt);
 
   useEffect(() => {
@@ -1877,7 +1884,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         const signal = readSignal(message);
         const { sheet: current, storage: { file: openFile } } = latest.current;
         if (signal?.type === "revealSignal") {
-          if (current && sameFile(signal.file, openFile)) revealTarget(signal.partPath);
+          if (!current || !sameFile(signal.file, openFile)) return;
+          if (locatedPart(current.rootDocument, signal.partPath)) revealTarget(signal.partPath);
+          else setError(`지금 회로에 ${signal.partPath} 소자가 없습니다.`);
           return;
         }
         if (signal?.type === "circuitQuery") {
@@ -2932,6 +2941,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   : acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
+                  limitedIds={limitedSymbols(limitedBlocks(limitedRun).filter(item => limitsOpen || item.untilEnd), sheet.trail)}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} showValues={showValues} marquee={marquee}
@@ -3003,7 +3013,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
           {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
-          </span> : <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
+          </span> : <span data-hint="" style={limitedBlocks(limitedRun).length ? styles.shortHint : undefined}>{extractNotice?.sheet === sheet ? extractNotice.message
             : ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
             : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint}</span>}
@@ -3014,6 +3024,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {locatedPart(sheet.rootDocument, errorPart) &&
               <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
           </span>
+          <LimitLine ui={ui} run={limitedRun} open={limitsOpen} setOpen={setLimitsOpen} reveal={revealTarget} />
           <RunTime run={shownRun} display={display} />
         </footer>
     </section>

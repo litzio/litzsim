@@ -29,6 +29,7 @@ const RESULT: &str = "result.litzwave";
 const STAGED: &str = "result.pending";
 const STAGED_INIT: &str = "result.pending.init";
 const STAGED_METRICS: &str = "metrics.pending";
+const STAGED_LIMITS: &str = "limits.pending";
 const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
 const CONTROL: &str = "status.lock";
@@ -100,6 +101,13 @@ struct Status {
     warnings: Vec<solver::Warning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration_step: Option<solver::IntegrationStep>,
+    /// Absent until the run ends, and in runs made before this was recorded.
+    #[serde(
+        default,
+        deserialize_with = "readable_limits",
+        skip_serializing_if = "Option::is_none"
+    )]
+    limits: Option<solver::LimitReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solver_thread_cycles: Option<u64>,
     /// The owning core ended while the run was going, and that canceled it.
@@ -149,6 +157,12 @@ fn readable_previous<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(entry)
         .ok()
         .filter(|previous: &Previous| previous.run_id.as_deref().is_none_or(valid_run_id)))
+}
+
+fn readable_limits<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<solver::LimitReport>, D::Error> {
+    Ok(solver::LimitReport::from_value(Value::deserialize(input)?))
 }
 
 impl Status {
@@ -742,6 +756,7 @@ impl RunGroup {
             solver_pid: None,
             warnings: solver::warnings(numeric),
             integration_step: solver::integration_step(numeric).ok(),
+            limits: None,
             solver_thread_cycles: None,
             owner_closed: false,
             error: None,
@@ -1504,6 +1519,7 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
                 waves::finish_staged_until(&staged, written_time).map_err(io_error)?;
                 rename_staged(&staged, &path.join(RESULT)).map_err(io_error)?;
             }
+            status.limits = read_json(&path.join(STAGED_LIMITS)).ok();
             status.state = State::Canceled;
             Ok(())
         })(),
@@ -1513,6 +1529,7 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
             // The solver already includes the warnings computed at admission.
             status.warnings = metrics.warnings;
             status.integration_step = Some(metrics.integration_step);
+            status.limits = read_json(&path.join(STAGED_LIMITS)).ok();
             status.solver_thread_cycles = metrics.thread_cycles;
             status.state = State::Completed;
             status.simulated_time = status.stop_time;
@@ -1534,6 +1551,7 @@ fn cleanup_staged(path: &Path) {
         STAGED,
         STAGED_INIT,
         STAGED_METRICS,
+        STAGED_LIMITS,
         "status.json.tmp",
         WORKER_ERROR,
     ] {
@@ -1600,8 +1618,8 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     }
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
-    stage_simulation(path, &owner_closed, |observe| {
-        solver::simulate_with_details(&flat, observe)
+    stage_simulation(path, &owner_closed, |observe, limits| {
+        solver::simulate_with_limits(&flat, &[], None, limits, observe)
     })
 }
 
@@ -1610,6 +1628,7 @@ fn stage_simulation(
     owner_closed: &AtomicBool,
     solve: impl FnOnce(
         &mut dyn FnMut(f64) -> bool,
+        &mut Option<solver::LimitReport>,
     ) -> Result<
         (
             waves::Waveform,
@@ -1624,10 +1643,11 @@ fn stage_simulation(
     let mut next_flush = started + FIRST_FLUSH;
     let mut next_progress = started + FIRST_PROGRESS;
     let mut progress_error = None;
+    let mut limits = None;
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
     let ((result, write_cycles), stream_error) = waves::stream_staged(&staged, |stream| {
-        let result = solve(&mut |time| {
+        let mut observe = |time| {
             if owner_closed.load(Ordering::Acquire) {
                 return true;
             }
@@ -1666,7 +1686,8 @@ fn stage_simulation(
                     true
                 }
             }
-        });
+        };
+        let result = solve(&mut observe, &mut limits);
         (result, stream.write_cycles())
     });
     let thread_cycles = start_cycles
@@ -1677,6 +1698,11 @@ fn stage_simulation(
     }
     if let Some(error) = progress_error {
         return Err(error);
+    }
+    // A stopped run keeps the report too.
+    if let Some(limits) = limits {
+        let bytes = serde_json::to_vec(&limits).map_err(io_error)?;
+        fs::write(path.join(STAGED_LIMITS), bytes).map_err(io_error)?;
     }
     let (mut wave, warnings, integration_step) = result.map_err(|err| json!(err))?;
     let bytes = serde_json::to_vec(&StagedMetrics {

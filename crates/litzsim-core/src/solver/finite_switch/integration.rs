@@ -447,6 +447,7 @@ impl<'a> Integration<'a> {
         };
         let devices = &electrical.devices;
         let clocks = &mut controls.clocks;
+        let limits_reached = &mut controls.limits;
         let control_time = controls.control_time;
         let physical = &updates.physical;
         let mut command = updates.command.as_deref_mut();
@@ -579,6 +580,7 @@ impl<'a> Integration<'a> {
                 let duty = trial.duty(clock.output);
                 let (_, cycle) = clock.advance(next, duty);
                 if let Some(cycle) = cycle {
+                    limits_reached.latch(clock.output, trial.duty_command(clock.output), next);
                     trial.latch_pwm(clock.id, cycle, clock.pulse.frequency, duty);
                     observe_duty(command.as_deref_mut(), clock.id, next, duty);
                     latched = true;
@@ -595,6 +597,7 @@ impl<'a> Integration<'a> {
                 .left()
                 .then(|| control.recorded_values(next).collect::<Vec<_>>());
             control.retain_observation_event(&trial, cursor, next);
+            limits_reached.commit(control, next);
             if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
                 recorder.push_row(devices, Some(control), next, &rows.x)?;
             }

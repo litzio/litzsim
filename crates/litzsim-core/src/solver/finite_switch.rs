@@ -7,6 +7,7 @@ use super::*;
 use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
 use integration::Integration;
+use limits::Limits;
 use recording::Recorder;
 use std::collections::BTreeSet;
 
@@ -1369,7 +1370,7 @@ impl<'a> BranchPoint<'a> {
     ) -> Result<Self, Error> {
         let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
-        let (state, wave) = advance(state, None, Some(tick), None, stop)?;
+        let (state, wave) = advance(state, None, Some(tick), None, &mut None, stop)?;
         let before = source_paths(&state.electrical.devices, state.integration.applied_s);
         Ok(Self {
             state: std::sync::Mutex::new(state),
@@ -1381,6 +1382,7 @@ impl<'a> BranchPoint<'a> {
     pub fn resume(
         &self,
         changes: &crate::circuit::batch::Resistances,
+        limits: &mut Option<LimitReport>,
         stop: impl FnMut(f64) -> bool,
     ) -> Result<ResultWave, Error> {
         let state = self.state.lock().unwrap().clone();
@@ -1389,6 +1391,7 @@ impl<'a> BranchPoint<'a> {
             Some((&self.wave, &changes.0)),
             None,
             None,
+            limits,
             stop,
         )?);
         for warning in self.before.iter().rev() {
@@ -1435,6 +1438,7 @@ pub(super) fn simulate(
     document: &Document,
     injection: Option<AcInjection<'_>>,
     command: Option<&mut CommandTrace<'_>>,
+    limits: &mut Option<LimitReport>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
     let mut state = initial(document, injection)?;
@@ -1443,7 +1447,7 @@ pub(super) fn simulate(
     {
         c.watch_command(reader, tone.block_id);
     }
-    advance(state, None, None, command, should_stop).map(finish)
+    advance(state, None, None, command, limits, should_stop).map(finish)
 }
 
 fn initial<'a>(
@@ -1482,6 +1486,13 @@ fn initial<'a>(
         .as_ref()
         .map(Control::division_candidates)
         .unwrap_or_default();
+    let limits = control.as_ref().map_or_else(Limits::default, |control| {
+        Limits::new(
+            control.limit_candidates(document),
+            settings.stop_time_s,
+            step,
+        )
+    });
 
     Ok(State {
         document,
@@ -1500,6 +1511,7 @@ fn initial<'a>(
             control_time: 0.,
             unchecked_divisions,
             division_warnings: vec![],
+            limits,
         },
         integration,
         divisions,
@@ -1513,6 +1525,7 @@ fn advance<'a>(
     resume: Option<(&Waveform, &BTreeMap<String, f64>)>,
     until: Option<u64>,
     command: Option<&mut CommandTrace<'_>>,
+    report: &mut Option<LimitReport>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
     let (prefix, mut changes) = resume.unzip();
@@ -1541,6 +1554,7 @@ fn advance<'a>(
     loop {
         let time = events.time;
         if should_stop(time) {
+            *report = Some(updates.state.limits.report(time));
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
         }
         if events.at_branch(until) {
@@ -1587,6 +1601,9 @@ fn advance<'a>(
             solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }
         solver.accept(&mut electrical, &mut events, grid, endpoint);
+    }
+    if until.is_none() {
+        *report = Some(updates.state.limits.report(settings.stop_time_s));
     }
     Ok((
         State {
@@ -1761,7 +1778,7 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) = simulate(&circuit, None, None, |_| false).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, None, None, &mut None, |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

@@ -166,7 +166,9 @@ Only completed runs have metrics. Peak and settling times are relative to the ac
     (
         "run",
         "FILE OUT",
-        "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
+        "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.
+limits.blocks lists control blocks cut at a limit: PI and integrator outputs, PWM duty commands and phase-shift PWM frequency commands. An empty list means none.
+Each block has partId, quantity (output, duty or frequency), min, max, count, first_s, last_s, above_s and below_s (total time above max and below min). untilEnd is present when it lasted to the end of the run.",
     ),
     (
         "ac-target",
@@ -233,7 +235,7 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state, including simulatedTime, outputStart (configured recording start in seconds, default 0), and the published writtenTime when available. A canceled run keeps writtenTime if it retained a waveform.",
+        "Read a background run's state, including simulatedTime, outputStart (configured recording start in seconds, default 0), and the published writtenTime when available. A canceled run keeps writtenTime if it retained a waveform.\nA completed or canceled run includes limits, described in litzsim run --help. A run without limits has no record. It does not mean that no block was limited.",
     ),
     (
         "stop",
