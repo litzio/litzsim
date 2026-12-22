@@ -306,8 +306,8 @@ impl<'a> Branches<'a> {
         if super::read_status(&run.path)?.state == State::Stopping {
             return Ok(());
         }
-        super::stage_simulation(&run.path, &Default::default(), |observe| {
-            point.resume(&run.resistances, observe)
+        super::stage_simulation(&run.path, &Default::default(), |observe, limits| {
+            point.resume(&run.resistances, limits, observe)
         })
     }
 }

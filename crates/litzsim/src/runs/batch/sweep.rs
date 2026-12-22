@@ -235,12 +235,13 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
                             observe(progress, index, row);
                         }
                         let mut command = analysis.command_trace(start);
-                        runs::stage_simulation(&path, &Default::default(), |observe| {
+                        runs::stage_simulation(&path, &Default::default(), |observe, limits| {
                             litzsim_core::waves::record_only(&analysis.channels, || {
-                                solver::simulate_with_command(
+                                solver::simulate_with_limits(
                                     &candidate,
                                     &[tone],
                                     command.as_mut(),
+                                    limits,
                                     observe,
                                 )
                             })

@@ -192,11 +192,12 @@ impl Experiment<'_> {
                     if let Some(observe) = self.progress.on_attempt {
                         observe(self.progress, index, row);
                     }
-                    let staged = runs::stage_simulation(&path, &Default::default(), |observe| {
-                        waves::record_only(&channels, || {
-                            solver::simulate_with_details(doc, observe)
-                        })
-                    });
+                    let staged =
+                        runs::stage_simulation(&path, &Default::default(), |observe, limits| {
+                            waves::record_only(&channels, || {
+                                solver::simulate_with_limits(doc, &[], None, limits, observe)
+                            })
+                        });
                     let (status, control) =
                         runs::publish_result(
                             &path,

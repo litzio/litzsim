@@ -668,7 +668,7 @@ fn check_history_wait(finishing: bool) {
         super::admit_record(&group, i, &progress, &doc, doc.numeric(), json!({}), None).unwrap()
     };
     let (old, id) = admit(0).unwrap();
-    runs::stage_simulation(&old, &Default::default(), |observe| {
+    runs::stage_simulation(&old, &Default::default(), |observe, _| {
         solver::simulate_with_details(doc.numeric(), observe)
     })
     .unwrap();

@@ -8307,3 +8307,82 @@ fn run_list_does_not_compare_a_snapshot_the_run_did_not_solve() {
         assert_eq!(runs[0]["previous"]["unavailable"], "previousSnapshot");
     }
 }
+
+#[test]
+fn runs_keep_the_blocks_held_at_a_limit_until_completion_or_stop() {
+    use std::fs;
+    let folder = TestDirectory::new("limits");
+    // 4.5 V cannot reach the 5 V reference, so the duty command stays above 1.
+    let write = |voltage: f64, stop: f64| {
+        let example = include_bytes!("../../../examples/buck-dual-loop.litzsim");
+        let mut circuit: Value = serde_json::from_slice(example).unwrap();
+        circuit["parts"]["V1"]["parameters"]["voltage_V"] = json!(voltage);
+        for id in ["PI_I", "PI_V"] {
+            circuit["parts"][id]["parameters"]["min"] = json!("-inf");
+            circuit["parts"][id]["parameters"]["max"] = json!("inf");
+        }
+        circuit["simulation"]["stopTime_s"] = json!(stop);
+        circuit["simulation"]["outputStep_s"] = json!(1e-4);
+        fs::write(folder.0.join("buck.litzsim"), circuit.to_string()).unwrap();
+    };
+    let start = || {
+        let started = folder.run(&["start", "buck.litzsim"], true);
+        started["runDirectory"].as_str().unwrap().to_owned()
+    };
+
+    write(12.0, 0.004);
+    let path = start();
+    let none = terminal(&folder, &path, "completed");
+    assert_eq!(none["limits"]["blocks"], json!([]), "{none}");
+
+    write(4.5, 0.004);
+    let direct = folder.run(&["run", "buck.litzsim", "buck.litzwave"], true);
+    let path = start();
+    let status = terminal(&folder, &path, "completed");
+    assert_eq!(status["limits"], direct["limits"]);
+    let block = &status["limits"]["blocks"][0];
+    assert_eq!(block["partId"], "PWM");
+    assert_eq!(block["quantity"], "duty");
+    assert_eq!(block["untilEnd"]["count"], 1);
+    assert_eq!(block["last_s"], status["limits"]["end_s"]);
+
+    // Values on disk: only what cannot be read is left out, and the run stays readable.
+    let file = PathBuf::from(&path).join("status.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let with = |limits: Value| {
+        let mut changed = saved.clone();
+        changed["limits"] = limits;
+        fs::write(&file, changed.to_string()).unwrap();
+        folder.run(&["status", &path], true)
+    };
+    let mut damaged = saved["limits"].clone();
+    let mut backwards = block.clone();
+    backwards["first_s"] = json!(1.0);
+    damaged["blocks"] = json!([5, backwards, block, {"partId": "PI_V"}]);
+    assert_eq!(with(damaged)["limits"], status["limits"]);
+    for unreadable in [json!(5), json!({"end_s": "x", "blocks": []}), Value::Null] {
+        let read = with(unreadable);
+        assert_eq!(read["state"], "completed");
+        assert!(read.get("limits").is_none(), "{read}");
+    }
+
+    write(4.5, 1000.0);
+    let path = start();
+    let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
+    loop {
+        let running = folder.run(&["status", &path], true);
+        assert!(running.get("limits").is_none(), "{running}");
+        if running["simulatedTime"].as_f64().unwrap() > 0.004 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{running}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    folder.run(&["stop", &path], true);
+    let canceled = terminal(&folder, &path, "canceled");
+    let stopped = &canceled["limits"];
+    assert_eq!(stopped["blocks"][0]["partId"], "PWM", "{canceled}");
+    assert_eq!(stopped["blocks"][0]["last_s"], stopped["end_s"]);
+    assert!(stopped["end_s"].as_f64() >= canceled["writtenTime"].as_f64());
+    assert!(!PathBuf::from(&path).join("limits.pending").exists());
+}
