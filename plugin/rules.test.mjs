@@ -1180,6 +1180,10 @@ test("transfer function coefficients are typed as text and checked only by the c
     ops: [{ op: "removeVariable", name: "f_c" }],
   }), error => error.reason === "inUse" && error.path === "/variables/f_c"
     && error.uses.join() === "/parts/TF1/parameters/expression");
+  await assert.rejects(invoke("apply", {
+    document: redone.document, expectedRevision: redone.layout.revision,
+    ops: [{ op: "setVariable", name: "wc", value: "2*이득" }],
+  }), error => error.path === "/variables/wc" && error.expression.start === 2 && error.expression.end === 4);
 });
 
 test("properties request a preview for the selected source using the current document", async () => {
@@ -2234,7 +2238,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.equal(await store.load(), null);
   const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
-    collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variablesWidth: 510 };
+    collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variableListWidth: 300, variablesWidth: 510 };
   assert.deepEqual(viewSettings({ collapsedVariables: ["other"], showVariableNames: "yes" }), DEFAULT_VIEW);
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
@@ -2407,7 +2411,7 @@ test("a measurement row lists every supported quantity and stays available to re
   assert.equal(controls(redo), undefined);
 });
 
-test("variable table edits preserve the source, preview SI values, and surface core refusals", async () => {
+test("variable edits preserve the source, preview SI values, and surface core refusals", async () => {
   const original = await apply(await rc(), []);
   const add = variableEdit(original.layout.variables, undefined, "  filter_cap  ", "220u").op;
   const first = await apply(original, [add]);

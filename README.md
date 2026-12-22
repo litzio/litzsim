@@ -14,9 +14,9 @@
 
 [단상 SOGI-PLL](examples/sogi-pll.litzsim)에서는 51 Hz 사인 전압에 동기화되는 과정과 [적분기 되감기](docs/guide/control.md#적분기-한계-동작)로 만든 위상을 확인할 수 있습니다.
 
-[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 표](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v24](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
+[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 보기](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v24](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
 
-변수 표에서 이름을 고치면 그 변수를 쓰는 소자 값과 수식도 함께 바뀝니다. [CLI의 `renameVariable`](docs/guide/cli.md#편집-연산)로도 같은 편집을 할 수 있습니다.
+변수 보기에서 이름을 고치면 그 변수를 쓰는 소자 값과 수식도 함께 바뀝니다. [CLI의 `renameVariable`](docs/guide/cli.md#편집-연산)로도 같은 편집을 할 수 있습니다.
 
 [스윕 탭](docs/guide/editor.md#파라미터-스윕)에서 한 부품의 값이나 숫자 변수를 바꿔 가며 측정값을 비교하고, 고른 조건의 파형을 열거나 그 값을 작업본에 적용할 수 있습니다. 회로 탭이나 창을 닫아도 Litzio Host가 실행 중이면 스윕은 계속되며, 같은 회로 파일을 다시 열면 진행 상황과 결과 표를 볼 수 있습니다.
 

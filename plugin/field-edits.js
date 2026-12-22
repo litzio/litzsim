@@ -1,4 +1,6 @@
-import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft, variableEdit } from "./rules.js";
+import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
+import { formulaProblem, refusedName, variableNameProblem } from "./formula.js";
+import { scalarInput } from "./parts.js";
 import { ownEntry } from "./subcircuits.js";
 
 /** Resolve queued field edits through accepted edits to the same working copy. */
@@ -166,9 +168,9 @@ export function fieldKeys(submit, cancel) {
   };
 }
 
-// Tab in the new variable row's value field adds a filled row. An empty row keeps the usual
-// Tab order. Shift+Tab returns to the name, and a key that ends a composition only ends it.
-export function addRowKeys(submit, cancel, filled) {
+// Tab in the value field of a new variable adds it once something is typed. An empty one keeps the
+// usual Tab order. Shift+Tab returns to the name, and a key that ends a composition only ends it.
+export function addVariableKeys(submit, cancel, filled) {
   const keys = fieldKeys(submit, cancel);
   return event => {
     if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -182,38 +184,67 @@ export function addRowKeys(submit, cancel, filled) {
   };
 }
 
-/** Tab-separated name and value rows copied from a spreadsheet. A single row pastes as text. */
-export function pastedVariableRows(text) {
-  const rows = [];
-  text.split(/\r\n|\n|\r/).forEach((row, index) => {
-    if (!row.trim()) return;
-    const cells = row.split("\t").map(cell => cell.trim());
-    while (cells.length > 2 && !cells.at(-1)) cells.pop();
-    rows.push({ line: index + 1, name: cells[0], value: cells[1] ?? "", extra: cells.length > 2 });
+/**
+ * `name = formula` lines, or null when the text is an ordinary paste. Text after # and blank
+ * lines are ignored. With `cells`, name and value columns copied from a spreadsheet count too.
+ */
+export function pastedVariableRows(text, cells = false) {
+  const lines = text.split(/\r\n|\n|\r/).map((source, index) => ({ line: index + 1, source: source.replace(/#.*/, "") }))
+    .filter(({ source }) => source.trim());
+  if (!lines.some(({ source }) => /^\s*[^\s=][^=]*=/.test(source)) && !(cells && lines.length > 1)) return null;
+  return lines.map(({ line, source }) => {
+    const equals = source.indexOf("=");
+    if (equals >= 0) return { line, name: source.slice(0, equals).trim(), value: source.slice(equals + 1).trim() };
+    const columns = source.split("\t").map(cell => cell.trim());
+    while (columns.length > 2 && !columns.at(-1)) columns.pop();
+    if (columns.length === 2) return { line, name: columns[0], value: columns[1] };
+    return { line, name: columns.length > 2 ? columns[0] : "", value: "", problem: columns.length > 2
+      ? "이름과 수식/값 두 칸만 붙여넣으세요." : "‘이름 = 수식’으로 쓰세요." };
   });
-  return rows.length > 1 ? rows : null;
 }
 
-/** Check every pasted row against the table and the rows above it before anything is added. */
+/** Compare every pasted row with the current variables before anything is applied. */
 export function pastedVariableEdits(variables, rows) {
-  const names = { ...variables };
-  const problems = [];
-  const ops = [];
-  for (const { line, name, value, extra } of rows) {
-    const { op, nameError, valueError } = variableEdit(names, undefined, name, value);
-    const message = extra ? "이름과 수식/값 두 칸만 붙여넣으세요." : nameError || valueError;
-    if (message || !op) problems.push({ line, name, message: message || "변수 이름을 입력하세요." });
-    else {
-      names[op.name] = {};
-      ops.push(op);
+  const lines = new Map();
+  const checked = rows.map(row => {
+    const { line, name, value } = row;
+    const current = ownEntry(variables, name);
+    const first = lines.get(name);
+    if (name && !first) lines.set(name, line);
+    const problem = row.problem ?? (!name ? "변수 이름을 입력하세요." : first ? `${first}번째 줄에 같은 이름이 있습니다.`
+      : !value ? "수식 또는 값을 입력하세요." : undefined);
+    const op = { op: "setVariable", name, value: scalarInput(value) };
+    const change = !current ? "added" : String(current.source) === String(op.value) ? "same" : "changed";
+    return { ...row, op, change, problem, previous: current && String(current.source) };
+  });
+  return { rows: checked, ops: checked.filter(({ problem, change }) => !problem && change !== "same").map(({ op }) => op) };
+}
+
+/**
+ * Ask the core about the whole paste, since rows can refer to later rows. It names one problem
+ * at a time: a refused row gets a stand-in value so that the next refused row can be found.
+ * `preview` resolves to the core's problem, or nothing.
+ */
+export async function checkPastedEdits({ rows, ops }, preview) {
+  const problems = new Map(rows.filter(row => row.problem).map(({ line, problem }) => [line, { message: problem }]));
+  // References to a row that never reached `ops` would look undefined.
+  let trial = [...ops, ...rows.filter(({ line, name, change }) => problems.has(line) && change === "added"
+    && /^[A-Za-z_]\w*$/.test(name) && !ops.some(op => op.name === name)).map(({ op }) => ({ ...op, value: 1.2345 }))];
+  while (trial.length) {
+    const problem = await preview(trial);
+    if (!problem) break;
+    const name = /\/variables\/(.*)$/.exec(problem.path ?? "")?.[1];
+    const row = rows.find(row => row.name === name && row.change !== "same" && !problems.has(row.line));
+    if (!row) return { problems, other: problem };
+    if (refusedName(problem)) {
+      problems.set(row.line, { message: variableNameProblem(problem) });
+      trial = trial.filter(op => op.name !== name);
+    } else {
+      problems.set(row.line, formulaProblem(problem, String(row.op.value), name));
+      trial = trial.map(op => op.name === name ? { ...op, value: 1.2345 } : op);
     }
   }
-  return { ops, problems };
-}
-
-export function pastedRowsText(problems) {
-  return ["붙여넣은 변수를 추가하지 않았습니다.",
-    ...problems.map(({ line, name, message }) => `${line}번째 줄${name ? ` (${name})` : ""}: ${message}`)].join("\n");
+  return { problems };
 }
 
 // A field may change owner while its submission is still queued. Only the current

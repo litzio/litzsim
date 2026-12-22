@@ -22,7 +22,7 @@ import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
 import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
-import { VariableTable } from "./variable-table.jsx";
+import { VariablePanel } from "./variable-panel.jsx";
 import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
@@ -418,6 +418,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { leftView, propertiesOpen, collapsedGroups } = panels;
   const leftPanelId = React.useId();
   const [variablesWide, setVariablesWide] = useState(false);
+  const [variableSelection, setVariableSelection] = useState(undefined);
   const [widthPreview, setWidthPreview] = useState(null);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
   const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
@@ -430,12 +431,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   const sweepPanel = leftView === "sweep";
   const variablesCoverCanvas = sweepPanel ? sweepWide : leftView === "variables" && variablesWide;
   const variablePanel = leftView === "variables" || sweepPanel || leftView === "ac";
-  const widthKey = variablePanel ? "variablesWidth" : "leftWidth";
+  // The list needs less room than the two sweeps, which keep the width stored before it.
+  const widthKey = leftView === "variables" ? "variableListWidth" : variablePanel ? "variablesWidth" : "leftWidth";
   const preferredWidth = widthPreview ?? panels[widthKey];
   const leftPanelStyle = {
     ...styles.library,
-    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 350 : variablePanel ? variableWidth : sidebarWidth),
-    minWidth: variablePanel ? "calc(var(--layout-sidebar-width) + var(--layout-sidebar-width-narrow))" : "var(--layout-sidebar-width-narrow)",
+    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 350 : leftView === "variables" ? 260 : sidebarWidth),
+    minWidth: leftView === "variables" ? sidebarWidth : "var(--layout-sidebar-width-narrow)",
   };
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
@@ -658,6 +660,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function commit(next, history, redoHistory = [], edit) {
     if (!edit) setRestoreVersion(version => version + 1);
+    const { variableRename } = next;
+    if (variableRename) setVariableSelection(current => current === variableRename.name ? variableRename.newName : current);
     setVariableDrafts(drafts => edit || next.variableRename
       ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit?.activeName, next.variableRename)
       : pruneVariableDrafts(drafts, next.layout.variables));
@@ -683,7 +687,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     setImportSubcircuit(null);
     setDefinitionInUse(null);
     lastActiveAt.current = Date.now();
-    if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
+    if (!sameFile(nextFile, latest.current.storage.file)) {
+      setVariableDrafts(new Map());
+      setVariableSelection(undefined);
+    }
     commit(next, []);
     updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
     setDiskProblem("");
@@ -790,6 +797,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     fitPending.current = true;
     setSelected(EMPTY_SELECTION);
     setVariableDrafts(new Map());
+    setVariableSelection(undefined);
     setNameEdit(null);
     setTransferEditId(null);
     setQuickInsert(null);
@@ -1222,6 +1230,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
   });
   // Popovers are outside the screen root. Variable drafts survive closing the table.
+  latest.current.variableDrafts = variableDrafts;
   latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit);
 
   useEffect(() => {
@@ -1445,6 +1454,9 @@ export function Editor({ ui, adapter, fileOpen }) {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
         }));
       }
+      // The refused value can belong to a variable that is no longer the selected one.
+      const [refused] = [...latest.current.variableDrafts].find(([name, draft]) => name !== undefined && draft.failure?.action === "edit") ?? [];
+      if (refused) setVariableSelection(refused);
     } catch (failure) {
       setError(failureText(failure));
     } finally {
@@ -1532,6 +1544,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
     if (action === "stop") stopRun(current);
     if (action === "start") startRun();
+  }
+
+  // Pressing the button applied the value on blur. Return there so the next value can be typed.
+  const valueField = useRef(null);
+  function runFromValue(event) {
+    const field = event.detail ? valueField.current : null;
+    activateRun(event);
+    if (!field?.isConnected) return;
+    field.focus({ preventScroll: true });
+    field.select();
   }
 
   useEffect(() => {
@@ -2523,7 +2545,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}
         disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
-        title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
+        title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
+        onPointerDown={() => { valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']"); }}
+        onClick={runFromValue} />
       <RunStatus ui={ui} run={shownRun} display={display} />
       {ac.active && <ui.Status label={ac.label} />}
       {!ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
@@ -2593,10 +2617,10 @@ export function Editor({ ui, adapter, fileOpen }) {
               configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
-            style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
-            <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+            style={{ ...leftPanelStyle, ...(variablesWide && { minWidth: variableWidth, flex: 1, borderRight: "none" }) }}>
+            <VariablePanel key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
-              panels={panels} updatePanels={updatePanels}
+              panels={panels} updatePanels={updatePanels} selection={variableSelection} setSelection={setVariableSelection}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
@@ -2716,7 +2740,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           </span> : <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
             : ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
-            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>}
+            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}

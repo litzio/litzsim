@@ -814,7 +814,7 @@ export const VIEW_KEY = "editorView";
 export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수", sweep: "스윕", ac: "AC 스윕" };
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
-  collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
+  collapsedExamples: Object.freeze([]), leftWidth: null, variableListWidth: null, variablesWidth: null,
   collapsedVariables: Object.freeze([]), showVariableNames: false,
 });
 const MAX_COLLAPSED = 64;
@@ -843,6 +843,7 @@ export function viewSettings(stored) {
     collapsedVariables: collapsed(value.collapsedVariables).filter(id => id === "number" || id === "transfer"),
     showVariableNames: value.showVariableNames === true,
     leftWidth: width(value.leftWidth),
+    variableListWidth: width(value.variableListWidth),
     variablesWidth: width(value.variablesWidth),
   };
 }
@@ -990,6 +991,7 @@ export function coreCall(invoke) {
       error.relatedIds = response?.error?.relatedIds;
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;
+      error.expression = response?.error?.expression;
       error.uses = response?.error?.uses;
       error.phaseMarginRange_deg = response?.error?.phaseMarginRange_deg;
       error.paths = response?.error?.paths;
