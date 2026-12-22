@@ -49,7 +49,7 @@ export function writeCases(work) {
   // The controller block X2 samples at the PWM inside the block X1.
   apply("clocked", [{ op: "createSubcircuit", name: "Modulator", ids: ["PWM"] }]);
   apply("clocked", [{ op: "createSubcircuit", name: "Controller",
-    ids: ["REF", "ERR_V", "PI_V", "I_REF", "ERR_I", "PI_I", "ZOH_I", "ZOH_V", "Tag_iL_2", "Tag_vout_2"] }]);
+    ids: ["REF", "ERR_V", "PI_V", "I_REF", "ERR_I", "PI_I", "ZOH_I", "ZOH_V"] }]);
 }
 
 /** Open a case in its own tab. */
