@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
-import { addRowKeys, canEditPartValues, clearedValue, dismissPartValues, partDismissals, fieldKeys, pastedRowsText, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText } from "./field-edits.js";
-import { arrayText, clockParameterOps, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
+import { addVariableKeys, canEditPartValues, clearedValue, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
+import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
@@ -488,14 +488,14 @@ test("a queued value edit cannot recreate a deleted variable", async () => {
   assert.deepEqual(queuedFieldOps(added, before.document, [], { sheet: removed, history }), added);
 });
 
-test("the new variable row adds on Tab only when filled and lets a composition finish", () => {
+test("a new variable adds on Tab only when filled and lets a composition finish", () => {
   const calls = [];
   const key = (key, extra = {}) => {
     const event = { key, shiftKey: false, nativeEvent: { isComposing: false }, keyCode: 0, ...extra,
       preventDefault() { this.prevented = true; } };
     return event;
   };
-  const filled = addRowKeys(() => calls.push("submit"), () => calls.push("cancel"), true);
+  const filled = addVariableKeys(() => calls.push("submit"), () => calls.push("cancel"), true);
   const tab = key("Tab");
   filled(tab);
   assert.deepEqual([calls, tab.prevented], [["submit"], true]);
@@ -507,20 +507,265 @@ test("the new variable row adds on Tab only when filled and lets a composition f
   filled(key("Enter", { nativeEvent: { isComposing: true } }));
   assert.deepEqual([calls.length, composing.prevented], [1, true]);
   const empty = key("Tab");
-  addRowKeys(() => calls.push("submit"), null, false)(empty);
+  addVariableKeys(() => calls.push("submit"), null, false)(empty);
   assert.deepEqual([calls.length, empty.prevented], [1, undefined]);
 });
 
-test("pasted spreadsheet rows become variables only when every row is valid", () => {
-  assert.equal(pastedVariableRows("Cr\t22n"), null);
-  assert.equal(pastedVariableRows("Cr\t22n\r\n\r\n"), null);
-  const rows = pastedVariableRows("Cr\t22n\r\n\r\nLm\t 50u \t\nn\t8\n");
-  assert.deepEqual(rows.map(({ line, name, value }) => [line, name, value]), [[1, "Cr", "22n"], [3, "Lm", "50u"], [4, "n", "8"]]);
-  const accepted = pastedVariableEdits({ Vin: {} }, rows);
-  assert.deepEqual(accepted, { ops: [
-    { op: "setVariable", name: "Cr", value: "22n" }, { op: "setVariable", name: "Lm", value: "50u" },
-    { op: "setVariable", name: "n", value: 8 }], problems: [] });
-  const refused = pastedVariableEdits({ Vin: {} }, pastedVariableRows("a\t1\nVin\t2\na\t3\nk\nx\t1\t2\n\t4"));
-  assert.deepEqual(refused.problems.map(({ line, name }) => [line, name]), [[2, "Vin"], [3, "a"], [4, "k"], [5, "x"], [6, ""]]);
-  assert.match(pastedRowsText(refused.problems), /^붙여넣은 변수를 추가하지 않았습니다\.\n2번째 줄 \(Vin\): 이미 정의된/);
+test("pasted lines become one checked edit, or none when any line is wrong", async () => {
+  const lines = "Cr = 22n  # 공진 커패시터\r\n\r\n# 설명\r\n Lm=\t50u \r\nVin = 24\nk = Cr*2\nn=8";
+  assert.deepEqual(pastedVariableRows(lines).map(({ line, name, value }) => [line, name, value]),
+    [[1, "Cr", "22n"], [4, "Lm", "50u"], [5, "Vin", "24"], [6, "k", "Cr*2"], [7, "n", "8"]]);
+  assert.deepEqual(pastedVariableRows("Cr\t22n\nLm\t 50u \t\n", true).map(({ name, value }) => [name, value]), [["Cr", "22n"], ["Lm", "50u"]]);
+  // A formula that spans lines stays an ordinary paste in the formula field.
+  for (const [text, cells] of [["a\n + b"], ["Cr\t22n", true], ["Cr\t22n\r\n\r\n", true], ["=A1*2"]]) {
+    assert.equal(pastedVariableRows(text, cells), null);
+  }
+
+  const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const before = await apply(opened, [{ op: "setVariable", name: "Vin", value: 12 }, { op: "setVariable", name: "n", value: 8 }]);
+  const preview = async ops => (await send("preview", { document: before.document, expectedRevision: before.revision, ops })).error;
+  const check = async (text, cells) => {
+    const edits = pastedVariableEdits(before.layout.variables, pastedVariableRows(text, cells));
+    return { edits, ...await checkPastedEdits(edits, preview) };
+  };
+  const accepted = await check("k = Cr*2\n" + lines.replace("k = Cr*2\n", ""));
+  assert.equal(accepted.problems.size, 0, "a row can use a later row");
+  assert.deepEqual(accepted.edits.rows.map(({ name, change, previous }) => [name, change, previous]),
+    [["k", "added", undefined], ["Cr", "added", undefined], ["Lm", "added", undefined], ["Vin", "changed", "12"], ["n", "same", "8"]]);
+  const after = await apply(before, accepted.edits.ops);
+  assert.equal(after.document.variables.Vin, 24);
+
+  const refused = await check("a = 1+\nVin 3\na = 2\nb = 2*이득\nsin = 1\nc = a*b\nd =\ne = d\n");
+  assert.deepEqual([...refused.problems].sort(([a], [b]) => a - b).map(([line, { message, start }]) => [line, start, message.slice(0, 12)]), [
+    [1, 2, "숫자, 이름 또는 여는"], [2, undefined, "‘이름 = 수식’으로 "], [3, undefined, "1번째 줄에 같은 이름"], [4, 2, "수식에 쓸 수 없는 글"],
+    [5, undefined, "예약어이거나 변수 이름"], [7, undefined, "수식 또는 값을 입력하"],
+  ]);
+  assert.equal(refused.other, undefined);
+  for (const [text, expected] of [["inf = 3\nh = 1+", ["예약어이거나 변수 이름", "숫자, 이름 또는 여는"]], ["g = inf", ["inf는 PI·리미터와"]]]) {
+    const { problems } = await check(text);
+    assert.deepEqual([...problems.keys()].sort().map(line => problems.get(line).message.slice(0, 12)), expected);
+  }
+  const columns = await check("a\t1\nk\nx\t1\t2\n\t4\n= 5", true);
+  assert.deepEqual([...columns.problems.keys()].sort(), [2, 3, 4, 5], "a missing value, three columns and two empty names");
+  assert.match(columns.problems.get(3).message, /두 칸만/);
+  assert.match(columns.problems.get(4).message, /이름을 입력/);
+
+  // A row that reads a wrong row is judged only once that row is right; its own mistakes still count.
+  const wrongLines = text => check(text).then(({ problems, other }) => [[...problems.keys()].sort(), other]);
+  assert.deepEqual(await wrongLines("aa=1+\nbb=1/(aa-1.2345)\ncc=1/(bb-1.2345)"), [[1], undefined]);
+  assert.deepEqual(await wrongLines("aa=2\nbb=1/(aa-1.2345)"), [[], undefined]);
+  assert.deepEqual(await wrongLines("aa=1+\nbb=1/(aa-1.2345)\ncc=aa*\ndd=1/0"), [[1, 3, 4], undefined]);
+  assert.deepEqual(await wrongLines("sin=1\nbb=sin+1\ncc=2"), [[1, 2], undefined], "a function without its call is wrong on its own");
+});
+
+/** The editor's queue, drafts and working copy around the real core. */
+async function draftEditor(variables) {
+  const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const initial = await apply(opened, Object.entries(variables).map(([name, value]) => ({ op: "setVariable", name, value })));
+  const editor = { sheet: initial, history: [], drafts: new Map(), hold: Promise.resolve(), waiting: 0 };
+  const commits = fieldCommits(change => { editor.waiting += change; });
+  let queue = Promise.resolve();
+  const edits = variableSubmissions({
+    store: { get: () => editor.drafts, update: change => { editor.drafts = change(editor.drafts); } },
+    snapshot: () => ({ sheet: editor.sheet, history: editor.history }),
+    track: outcome => { commits.run(outcome, () => outcome.then(() => true)); },
+    apply(ops, typed) {
+      const { hold } = editor;
+      return queue = queue.then(async () => {
+        await hold;
+        const before = editor.sheet;
+        try {
+          const response = await send("apply", { document: before.document, expectedRevision: before.revision,
+            ops: queuedFieldOps(ops, typed.sheet.document, typed.history, editor) });
+          if (!response.ok) throw response.error;
+          const next = { document: response.document, revision: response.layout.revision, layout: response.layout, receipt: response.receipt };
+          const variableRename = ops[0].op === "renameVariable" ? ops[0] : undefined;
+          editor.drafts = pruneVariableDraftsAfterEdit(editor.drafts, next.layout.variables, undefined, variableRename);
+          editor.history = [...editor.history, { previous: before.document, next: next.document, receipt: next.receipt, variableRename }];
+          editor.sheet = next;
+          return { variables: next.layout.variables };
+        } catch (problem) {
+          return { problem };
+        }
+      });
+    },
+  });
+  const type = (name, fields) => {
+    editor.drafts = updateVariableDraft(editor.drafts, name, editor.sheet.layout.variables[name], previous => ({ ...previous, failure: null, ...fields }));
+  };
+  // What a toolbar command does: null when it may go on.
+  const command = async () => {
+    const submitted = edits.submitAll();
+    await commits.accepted();
+    return submitted;
+  };
+  const source = name => editor.sheet.document.variables[name];
+  return Object.assign(editor, { ...edits, type, command, source });
+}
+
+test("a command applies every variable draft left behind, and a refused one keeps blocking it", async () => {
+  const editor = await draftEditor({ Kp: 2, Ki: 3, G: "Ki*2" });
+  editor.type("Kp", { draft: "Ki + 1" });
+  editor.type("Ki", { draft: "7", rename: "Kint" });
+  editor.type(undefined, { newName: "half" });
+  assert.equal(await editor.command(), null);
+  assert.deepEqual(["Kp", "Kint", "G"].map(editor.source), ["Kint + 1", 7, "Kint*2"]);
+  assert.equal(editor.history.length, 2, "the values are one edit");
+  assert.deepEqual([...editor.drafts.keys()], [undefined], "a new variable that was never added stays a draft");
+
+  editor.type("G", { draft: "1+" });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { name, problem } = await editor.command();
+    assert.equal(name, "G");
+    assert.equal(problem.expression.start, 2);
+    assert.equal(editor.drafts.get("G").failure.problem, problem);
+  }
+  editor.type("G", { draft: " " });
+  assert.equal((await editor.command()).name, "G");
+  editor.type("G", { draft: "Kint*2", rename: "Kp" });
+  assert.equal((await editor.command()).name, "G");
+  assert.match(editor.drafts.get("G").renameError, /이미 정의된/);
+  editor.type("G", { rename: "G" });
+  assert.equal(await editor.command(), null);
+});
+
+test("a command adds a new variable once it has a name and a value", async () => {
+  const editor = await draftEditor({ Kp: 2 });
+  editor.type(undefined, { newName: "gain", draft: "2*Kp" });
+  editor.type("Kp", { draft: "gain0 + 1" });
+  assert.equal((await editor.command()).name, "Kp");
+  editor.type("Kp", { draft: "3" });
+  assert.equal(await editor.command(), null);
+  assert.deepEqual([editor.source("gain"), editor.source("Kp"), editor.drafts.size], ["2*Kp", 3, 0]);
+
+  // Neither a wrong formula nor a name in use loses what was typed or lets the command go on.
+  for (const fields of [{ newName: "wrong", draft: "1+" }, { newName: "Kp", draft: "5" }]) {
+    editor.type(undefined, fields);
+    const refused = await editor.command();
+    assert.deepEqual([refused.name, refused.explained], [undefined, true]);
+    const { newName, draft } = editor.drafts.get(undefined);
+    assert.deepEqual({ newName, draft }, fields);
+  }
+  assert.equal(editor.source("Kp"), 3);
+
+  editor.type(undefined, { newName: "late", draft: "1" });
+  const command = editor.command();
+  editor.type(undefined, { newName: "later" });
+  assert.equal(await command, null);
+  assert.deepEqual([editor.source("late"), editor.drafts.get(undefined).newName], [1, "later"], "text typed while it was added stays");
+});
+
+test("every variable edit on its way counts as unsaved, and a command waits for it and stops if it is refused", async () => {
+  const rows = text => pastedVariableRows(text);
+  const paths = {
+    add: (editor, wrong) => {
+      editor.type(undefined, { newName: "gain", draft: wrong ? "1+" : "2*Kp" });
+      return editor.add();
+    },
+    value: (editor, wrong) => {
+      editor.type("Kp", { draft: wrong ? "1+" : "5" });
+      return editor.submit("Kp", "value");
+    },
+    name: (editor, wrong) => {
+      editor.type("Kp", { rename: wrong ? "Ki" : "Kq" });
+      return editor.submit("Kp", "name");
+    },
+    remove: (editor, wrong) => editor.remove(wrong ? "Kp" : "Ki"),
+    paste: (editor, wrong) => {
+      const pasted = rows("a = 1\nb = 2");
+      editor.type(undefined, { pasted });
+      return editor.paste(pasted, [{ op: "setVariable", name: "a", value: wrong ? "1+" : 1 }]);
+    },
+  };
+  const left = {
+    add: draft => [draft.newName, draft.draft, draft.failure.action], value: draft => [draft.draft, draft.failure.action],
+    name: draft => [draft.rename, /이미 정의된/.test(draft.renameError)], remove: draft => [draft.failure.action, draft.failure.problem.reason],
+    paste: draft => [draft.pasted.length],
+  };
+  const expected = { add: ["gain", "1+", "edit"], value: ["1+", "edit"], name: ["Ki", true], remove: ["delete", "inUse"], paste: [2] };
+  for (const [path, begin] of Object.entries(paths)) for (const wrong of [false, true]) {
+    const editor = await draftEditor({ Kp: 2, Ki: "Kp*3" });
+    const label = `${path} ${wrong ? "refused" : "accepted"}`;
+    const { revision } = editor.sheet;
+    const gate = Promise.withResolvers();
+    editor.hold = gate.promise;
+    begin(editor, wrong);
+    assert.equal(hasUnsavedWork(revision, { disk: { revision } }, { waiting: editor.waiting > 0, variableDrafts: editor.drafts }), true, label);
+    let settled = false;
+    const command = editor.command().finally(() => { settled = true; });
+    await new Promise(setImmediate);
+    assert.equal(settled, false, label + " is waited for");
+    gate.resolve();
+    const refused = await command;
+    assert.equal(editor.waiting, 0, label);
+    if (wrong) {
+      const at = path === "add" || path === "paste" ? undefined : "Kp";
+      assert.deepEqual([refused.name, refused.explained], [at, path !== "paste"], label);
+      assert.deepEqual(left[path](editor.drafts.get(at)), expected[path], label);
+      assert.equal(editor.sheet.revision, revision, label);
+    } else {
+      assert.equal(refused, null, label);
+      assert.equal(editor.drafts.size, 0, label);
+      assert.notEqual(editor.sheet.revision, revision, label);
+    }
+  }
+});
+
+test("queued additions that are refused all come back, and a refused value is found after its rename", async () => {
+  const editor = await draftEditor({ Kp: 2 });
+  for (const [newName, draft] of [["a", "1+"], ["b", "2+"], ["c", "3+"]]) {
+    editor.type(undefined, { newName, draft });
+    editor.add();
+  }
+  assert.equal((await editor.command()).name, undefined);
+  const { newName, draft, notice } = editor.drafts.get(undefined);
+  assert.deepEqual([newName, draft], ["a", "1+"]);
+  assert.match(notice, /b = 2\+.*c = 3\+/);
+  editor.drafts = new Map();
+
+  editor.type("Kp", { draft: "1+", rename: "Kq" });
+  const refused = await editor.command();
+  assert.equal(refused.name, "Kq");
+  assert.equal(editor.drafts.get("Kq").draft, "1+");
+});
+
+test("an earlier outcome keeps the text typed after it was submitted", async () => {
+  const editor = await draftEditor({ Kp: 2 });
+  const hold = () => {
+    const gate = Promise.withResolvers();
+    editor.hold = gate.promise;
+    return gate.resolve;
+  };
+  const enter = text => {
+    editor.type("Kp", { draft: text });
+    return editor.submit("Kp", "value");
+  };
+  let release = hold();
+  let first = enter("9");
+  assert.equal(editor.submit("Kp", "value"), undefined, "Enter again sends nothing");
+  editor.type("Kp", { draft: "10" });
+  release();
+  await first;
+  assert.equal(editor.source("Kp"), 9);
+  assert.equal(editor.drafts.get("Kp").draft, "10");
+  assert.equal(editor.drafts.get("Kp").base, editor.sheet.layout.variables.Kp);
+  assert.equal(await editor.command(), null);
+  assert.equal(editor.source("Kp"), 10);
+  assert.equal(editor.drafts.size, 0);
+
+  // Typing the old value again is an edit too, and an earlier refusal does not block a later value.
+  for (const [submitted, next] of [["11", "10"], ["1+", "12"]]) {
+    release = hold();
+    first = enter(submitted);
+    editor.type("Kp", { draft: next });
+    const command = editor.command();
+    release();
+    assert.equal(await command, null);
+    assert.equal(editor.source("Kp"), Number(next));
+    assert.equal(editor.drafts.size, 0);
+  }
+
+  // Undo and outside changes still discard a draft that nothing submitted.
+  editor.type("Kp", { draft: "13" });
+  assert.equal(pruneVariableDrafts(editor.drafts, { Kp: { source: 1, value: 1 } }).size, 0);
 });

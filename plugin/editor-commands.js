@@ -1,5 +1,5 @@
 import { repeatSettings } from "./compensator.js";
-import { failureText, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
+import { failureText, hasUnsavedWork, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
 import { activeRun, observeRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 // File-bound tabs keep the Host's exact spelling of the path.
@@ -121,8 +121,8 @@ export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, ad
     }
   }, "저장");
   // A queued edit may have arrived while the core was writing the saved snapshot.
-  const { sheet: current, storage } = latest.current;
-  return Boolean(saved && waiting.current === 0 && !isDiskDirty(current.revision, storage));
+  const { sheet: current, storage, variableDrafts } = latest.current;
+  return Boolean(saved && waiting.current === 0 && !hasUnsavedWork(current.revision, storage, { variableDrafts }));
 }
 
 export async function runTuningCommand(message, {

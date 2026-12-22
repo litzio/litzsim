@@ -116,7 +116,8 @@ export function ownsEditingKeys(target) {
 }
 
 /** A blur can start an edit before the toolbar receives the click. Keep its outcome
- * until the toolbar has seen it or the user replaces or leaves the draft. */
+ * until the toolbar has seen it or the user replaces or leaves the draft. `changed` hears +1 and -1
+ * as each edit starts and settles, and 0 when a draft is replaced. */
 export function fieldCommits(changed = () => {}) {
   const edits = new Map();
   const pending = new Set();
@@ -133,13 +134,15 @@ export function fieldCommits(changed = () => {}) {
       }).finally(() => {
         entry.pending = false;
         pending.delete(entry.result);
+        changed(-1);
       });
       pending.add(entry.result);
+      changed(1);
       return entry.result;
     },
     clear(field) {
       edits.delete(field);
-      changed();
+      changed(0);
     },
     refused: () => [...edits.values()].find(({ pending, info }) => !pending && info)?.info,
     async accepted() {
@@ -179,7 +182,7 @@ export function updateVariableDraft(drafts, name, base, update) {
   const edited = next && (name === undefined
     ? next.newName || next.draft
     : (next.rename ?? name) !== name || (next.draft !== undefined && next.draft !== String(base.source)));
-  if (next && (edited || next.failure || next.pending || next.attempted || next.notice)) {
+  if (next && (edited || next.failure || next.pending || next.attempted || next.notice || next.pasted)) {
     changed.set(name, name === undefined ? next : { ...next, base });
   } else changed.delete(name);
   return changed;
@@ -232,6 +235,20 @@ export function isDirty(revision, savedRevision) {
 
 export function isDiskDirty(revision, { disk }) {
   return Boolean(disk && isDirty(revision, disk.revision));
+}
+
+/** Whether a draft holds an edit to lose. A new variable needs both its name and value to be one. */
+export function editsVariable(name, { base, rename = name, newName = "", draft }) {
+  return name === undefined ? Boolean(newName.trim() && draft?.trim())
+    : rename !== name || (draft !== undefined && draft !== String(base.source));
+}
+
+/**
+ * What closing the circuit would lose: accepted edits, edits on their way and drafts left in fields.
+ * `waiting` tells whether an edit is on its way. Every kind of draft that outlives its field belongs here.
+ */
+export function hasUnsavedWork(revision, storage, { waiting, variableDrafts }) {
+  return waiting || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
 }
 
 export function diskChange(revision, storage, opened) {
@@ -832,7 +849,7 @@ export const VIEW_KEY = "editorView";
 export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수", sweep: "스윕", ac: "AC 스윕" };
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
-  collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
+  collapsedExamples: Object.freeze([]), leftWidth: null, variableListWidth: null, variablesWidth: null,
   collapsedVariables: Object.freeze([]), showVariableNames: false,
 });
 const MAX_COLLAPSED = 64;
@@ -861,6 +878,7 @@ export function viewSettings(stored) {
     collapsedVariables: collapsed(value.collapsedVariables).filter(id => id === "number" || id === "transfer"),
     showVariableNames: value.showVariableNames === true,
     leftWidth: width(value.leftWidth),
+    variableListWidth: width(value.variableListWidth),
     variablesWidth: width(value.variablesWidth),
   };
 }
