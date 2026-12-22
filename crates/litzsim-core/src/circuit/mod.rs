@@ -6,6 +6,7 @@ mod edit;
 mod expression;
 mod facts;
 mod file;
+mod input_list;
 mod library;
 pub(crate) mod math_block;
 mod migration;
@@ -13,7 +14,6 @@ mod part_catalog;
 mod part_state;
 pub mod step;
 mod subcircuit;
-mod sum;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -36,6 +36,7 @@ pub(crate) use facts::{reach::signal_path, timing};
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
 pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot, write_export};
+pub(crate) use input_list::InputList;
 pub(crate) use library::PinKind;
 pub use library::{
     Measurement, PART_KINDS, PartDefinition, PartKind, RecordQuantity, part_definition,
@@ -45,7 +46,6 @@ pub use part_catalog::{PartInfo, TransformerConvention, part_info};
 pub(crate) use part_catalog::{has_value_label, parameter_unit};
 pub(crate) use subcircuit::Block;
 pub use subcircuit::{InstanceInfo, PortInfo, SubcircuitInfo, VariableInfo};
-pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
 pub use variables::{EvaluatedParameters, TransferDisplay, Variable, VariableValue};
 
@@ -91,7 +91,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 27;
+const FILE_VERSION: i32 = 28;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,10 +236,15 @@ impl Error {
     }
 
     pub fn unknown_part_type(kind: &str) -> Self {
-        Self::invalid(kind, "unknown part type").with_part_types()
+        Self::invalid(kind, "unknown part type").with_part_types(kind)
     }
 
-    fn with_part_types(self) -> Self {
+    fn with_part_types(mut self, kind: &str) -> Self {
+        if kind == migration::DIVIDE {
+            self = self.with_hint(
+                "Use multiply with inputs \"*/\": in1 is the numerator and in2 the denominator",
+            );
+        }
         self.with_candidates(Candidates::PartTypes {
             valid_part_types: PART_KINDS,
         })
@@ -562,9 +567,12 @@ pub(crate) fn theta_output_enabled(parameters: &BTreeMap<String, Value>) -> bool
 }
 
 impl Part {
-    pub(crate) fn sum(&self) -> Option<Sum> {
-        (self.kind.known() == Some(PartKind::Sum))
-            .then(|| Sum::read("sum", &self.parameters).expect("validated sum"))
+    pub(crate) fn input_list(&self) -> Option<InputList> {
+        let kind = self
+            .kind
+            .known()
+            .filter(|&kind| InputList::supports(kind))?;
+        Some(InputList::read(kind, kind.as_str(), &self.parameters).expect("validated input list"))
     }
 
     pub(crate) fn pins(&self) -> Vec<(Cow<'static, str>, [i32; 2], PinKind)> {
@@ -589,8 +597,8 @@ impl Part {
                 .chain([("out".into(), [1, 0], PinKind::SignalOutput)])
                 .collect();
         }
-        if let Some(sum) = self.sum() {
-            return sum
+        if let Some(list) = self.input_list() {
+            return list
                 .ports()
                 .enumerate()
                 .map(|(index, (_, offset))| {
@@ -602,7 +610,7 @@ impl Part {
                 })
                 .chain([(
                     "out".into(),
-                    [sum.output_column(), 0],
+                    [list.output_column(), 0],
                     PinKind::SignalOutput,
                 )])
                 .collect();
@@ -999,7 +1007,7 @@ pub(crate) struct LayoutPart<'a> {
     pub kind: PartKind,
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
-    pub sum: Option<Sum>,
+    pub input_list: Option<InputList>,
     pub math_input_count: Option<usize>,
     pub show_name: bool,
     pub show_value: bool,
@@ -1020,7 +1028,7 @@ impl Document {
             kind: part.kind(),
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
-            sum: part.sum(),
+            input_list: part.input_list(),
             math_input_count: part.math_input_count(),
             show_name: caption_is_visible(&part.show_name),
             show_value: caption_is_visible(&part.show_value),
@@ -1077,6 +1085,9 @@ impl Document {
         let (bytes, upgraded_from) = migration::upgrade(bytes)?;
         let mut circuit: Circuit = serde_json::from_slice(&bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
+        if upgraded_from.is_some_and(|version| version < 28) {
+            circuit.merge_products()?;
+        }
         for source in circuit.variables.values_mut().chain(
             circuit
                 .subcircuits
@@ -1210,8 +1221,8 @@ impl Document {
             // can have variables of the same names that affect the result.
             if subcircuit::is_port(&part.kind) {
                 part.parameters.remove("side");
-            } else if part.kind.known() == Some(PartKind::Sum) {
-                part.parameters.remove("iconShape");
+            } else if part.kind.known().is_some_and(InputList::supports) {
+                part.parameters.remove(input_list::ICON_SHAPE);
             }
         }
         circuit
@@ -1442,7 +1453,7 @@ impl Circuit {
             }
             let definition = part.kind.definition().ok_or_else(|| {
                 Error::invalid(id, format!("unsupported part type: {}", part.kind))
-                    .with_part_types()
+                    .with_part_types(part.kind.as_str())
             })?;
             let kind = definition.kind;
             part_catalog::validate_state(id, kind, part.state)?;
@@ -1500,8 +1511,8 @@ impl Circuit {
                     validate_part_clock(id, part)?;
                     continue;
                 }
-                PartKind::Sum => {
-                    Sum::read(id, &part.parameters)?;
+                PartKind::Sum | PartKind::Multiply => {
+                    InputList::read(kind, id, &part.parameters)?;
                     continue;
                 }
                 PartKind::MathFunction => {
@@ -1548,8 +1559,6 @@ impl Circuit {
                 | PartKind::Constant
                 | PartKind::Step
                 | PartKind::Ramp
-                | PartKind::Multiply
-                | PartKind::Divide
                 | PartKind::Atan2
                 | PartKind::AbcToAlphaBeta
                 | PartKind::AlphaBetaToAbc
@@ -1649,7 +1658,12 @@ impl Circuit {
         {
             if matches!(
                 part.kind.known(),
-                Some(PartKind::Sum | PartKind::MathFunction | PartKind::Subcircuit)
+                Some(
+                    PartKind::Sum
+                        | PartKind::Multiply
+                        | PartKind::MathFunction
+                        | PartKind::Subcircuit
+                )
             ) || matches!(pin, "zero" | "theta")
             {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
@@ -1667,6 +1681,12 @@ impl Circuit {
                 Error::invalid(
                     terminal,
                     format!("Cannot connect hidden terminal {terminal} unless {condition}"),
+                )
+            } else if part.kind.known() == Some(PartKind::Multiply)
+                && matches!(pin, "a" | "b" | "num" | "den")
+            {
+                Error::invalid(terminal, "unknown terminal").with_hint(
+                    "Inputs of multiply are numbered: use in1 for a or num, and in2 for b or den",
                 )
             } else {
                 Error::invalid(terminal, "unknown terminal")

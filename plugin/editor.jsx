@@ -3,7 +3,7 @@ import { fileCommands, openExamples, pickerStart, runCommands, runTuningCommand,
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
-import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf, tileId } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
@@ -796,7 +796,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   useEffect(() => {
     if (!ready) return;
-    const types = libraryCategories(sheet.layout).flatMap(group => group.parts.map(part => part.type));
+    const types = libraryCategories(sheet.layout).flatMap(group => group.parts.map(({ id, type, inputs }) => id ? { id, type, inputs } : type));
     perform(async () => {
       const symbols = await adapter.call("librarySymbols", { types });
       setPreviews(symbols.previews);
@@ -1973,10 +1973,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     return gridOf(sceneFromClient(box.left + box.width / 2, box.top + box.height / 2) ?? [0, 0]);
   }
 
-  async function place(type, grid, definition) {
+  async function place({ type, definition, inputs }, grid) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
-    const add = { op: "add", type, grid: at, definition };
+    const add = { op: "add", type, grid: at, definition, inputs };
     const next = await afterPartValues(() => perform(async () => {
       try {
         return await applyNow([add], { kind: "add" });
@@ -2428,7 +2428,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function insertQuickPart(part) {
     if (!part) return;
     closeQuickInsert();
-    place(part.type, quickInsert.grid, part.definition);
+    place(part, quickInsert.grid);
   }
 
   function onQuickInsertKey(event) {
@@ -2457,7 +2457,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     active.moved = true;
     const at = sceneFromClient(event.clientX, event.clientY);
     setGhost(at ? {
-      at: gridOf(at).map(value => value * GRID), label: active.part.label, symbol: previews[active.part.type]?.symbol,
+      at: gridOf(at).map(value => value * GRID), label: active.part.label, symbol: previews[tileId(active.part)]?.symbol,
     } : null);
   }
 
@@ -2467,11 +2467,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     setGhost(null);
     if (!active) return;
     if (!active.moved) {
-      place(active.part.type, freeSpot(sheet.layout, visibleCenter()), active.part.definition);
+      place(active.part, freeSpot(sheet.layout, visibleCenter()));
       return;
     }
     const at = sceneFromClient(event.clientX, event.clientY);
-    if (at) place(active.part.type, gridOf(at), active.part.definition);
+    if (at) place(active.part, gridOf(at));
   }
 
   // Tells the core whether a fragment is pasted where its sampling PWM is. The
@@ -2628,7 +2628,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (shortcut === ROTATE_SHORTCUT && transformSelection) rotateSelection();
       else if (shortcut === "F" && transformSelection) mirrorSelection("horizontal");
       else if (shortcut === "Shift+F" && transformSelection) mirrorSelection("vertical");
-      else if (BY_KEY[shortcut]) place(BY_KEY[shortcut].type);
+      else if (BY_KEY[shortcut]) place(BY_KEY[shortcut]);
       else handled = false;
     }
     if (handled) event.preventDefault();
@@ -2696,11 +2696,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
   function renderLibraryTile(part) {
-    const tile = <PartTile part={part} preview={previews[part.type]} style={styles.libraryTile}
-      data-library={part.type} data-definition={part.definition}
+    const tile = <PartTile part={part} preview={previews[tileId(part)]} style={styles.libraryTile}
+      data-library={tileId(part)} data-definition={part.definition}
       title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
       onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-      onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), part.definition); }} />;
+      onClick={event => { if (event.detail === 0) place(part, freeSpot(sheet.layout, visibleCenter())); }} />;
     return part.definition ? <ui.ContextMenu trigger={tile} actions={[
       { id: "remove-definition", label: "정의 삭제", icon: null, danger: true, disabled: busy,
         run: () => removeDefinition(part.definition) },
@@ -2726,7 +2726,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       </Heading>
       {group.open && <div id={`litzsim-library-${group.id}`} style={group.subgroups ? undefined : styles.libraryGrid}>
         {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part =>
-          <React.Fragment key={part.definition ?? part.type}>{renderLibraryTile(part)}
+          <React.Fragment key={part.definition ?? tileId(part)}>{renderLibraryTile(part)}
           {part.source && <ui.Button size="sm" variant="ghost" disabled={busy} aria-label={part.label + " 다시 가져오기"} onClick={() => startImport(part.definition)}>다시 가져오기</ui.Button>}
           </React.Fragment>)}
       </div>}
@@ -2972,7 +2972,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               <input autoFocus aria-label="삽입할 소자 검색" placeholder="소자 검색" value={quickInsert.query}
                 onChange={event => setQuickInsert(current => ({ ...current, query: event.target.value, index: 0 }))} />
               <div style={{ ...styles.libraryGrid, overflow: "auto" }}>
-                {quickParts.map((part, index) => <PartTile key={part.definition ?? part.type} part={part} preview={previews[part.type]}
+                {quickParts.map((part, index) => <PartTile key={part.definition ?? tileId(part)} part={part} preview={previews[tileId(part)]}
                   tabIndex={-1} data-quick-index={index} aria-pressed={index === quickInsert.index}
                   style={{ cursor: "pointer", outline: index === quickInsert.index ? "2px solid var(--id-color-interaction)" : undefined,
                     outlineOffset: -2 }} onMouseDown={event => event.preventDefault()} onClick={() => insertQuickPart(part)} />)}

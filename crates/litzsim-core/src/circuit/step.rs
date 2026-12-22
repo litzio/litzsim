@@ -140,10 +140,10 @@ impl<'a> Network<'a> {
                 | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
                 | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-                | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
-                | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
-                | InputPort | OutputPort | Subcircuit => {}
+                | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+                | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {}
             }
         }
         if let Some(id) = sine {
@@ -229,10 +229,10 @@ impl<'a> Network<'a> {
                 | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
                 | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
                 | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
-                | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
-                | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Limiter | Integrator | Pi
-                | MathFunction | TransferFunction | Not | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => {
+                | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+                | AlphaBetaToDq | DqToAlphaBeta | Limiter | Integrator | Pi | MathFunction
+                | TransferFunction | Not | Sin | Cos | Port | InputPort | OutputPort
+                | Subcircuit => {
                     return Ok(Input {
                         source: id,
                         scale,
@@ -326,7 +326,7 @@ impl<'a> Network<'a> {
         filters: bool,
     ) -> Result<Feedback<'a>, Error> {
         let parts = &self.numeric.0.parts;
-        let signs: Vec<_> = parts[sum].sum().unwrap().signs().collect();
+        let signs: Vec<_> = parts[sum].input_list().unwrap().signs().collect();
         let &[a, b] = signs.as_slice() else {
             return Err(refusal(sum, "errorInputs", "Expected two error inputs"));
         };

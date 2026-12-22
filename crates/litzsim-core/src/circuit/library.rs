@@ -80,10 +80,7 @@ impl PartDefinition {
     }
     pub(super) fn new_parameters(self, id: &str) -> BTreeMap<String, Value> {
         match self.kind {
-            Sum => BTreeMap::from([
-                ("inputs".into(), super::sum::DEFAULT_INPUTS.into()),
-                ("iconShape".into(), super::sum::DEFAULT_SHAPE.into()),
-            ]),
+            Sum | Multiply => super::input_list::default_parameters(self.kind),
             MathFunction => BTreeMap::from([
                 (super::math_block::INPUT_COUNT.into(), 1.0.into()),
                 (super::math_block::EXPRESSION.into(), "x1".into()),
@@ -101,25 +98,25 @@ impl PartDefinition {
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
             | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
-            | VoltageProbe | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
-            | Divide | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
-            | Gain | Limiter | Integrator | Pi | AcInjection | Not | Sin | Cos | Port
-            | InputPort | Subcircuit => self
-                .defaults
-                .iter()
-                .map(|&(key, value)| (key.to_owned(), slot_value(value)))
-                .chain(
-                    self.choices
-                        .iter()
-                        .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
-                )
-                .chain(
-                    self.arrays
-                        .iter()
-                        .filter(|(_, default)| !default.is_empty())
-                        .map(|&(key, default)| (key.to_owned(), default.to_vec().into())),
-                )
-                .collect(),
+            | VoltageProbe | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Atan2
+            | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Gain | Limiter
+            | Integrator | Pi | AcInjection | Not | Sin | Cos | Port | InputPort | Subcircuit => {
+                self.defaults
+                    .iter()
+                    .map(|&(key, value)| (key.to_owned(), slot_value(value)))
+                    .chain(
+                        self.choices
+                            .iter()
+                            .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
+                    )
+                    .chain(
+                        self.arrays
+                            .iter()
+                            .filter(|(_, default)| !default.is_empty())
+                            .map(|&(key, default)| (key.to_owned(), default.to_vec().into())),
+                    )
+                    .collect()
+            }
         }
     }
 
@@ -134,10 +131,11 @@ impl PartDefinition {
     pub(crate) fn is_control(self) -> bool {
         match self.kind {
             Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
-            | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum
-            | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-            | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not
-            | Sin | Cos => true,
+            | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
+            | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
+            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => {
+                true
+            }
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
             | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => false,
@@ -334,10 +332,8 @@ define_part_terminals! {
                 ("finalValue", 1.0),
             ],
         ),
-        Multiply("multiply", "MUL") => (&["a", "b", "out"], &[]),
-        Divide("divide", "DIV") => (&["num", "den", "out"], &[]),
+        Multiply("multiply", "MUL") | Sum("sum", "SUM") => (&["out"], &[]),
         Atan2("atan2", "ATAN2") => (&["y", "x", "out"], &[]),
-        Sum("sum", "SUM") => (&["out"], &[]),
         AbcToAlphaBeta("abcToAlphaBeta", "ABC2AB") => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
         AlphaBetaToAbc("alphaBetaToAbc", "AB2ABC") => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
         AlphaBetaToDq("alphaBetaToDq", "AB2DQ") => (&["alpha", "beta", "theta", "d", "q"], &[]),
@@ -463,7 +459,7 @@ impl PartKind {
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
             | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
-            | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+            | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
             | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
             | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
             | InputPort | OutputPort | Subcircuit => None,
@@ -481,7 +477,7 @@ impl PartKind {
             SignalVoltage | SignalCurrent => &[[0, -1], [0, 1], [-1, 0]],
             CurrentSensor => &[[-1, 0], [1, 0], [0, -1]],
             Constant | Step | Ramp => &[[1, 0]],
-            Sum => &[[1, 0]],
+            Multiply | Sum => &[[1, 0]],
             AbcToAlphaBeta => &[[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1], [1, 0]],
             AlphaBetaToAbc => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
             AlphaBetaToDq | DqToAlphaBeta => &[[-1, -1], [-1, 1], [0, 2], [1, -1], [1, 1]],
@@ -492,7 +488,7 @@ impl PartKind {
             PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
             DigitalPwm => &[[-1, 0], [1, -1], [1, 1]],
             Carrier => &[[1, 0]],
-            Comparator | Multiply | Divide | Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
+            Comparator | Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
             // The inside of the definition lies on the terminal side.
             Port | InputPort => &[[1, 0]],
             OutputPort => &[[-1, 0]],
@@ -511,8 +507,8 @@ impl PartKind {
                 | TimedSwitch | SignalVoltage | SignalCurrent => Some([pins[0], pins[1]]),
                 IdealTransformer | Ground | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
                 | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
-                | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
+                | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
                 | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
                 | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
                     None
@@ -525,10 +521,10 @@ impl PartKind {
                 | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
                 | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-                | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
-                | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
-                | InputPort | OutputPort | Subcircuit => false,
+                | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+                | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => false,
             },
             duty_update_timing: (kind == DutyPwm).then_some("cycleStart"),
             choices: match kind {
@@ -545,10 +541,8 @@ impl PartKind {
                 | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
                 | DutyPwm | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-                | Multiply | Divide | Atan2 | Sum | Sampler | Gain | Limiter | Pi
-                | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Subcircuit => {
-                    &[]
-                }
+                | Multiply | Atan2 | Sum | Sampler | Gain | Limiter | Pi | MathFunction
+                | TransferFunction | AcInjection | Not | Sin | Cos | Subcircuit => &[],
             },
             arrays: if kind == TransferFunction {
                 &[
@@ -564,7 +558,7 @@ impl PartKind {
                 Label => &[PinKind::NetLabel],
                 Sine | VoltageSensor | CurrentSensor => &[Electrical, Electrical, SignalOutput],
                 Constant | Step | Ramp => &[SignalOutput],
-                Sum => &[SignalOutput],
+                Multiply | Sum => &[SignalOutput],
                 AbcToAlphaBeta | AlphaBetaToAbc => &[
                     SignalInput,
                     SignalInput,
@@ -593,7 +587,7 @@ impl PartKind {
                     SignalOutput,
                 ],
                 DigitalPwm => &[SignalInput, SignalOutput, SignalOutput],
-                Comparator | Multiply | Divide | Atan2 => &[SignalInput, SignalInput, SignalOutput],
+                Comparator | Atan2 => &[SignalInput, SignalInput, SignalOutput],
                 Nmos => &[Electrical, SignalInput, Electrical],
                 VariableResistor | SignalVoltage | SignalCurrent => {
                     &[Electrical, Electrical, SignalInput]
@@ -807,7 +801,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos
         | TimedSwitch | Pwm | DutyPwm | Comparator | Voltmeter | Ammeter | VoltageProbe
         | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
-        | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+         | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
         | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
         | Subcircuit => None,

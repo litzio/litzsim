@@ -583,7 +583,7 @@ pub(crate) fn symbol_box(
     symbols::ink_bounds(
         kind,
         placement,
-        part.sum().as_ref(),
+        part.input_list().as_ref(),
         part.math_input_count(),
         label_text,
         crate::circuit::zero_pin_enabled(&part.parameters),
@@ -609,7 +609,7 @@ pub(crate) fn series_part_overlap<'a>(
             symbols::ink_bounds(
                 part.kind,
                 part.placement,
-                part.sum.as_ref(),
+                part.input_list.as_ref(),
                 part.math_input_count,
                 label_text,
                 crate::circuit::zero_pin_enabled(part.parameters),

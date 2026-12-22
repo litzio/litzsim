@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 28,
   "subcircuits": {
     "Control": {
       "parts": {
@@ -73,7 +73,10 @@
         },
         "Iref": {
           "type": "multiply",
-          "parameters": {},
+          "parameters": {
+            "inputs": "**",
+            "iconShape": "rectangular"
+          },
           "record": {
             "output": true
           }
@@ -250,7 +253,7 @@
           "pol.p",
           "Cmp3H.minus",
           "Cmp3L.plus",
-          "Iref.a",
+          "Iref.in1",
           "Feed.in"
         ],
         "car1": [
@@ -347,7 +350,7 @@
         ],
         "conductance": [
           "G.out",
-          "Iref.b"
+          "Iref.in2"
         ]
       },
       "layout": {

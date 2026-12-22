@@ -58,8 +58,10 @@ export function parameterFields(part, symbol, info) {
         // null gives a block's variable back to its definition.
         ...(part.type === "subcircuit" ? { optional: true } : clearing(ownEntry(info?.parameters, name))),
       };
-      if (part.type === "sum") {
-        if (name === "inputs") return { ...field, label: "입력 부호", textExpression: true };
+      if (part.type === "sum" || part.type === "multiply") {
+        // Signs and operators are not one common value of a mixed selection.
+        if (name === "inputs") return part.type === "sum" ? { ...field, label: "입력 부호", textExpression: true }
+          : { ...field, label: "입력 연산", textExpression: true, match: "inputOperators" };
         if (name === "iconShape") return { ...field, label: "모양", options: [
           { value: "round", label: "원형" }, { value: "rectangular", label: "사각형" },
         ] };

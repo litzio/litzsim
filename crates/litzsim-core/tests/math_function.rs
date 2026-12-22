@@ -18,7 +18,7 @@ fn block(count: usize, expression: &str) -> Value {
 
 fn fixture() -> Value {
     json!({
-        "version":19, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
+        "version":28, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
         "parts":{
             "One":{"type":"constant","parameters":{"value":1}},
             "MATH1":block(1, "x1")
@@ -97,14 +97,13 @@ fn math_matches_the_existing_signal_blocks_and_uses_time_and_variables() {
     source["parts"]["Angle"] = json!({"type":"gain","parameters":{"gain":TAU*60.0}});
     source["parts"]["Sin"] = json!({"type":"sin","parameters":{},"record":{"output":true}});
     source["parts"]["Two"] = json!({"type":"constant","parameters":{"value":2}});
-    source["parts"]["Product"] =
-        json!({"type":"multiply","parameters":{},"record":{"output":true}});
+    source["parts"]["Product"] = json!({"type":"multiply","parameters":{"inputs":"**","iconShape":"rectangular"},"record":{"output":true}});
     source["parts"]["Amplitude"] =
         json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
     source["nets"]["time"] = json!(["Time.out", "Angle.in"]);
     source["nets"]["angle"] = json!(["Angle.out", "Sin.in", "MATH2.in1"]);
-    source["nets"]["sin"] = json!(["Sin.out", "Product.a", "MATH3.in1", "Amplitude.in"]);
-    source["nets"]["two"] = json!(["Two.out", "Product.b", "MATH3.in2"]);
+    source["nets"]["sin"] = json!(["Sin.out", "Product.in1", "MATH3.in1", "Amplitude.in"]);
+    source["nets"]["two"] = json!(["Two.out", "Product.in2", "MATH3.in2"]);
     let (waveform, warnings) =
         solver::simulate_with_warnings(&document(&source), |_| false).unwrap();
     // The sine and product start at zero without dividing by zero.
@@ -163,6 +162,7 @@ fn changing_the_input_count_preserves_connected_pins() {
             definition: None,
             clock_inputs: Default::default(),
             kind: "mathFunction".into(),
+            inputs: None,
             grid: None,
         }],
     )

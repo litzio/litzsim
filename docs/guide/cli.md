@@ -89,14 +89,14 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 | `ops.json`의 `op` | 필드 |
 | --- | --- |
-| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 블록은 `definition`과 시계 입력별 PWM `clockInputs`를 함께 적습니다. 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
+| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 블록은 `definition`과 시계 입력별 PWM `clockInputs`를 함께 적습니다. `multiply`에는 처음 입력 연산을 `inputs`로 적을 수 있습니다(생략하면 `**`, 나눗셈은 `*/`). 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
 | `move` | `id`, `grid: [x,y]` |
 | `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. 조각 밖의 PWM을 따르는 소자를 붙일 때는 선택 `documentId`와 `clocks`를 [회로 조각](#회로-조각)에 설명한 대로 적습니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |
 | `rotateGroup` | `ids` (소자 ID 배열, 하나 이상). 소자의 위치와 자세를 묶음 중심에서 시계 방향으로 90° 돌립니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
 | `mirrorGroup` | `ids` (소자 ID 배열, 하나 이상), `axis` (`horizontal` 좌우, `vertical` 상하). 소자의 위치와 자세를 묶음 중심을 지나는 축을 기준으로 뒤집습니다. |
-| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, [PI·적분기·리미터의 한계](file-format.md#제한-없는-한계)는 `"-inf"`·`"inf"`도 가능, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
+| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산·곱셈의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, [PI·적분기·리미터의 한계](file-format.md#제한-없는-한계)는 `"-inf"`·`"inf"`도 가능, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
 | `setVariable` | `name`, `value`(숫자 또는 수식 문자열) |
 | `renameLabelGroup` | 기준 라벨 `id`, 새 이름 `text`. 기준 라벨과 이름이 같은 라벨을 모두 바꿉니다. 이름 비교 시 양끝 공백을 제거하고 유니코드 소문자로 변환합니다. |
 | `renameVariable` | 현재 `name`, 새 `newName`. 새 이름은 영문자나 밑줄로 시작하고 영문자·숫자·밑줄만 씁니다. 현재 이름이 없거나 새 이름이 이미 쓰이거나 [예약어](file-format.md#변수와-수식)이면 거절합니다. 새 이름이 단위 또는 수식 블록의 지역 이름과 겹쳐 모호해지는 식은 오류의 `path`에서 확인합니다. |
@@ -287,7 +287,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v27 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v28 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 

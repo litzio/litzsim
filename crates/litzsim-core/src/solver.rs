@@ -1164,7 +1164,7 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
         Ammeter | CurrentSensor => Kind::Ammeter,
         SignalVoltage | SignalCurrent | VariableResistor | IdealTransformer | Ground | Nmos
         | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
-        | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
         | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
         | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
         | OutputPort | Subcircuit => {

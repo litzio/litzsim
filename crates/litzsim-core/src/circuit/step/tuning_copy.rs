@@ -637,10 +637,11 @@ fn disturbance(part: &Part) -> Disturbance {
         Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos
         | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
         | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Multiply
-        | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
-        | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
-        | Subcircuit => Disturbance::None,
+        | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+        | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
+        | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
+            Disturbance::None
+        }
     }
 }
 
@@ -652,7 +653,7 @@ fn checks_saturation(part: &Part) -> bool {
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Integrator | MathFunction | TransferFunction
         | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => false,
     }
