@@ -319,6 +319,76 @@ fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
 
 /// docs/design-rules.md: the rules every library symbol has to keep.
 #[test]
+fn wrapping_integrator_adds_an_upright_sawtooth_in_every_orientation() {
+    for rotation in [0, 90, 180, 270] {
+        for mirror in [None, Some("horizontal"), Some("vertical")] {
+            let draw = |mode: &str, state: Option<&str>| {
+                let mut placement = json!({"x": 3, "y": 2, "rotation": rotation});
+                if let Some(mirror) = mirror {
+                    placement["mirror"] = json!(mirror);
+                }
+                let mut part = json!({"type": "integrator", "parameters":
+                    {"initialValue": 0, "min": 0, "max": 1, "limitMode": mode}});
+                if let Some(state) = state {
+                    part["state"] = json!(state);
+                }
+                let sample = document(&json!({
+                    "version": 27, "parts": {"I": part}, "nets": {}, "layout": {"I": placement},
+                    "simulation": {"timeStep_s": 0.001, "stopTime_s": 1}
+                }));
+                serde_json::to_value(&layout(&sample).symbols[0]).unwrap()
+            };
+            let case = format!("rotation {rotation}, mirror {mirror:?}");
+            let (clamp, wrap) = (draw("clamp", None), draw("wrap", None));
+            let center = [3 * GRID_PITCH, 2 * GRID_PITCH];
+            assert_eq!(clamp["meterMark"]["at"], json!(center), "{case}");
+            assert_eq!(
+                wrap["meterMark"]["at"],
+                json!([center[0] - 9, center[1]]),
+                "{case}"
+            );
+            assert_eq!(wrap["bounds"], clamp["bounds"], "{case}");
+            let added: Vec<_> = wrap["strokes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|stroke| !clamp["strokes"].as_array().unwrap().contains(stroke))
+                .collect();
+            assert_eq!(added.len(), 1, "{case}");
+            // Turn the stroke as the screen does: rotate, then mirror on the sheet axes.
+            let shown: Vec<_> = added[0]["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|point| {
+                    let [x, y] = [0, 1].map(|axis| point[axis].as_i64().unwrap());
+                    let [x, y] = match rotation {
+                        0 => [x, y],
+                        90 => [-y, x],
+                        180 => [-x, -y],
+                        _ => [y, -x],
+                    };
+                    match mirror {
+                        Some("horizontal") => [-x, y],
+                        Some(_) => [x, -y],
+                        None => [x, y],
+                    }
+                })
+                .collect();
+            assert_eq!(shown, [[-2, 7], [12, -7], [12, 7]], "{case}");
+            // A through line runs down the center of a turned block, right of the ∫.
+            let bypassed = draw("wrap", Some("bypassed"));
+            let lift = if rotation % 180 == 0 { 8 } else { 0 };
+            assert_eq!(
+                bypassed["meterMark"]["at"],
+                json!([center[0] - 9, center[1] - lift]),
+                "{case}: bypassed"
+            );
+        }
+    }
+}
+
+#[test]
 fn every_library_symbol_keeps_the_design_rules() {
     let blank = document(&json!({
         "version": 19, "parts": {}, "nets": {}, "layout": {},

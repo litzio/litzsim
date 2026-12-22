@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { button, checkTrace, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "적분기 한계 동작과 단상 SOGI-PLL";
-export const expected = "상한 inf를 넣고 되돌리며, 새 PI는 제한 없이 시작하고, 무한대 한계에서 되감기를 고르면 먼저 고칠 칸을 알리며 되돌리기나 Esc로 버린 뒤 저장되고, 되감기로 실행한 위상과 추정 주파수를 두 그래프에 표시한다";
-export const files = ["plugin/properties.jsx", "plugin/parts.js", "plugin/rules.js"];
+export const expected = "상한 inf를 넣고 되돌리며, 새 PI는 제한 없이 시작하고, 무한대 한계에서 순환을 고르면 먼저 고칠 칸을 알리며 되돌리기나 Esc로 버린 뒤 저장되고, 한계 동작을 바꾸거나 되돌리면 도면의 톱니파가 바로 따라 바뀌며, 순환으로 실행한 위상과 추정 주파수를 두 그래프에 표시한다";
+export const files = ["plugin/properties.jsx", "plugin/parts.js", "plugin/rules.js", "plugin/schematic.jsx"];
 
 export async function run(page, work, log, expect, evidence) {
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -17,6 +17,24 @@ export async function run(page, work, log, expect, evidence) {
   const mode = page.getByRole("combobox", { name: "한계 동작" });
   await expect(mode).toHaveValue("wrap");
   const hint = page.getByText(/각도는 하한과 상한/);
+  await expect(mode.locator("option")).toHaveText(["제한 (Clamp)", "순환 (Wrap)"]);
+  // The sawtooth is the one stroke that a wrapping integrator has beyond the plain block.
+  const strokes = () => canvas.locator('[data-part="TH"]').evaluate(part => {
+    const box = part.getBoundingClientRect();
+    const mark = [...part.ownerSVGElement.querySelectorAll("text")].find(text => {
+      const { x, y } = text.getBoundingClientRect();
+      return text.textContent === "∫" && x > box.left && x < box.right && y > box.top && y < box.bottom;
+    });
+    return mark.parentElement.querySelectorAll("polyline").length;
+  });
+  const wrapped = await strokes();
+  await mode.selectOption("clamp");
+  await expect(hint).toBeHidden();
+  await expect.poll(strokes, { message: "제한으로 바꾼 기호" }).toBe(wrapped - 1);
+  await page.screenshot({ path: join(evidence, "clamp-symbol.png") });
+  await button(circuit, "되돌리기").click();
+  await expect(mode).toHaveValue("wrap");
+  await expect.poll(strokes, { message: "되돌린 순환 기호" }).toBe(wrapped);
   await mode.selectOption("clamp");
   await expect(hint).toBeHidden();
   const min = circuit.locator('[data-parameter="min"]');
@@ -37,13 +55,13 @@ export async function run(page, work, log, expect, evidence) {
   // The refused choice goes first, by undo or Esc. Only the next undo takes back the accepted limit.
   const alerts = circuit.getByRole("alert");
   await mode.press("Escape");
-  await expect(alerts, "Esc로 버린 되감기").toHaveCount(0);
+  await expect(alerts, "Esc로 버린 순환").toHaveCount(0);
   await mode.selectOption("wrap");
   await expect(alerts).toHaveCount(1);
   await button(circuit, "저장").click();
   await expect(circuit.locator("[data-run-blocked]")).toHaveText("저장 안 함 · TH 한계 동작: 입력 오류");
   await button(circuit, "되돌리기").click();
-  await expect(alerts, "되돌리기로 버린 되감기").toHaveCount(0);
+  await expect(alerts, "되돌리기로 버린 순환").toHaveCount(0);
   await expect(max).toHaveValue("inf");
   await button(circuit, "저장").click();
   await expect.poll(() => JSON.parse(readFileSync(join(work, "sogi-pll.litzsim"), "utf8")).parts.TH.parameters.max,

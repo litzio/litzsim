@@ -815,12 +815,12 @@ test("unlimited limits say where inf goes and what to set before wrapping", asyn
     }).then(() => assert.fail(`${id}.${key} accepted ${value}`), error => error);
     return expressionProblem(failure);
   };
-  const where = "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+  const where = "inf는 PI·리미터와 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   assert.equal(await problem("R1", "resistance_ohm", "inf"), where);
   assert.equal(await problem("LIM1", "max", "2*inf"), where);
   for (const text of ["Inf", "infinity"]) assert.match(await problem("LIM1", "max", text), /소문자 inf로 씁니다/);
   assert.equal(await problem("INT1", "limitMode", "wrap"),
-    "되감기에는 유한한 하한과 상한이 필요합니다. 하한과 상한을 먼저 숫자로 바꾸세요.");
+    "순환에는 유한한 하한과 상한이 필요합니다. 하한과 상한을 먼저 숫자로 바꾸세요.");
 });
 
 test("clock properties show core inheritance and conflicts, and an override replaces inheritance", async () => {

@@ -988,6 +988,14 @@ pub(super) fn geometry<'a>(
             line(&[[-14, 7], [-7, -7], [0, 7], [7, -7], [14, 7]])
         });
     }
+    let wraps = kind == Integrator && part.parameters["limitMode"] == "wrap";
+    if wraps {
+        // One tooth stays legible when zoomed out. Undo the placement so that it stays
+        // upright to the right of the ∫, which never turns either.
+        let [[a, b], [c, d]] = [[1, 0], [0, 1]].map(|axis| placement.orient(axis));
+        let tooth = [[-2, 7], [12, -7], [12, 7]];
+        strokes.push(line(&tooth.map(|[x, y]| [a * x + b * y, c * x + d * y])));
+    }
     // Keep the full symbol footprint for routing and label placement.
     let local = strokes
         .iter()
@@ -1128,7 +1136,7 @@ pub(super) fn geometry<'a>(
         | Multiply | Sum | Sampler | Gain | Limiter | Not | Port | Subcircuit => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
-        at: center,
+        at: if wraps { add(center, [-9, 0]) } else { center },
         text: text.into(),
     });
     if let Some(definition) = part.definition {
@@ -1235,7 +1243,12 @@ pub(super) fn geometry<'a>(
     let bypass_line = part.bypass_pins.map(|pins| pins.map(|pin| at(offset(pin))));
     if let (Some([from, to]), Some(mark)) = (bypass_line, &mut meter_mark) {
         // Keep the upright mark clear of the through line after rotation.
-        mark.at = add(mark.at, if from[0] == to[0] { [-9, 0] } else { [0, -8] });
+        mark.at = match from[0] == to[0] {
+            // The ∫ beside a sawtooth is already left of the line.
+            true if wraps => mark.at,
+            true => add(mark.at, [-9, 0]),
+            false => add(mark.at, [0, -8]),
+        };
     }
     let symbol = Symbol {
         state: part.state,

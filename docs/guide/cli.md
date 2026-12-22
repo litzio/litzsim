@@ -46,7 +46,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `undefinedVariable` | 정의되지 않은 변수 또는 수식 블록의 이름 | 그 이름 |
 | `infinityNotAllowed` | `inf`를 쓸 수 없는 자리. [PI·리미터·적분기의 한계](file-format.md#제한-없는-한계)에 단독으로만 씀 | `inf` |
 | `infinitySpelling` | `Inf`, `infinity`처럼 쓴 무한대. 한계에는 소문자 `inf`만 씀 | 그 이름 |
-| `finiteLimitRequired` | 되감기 적분기의 한계가 무한대. 먼저 숫자로 정할 한계를 `message`에 모두 표시 | 한계 전체 |
+| `finiteLimitRequired` | 순환 적분기의 한계가 무한대. 먼저 숫자로 정할 한계를 `message`에 모두 표시 | 한계 전체 |
 | `cycle` | 순환 참조 | 순환을 만드는 이름(`chain`도 함께 옴) |
 | `unknownFunction` | 모르는 함수 | 함수 이름 |
 | `argumentCount` | 함수 인자 수가 맞지 않음 | 함수 이름부터 닫는 괄호까지 |
