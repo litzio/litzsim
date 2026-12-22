@@ -1,6 +1,7 @@
 import React from "react";
 import css from "./start-screen.css";
 import { formatSI } from "./parts.js";
+import { pickerStart } from "./editor-commands.js";
 import { exampleGroups, failureText, fileName } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 import { Schematic, contentBounds } from "./schematic.jsx";
@@ -180,8 +181,8 @@ function RecentTable({ ui, rows, selected, pick, openCircuit, openWave, stop, st
         onClick={() => pick(row.fileKey)} onDoubleClick={() => openCircuit(row.file)}>
         <td title={name}><button type="button" className="row-title" aria-pressed={row === selected}
           onClick={() => pick(row.fileKey)}>{name}</button>
-          <span className="narrow-info muted">{row.folder} · {stamp(row.modified)}</span></td>
-        <td className="secondary muted" title={row.folder}>{row.folder}</td>
+          <span className="narrow-info muted" title={row.directory}>{row.folder} · {stamp(row.modified)}</span></td>
+        <td className="secondary muted" title={row.directory}>{row.folder}</td>
         <td>{row.runsLoading ? <span className="muted">조회 중…</span>
           : row.runsUnavailable ? "조회 실패" : <RunState run={latest} />}</td>
         <td className="secondary muted">{stamp(row.modified)}</td>
@@ -265,7 +266,7 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
     (!category || (entry.category || "기타") === category) && matches(entry.title, entry.category, entry.description)),
     [examples, category, matches]);
   const drawings = useExampleDrawings(queries, gallery, view === "examples" ? filtered : null);
-  const visible = isRecent ? (entries ?? []).filter(entry => matches(fileName(entry.file), entry.folder))
+  const visible = isRecent ? (entries ?? []).filter(entry => matches(entry.file))
     : filtered;
   const entry = isRecent ? visible.find(entry => entry.fileKey === picked) ?? visible[0] : null;
   const drawing = useDrawing(queries, entry?.file, entry?.modified);
@@ -284,7 +285,7 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
   async function pickWave() {
     setActionError("");
     try {
-      const file = await adapter.pickWave?.();
+      const file = await adapter.pickWave?.((await pickerStart(adapter)).directory);
       if (file) showWaveform(file);
     } catch (failure) {
       setActionError(failureText(failure));

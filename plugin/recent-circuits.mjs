@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileKey } from "./rules.js";
 
@@ -28,6 +28,56 @@ async function runsStamp(folder) {
   } catch {
     return null;
   }
+}
+
+async function isFolder(directory) {
+  try {
+    return (await stat(directory)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// circuit, circuit-2, circuit-3: the first name whose .litzsim file the folder does not hold.
+async function freeName(directory, name) {
+  let names;
+  try {
+    names = new Set((await readdir(directory)).map(entry => keyOf(entry)));
+  } catch {
+    return name;
+  }
+  const taken = candidate => names.has(keyOf(candidate + ".litzsim"));
+  if (!taken(name)) return name;
+  const [, stem, number] = /^(.*\S)-(\d+)$/.exec(name) ?? [, name, "1"];
+  for (let n = Number(number) + 1; n < Number(number) + 10000; n++) {
+    if (!taken(`${stem}-${n}`)) return `${stem}-${n}`;
+  }
+  return name;
+}
+
+// Show only as many parent folders as two entries with the same circuit name need to differ.
+function folderLabels(entries) {
+  const parts = entries.map(entry => entry.directory.split(/[\\/]+/).filter(Boolean));
+  const depth = entries.map(() => 1);
+  const label = i => depth[i] >= parts[i].length ? entries[i].directory : parts[i].slice(-depth[i]).join(path.sep);
+  for (let changed = true; changed;) {
+    changed = false;
+    const groups = new Map();
+    entries.forEach((entry, i) => {
+      const key = keyOf(path.basename(entry.file)) + "\0" + keyOf(label(i));
+      groups.set(key, [...groups.get(key) ?? [], i]);
+    });
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      for (const i of group) {
+        if (depth[i] < parts[i].length) {
+          depth[i]++;
+          changed = true;
+        }
+      }
+    }
+  }
+  return entries.map((entry, i) => label(i));
 }
 
 export function recentCircuits(storage) {
@@ -77,6 +127,16 @@ export function recentCircuits(storage) {
       }
       return { ok: true };
     }),
+    // Start a picker in the given folder, the open circuit's folder or the last used circuit's
+    // folder. A name is made unique in that folder. Without a folder the Host's default applies.
+    location: ({ directory, file, name } = {}) => serialize(async () => {
+      const last = validPath(file) ? file : paths(await read())[0];
+      const folder = typeof directory === "string" && path.isAbsolute(directory) ? path.resolve(directory)
+        : last ? path.dirname(last) : null;
+      const shown = folder && await isFolder(folder) ? folder : null;
+      const unique = typeof name === "string" && name && shown ? await freeName(shown, name) : name;
+      return { ok: true, directory: shown, ...(typeof name === "string" && { name: unique }) };
+    }),
     list: (canceled = () => false) => serialize(async () => {
       if (canceled()) return { ok: true, entries: [] };
       const saved = await read();
@@ -91,11 +151,12 @@ export function recentCircuits(storage) {
         const stamp = await folders.get(key);
         return {
           file, fileKey: keyOf(file), directory, directoryKey: key,
-          folder: path.basename(directory) || directory, ...info,
+          ...info,
           runsStamp: `${stamp ?? ""}:${changes.get(key) ?? 0}`,
         };
       }));
       const entries = checked.filter(Boolean);
+      folderLabels(entries).forEach((folder, i) => { entries[i].folder = folder; });
       if (entries.length !== saved.length) await storage?.set(KEY, entries.map(entry => entry.file));
       return { ok: true, entries };
     }),

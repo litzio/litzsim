@@ -47,43 +47,60 @@ function targets(document, scope, layout) {
 const sourceText = target => reading(target.source, target.unit);
 const targetName = target => (target.op.in ?? "회로") + " · " + target.label;
 
-function TargetPicker({ ui, document, scope, change, items, target, uses }) {
+// One searchable popover for the sweep's target and channel: same parts, layout and keys.
+function SearchPicker({ ui, label, placeholder, text, side, sections, selected, pick, children, footer }) {
   const [anchor, setAnchor] = useState(null);
   const [query, setQuery] = useState("");
-  const visible = items.filter(item => (item.label + " " + (item.op.key ?? "")).toLowerCase().includes(query.trim().toLowerCase()));
+  const term = query.trim().toLowerCase();
+  const shown = sections.map(section => ({ ...section, items: section.items.filter(item => item.search.toLowerCase().includes(term)) }));
   return <div style={row}>
-    <ui.Button size="sm" aria-label="바꿀 값" aria-expanded={!!anchor}
+    <ui.Button size="sm" aria-label={label} aria-expanded={!!anchor}
       style={{ ...between, flex: 1 }} onClick={event => { setQuery(""); setAnchor(event.currentTarget); }}>
-      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{target ? targetName(target) : "소자나 변수 선택"}</span>⌄
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{text}</span>⌄
     </ui.Button>
-    {target && <span style={{ ...muted, maxWidth: "40%", overflowWrap: "anywhere" }}>현재 {sourceText(target)}</span>}
-    {anchor && <ui.Popover open anchor={anchor} label="바꿀 값 찾기" compact align="start"
+    {side && <span style={{ ...muted, maxWidth: "40%", overflowWrap: "anywhere" }}>{side}</span>}
+    {anchor && <ui.Popover open anchor={anchor} label={label + " 찾기"} compact align="start"
         onOpenChange={open => { if (!open) setAnchor(null); }}>
       <div style={{ display: "grid", gap: "var(--space-1)", width: "min(280px, 65vw)" }}>
-        <ui.Input compact autoFocus aria-label="소자나 변수 검색" placeholder="소자나 변수 검색" value={query}
+        <ui.Input compact autoFocus aria-label={placeholder} placeholder={placeholder} value={query}
           onChange={event => setQuery(event.target.value)} />
-        <ui.Select compact label="범위" value={scope ?? ""} onValueChange={value => change({ scope: value || undefined, key: null })}
-          options={[{ value: "", label: "회로" }, ...Object.keys(document.subcircuits ?? {}).map(value => ({ value, label: "정의 · " + value }))]} />
+        {children}
         <div style={{ overflow: "auto", maxHeight: "min(40vh, 300px)" }}>
-          {["setVariable", "setParameter"].map(kind => {
-            const matches = visible.filter(item => item.op.op === kind);
-            return !!matches.length && <React.Fragment key={kind}>
-              <div style={{ ...muted, padding: "var(--space-1)", background: "var(--id-color-surface-subtle)" }}>
-                {kind === "setVariable" ? "변수" : "부품 파라미터"}
-              </div>
-              {matches.map(item => <ui.Button size="sm" variant="ghost" key={JSON.stringify(item.op)}
-                style={{ ...between, width: "100%", ...(item === target && selectedStyle) }}
-                onClick={() => { change({ key: JSON.stringify(item.op) }); setAnchor(null); }}>
-                {item.label}<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{sourceText(item)}</span>
-              </ui.Button>)}
-            </React.Fragment>;
-          })}
-          {!visible.length && <span style={muted}>선택할 값이 없습니다.</span>}
+          {shown.map(({ title, items }) => !!items.length && <React.Fragment key={title ?? ""}>
+            {title && <div style={{ ...muted, padding: "var(--space-1)", background: "var(--id-color-surface-subtle)" }}>{title}</div>}
+            {items.map(item => <ui.Button size="sm" variant="ghost" key={item.key}
+              style={{ ...between, width: "100%", ...(item.key === selected && selectedStyle) }}
+              onClick={() => { pick(item); setAnchor(null); }}>
+              {item.label}<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{item.detail}</span>
+            </ui.Button>)}
+          </React.Fragment>)}
+          {!shown.some(section => section.items.length) && <span style={muted}>선택할 값이 없습니다.</span>}
         </div>
-        {scope && <span style={muted}>이 정의를 쓰는 곳 · {uses || "없음"}</span>}
+        {footer}
       </div>
     </ui.Popover>}
   </div>;
+}
+
+function TargetPicker({ ui, document, scope, change, items, target, uses }) {
+  const option = item => ({ key: JSON.stringify(item.op), label: item.label, detail: sourceText(item),
+    search: item.label + " " + (item.op.key ?? "") });
+  const sections = [["setVariable", "변수"], ["setParameter", "부품 파라미터"]].map(([kind, title]) =>
+    ({ title, items: items.filter(item => item.op.op === kind).map(option) }));
+  return <SearchPicker ui={ui} label="바꿀 값" placeholder="소자나 변수 검색"
+    text={target ? targetName(target) : "소자나 변수 선택"} side={target && "현재 " + sourceText(target)}
+    sections={sections} selected={target && JSON.stringify(target.op)} pick={item => change({ key: item.key })}
+    footer={scope && <span style={muted}>이 정의를 쓰는 곳 · {uses || "없음"}</span>}>
+    <ui.Select compact label="범위" value={scope ?? ""} onValueChange={value => change({ scope: value || undefined, key: null })}
+      options={[{ value: "", label: "회로" }, ...Object.keys(document.subcircuits ?? {}).map(value => ({ value, label: "정의 · " + value }))]} />
+  </SearchPicker>;
+}
+
+function ChannelPicker({ ui, channels, channel, change }) {
+  const items = Object.entries(channels).map(([name, unit]) => ({ key: name, label: name, detail: unit, search: name + " " + unit }));
+  return <SearchPicker ui={ui} label="측정 채널" placeholder="채널이나 단위 검색"
+    text={ownEntry(channels, channel) ? channel + " · " + channels[channel] : "채널 선택"}
+    sections={[{ items }]} selected={channel} pick={item => change({ channel: item.key })} />;
 }
 
 // Keep the poll and the immutable result above the collapsible panel.
@@ -278,9 +295,7 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
         </div>
         {invalid && <span role="alert" style={{ ...danger, gridColumn: 2 }}>{invalid}</span>}
         <span>채널</span>
-        {Object.keys(channels).length ? <ui.Select compact hideLabel label="측정 채널" value={channel}
-          onValueChange={channel => change({ channel })}
-          options={Object.entries(channels).map(([value, unit]) => ({ value, label: value + " · " + unit }))} />
+        {Object.keys(channels).length ? <ChannelPicker ui={ui} channels={channels} channel={channel} change={change} />
           : <span style={muted}>기록할 신호를 선택하세요.</span>}
         <span>구간 (ms)</span>
         <div style={row}>{input("구간 시작 (ms)", from, from => change({ from }))}–{input("구간 끝 (ms)", to, to => change({ to }))}</div>

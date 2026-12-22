@@ -856,11 +856,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.56\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.62\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), ["bode", "step", WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
-  assert.match(packaged, /--min-sdk 0\.56\.0\b/);
+  assert.match(packaged, /--min-sdk 0\.62\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
   }
@@ -1108,16 +1108,27 @@ test("working revision yields to the disk when its circuit screen closes", { tim
   assert.deepEqual(revisions.at(-1), ["saved", "saved-inputs"]);
 });
 
-test("the file picker routes the chosen Host path to a file-bound circuit screen", async () => {
+test("the file picker starts in the open circuit's folder and routes the chosen Host path to a file-bound circuit screen", async () => {
   const path = "C:\\Work\\Buck.litzsim";
   let selected = path;
   let task;
   let allowed = true;
+  let located = { ok: true, directory: "C:\\Work\\deep" };
   const requests = [];
   const errors = [];
+  const starts = [];
   const { openCircuit: open } = fileCommands({
+    currentFile: () => "C:\\Work\\deep\\Now.litzsim",
     adapter: {
-      pickCircuit: async () => selected,
+      async call(operation, input) {
+        assert.deepEqual([operation, input], ["pickLocation", { file: "C:\\Work\\deep\\Now.litzsim" }]);
+        if (located instanceof Error) throw located;
+        return located;
+      },
+      pickCircuit: async initialPath => {
+        starts.push(initialPath);
+        return selected;
+      },
       openCircuit(file) {
         const [id, options] = circuitTab(file);
         requests.push({ id, options });
@@ -1139,6 +1150,11 @@ test("the file picker routes the chosen Host path to a file-bound circuit screen
   open();
   await task;
   assert.equal(errors.length, 1);
+  // Without a readable start folder the Host's default place applies.
+  located = new Error("LitzSim request expired.");
+  open();
+  await task;
+  assert.deepEqual(starts, ["C:\\Work\\deep", "C:\\Work\\deep", "C:\\Work\\deep", null]);
 });
 
 test("progress opens a missing waveform tab once after publication or completion", async () => {

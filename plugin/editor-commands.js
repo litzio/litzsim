@@ -11,10 +11,20 @@ export function waveformTab(file, { ifAbsent, preserveFocus } = {}) {
   return [WAVEFORM_SCREEN, { beside: true, file, ifAbsent, preserveFocus }];
 }
 
-export function fileCommands({ adapter, perform, setError }) {
+// Pickers start in the open circuit's folder or, on the start screen, in the last used
+// circuit's folder. `name` comes back unused in that folder. Litzio's default applies otherwise.
+export async function pickerStart(adapter, file, request = {}) {
+  try {
+    return await adapter.call("pickLocation", { ...file && { file }, ...request });
+  } catch {
+    return { directory: null, name: request.name };
+  }
+}
+
+export function fileCommands({ adapter, perform, setError, currentFile }) {
   function openCircuit() {
     perform(async () => {
-      const path = await adapter.pickCircuit();
+      const path = await adapter.pickCircuit((await pickerStart(adapter, currentFile())).directory);
       if (path) openCircuitTab(path);
     }, { switchCircuit: true });
   }
@@ -125,7 +135,7 @@ export function runCommands({
     const { isCurrent = () => true } = selection;
     const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId, undefined, selection);
     return opening.then(opened => {
-      if (isCurrent() && opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
+      if (isCurrent() && opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.62.0 이상을 포함하는지 확인하세요.");
     }, failure => { if (isCurrent()) setError(failureText(failure)); });
   }
 

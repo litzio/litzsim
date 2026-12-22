@@ -18,7 +18,15 @@ export async function run(page, work, log, expect) {
   await picker.getByRole("textbox", { name: "소자나 변수 검색" }).fill("R1");
   await picker.getByRole("button", { name: /^R1/ }).click();
   await panel.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("2, 4");
-  await panel.getByRole("combobox", { name: "측정 채널" }).selectOption("L1_A");
+  await button(panel, "측정 채널").click();
+  const channels = page.getByRole("dialog", { name: "측정 채널 찾기" });
+  const channelSearch = channels.getByRole("textbox", { name: "채널이나 단위 검색" });
+  await expect(channelSearch, "바꿀 값과 같은 검색 칸").toBeFocused();
+  await channelSearch.fill("A");
+  await expect(channels.getByRole("button", { name: /^VC_V/ }), "단위로 거른 채널").toBeHidden();
+  await channelSearch.fill("l1");
+  await channels.getByRole("button", { name: /^L1_A/ }).click();
+  await expect(button(panel, "측정 채널"), "고른 채널과 단위").toHaveText(/L1_A · A/);
   await panel.getByRole("textbox", { name: "구간 시작 (ms)" }).fill("0.6");
   await button(panel, "2개 실행").click();
 
