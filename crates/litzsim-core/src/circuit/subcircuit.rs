@@ -816,6 +816,7 @@ fn collect_instances<'a>(
                     .map_err(|problem| {
                         Error::invalid(&path, problem.message)
                             .at(problem.reason, parameter_path(id, key))
+                            .with_expression(problem.detail)
                     })
             })
             .collect::<Result<BTreeMap<_, _>, Error>>()

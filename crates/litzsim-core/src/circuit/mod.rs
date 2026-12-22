@@ -25,6 +25,7 @@ pub use edit::{
     check_revision, copy, operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
+pub use expression::{Detail as ExpressionDetail, catalog as expression_catalog};
 pub(crate) use facts::{reach::signal_path, timing};
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
@@ -115,6 +116,9 @@ pub struct Error {
     pub chain: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
+    /// Location and specific reason of an expression problem in the text at `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expression: Option<Box<expression::Detail>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     candidates: Option<Box<Candidates>>,
     #[serde(skip)]
@@ -157,6 +161,7 @@ impl Error {
             path: None,
             chain: None,
             uses: Vec::new(),
+            expression: None,
             candidates: None,
             related_paths: Vec::new(),
         }
@@ -174,6 +179,11 @@ impl Error {
     fn at(mut self, reason: &'static str, path: String) -> Self {
         self.reason = Some(reason);
         self.path = Some(path);
+        self
+    }
+
+    fn with_expression(mut self, detail: Option<Box<expression::Detail>>) -> Self {
+        self.expression = detail;
         self
     }
 

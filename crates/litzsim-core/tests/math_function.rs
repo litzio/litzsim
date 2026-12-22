@@ -235,6 +235,31 @@ fn edits_validate_names_and_arity_without_running_the_formula() {
         let error = preview(&doc, &doc.revision(), &ops).unwrap_err();
         assert_eq!(error.reason, Some("syntax"));
         assert!(error.message.contains("Ambiguous"), "{error:?}");
+        let detail = error.expression.unwrap();
+        assert_eq!(
+            (detail.reason, detail.start, detail.end),
+            ("ambiguousName", 0, name.len())
+        );
+    }
+    // Names the block cannot resolve point at themselves, in UTF-16 offsets.
+    for (expression, reason, start, end) in [
+        ("x1 + 2*missing", "undefinedVariable", 7, 14),
+        ("x1 + x2", "undefinedVariable", 5, 7),
+        ("x1 + sqrtt(x1)", "unknownFunction", 5, 10),
+    ] {
+        let op = Operation::SetParameter {
+            id: "MATH1".into(),
+            key: "expression".into(),
+            value: json!(expression),
+        };
+        let detail = preview(&doc, &doc.revision(), &[op])
+            .unwrap_err()
+            .expression
+            .unwrap();
+        assert_eq!(
+            (detail.reason, detail.start, detail.end),
+            (reason, start, end)
+        );
     }
     let updated = apply(
         &doc,
