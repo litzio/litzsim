@@ -3021,9 +3021,12 @@ fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
             {"op":"createSubcircuit","ids":["C1","R1"],"name":"Block"}
         ]),
     );
+    // Between C1 and R1 the block would sit on the ground rail. It goes to
+    // the nearest place with room instead, so no fixed tree has to yield.
     let changes = &folded.receipt.route_changes;
     assert_eq!(changes.len(), 2);
-    assert!(changes[0].scope.is_none() && changes[0].yielded);
+    assert!(changes[0].scope.is_none() && !changes[0].yielded);
+    assert_eq!((changes[0].before, changes[0].after), ("fixed", "fixed"));
     assert_eq!(changes[1].scope.as_deref(), Some("Block"));
     assert!(!changes[1].yielded);
     assert!(
@@ -3032,10 +3035,13 @@ fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
             .contains_key("ground")
     );
 
-    // The destination was already automatic. Only the incoming tree yields.
+    // With an automatic destination only the incoming tree yields.
     let moved = route_batch(
         &folded.document,
-        json!([{"op":"move","id":"X1","grid":[12,0]}]),
+        json!([
+            {"op":"move","id":"X1","grid":[12,0]},
+            {"op":"clearNetRoute","netId":"ground"}
+        ]),
     );
     let expanded = route_batch(
         &moved.document,
@@ -3971,8 +3977,8 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
             apply_in(d, &d.revision(), ops, scope).unwrap().document
         };
         let sheet = |d: &Document| scope.map_or_else(|| d.clone(), |s| d.scoped(s).unwrap());
-        // This block covers D1 and GND, so moving its inner ports cannot
-        // open the outer branches. Keep gate and diagnose the lost pair.
+        // Where the selection was, this block would cover D1 and GND and
+        // close the outer branches. It moves aside and keeps gate.
         let blocked: Vec<Operation> = serde_json::from_value(json!([
             gate, {"op":"createSubcircuit","ids":["Q1","PWM","C1"],"name":"Power"}
         ]))
@@ -3984,11 +3990,17 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
             sheet(&fixed).0.routes["gate"]
         );
         let outer = sheet(&folded);
-        let drawing = crate::layout::layout(&outer).unwrap();
-        assert!(drawing.issues.iter().any(|issue| {
-            issue.code == "routeFailed"
-                && issue.targets.each_ref().map(|t| t.id.as_str()) == ["GND.ref", "R1.n"]
-        }));
+        assert_ne!(
+            outer.0.layout["X1"],
+            Placement {
+                x: 11,
+                y: 3,
+                ..Default::default()
+            }
+        );
+        for drawn in [&outer, &folded.scoped("Power").unwrap()] {
+            assert!(crate::layout::layout(drawn).unwrap().issues.is_empty());
+        }
 
         for ids in [["Q1", "D1", "L1", "PWM"], ["V1", "C1", "Q1", "PWM"]] {
             let ops: Vec<Operation> = serde_json::from_value(json!([

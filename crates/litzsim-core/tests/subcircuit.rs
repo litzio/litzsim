@@ -368,7 +368,8 @@ fn folding_unrouted_pfc_rails_separates_ports_and_keeps_connections() {
     let stored = json!(reopened);
     let body = &stored["subcircuits"]["PFC"];
     for rail in ["bus", "g"] {
-        assert_eq!(body["parts"][rail]["parameters"]["side"], "left");
+        // Link and Ground lie to the right of the sensor.
+        assert_eq!(body["parts"][rail]["parameters"]["side"], "right");
         assert_eq!(
             reopened.inspect().pin_nets[&format!("X1.{rail}")],
             Some(rail)
@@ -588,11 +589,153 @@ fn clock_refusal_reports_all_affected_groups_and_selecting_them_succeeds() {
         json!([{"op":"createSubcircuit","ids":whole_groups,"name":"Loop"}]),
     )
     .unwrap();
-    // These outputs share a row but occupy different columns.
+    // Both outputs leave leftwards on one row, behind their own symbols.
+    // Their ports share the right column on separate rows clear of those.
     let stored = json!(folded);
     let layout = &stored["subcircuits"]["Loop"]["layout"];
-    assert_eq!(layout["current_feedback"]["y"], layout["ZOH_I"]["y"]);
-    assert_eq!(layout["voltage_feedback"]["y"], layout["ZOH_V"]["y"]);
+    let [current, voltage] = ["current_feedback", "voltage_feedback"].map(|port| &layout[port]);
+    assert_eq!(layout["ZOH_I"]["y"], layout["ZOH_V"]["y"]);
+    assert_eq!(current["x"], voltage["x"]);
+    assert_ne!(current["y"], layout["ZOH_I"]["y"]);
+    assert_ne!(current["y"], voltage["y"]);
+}
+
+/// Resolved connections as sorted groups of terminals.
+fn connections(document: &Document, prefix: &str) -> Vec<Vec<String>> {
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (pin, net) in document.inspect().resolved_pin_nets {
+        if let Some(net) = net {
+            let pin = pin.trim_start_matches(prefix).to_string();
+            groups.entry(net.to_string()).or_default().push(pin);
+        }
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.iter_mut().for_each(|pins| pins.sort());
+    groups.sort();
+    groups
+}
+
+#[test]
+fn power_stage_folds_keep_both_drawings_clean_with_ports_toward_their_wires() {
+    // With the block at the selection's centre and every electrical port on
+    // the left, each of these left overlaps or failed wires.
+    let buck = include_str!("../../../examples/buck.litzsim");
+    let stage: &[&str] = &["Q1", "D1", "L1", "C1"];
+    let output = [("input", "left"), ("output", "right"), ("ground", "right")];
+    let cases: [(&str, &[&str], &[(&str, &str)]); 5] = [
+        (buck, &["C1", "R1"], &[]),
+        (buck, stage, &output),
+        (
+            include_str!("../../../examples/buck-ac-sweep.litzsim"),
+            stage,
+            &output,
+        ),
+        (
+            include_str!("../../../examples/digital-pwm-buck.litzsim"),
+            &["Q1", "Q2"],
+            &[("input", "left"), ("sw", "right"), ("ground", "right")],
+        ),
+        (
+            include_str!("../../../examples/pfc.litzsim"),
+            &["Q1H", "Q1L", "Q2H", "Q2L", "Q3H", "Q3L"],
+            &[
+                ("neutral", "left"),
+                ("sw1", "left"),
+                ("sw2", "left"),
+                ("dc", "right"),
+                ("ret", "right"),
+            ],
+        ),
+    ];
+    for (example, ids, sides) in cases {
+        let source: Value = serde_json::from_str(example).unwrap();
+        let original = document(&source);
+        let stop = 200.0 * source["simulation"]["timeStep_s"].as_f64().unwrap();
+        let folded = fold(&source, stop, ids, "Stage");
+        let issues = |sheet: &Document| litzsim_core::layout::layout(sheet).unwrap().issues.len();
+        assert_eq!(issues(&original), 0);
+        assert_eq!(issues(&folded), 0, "{ids:?}");
+        assert_eq!(issues(&folded.scoped("Stage").unwrap()), 0, "{ids:?}");
+        let body = &json!(folded)["subcircuits"]["Stage"]["parts"];
+        for (port, side) in sides {
+            assert_eq!(body[port]["parameters"]["side"], *side, "{ids:?} {port}");
+        }
+        // Expanded in place, the block is the original circuit under new IDs.
+        let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}])).unwrap();
+        assert_eq!(connections(&expanded, "X1_"), connections(&original, ""));
+        assert_same_run(&folded, &expanded);
+    }
+}
+
+#[test]
+fn a_block_without_terminals_folds_again() {
+    // A whole sheet folds into a block without ports, which leaves the next
+    // fold no selected terminal to place a port by.
+    let source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    let ids: Vec<_> = source["parts"].as_object().unwrap().keys().collect();
+    let whole = edit(
+        &document(&source),
+        None,
+        json!([{"op":"createSubcircuit","ids":ids,"name":"Stage"}]),
+    )
+    .unwrap();
+    let wrapped = edit(
+        &whole,
+        None,
+        json!([{"op":"createSubcircuit","ids":["X1"],"name":"Wrapper"}]),
+    )
+    .unwrap();
+    let saved = json!(wrapped);
+    let nested = names(&whole, "parts")
+        .into_iter()
+        .map(|id| format!("X2/{id}"));
+    assert_eq!(names(&wrapped, "parts"), nested.collect::<Vec<_>>());
+    assert_eq!(saved["parts"]["X2"]["definition"], "Wrapper");
+    assert_eq!(saved["parts"].as_object().unwrap().len(), 1);
+    let body = saved["subcircuits"]["Wrapper"]["parts"]
+        .as_object()
+        .unwrap();
+    assert_eq!(body.keys().collect::<Vec<_>>(), ["X1"]);
+    assert_eq!(saved["layout"]["X2"], json!(whole)["layout"]["X1"]);
+}
+
+#[test]
+fn a_fold_in_a_crowded_sheet_puts_the_block_past_its_edge() {
+    // Rows of resistors five cells apart leave no room for a block anywhere
+    // near the selection, whose centre lies on the resistor between its two.
+    let mut source = json!({
+        "version":23,
+        "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},
+        "parts":{},"nets":{},"layout":{}
+    });
+    for y in 0..=10 {
+        for x in 0..=10 {
+            let id = format!("R{x}_{y}");
+            source["parts"][&id] = json!({"type":"resistor","parameters":{"resistance_ohm":10}});
+            source["layout"][&id] = json!({"x":5 * x,"y":5 * y});
+            if x < 10 {
+                source["nets"][format!("n{x}_{y}")] =
+                    json!([format!("{id}.n"), format!("R{}_{y}.p", x + 1)]);
+            }
+        }
+    }
+    let original = document(&source);
+    let issues = |sheet: &Document| litzsim_core::layout::layout(sheet).unwrap().issues.len();
+    assert_eq!(issues(&original), 0);
+    let folded = edit(
+        &original,
+        None,
+        json!([{"op":"createSubcircuit","ids":["R4_5","R6_5"],"name":"Stage"}]),
+    )
+    .unwrap();
+    assert_eq!(issues(&folded), 0);
+    assert_eq!(issues(&folded.scoped("Stage").unwrap()), 0);
+    let at = &json!(folded)["layout"]["X1"];
+    let inside = |axis: &str| (0..=50).contains(&at[axis].as_i64().unwrap());
+    assert!(!(inside("x") && inside("y")), "{at}");
+    let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}])).unwrap();
+    assert_eq!(connections(&expanded, "X1_"), connections(&original, ""));
 }
 
 #[test]

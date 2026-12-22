@@ -671,14 +671,16 @@ fn apply_batch(
         let previous = (direct
             || !next.0.routes.is_empty()
             || match op {
-                Operation::ImportSubcircuit { .. } | Operation::ExpandSubcircuit { .. } => true,
+                Operation::ImportSubcircuit { .. }
+                | Operation::ExpandSubcircuit { .. }
+                | Operation::CreateSubcircuit { .. } => true,
                 Operation::Paste { fragment, .. } => !fragment.routes.is_empty(),
                 _ => false,
             })
         .then(|| routing_view(&next, document, &origins));
         let mut last = index;
         let mut expanded = Vec::new();
-        let mut selected_names = BTreeMap::new();
+        let mut fold = subcircuit::Fold::default();
         let result = match op {
             Operation::Move { .. } if previous.is_some() => {
                 next.0.apply(op).map_err(|e| operation_failed(e, index))?;
@@ -748,8 +750,8 @@ fn apply_batch(
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
-                next.create_subcircuit(ids, name).map(|names| {
-                    selected_names = names;
+                next.create_subcircuit(ids, name).map(|folded| {
+                    fold = folded;
                     for id in ids {
                         origins.remove(id.as_str());
                         edits.parts.remove(id);
@@ -856,28 +858,40 @@ fn apply_batch(
             _ => next.0.apply(op),
         };
         result.map_err(|error| operation_failed(error, index))?;
-        if let Some(previous) = previous
-            && (direct
+        let routed = previous.as_ref().is_some_and(|previous| {
+            direct
                 || !previous.0.routes.is_empty()
                 || !next.0.routes.is_empty()
-                || !expanded.is_empty())
-        {
+                || !expanded.is_empty()
+        });
+        if let (Some(previous), Operation::CreateSubcircuit { name, .. }) = (&previous, op) {
             let mut view = routing_view(&next, document, &origins);
-            if let Operation::CreateSubcircuit { name, .. } = op {
+            if routed {
                 // The port order controls both drawings. Commit the first
                 // candidate that routes the definition and its new block.
                 let (inside, outside) = view
-                    .route_fold(&previous, name, &selected_names, &mut yielded)
+                    .route_fold(previous, name, &fold, &mut yielded)
                     .map_err(|e| operation_failed(e, index))?;
                 nested.insert(name.clone(), inside);
                 rerouted.extend(outside);
-                next.0.subcircuits = view.0.subcircuits;
-                next.0.scope = view.0.scope;
-                next.0.refresh_blocks();
-                next.0.bends = view.0.bends;
-                next.0.routes = view.0.routes;
-                continue;
+            } else {
+                view.settle_fold(previous, name, &fold)
+                    .map_err(|e| operation_failed(e, index))?;
             }
+            next.0
+                .layout
+                .insert(fold.block.clone(), view.0.layout[&fold.block]);
+            next.0.subcircuits = view.0.subcircuits;
+            next.0.scope = view.0.scope;
+            next.0.refresh_blocks();
+            next.0.bends = view.0.bends;
+            next.0.routes = view.0.routes;
+            continue;
+        }
+        if let Some(previous) = previous
+            && routed
+        {
+            let mut view = routing_view(&next, document, &origins);
             let can_yield = port_edit
                 || matches!(
                     op,
