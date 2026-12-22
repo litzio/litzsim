@@ -10,6 +10,7 @@ pub(super) struct ControlState<'a> {
     pub control_time: f64,
     pub unchecked_divisions: Vec<usize>,
     pub division_warnings: Vec<Warning>,
+    pub limits: Limits<'a>,
 }
 
 pub(super) struct ControlRun<'a, 'run, 'trace> {
@@ -149,6 +150,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         let Some(c) = &mut state.graph else {
             return Ok(None);
         };
+        let limits = &mut state.limits;
         let time = events.time;
         let elapsed = time - state.control_time;
         let clocks = &mut state.clocks;
@@ -203,11 +205,17 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             )?;
         }
         let mut latched = time == 0.;
+        if time == 0. {
+            for &(_, _, output) in &self.sampled {
+                limits.latch(output, c.duty_command(output), time);
+            }
+        }
         if time > 0. {
             for &(id, index, output) in &self.sampled {
                 let clock = &mut clocks[index];
                 let duty = c.duty(output);
                 if let Some(cycle) = clock.advance(time, duty).1 {
+                    limits.latch(output, c.duty_command(output), time);
                     c.latch_pwm(id, cycle, clock.pulse.frequency, duty);
                     observe_duty(self.command.as_deref_mut(), id, time, duty);
                     latched = true;
@@ -221,6 +229,9 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             let at = timer.next_edge();
             if at <= time || same_clock_time(at, time) {
                 let inputs = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
+                if let Some([frequency, _]) = inputs {
+                    limits.latch(*output, frequency, time);
+                }
                 let gates = timer.advance(id, time, inputs, self.command.as_deref_mut())?;
                 control_changed |= c.set_phase_shift_outputs(*output, gates, time == self.stop);
             }
@@ -263,6 +274,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             });
         }
 
+        limits.commit(c, time);
         state.control_time = time;
         Ok(Some(changes))
     }

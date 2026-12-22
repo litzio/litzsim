@@ -1,5 +1,6 @@
 pub(super) mod injection;
 use super::digital_pwm;
+use super::limits::{self, LimitedQuantity, Side};
 use super::same_clock_time;
 use crate::circuit::timing::{
     DigitalSettings, Schedule, TickClock, evaluation_order, immediate_inputs, resolve_timing,
@@ -132,6 +133,7 @@ pub(super) enum Equation {
         state: f64,
         min: f64,
         max: f64,
+        limited: Side,
     },
     Pi {
         state: f64,
@@ -139,6 +141,7 @@ pub(super) enum Equation {
         ki: f64,
         min: f64,
         max: f64,
+        limited: Side,
     },
     /// Boxed so the other blocks keep their size.
     TransferFunction(TransferState),
@@ -150,6 +153,7 @@ pub(super) enum Equation {
     /// holding the solver's gate, active duty and event tick outputs.
     DigitalPwm {
         shadow: f64,
+        limited: Side,
         outputs: usize,
     },
     PhaseShiftPwm {
@@ -260,6 +264,7 @@ impl Equation {
                             min,
                             max,
                             wrap,
+                            limited: 0,
                         }
                     }
                     Pi => Self::Pi {
@@ -268,6 +273,7 @@ impl Equation {
                         ki: param("ki"),
                         min,
                         max,
+                        limited: 0,
                     },
                     _ => Self::Limiter { min, max },
                 }
@@ -277,6 +283,7 @@ impl Equation {
             PhaseShiftPwm => Self::PhaseShiftPwm { outputs: 0 },
             DigitalPwm => Self::DigitalPwm {
                 shadow: DigitalSettings::read(id, part)?.initial_duty,
+                limited: 0,
                 outputs: usize::MAX,
             },
             Carrier => {
@@ -900,9 +907,24 @@ struct Block<'a> {
 impl Block<'_> {
     fn take_evaluated_state(&mut self, evaluated: &Self) {
         match (&mut self.equation, &evaluated.equation) {
-            (Equation::Pi { state, .. }, Equation::Pi { state: value, .. })
-            | (Equation::Integrator { state, .. }, Equation::Integrator { state: value, .. }) => {
+            (
+                Equation::Pi { state, limited, .. },
+                Equation::Pi {
+                    state: value,
+                    limited: side,
+                    ..
+                },
+            )
+            | (
+                Equation::Integrator { state, limited, .. },
+                Equation::Integrator {
+                    state: value,
+                    limited: side,
+                    ..
+                },
+            ) => {
                 *state = *value;
+                *limited = *side;
             }
             (Equation::TransferFunction(space), Equation::TransferFunction(value)) => {
                 space.take_evaluated_state(value);
@@ -2605,10 +2627,12 @@ impl<'a> Control<'a> {
                         min,
                         max,
                         wrap,
+                        limited,
                     } => {
                         if interval > 0.0 {
-                            *state =
-                                integral_limit(*state + input(0) * interval, *min, *max, *wrap);
+                            let value = *state + input(0) * interval;
+                            *limited = integral_side(value, *min, *max, *wrap);
+                            *state = integral_limit(value, *min, *max, *wrap);
                         }
                         *state
                     }
@@ -2618,6 +2642,7 @@ impl<'a> Control<'a> {
                         ki,
                         min,
                         max,
+                        limited,
                     } => {
                         let error = input(0);
                         let increment = if interval == 0.0 {
@@ -2625,7 +2650,9 @@ impl<'a> Control<'a> {
                         } else {
                             (*ki * error) * interval
                         };
-                        pi_output(state, *kp * error, increment, *min, *max)
+                        let (value, side) = pi_output(state, *kp * error, increment, *min, *max);
+                        *limited = side;
+                        value
                     }
                     Equation::TransferFunction(space) => space.advance(input(0), interval),
                     Equation::Comparator => u8::from(comparator_high) as f64,
@@ -2637,7 +2664,10 @@ impl<'a> Control<'a> {
                         }
                         pwm_level(Some(*duty))
                     }
-                    Equation::DigitalPwm { shadow, .. } => {
+                    Equation::DigitalPwm {
+                        shadow, limited, ..
+                    } => {
+                        *limited = limits::command_side(input(0), 0.0, 1.0);
                         // Every ISR input block rejects a non-finite output.
                         *shadow = input(0).clamp(0.0, 1.0);
                         *shadow
@@ -2820,6 +2850,56 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    /// Blocks that cut a value silently. A limiter cuts on purpose.
+    pub(super) fn limit_candidates(
+        &self,
+        document: &Document,
+    ) -> impl Iterator<Item = limits::Candidate<'a>> {
+        self.blocks.iter().enumerate().filter_map(|(index, block)| {
+            let duty = [0.0, 1.0];
+            let (quantity, bounds, latched) = match block.equation {
+                Equation::Pi { min, max, .. }
+                | Equation::Integrator {
+                    min,
+                    max,
+                    wrap: false,
+                    ..
+                } => (LimitedQuantity::Output, [min, max], false),
+                Equation::DigitalPwm { .. } => (LimitedQuantity::Duty, duty, false),
+                Equation::DutyPwm { .. } => (LimitedQuantity::Duty, duty, true),
+                Equation::PhaseShiftPwm { .. } => {
+                    let part = &document.circuit().parts[block.id];
+                    let limit = |key: &str| part.parameters[key].as_f64();
+                    let bounds = [limit("minFrequency_Hz")?, limit("maxFrequency_Hz")?];
+                    (LimitedQuantity::Frequency, bounds, true)
+                }
+                _ => return None,
+            };
+            Some(limits::Candidate {
+                index,
+                id: block.id,
+                quantity,
+                bounds,
+                latched,
+            })
+        })
+    }
+
+    /// The side on which the block's committed value was cut.
+    pub(super) fn limited(&self, index: usize) -> Side {
+        match self.blocks[index].equation {
+            Equation::Pi { limited, .. }
+            | Equation::Integrator { limited, .. }
+            | Equation::DigitalPwm { limited, .. } => limited,
+            _ => unreachable!("block without a held limit"),
+        }
+    }
+
+    /// The command at the duty input, before it is cut to 0 to 1.
+    pub(super) fn duty_command(&self, index: usize) -> f64 {
+        self.values[self.blocks[index].inputs[0]]
+    }
+
     pub(super) fn division_candidates(&self) -> Vec<usize> {
         self.blocks
             .iter()
@@ -2937,13 +3017,28 @@ fn integral_limit(value: f64, min: f64, max: f64, wrap: bool) -> f64 {
     if result >= max { min } else { result }
 }
 
-fn pi_output(state: &mut f64, proportional: f64, increment: f64, min: f64, max: f64) -> f64 {
+fn integral_side(value: f64, min: f64, max: f64, wrap: bool) -> Side {
+    if wrap {
+        0
+    } else {
+        limits::side(value, min, max)
+    }
+}
+
+/// The output and the side on which it was cut.
+fn pi_output(
+    state: &mut f64,
+    proportional: f64,
+    increment: f64,
+    min: f64,
+    max: f64,
+) -> (f64, Side) {
     let integral = *state + increment;
     let output = proportional + integral;
     if !((output > max && increment > 0.0) || (output < min && increment < 0.0)) {
         *state = integral;
     }
-    output.clamp(min, max)
+    (output.clamp(min, max), limits::side(output, min, max))
 }
 
 fn feedback_value(
@@ -2962,6 +3057,7 @@ fn feedback_value(
             min,
             max,
             wrap,
+            limited,
         } => {
             let mut next = *state;
             if interval > 0.0 {
@@ -2970,7 +3066,11 @@ fn feedback_value(
                 } else {
                     (interval / 2.0) * (previous + u)
                 };
-                next = integral_limit(next + increment, *min, *max, *wrap);
+                let value = next + increment;
+                if !predict {
+                    *limited = integral_side(value, *min, *max, *wrap);
+                }
+                next = integral_limit(value, *min, *max, *wrap);
             }
             if !predict {
                 *state = next;
@@ -2984,6 +3084,7 @@ fn feedback_value(
             ki,
             min,
             max,
+            limited,
         } => {
             let mut next = *state;
             let increment = if interval > 0.0 {
@@ -2991,9 +3092,10 @@ fn feedback_value(
             } else {
                 0.0
             };
-            let value = pi_output(&mut next, *kp * u, increment, *min, *max);
+            let (value, side) = pi_output(&mut next, *kp * u, increment, *min, *max);
             if !predict {
                 *state = next;
+                *limited = side;
             }
             value
         }
