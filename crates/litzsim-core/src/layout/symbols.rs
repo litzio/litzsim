@@ -411,14 +411,11 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             zero,
             [line(&[[-8, -8], [8, 8]]), line(&[[-8, 8], [8, -8]])],
         ),
-        Gain => control_block(
-            kind,
-            zero,
-            [
-                line(&[[-6, -9], [-6, 9]]),
-                line(&[[6, -9], [-6, 0], [6, 9]]),
-            ],
-        ),
+        Gain => vec![
+            line(&[[-22, -22], [22, 0], [-22, 22], [-22, -22]]),
+            line(&[[-32, 0], [-22, 0]]),
+            line(&[[22, 0], [32, 0]]),
+        ],
         Limiter => control_block(kind, zero, [line(&[[-12, 7], [-6, 7], [6, -7], [12, -7]])]),
         // A logic buffer with the inversion bubble at its output.
         Not => control_block(
@@ -1118,6 +1115,7 @@ pub(super) fn geometry<'a>(
         InputPort => Some("I"),
         OutputPort => Some("O"),
         Pi => Some("PI"),
+        Gain => Some("K"),
         Integrator => Some("∫"),
         TransferFunction => Some("TF"),
         AcInjection => Some("+∿"),
@@ -1133,10 +1131,16 @@ pub(super) fn geometry<'a>(
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Multiply | Sum | Sampler | Gain | Limiter | Not | Port | Subcircuit => None,
+        | Multiply | Sum | Sampler | Limiter | Not | Port | Subcircuit => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
-        at: if wraps { add(center, [-9, 0]) } else { center },
+        at: if wraps {
+            add(center, [-9, 0])
+        } else if kind == Gain {
+            at([-8, 0])
+        } else {
+            center
+        },
         text: text.into(),
     });
     if let Some(definition) = part.definition {
