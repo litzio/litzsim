@@ -39,6 +39,7 @@ export async function run(page, work, log, expect) {
     };
   };
 
+  // Host notifications can cover the buttons at the bottom of the view, so those are pressed by key.
   // Each sends one edit. `wrong` makes the real core refuse it.
   const send = {
     async 추가(wrong) {
@@ -61,7 +62,7 @@ export async function run(page, work, log, expect) {
     async 삭제(wrong) {
       const name = wrong ? "Kp" : "gain";
       await pick(name);
-      await button(panel, name + " 삭제").click();
+      await button(panel, name + " 삭제").press("Enter");
     },
     async 붙여넣기() {
       await button(panel, "새 변수").click();
@@ -70,7 +71,8 @@ export async function run(page, work, log, expect) {
         clipboardData.setData("text/plain", "pa = 1\npb = 2");
         element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
       });
-      await button(review, "적용 (Enter)").click();
+      await expect(button(review, "적용 (Enter)")).toBeEnabled();
+      await review.press("Enter");
     },
   };
   const refusal = {
