@@ -162,13 +162,20 @@ async function verify() {
   }
 }
 
+// Spike #960: VERIFY_UI_VIEWPORT=1920x1080 and RUN_LAYOUT_PLAN pick the window and the layout plan.
+function spikeViewport() {
+  const [width, height] = (process.env.VERIFY_UI_VIEWPORT ?? "1440x900").split("x").map(Number);
+  return { width, height };
+}
+
 async function verifyFlow(id, work, expect) {
   const evidence = join(output, id);
   mkdirSync(evidence);
   const context = await browser.newContext({
-    locale: "ko-KR", colorScheme: "light", viewport: { width: 1440, height: 900 },
+    locale: "ko-KR", colorScheme: "light", viewport: spikeViewport(),
   });
   try {
+    await context.addInitScript(plan => { globalThis.__litzsimLayoutPlan = plan; }, process.env.RUN_LAYOUT_PLAN ?? "");
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = join(evidence, "console.log");

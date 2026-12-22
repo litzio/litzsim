@@ -36,6 +36,21 @@ import { StartScreen } from "./start-screen.jsx";
 // Waveforms are a separate Litzio screen: this one tells it which run finished and
 // which revision the circuit has now (see `resultPublisher` and the signals in rules.js).
 const GRID = 32;
+// Spike #960: below this frame width the right panel no longer leaves the drawing 480 px.
+const SPIKE_NARROW_PX = 1100;
+const SPIKE_CSS = `
+  [data-spike-stack] { display: grid !important; grid-template-columns: auto auto auto minmax(var(--layout-sidebar-width), 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  [data-spike-stack] > [data-editor-rail] { grid-area: 1 / 1 / 3 / 2; }
+  [data-spike-stack] > [data-left-view] { grid-area: 1 / 2 / 2 / 3; min-height: 0; }
+  [data-spike-stack] > div:has(> [data-left-panel-resize]) { grid-area: 1 / 3 / 3 / 4; }
+  [data-spike-stack] > [data-stage] { grid-area: 1 / 4 / 3 / 5; min-height: 0; }
+  [data-spike-stack] > [data-panel='properties'] { grid-area: 2 / 2 / 3 / 3; width: auto !important; min-height: 0;
+    border-left: none !important; border-top: var(--border-width) solid var(--id-color-border); border-right: var(--border-width) solid var(--id-color-border); }
+  [data-spike-overlay] { position: relative; }
+  [data-spike-overlay] > [data-panel='properties'] { position: absolute; top: 0; right: 0; bottom: 0; z-index: 4;
+    width: calc(var(--layout-sidebar-width) + var(--space-6)) !important; background: var(--id-color-surface); box-shadow: var(--shadow-overlay); }
+`;
 const DISK_POLL_MS = 2000;
 const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
@@ -480,6 +495,17 @@ export function Editor({ ui, adapter, fileOpen }) {
   const stageRef = useRef(null);
   const scrollRef = useRef(null);
   const frameRef = useRef(null);
+  // Spike #960: the layout plan under comparison and whether the editor frame is narrow.
+  const spikePlan = globalThis.__litzsimLayoutPlan || "current";
+  const [spikeNarrow, setSpikeNarrow] = useState(false);
+  const [spikeSettings, setSpikeSettings] = useState(false);
+  React.useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || spikePlan === "current") return;
+    const observer = new ResizeObserver(() => setSpikeNarrow(frame.clientWidth < SPIKE_NARROW_PX));
+    observer.observe(frame);
+    return () => observer.disconnect();
+  });
   const leftPanelRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
@@ -2503,7 +2529,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onPointerDownCapture={clearExtractionNotice} onKeyDownCapture={clearExtractionNotice}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
-        <div ref={frameRef} style={styles.frame} onScroll={() => {
+        <style>{SPIKE_CSS}</style>
+        <div ref={frameRef} style={styles.frame}
+          data-spike-stack={spikePlan === "b" && spikeNarrow && leftView && !variablesCoverCanvas ? "" : undefined}
+          data-spike-overlay={spikePlan === "a" && spikeNarrow ? "" : undefined} onScroll={() => {
           if (shown.current && scrollRef.current?.clientWidth) shown.current.left = scrollRef.current.getBoundingClientRect().left;
         }}>
           <nav aria-label="편집기 보기" style={styles.rail} data-editor-rail="">
@@ -2571,7 +2600,9 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
             panelRef={leftPanelRef} frameRef={frameRef} stageRef={stageRef} previewWidth={setWidthPreview}
             saveWidth={width => updatePanels(() => ({ [widthKey]: width }))} />}
-          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, flexDirection: "column" } : styles.stage}>
+          <div ref={stageRef} data-stage="" onPointerDownCapture={event => {
+            if (!event.target.closest("[data-spike-settings]")) setSpikeSettings(false);
+          }} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, flexDirection: "column" } : styles.stage}>
           {sheet.scope && <CircuitPath ui={ui} trail={sheet.trail} onNavigate={navigate} />}
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
@@ -2631,6 +2662,10 @@ export function Editor({ ui, adapter, fileOpen }) {
               </div>
               {!quickParts.length && <span role="status">검색 결과 없음</span>}
             </div>}
+            {spikePlan === "a" && spikeNarrow && propertiesOpen && !spikeSettings && <button type="button" style={styles.reveal}
+              aria-pressed={spikeSettings} data-spike-settings="" onClick={() => setSpikeSettings(open => !open)}>
+              <Icon name="properties" size={16} /><span>{selection ? `${selectionName} 속성` : "회로 설정"}</span>
+            </button>}
             {!propertiesOpen && <button type="button" style={styles.reveal} aria-label={revealLabel} title={revealLabel}
               data-properties-show="" onClick={() => togglePanel("properties")}>
               <Icon name="properties" size={16} />
@@ -2643,7 +2678,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
           </div>
-          {propertiesOpen && <aside aria-label="속성" data-panel="properties"
+          {propertiesOpen && !(spikePlan === "a" && spikeNarrow && !spikeSettings) && <aside aria-label="속성" data-panel="properties"
             style={sweepPanel && sweepWide ? { display: "none" } : styles.panel}>
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
