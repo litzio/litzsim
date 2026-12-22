@@ -3,7 +3,7 @@ import { fileCommands, runCommands, runTuningCommand, saveCircuit } from "./edit
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
-import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
@@ -15,7 +15,7 @@ import {
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -100,7 +100,10 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rename, close }) {
+const [SIDE_LABEL, SIDE_NAMES] = CHOICES.side;
+const SIDE_OPTIONS = Object.entries(SIDE_NAMES).map(([value, label]) => ({ value, label }));
+
+function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge, rename, close }) {
   const isLabel = type === "label";
   const title = partLabel(type) + " 이름";
   const { useRef, useState } = React;
@@ -110,6 +113,7 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
   const [submission] = useState(labelDraftSubmission);
   const [draft, setDraft] = useState(value);
   const [all, setAll] = useState(false);
+  const [sideDraft, setSideDraft] = useState(side);
   const [mergeWarning, setMergeWarning] = useState(false);
   const [problem, setProblem] = useState(null);
   const [pending, setPending] = useState(false);
@@ -141,12 +145,12 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
-    if (draft === value && !all) {
+    if (draft === value && !all && sideDraft === side) {
       dismiss(true);
       return;
     }
     const form = event.currentTarget;
-    const submitted = { text: draft, all };
+    const submitted = { text: draft, all, side: sideDraft };
     const checked = await submission.check(mergeCheck.current, mergeWarning);
     if (!checked || submitting.current || !form.isConnected) return;
     if (checked.error) {
@@ -155,7 +159,7 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
     }
     submitting.current = true;
     setPending(true);
-    const reason = await rename(submitted.text, submitted.all);
+    const reason = await rename(submitted.text, submitted.all, submitted.side);
     if (reason === null) dismiss(true);
     else if (input.current) {
       submitting.current = false;
@@ -190,6 +194,11 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
           autoComplete="off" spellCheck={false}
           onChange={event => changeDraft(event.target.value)} />
       </label>
+      {side !== undefined && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+        <span className="type-item-name">{SIDE_LABEL}</span>
+        <ui.Select compact hideLabel label={SIDE_LABEL} value={sideDraft} options={SIDE_OPTIONS} disabled={pending}
+          onValueChange={next => { setSideDraft(next); setProblem(null); }} />
+      </label>}
       {isLabel && count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <input type="checkbox" checked={all} disabled={pending}
           onChange={event => {
@@ -385,6 +394,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [menuWire, setMenuWire] = useState(null);
   const [waveMenu, setWaveMenu] = useState(null);
   const menuRequest = useRef(0);
+  const menuGrid = useRef(undefined);
   useEffect(() => {
     if (!menuWire) return;
     // ContextMenu has no dismissal callback. Clear the scope at the next input.
@@ -498,7 +508,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const firstBackgroundClick = useRef(false);
   const libraryDrag = useRef(null);
   const pointer = useRef(null);
-  const circuitClipboard = useRef({ pending: null, local: null });
+  // `local` stands in for a denied clipboard write. `copied` serves the menu when a read is denied.
+  const circuitClipboard = useRef({ pending: null, local: null, copied: null });
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
   // The circuit file of the run being polled (the editor can show another circuit by
@@ -1077,8 +1088,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Resolves to the name field's reason when the core refuses the name, else null. */
-  function rename(id, text) {
-    const ops = renameOps(id, text);
+  function rename(id, text, before = []) {
+    const ops = [...before, ...renameOps(id, text)];
     if (!ops.length) return Promise.resolve(null);
     return perform(async () => {
       try {
@@ -2124,7 +2135,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
     const { type, parameters } = sheet.document.parts[id];
-    setNameEdit({ id, anchor, type, revision: sheet.revision, value: type === "label" ? parameters.text : id });
+    setNameEdit({ id, anchor, type, revision: sheet.revision, value: type === "label" ? parameters.text : id,
+      side: PORT_TYPES.includes(type) ? parameters.side : undefined });
   }
 
   function openTransferEdit(id) {
@@ -2193,15 +2205,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (at) place(active.part.type, gridOf(at), active.part.definition);
   }
 
-  function copySelection(partIds) {
+  function copySelection(partIds, cut = false) {
     const clipboard = circuitClipboard.current;
     const pending = perform(async () => {
       const { text } = await adapter.call("copy", { ...scopedRequest(latest.current.sheet), partIds });
+      clipboard.copied = text;
       try {
         await navigator.clipboard.writeText(text);
         clipboard.local = null;
       } catch {
         clipboard.local = text;
+      }
+      // Delete only once the fragment is held. A refused delete keeps the parts and the copy.
+      if (cut) {
+        try {
+          await applyNow(deleteSelection({ parts: partIds, wires: [] }));
+        } catch (failure) {
+          setError(failureText(failure));
+        }
       }
       return text;
     });
@@ -2211,6 +2232,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  function pasteFragment(source, grid) {
+    return pasteClipboard(source, text => applyEdit("paste", { text, grid }, {
+      kind: "paste",
+      review: response => {
+        setError("");
+        return confirmShortedSources(response);
+      },
+    }));
+  }
+
   function onPaste(event) {
     if (!sheet || variablesCoverCanvas || ownsEditingKeys(event.target)) return;
     const systemText = event.clipboardData?.getData("text/plain");
@@ -2218,13 +2249,21 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!systemText && !pending && !local) return;
     event.preventDefault();
     const grid = pointer.current ? gridOf(pointer.current) : undefined;
-    perform(() => pasteClipboard({ pending, systemText, localText: local }, text => applyEdit("paste", { text, grid }, {
-      kind: "paste",
-      review: response => {
-        setError("");
-        return confirmShortedSources(response);
-      },
-    })), { clearError: false });
+    perform(() => pasteFragment({ pending, systemText, localText: local }, grid), { clearError: false });
+  }
+
+  function pasteFromMenu(grid) {
+    const clipboard = circuitClipboard.current;
+    const { pending } = clipboard;
+    // Read while the menu click still counts as a user gesture.
+    const read = pending ? null : navigator.clipboard.readText().then(text => ({ text }), () => ({ blocked: true }));
+    perform(async () => {
+      const { text: systemText, blocked } = (await read) ?? {};
+      const localText = blocked ? clipboard.local ?? clipboard.copied : clipboard.local;
+      if (await pasteFragment({ pending, systemText, localText }, grid)) return;
+      setError(blocked ? "브라우저가 클립보드 읽기를 막았고 화면에 보관한 회로 조각도 없습니다. 도면에서 Ctrl+V로 붙여넣으세요."
+        : "붙여넣을 회로 조각이 없습니다. 먼저 소자를 복사하거나 잘라내세요.");
+    }, { clearError: false });
   }
 
   function onKeyDown(event) {
@@ -2246,9 +2285,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     const clipboard = clipboardShortcut(event);
-    if (clipboard === "copy" && selected.parts.length) {
+    if ((clipboard === "copy" || clipboard === "cut") && selected.parts.length) {
       event.preventDefault();
-      copySelection(selected.parts);
+      if (clipboard === "copy") copySelection(selected.parts);
+      else if (!marquee) copySelection(selected.parts, true);
       return;
     }
     const modifier = event.ctrlKey || event.metaKey;
@@ -2445,6 +2485,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, group: "transform", visible: canTransform, disabled: busy, run: rotateSelection },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
+    { id: "cut", label: "잘라내기 (Ctrl+X)", icon: null, group: "clipboard", visible: selected.parts.length > 0, disabled: busy,
+      run: () => afterPartValues(() => copySelection(selected.parts, true)) },
+    { id: "copy", label: "복사 (Ctrl+C)", icon: null, group: "clipboard", visible: selected.parts.length > 0,
+      run: () => copySelection(selected.parts) },
+    { id: "paste", label: "붙여넣기 (Ctrl+V)", icon: null, group: "clipboard", disabled: busy,
+      run: () => pasteFromMenu(menuGrid.current) },
     { id: "extract-variable", label: extractLabel, icon: null, group: "variables", visible: extraction.ids.length > 0,
       disabled: busy || !extraction.values.some(value => !value.problem), run: () => {
         const anchorId = extraction.ids.includes(extractAnchor.current) ? extractAnchor.current : extraction.ids[0];
@@ -2577,6 +2623,8 @@ export function Editor({ ui, adapter, fileOpen }) {
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
+                const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
+                menuGrid.current = scene ? gridOf(scene) : undefined;
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
                 mapMenu.check(extractAnchor.current);
                 acDrawing.menuTarget(wire ? { net: wire.netId } : event.target.dataset);
@@ -2689,11 +2737,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
       onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
     {nameEdit && <NamePopover key={nameEdit.id} ui={ui} anchor={nameEdit.anchor} drawing={scrollRef.current}
-      type={nameEdit.type} value={nameEdit.value}
+      type={nameEdit.type} value={nameEdit.value} side={nameEdit.side}
       count={sheet.layout.labelCounts?.[nameEdit.id]}
       checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: nameEdit.id, text })}
-      rename={(value, all) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
-        : rename(nameEdit.id, value)}
+      rename={(value, all, side) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
+        // The side applies under the old name, so one undo restores both.
+        : rename(nameEdit.id, value, side === nameEdit.side ? [] : [{ op: "setParameter", id: nameEdit.id, key: "side", value: side }])}
       close={() => setNameEdit(current => current === nameEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       variables={sheet.layout.variables}

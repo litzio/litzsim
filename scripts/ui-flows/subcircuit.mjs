@@ -1,9 +1,9 @@
 import { button, checkTrace, cursorAverage, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "서브회로 만들기와 내부 편집";
-export const expected = "선택한 부하를 서브회로로 묶고 내부 저항을 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
+export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
 export const files = [
-  "plugin/editor.jsx", "plugin/subcircuit-view.jsx", "plugin/subcircuits.js", "plugin/schematic.jsx",
+  "plugin/editor.jsx", "plugin/field-edits.js", "plugin/value-fields.js", "plugin/parts.js", "plugin/subcircuit-view.jsx", "plugin/subcircuits.js", "plugin/schematic.jsx",
   "plugin/properties.jsx", "plugin/rules.js",
 ];
 
@@ -23,6 +23,19 @@ export async function run(page, work, log, expect) {
   const path = circuit.getByRole("navigation", { name: "회로 경로" });
   await canvas.locator('[data-part^="X"]').dblclick();
   await expect(path.getByText(/\(Load\)$/), "열린 정의").toBeVisible();
+  await part("output").dblclick();
+  const portEdit = page.getByRole("dialog", { name: "전기 포트 이름 변경" });
+  const portName = portEdit.getByRole("textbox", { name: "전기 포트 이름" });
+  await expect(portName, "더블클릭한 포트의 이름 칸").toBeFocused();
+  expect(await portName.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), "선택된 이름").toBe("output");
+  const side = portEdit.getByRole("combobox", { name: "단자 쪽" });
+  expect(await side.locator("option").allTextContents()).toEqual(["왼쪽", "오른쪽", "위", "아래"]);
+  await page.keyboard.type("Vout");
+  await side.selectOption("bottom");
+  await portName.press("Enter");
+  await expect(portEdit).toBeHidden();
+  await expect(part("Vout"), "이름을 바꾼 포트").toBeVisible();
+  await expect(circuit.getByRole("combobox", { name: "단자 쪽" }), "속성의 단자 쪽").toHaveValue("bottom");
   await part("R1").click();
   await submit(circuit.getByRole("textbox", { name: /^저항 / }), "4");
   await expect(canvas.getByText("4 Ω", { exact: true }), "내부 도면의 저항값").toBeVisible();

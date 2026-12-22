@@ -262,6 +262,7 @@ export const CHOICES = {
   alignment: ["축 정렬", { cos: "θ = 0에서 a축 = d축", sin: "θ = 0에서 a축 = q축" }],
   socEvent: ["SOC 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)" }],
   shadowLoad: ["섀도 로드 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)", both: "ZERO와 PRD" }],
+  side: ["단자 쪽", { left: "왼쪽", right: "오른쪽", top: "위", bottom: "아래" }],
 };
 
 const PREFIXES = [[1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""],
