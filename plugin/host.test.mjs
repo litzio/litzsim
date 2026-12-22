@@ -13,6 +13,7 @@ import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointStat
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
+import { circuitStates } from "./circuit-state.js";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, readWaveFrame, sweepInterval, waveViewSession } from "./rules.js";
 
@@ -20,13 +21,15 @@ const release = fileURLToPath(new URL("../target/release/", import.meta.url));
 const executable = ["litzsim.exe", "litzsim"].map(name => path.join(release, name)).find(existsSync);
 const realSpawn = childProcess.spawn;
 
-function trackCore(t, start = options => realSpawn(executable, ["serve"], options)) {
+function trackCore(t, start = options => realSpawn(executable, ["serve"], options), { captureStderr } = {}) {
   const temp = coreTestTemp();
   const children = [];
   t.mock.method(childProcess, "spawn", (_file, args, options) => {
     assert.deepEqual(args, ["serve"]);
     const child = start({ ...options, env: temp.env(options.env) }, children.length);
-    children.push({ child, closed: once(child, "close") });
+    const core = { child, closed: once(child, "close"), stderr: "" };
+    if (captureStderr) child.stderr.on("data", chunk => { core.stderr = (core.stderr + chunk).slice(-4096); });
+    children.push(core);
     return child;
   });
   syncBuiltinESMExports();
@@ -55,45 +58,83 @@ function processAlive(pid) {
   }
 }
 
-async function waitFor(check) {
+// Only new highs count. Repeated or regressing reports cannot keep a stuck job alive.
+async function waitFor(read, ready, statusOf = result => result, children = []) {
   const started = performance.now();
   let lastProgress = started;
-  const advanced = () => { lastProgress = performance.now(); };
+  const maxima = new Map();
+  function observe(key, value) {
+    if (value > (maxima.get(key) ?? 0)) {
+      maxima.set(key, value);
+      lastProgress = performance.now();
+    }
+  }
+  function observeRun(run) {
+    if (!run) return;
+    observe(`${run.runId}:state`, ["pending", "running", "completed"].indexOf(run.state));
+    observe(`${run.runId}:pid`, Boolean(run.solverPid));
+    observe(`${run.runId}:time`, run.simulatedTime);
+  }
+
+  let job;
   do {
-    const done = await check(advanced);
-    if (done) return done;
+    const result = await read();
+    job = statusOf(result);
+    if (job == null) {
+      const cores = children.map(({ child, stderr }) => ({
+        pid: child.pid, exitCode: child.exitCode, signalCode: child.signalCode, stderr,
+      }));
+      assert.fail(`Missing job status: ${JSON.stringify({ result, cores })}`);
+    }
+    if (ready(job)) return result;
+
+    // Batch rows are final. The active run can switch between concurrent cases.
+    if ("current" in job) {
+      observe("finished", job.rows.length);
+      observeRun(job.current);
+    } else if (job.rows) {
+      observe("listed", job.listed);
+      observe("acStage", ["warmup", "points"].indexOf(job.stage));
+      // Maps reuse row indices across stages and omit rows during the sweep.
+      observe("stage", ["preparing", "baseline", "sweep", "cells"].indexOf(job.stage));
+      observe("points", job.pointsCompleted);
+      job.rows.forEach((row, i) => {
+        const key = `${job.stage}:${i}`;
+        observe(`${key}:status`, ["notRun", "running", "completed"].indexOf(row.status));
+        observe(key, row.simulatedTime);
+      });
+    }
+    job.runs?.forEach(observeRun);
+    if (job.runId) observeRun(job);
     await delay(20);
   } while (performance.now() - lastProgress < 5000 && performance.now() - started < 120_000);
-  assert.fail("Timed out waiting for the run's process or status");
+  const now = performance.now();
+  const last = JSON.stringify(job, ["state", "done", "stage", "stopping", "counts", "completed", "failed",
+    "pointsCompleted", "rows", "status", "current", "running", "runs", "runId", "simulatedTime", "solverPid", "alive", "listed"]);
+  assert.fail(`Timed out after ${Math.round(now - started)}ms (idle ${Math.round(now - lastProgress)}ms), last status: ${last}`);
 }
 
-// Background solves can take longer than five seconds under CPU contention.
-// Repeated or regressing reports must never reset the idle clock.
-function waitForJob(read, statusOf) {
-  const maxima = new Map();
-  return waitFor(async advanced => {
-    const result = await read();
-    const job = statusOf(result);
-    if (job.done) return result;
-    function observe(key, value) {
-      if (value > (maxima.get(key) ?? 0)) {
-        maxima.set(key, value);
-        advanced();
-      }
-    }
-    // Maps reuse row indices across stages and omit rows during the sweep.
-    observe("stage", ["preparing", "baseline", "sweep", "cells"].indexOf(job.stage));
-    observe("points", job.pointsCompleted);
-    job.rows.forEach((row, i) => {
-      const key = `${job.stage}:${i}`;
-      observe(`${key}:status`, ["notRun", "running", "completed"].indexOf(row.status));
-      observe(key, row.simulatedTime);
-    });
-  });
+function waitForJob(read, statusOf, children) {
+  return waitFor(read, job => job.done, statusOf, children);
 }
 
 function fakeCore(script, options) {
   return realSpawn(process.execPath, ["--input-type=module", "-e", script], options);
+}
+
+// Preserve raw error replies and rejections without replaying the operation.
+async function finalReply(host, op, input) {
+  let reply = await host.operations[op](input);
+  while (reply?.pendingId) reply = await host.operations.pollResult({ pendingId: reply.pendingId });
+  return reply;
+}
+
+function recentCalls(host) {
+  return {
+    remember: input => finalReply(host, "rememberRecentCircuit", input),
+    list: () => finalReply(host, "listRecentCircuits"),
+    place: input => finalReply(host, "pickLocation", input),
+  };
 }
 
 test("Host recent paths cap concurrent opens, promote saves, and prune missing files without reopening circuits", async t => {
@@ -115,11 +156,11 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
     await host.dispose();
     rmSync(folder, { recursive: true, force: true });
   });
-  const { rememberRecentCircuit: remember, listRecentCircuits: list } = host.operations;
+  const { remember, list } = recentCalls(host);
   assert.deepEqual(await list(), { ok: true, entries: [] });
   await Promise.all(paths.map(file => remember({ file })));
   const expected = paths.slice(2).reverse();
-  assert.deepEqual(values.get("recentCircuitPaths"), expected);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, expected);
 
   const [recent, reopened] = expected;
   rmSync(recent);
@@ -127,9 +168,9 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   assert.deepEqual(result.entries.map(entry => entry.file), expected.slice(1));
   assert.equal(result.entries[0].folder, path.basename(folder));
   assert.ok(Number.isFinite(result.entries[0].modified));
-  assert.deepEqual(values.get("recentCircuitPaths"), [reopened, paths[0], ...expected.slice(2)]);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, [reopened, paths[0], ...expected.slice(2)]);
   await remember({ file: paths[1], from: reopened });
-  assert.deepEqual(values.get("recentCircuitPaths"), [paths[1], paths[0], ...expected.slice(2)]);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, [paths[1], paths[0], ...expected.slice(2)]);
   if (process.platform === "win32") {
     const alias = paths[0].toUpperCase().replaceAll("\\", "/");
     const original = (await list()).entries.find(entry => entry.file === paths[0]);
@@ -158,7 +199,7 @@ test("pickers start in the open or last circuit's folder with a free name, and s
     await host.dispose();
     rmSync(root, { recursive: true, force: true });
   });
-  const { rememberRecentCircuit: remember, listRecentCircuits: list, pickLocation: place } = host.operations;
+  const { remember, list, place } = recentCalls(host);
   for (const file of files) await remember({ file });
   const labels = Object.fromEntries((await list()).entries.map(entry => [entry.file, entry.folder]));
   assert.deepEqual(labels, { [files[0]]: path.join("x", "work"), [files[1]]: path.join("y", "work"), [files[2]]: "c" });
@@ -185,16 +226,20 @@ test("a rename cannot overwrite a newer view from the open waveform", { timeout:
   const storage = {
     get: async key => kept.get(key),
     async set(key, value) {
-      if (block && value.file === to && label(value.view) === "saved A") {
+      const entry = value.circuits?.find(item => item.file === to);
+      if (block && entry && label(entry.view) === "saved A") {
         block.entered.resolve();
         await block.release.promise;
       }
-      kept.set(key, value);
+      kept.set(key, structuredClone(value));
     },
     delete: async key => kept.delete(key),
   };
   const host = await activate({ storage });
-  const move = (from, to) => host.operations.moveWaveView({ from, to });
+  const call = coreCall((operation, input) => host.operations[operation](input));
+  const move = (from, to) => call("moveWaveView", { from, to });
+  // What a restarted Host would read: the storage alone.
+  const stored = file => circuitStates(storage).readView(file);
   t.after(async () => {
     block?.release.resolve();
     await host.dispose();
@@ -203,26 +248,28 @@ test("a rename cannot overwrite a newer view from the open waveform", { timeout:
   for (const editorFirst of [true, false]) {
     block = null;
     kept.clear();
-    const live = waveViewSession(storage, from);
+    const live = waveViewSession(call, from);
     await live.save(view("saved A"));
-    await waveViewSession(storage, to).save(view("old B"));
+    await circuitStates(storage).saveView(to, view("old B"));
     block = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-    const first = editorFirst ? move(from, to) : live.relocate(to, move);
+    const first = editorFirst ? move(from, to) : live.relocate(to);
     await block.entered.promise;
 
-    const wave = editorFirst ? live.relocate(to, move) : first;
+    const wave = editorFirst ? live.relocate(to) : first;
     const saving = wave.save(view("live A"));
     const editor = editorFirst ? first : move(from, to);
     await Promise.resolve();
-    assert.equal(label(await waveViewSession(storage, to).restore()), "old B");
+    assert.equal(label(await stored(to)), "old B");
     block.release.resolve();
 
     await editor;
     assert.equal(await saving, true);
-    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
+    assert.equal(label(await stored(to)), "live A");
+    assert.equal(label((await waveViewSession(call, to).restore()).view), "live A");
     await move(from, to);
-    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
-    assert.equal(await waveViewSession(storage, from).restore(), null);
+    assert.equal(label(await stored(to)), "live A");
+    assert.equal(await stored(from), null);
+    assert.equal((await waveViewSession(call, from).restore()).view, null);
   }
 });
 
@@ -248,22 +295,8 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
       measures: ["average", "ripple"].map(stat => ({ id: stat, stat, channel: "VC_V", from_s, to_s })),
     };
     const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch });
-    // batchStatus reports finished rows separately from the active run.
-    const times = new Map();
-    let finished = 0;
-    return waitFor(async advanced => {
-      const status = await call("batchStatus", { batchId });
-      if (status.done) return status.rows;
-      if (status.rows.length > finished) {
-        finished = status.rows.length;
-        advanced();
-      }
-      const current = status.current;
-      if (current && current.simulatedTime > (times.get(current.runId) ?? 0)) {
-        times.set(current.runId, current.simulatedTime);
-        advanced();
-      }
-    });
+    const status = await waitFor(() => call("batchStatus", { batchId }), job => job.done);
+    return status.rows;
   }
   assert.deepEqual((await sweep({})).map(row => row.status), ["completed", "completed", "completed"]);
   const outside = await sweep({ to: "4.3" });
@@ -298,14 +331,8 @@ test("sweeps survive gaps in polling and reattach by circuit until stop or dispo
   const snapshot = { file, revision, values: [3, 4], channel: "VC_V" };
   const start = () => call("batchStart", { file, document, expectedRevision: revision, batch, snapshot });
   const reopen = () => call("readSweep", { file: file.toUpperCase().replaceAll("\\", "/") });
-  const current = () => waitFor(async () => {
-    const status = await reopen();
-    return status.current?.solverPid && status;
-  });
-  const finish = () => waitFor(async () => {
-    const status = await reopen();
-    return status.done && status;
-  });
+  const current = () => waitFor(reopen, status => status.current?.solverPid);
+  const finish = () => waitFor(reopen, status => status.done);
 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { batchId } = await start();
@@ -341,11 +368,11 @@ test("sweeps survive gaps in polling and reattach by circuit until stop or dispo
   async function startSolvers() {
     await long();
     await current();
-    return waitFor(async () => {
+    const { runs } = await waitFor(async () => {
       const { runs } = await call("runs", { file });
-      const running = runs.filter(run => run.state === "running");
-      return running.length && running.every(run => run.solverPid) && running.map(run => run.solverPid);
-    });
+      return { runs: runs.filter(run => run.state === "running") };
+    }, status => status.runs.length && status.runs.every(run => run.solverPid));
+    return runs.map(run => run.solverPid);
   }
   const beforeEof = await startSolvers();
   children[0].child.stdin.end();
@@ -521,15 +548,15 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(count, 1);
   const start = () => call("acSweepStart", { file, document, settings, expectedRevision: revision, snapshot: initialAcForm });
   const read = () => call("readAcSweep", { file });
-  const finish = () => waitFor(async () => {
-    const { sweep } = await read();
-    return sweep.done && sweep;
-  });
+  const finish = () => waitFor(async () => (await read()).sweep, sweep => sweep.done);
   // The owner can exit after publication but before either screen collects the table.
   const first = await start();
   const saved = async sweepId => (await call("runs", { file, sweepId })).sweep;
-  await waitFor(async () => (await call("runs", { file, sweeps: true })).sweeps.includes(first.sweepId)
-    && (await saved(first.sweepId)).state === "completed");
+  await waitFor(async () => {
+    const { sweeps } = await call("runs", { file, sweeps: true });
+    if (!sweeps.includes(first.sweepId)) return { listed: false };
+    return { listed: true, ...await saved(first.sweepId) };
+  }, sweep => sweep.state === "completed");
   const disconnect = async owner => {
     assert.equal(owner.child.kill("SIGKILL"), true);
     await owner.closed;
@@ -544,7 +571,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const next = await call("acSweepStart", { file, document, expectedRevision: revision,
     settings: { ...settings, to_Hz: 5000, points: 81, jobs: 1 } });
   const editor = () => call("readAcSweep", { file, editor: true });
-  await waitFor(async () => (await editor()).sweep.counts.completed > 0);
+  await waitFor(async () => (await editor()).sweep, sweep => sweep.counts.completed > 0);
   await disconnect(owner);
   const partial = await saved(next.sweepId);
   assert.equal(partial.state, "incomplete");
@@ -644,7 +671,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
 });
 
 test("map operations share the working document and cancel through the owning connection", async t => {
-  trackCore(t);
+  const children = trackCore(t, undefined, { captureStderr: true });
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-map-"));
   const file = path.join(folder, "buck.litzsim");
   const document = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
@@ -663,7 +690,7 @@ test("map operations share the working document and cancel through the owning co
   const { mapId } = await call("startMap", { ...base, settings: { step: { duration_s: 2 } } });
   await call("tuningMapStop", { mapId });
   const read = () => call("readMap", { file });
-  const { map: { result } } = await waitForJob(read, result => result.map.result);
+  const { map: { result } } = await waitForJob(read, result => result.map?.result, children);
   assert.equal(result.baseRevision, revision);
   assert.equal(result.state, "canceled");
   assert.equal(result.mapOk, false);
@@ -672,11 +699,12 @@ test("map operations share the working document and cancel through the owning co
   // A tab can disappear while serve is returning the last frame.
   const started = await call("startMap", { ...base,
     settings: { frequencies_Hz: [100], phaseMargins_deg: [90], sweep: { to_Hz: 100 } } });
-  const { map } = await waitForJob(read, result => result.map.result);
+  const { map } = await waitForJob(read, result => result.map?.result, children);
   assert.deepEqual((await read()).map, map);
   assert.equal(map.mapId, started.mapId);
   const measured = map.result;
   const cell = measured.rows[0];
+  if (!cell) assert.fail(`Missing map cell: ${JSON.stringify(measured)}`);
   assert.equal(cell.status, "completed");
   assert.deepEqual(mapTrace(cell, "sample").averages, cell.samples);
   assert.deepEqual(mapTrace(cell, "average").averages, cell.averages);
@@ -693,7 +721,7 @@ test("map operations share the working document and cancel through the owning co
 });
 
 test("step tab keeps one-shot results by file and validates unmeasured drafts", async t => {
-  const children = trackCore(t);
+  const children = trackCore(t, undefined, { captureStderr: true });
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-step-"));
   const file = path.join(folder, "buck.litzsim");
   const document = JSON.parse(readFileSync(new URL("../examples/buck-voltage-loop.litzsim", import.meta.url), "utf8"));
@@ -722,7 +750,7 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
   await call("stepResponseStart", { ...base, settings, version, comparison: { sweepId: null, token: edit.token },
     snapshot: { form } });
   const read = () => call("readStep", { file });
-  const finish = () => waitForJob(read, result => result.step);
+  const finish = () => waitForJob(read, result => result.step, children);
   const session = await finish();
   assert.deepEqual(session.step.rows.map(r => r.status), ["completed", "completed"]);
   assert.equal(session.step.rows[1].preAverages.length, 20);
@@ -857,22 +885,18 @@ test("Host respawns after the real core is killed, recovers the run status and s
     });
     const started = await call("start", { file, document: edited.document, expectedRevision: edited.layout.revision });
     const query = { file, runId: started.runId };
-    const running = await waitFor(async () => {
-      const status = await call("status", query);
+    const running = await waitFor(() => call("status", query), status => {
       assert.equal(status.state, "running");
-      return status.solverPid && status;
+      return status.solverPid;
     });
 
     const original = children[0];
     assert.equal(original.child.kill("SIGKILL"), true);
     await original.closed;
     const readStatus = () => JSON.parse(readFileSync(path.join(started.runDirectory, "status.json"), "utf8"));
-    const canceled = await waitFor(() => {
-      const status = readStatus();
-      return status.state === "canceled" && status;
-    });
+    const canceled = await waitFor(readStatus, status => status.state === "canceled");
     assert.equal(canceled.revision, edited.layout.revision);
-    await waitFor(() => !processAlive(running.solverPid));
+    await waitFor(() => ({ solverPid: running.solverPid, alive: processAlive(running.solverPid) }), status => !status.alive);
     t.diagnostic("Force-killed serve: active run persisted as canceled and the solver exited.");
 
     await call("ping");
@@ -918,7 +942,7 @@ test("Host closes a timed-out core before the next request and never replays the
     index === 0 ? fixture : realSpawn(executable, ["serve"], options));
   const host = await activate();
   try {
-    assert.equal((await host.operations.ping()).version, "fixture");
+    assert.equal((await finalReply(host, "ping")).version, "fixture");
     const startedAt = performance.now();
     const call = coreCall((op, input) => host.operations[op](input));
     const failedCheck = assert.rejects(call("apply"), /did not respond/);
@@ -962,10 +986,10 @@ test("screen wave points survive JSON transport without changing ordinary wave r
   const host = await activate();
   try {
     const params = { waveFile: "data.litzwave", pixels: 500 };
-    assert.deepEqual(await host.operations.wave(params), reply);
-    assert.deepEqual(await host.operations.wave({ ...params, pointFormat: "unknown" }), failure);
+    assert.deepEqual(await finalReply(host, "wave", params), reply);
+    assert.deepEqual(await finalReply(host, "wave", { ...params, pointFormat: "unknown" }), failure);
     const call = coreCall(async (op, input) => {
-      const wire = JSON.parse(JSON.stringify(await host.operations[op](input)));
+      const wire = JSON.parse(JSON.stringify(await finalReply(host, op, input)));
       if (wire.ok) {
         assert.equal(typeof wire.channels[0].points, "string");
         // A round trip alone cannot detect matching layout changes on both sides.
@@ -1025,7 +1049,7 @@ test("a first wave or measurement can take over three seconds without restarting
       assert.equal(result.op, op);
       assert.equal(result.pid, children[1].child.pid);
       await assert.rejects(call("pollResult", ticket), /expired/);
-      assert.equal((await host.operations.ping()).version, "fixture");
+      assert.equal((await finalReply(host, "ping")).version, "fixture");
       assert.equal(children.length, 3);
       assert.equal(processAlive(children[0].child.pid), true);
     }
@@ -1058,7 +1082,7 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
   try {
     children[0].child.kill("SIGKILL");
     await children[0].closed;
-    await assert.rejects(host.operations.apply({}), error => {
+    await assert.rejects(finalReply(host, "apply", {}), error => {
       assert.match(error.message, /core exited/i);
       assert.match(error.message, /final diagnostic \(ping\)/);
       assert.doesNotMatch(error.message, /old diagnostic/);
@@ -1067,14 +1091,14 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
     });
     assert.equal(children.length, 2, "a failed ping does not spawn again in the same call");
     assert.equal(host.status().available, false);
-    assert.equal((await host.operations.ping()).ok, true);
+    assert.equal((await finalReply(host, "ping")).ok, true);
     assert.equal(children.length, 3);
     children[2].child.kill("SIGKILL");
     await children[2].closed;
   } finally {
     await host.dispose();
   }
-  await assert.rejects(host.operations.ping(), /stopping|unavailable/);
+  await assert.rejects(finalReply(host, "ping"), /stopping|unavailable/);
   assert.equal(children.length, 3);
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });

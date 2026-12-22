@@ -1115,7 +1115,7 @@ fn inline(
                     let Some(net) = outer.remove(&part_id) else {
                         continue;
                     };
-                    part.kind = PartKind::InputPort.into();
+                    part.change_kind(PartKind::InputPort);
                     circuit
                         .nets
                         .get_mut(&net)

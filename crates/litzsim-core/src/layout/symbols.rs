@@ -4,7 +4,7 @@ use super::{
 };
 use crate::circuit::{
     Block, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, Sum, TURNS_RATIO,
-    math_block, theta_output_enabled, zero_pin_enabled,
+    has_value_label, math_block, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -677,6 +677,9 @@ fn polynomial_text(coefficients: &[f64]) -> String {
 /// no such value, shows only a default or would need more than one short line.
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
     use PartKind::*;
+    if !has_value_label(part.kind) {
+        return None;
+    }
     const MAX_FORMULA_CHARS: usize = 24;
     let parameters = part.parameters;
     let number = |key: &str| parameters.get(key).and_then(serde_json::Value::as_f64);
@@ -796,13 +799,8 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         Sine => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
         Pwm | DutyPwm | DigitalPwm => ("frequency_Hz", "Hz", 1.0),
         TimedSwitch => ("switchTime_s", "s", 1.0),
-        // These parts have no parameters, take their value from a signal or
-        // hold per-use overrides of a definition. An integrator has no gain,
-        // and its output limits rarely tell one integrator from another.
-        Integrator | VariableResistor | Ground | Comparator | Voltmeter | Ammeter
-        | VoltageProbe | Label | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
-        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port
-        | InputPort | OutputPort | Subcircuit => return None,
+        // has_value_label lists the parts without a value label.
+        _ => return None,
     };
     Some(format_quantity(number(key)? * scale, unit))
 }
@@ -1187,7 +1185,8 @@ pub(super) fn geometry<'a>(
     let horizontal = horizontal_at_zero ^ (placement.rotation.unwrap_or_default() % 180 != 0);
     let id_text = if kind == Ground { "GND" } else { id };
     let width = 10 * id_text.len() as i64 + 4;
-    let value = value_text(&part);
+    // A hidden value frees its place, as if the part had no value.
+    let value = part.show_value.then(|| value_text(&part)).flatten();
     let (id_pos, value_pos) = if kind == Nmos {
         let [x, y] = placement.orient([1, 0]);
         let (x, y) = (i64::from(x), i64::from(y));
@@ -1251,6 +1250,7 @@ pub(super) fn geometry<'a>(
         bounds,
         strokes,
         recordable: definition.recordable(theta),
+        value_label: has_value_label(kind),
         always_recorded: definition.always_recorded(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,

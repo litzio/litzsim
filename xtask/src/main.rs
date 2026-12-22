@@ -132,6 +132,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         manifest,
         "bin/SKILL.md",
         "host.mjs",
+        "circuit-state.js",
         "recent-circuits.mjs",
         "recent-runs.js",
         "screen.jsx",

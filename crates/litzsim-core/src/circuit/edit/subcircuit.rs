@@ -118,14 +118,33 @@ impl Document {
         let references = inner.references();
         let mut outer_variables = BTreeMap::new();
         let defaults = variables::variable_values(&self.0.variables)?;
-        for (key, value) in defaults {
-            if references.uses(&key).next().is_some() {
-                let mut source = value.number().ok_or_else(|| Error::invalid(&key,
-                    format!("Selection uses s-expression {key}. Define the expression inside the subcircuit"))
-                    .at("domain", variables::variable_path(&key)))?.into();
+        let mut pending: Vec<&str> = defaults
+            .keys()
+            .filter(|key| references.uses(key).next().is_some())
+            .map(String::as_str)
+            .collect();
+        while let Some(key) = pending.pop() {
+            if inner.variables.contains_key(key) {
+                continue;
+            }
+            if let Some(value) = defaults[key].number() {
+                let mut source = value.into();
                 variables::normalize_variable_source(&mut source);
                 inner.variables.insert(key.to_owned(), source);
                 outer_variables.insert(key.to_owned(), key.into());
+            } else {
+                // A block cannot override an s-expression. Move its text and
+                // the variables it names, so each block recomputes it from
+                // the numeric values linked to the variables outside.
+                let source = &self.0.variables[key];
+                let text = source.as_str().expect("s-expression source");
+                let expression = Expression::parse(text, true).expect("validated expression");
+                pending.extend(
+                    expression
+                        .names()
+                        .filter(|name| defaults.contains_key(*name)),
+                );
+                inner.variables.insert(key.to_owned(), source.clone());
             }
         }
         inner.bends = self.0.bends.as_ref().map(|bends| {
@@ -344,6 +363,7 @@ impl Document {
                 parameters: BTreeMap::from([("side".into(), PORT_SIDES[side].into())]),
                 record: Default::default(),
                 show_name: None,
+                show_value: None,
                 state: None,
                 block: None,
             };
@@ -399,6 +419,7 @@ impl Document {
                 parameters: outer_variables,
                 record: Default::default(),
                 show_name: None,
+                show_value: None,
                 state: None,
                 block: Some(geometry),
             },

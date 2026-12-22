@@ -850,19 +850,18 @@ export function viewSettings(stored) {
 
 /**
  * Reads and writes the view through the Host storage. A Host without storage or a failed
- * call never throws: `load` answers null (keep the defaults) and `save` answers false.
- * Saves run in order so the last change is the one that stays.
+ * call never throws: `read` answers `failed` and `save` answers false. A key that is not
+ * there reads as `none`. Saves run in order so the last change is the one that stays.
  */
 export function viewStore(storage, key = VIEW_KEY, settings = viewSettings) {
   let tail = Promise.resolve();
   return {
-    afterWrites() { return tail; },
-    async load() {
+    async read() {
       try {
         const stored = await storage.get(key);
-        return stored === undefined || stored === null ? null : settings(stored);
+        return stored === undefined || stored === null ? { status: "none", view: null } : { status: "found", view: settings(stored) };
       } catch {
-        return null;
+        return { status: "failed", view: null };
       }
     },
     save(view) {
@@ -873,30 +872,40 @@ export function viewStore(storage, key = VIEW_KEY, settings = viewSettings) {
 }
 
 /**
- * The view of one open editor. The remembered view is applied only while the user has not
- * started working: `restore` answers null once `touch` or `change` ran, however late the
- * storage replies, so a late reply never closes a panel under a field being typed in.
+ * The view of one open editor. The remembered view is shown only while the user has not
+ * started working: once `touch` or `change` ran, a late reply rearranges nothing, so it
+ * never closes a panel under a field being typed in. It still is what the user's changes
+ * are saved on top of, so a late reply loses nothing either. Nothing is saved while the
+ * reply is pending or after it failed; changes made meanwhile go out with the reply.
  */
 export function viewSession(storage) {
   const store = viewStore(storage);
   let view = DEFAULT_VIEW;
+  let base = null;
   let touched = false;
+  const changed = {};
+  const save = () => store.save({ ...(base ?? DEFAULT_VIEW), ...changed });
   return {
     get view() { return view; },
     /** The user pressed a pointer or key in the editor. */
     touch() { touched = true; },
-    /** The stored view to show, or null when there is none or the user already works with this one. */
+    /** The stored view to show, or null when there is none, it failed or the user already works with this one. */
     async restore() {
-      const stored = await store.load();
+      const { status, view: stored } = await store.read();
+      if (status === "failed") return null;
+      base = stored ?? DEFAULT_VIEW;
+      if (Object.keys(changed).length) save();
       if (!stored || touched) return null;
       view = stored;
       return view;
     },
-    /** A panel or folding change by the user: shown at once and saved. */
+    /** A panel or folding change by the user: shown at once and saved once the stored view was read. */
     change(update) {
       touched = true;
-      view = { ...view, ...update(view) };
-      store.save(view);
+      const next = update(view);
+      Object.assign(changed, next);
+      view = { ...view, ...next };
+      if (base) save();
       return view;
     },
   };
@@ -1053,7 +1062,8 @@ export async function openCircuitWaveform(adapter, file, runId, options, selecti
 
 // A full Host path can exceed the storage key's 128 byte limit. The value for
 // a scoped key also carries its file so a hash collision cannot restore another view.
-function circuitStorageKey(key, file) {
+// Only the plugin host still reads these keys of earlier versions (see `circuitStates`).
+export function circuitStorageKey(key, file) {
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(fileKey(file))) {
     hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
@@ -1332,7 +1342,6 @@ export const PUBLISH_WAIT_MS = 5000;
 // The last publication for each storage: its write and its signal. The next one follows both.
 const publishing = new WeakMap();
 const IDLE = { written: Promise.resolve(), signalled: Promise.resolve() };
-const circuitWrites = new WeakMap();
 
 /**
  * The circuit screen's side of a result: remember it for waveform screens that open
@@ -1379,13 +1388,8 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
     const result = resultPointer(pointer);
     if (!result) return Promise.resolve(false);
     last = { ...result, at: Math.max(Date.now(), publishedAt(last) + 1) };
-    const { storage } = adapter;
-    if (storage) {
-      const saved = last;
-      const key = circuitStorageKey(RESULT_KEY, saved.file);
-      const previous = circuitWrites.get(storage) ?? Promise.resolve();
-      circuitWrites.set(storage, previous.then(() => storage.set(key, saved)).catch(() => {}));
-    }
+    // The plugin host keeps each circuit's last result (see `circuitStates`).
+    adapter.call?.("saveCircuitResult", { result: last }).catch(() => {});
     return publishResult(adapter, last, wait);
   }
   return {
@@ -1429,8 +1433,9 @@ function compareResultKeys(a, b) {
  * Publication time sorts first. At the same time, successful live saves follow their
  * notification order and supersede the initial storage snapshot. The saved pointer still
  * beats replays and unconfirmed notifications, which use identity to break ties.
+ * `readCircuit(file)` answers the circuit's own last result, which the plugin host keeps.
  */
-export function resultSession(storage, onAccepted, file) {
+export function resultSession(storage, onAccepted, file, readCircuit) {
   let shown = null;
   let initial = null;
   let opens = 0;
@@ -1458,9 +1463,9 @@ export function resultSession(storage, onAccepted, file) {
     return null;
   }
 
-  async function readStored(key) {
+  async function readStored(read) {
     try {
-      return await storage.get(key);
+      return await read();
     } catch {
       return null;
     }
@@ -1475,8 +1480,8 @@ export function resultSession(storage, onAccepted, file) {
     async restore(wait = REPLAY_WAIT_MS) {
       const window = { best: null };
       initial = window;
-      void readStored(RESULT_KEY).then(stored => offer(stored, "storage"));
-      if (file) void readStored(circuitStorageKey(RESULT_KEY, file)).then(stored => offer(stored, "storage"));
+      void readStored(() => storage.get(RESULT_KEY)).then(stored => offer(stored, "storage"));
+      if (file && readCircuit) void readStored(() => readCircuit(file)).then(stored => offer(stored, "storage"));
       await delay(wait);
       initial = null;
       return accept(window.best);
@@ -1569,9 +1574,10 @@ export function resultStatus({ run, circuitRevision, simulationRevision, progres
   return status;
 }
 
-// Graphs, their signals and axes, the time range and the cursors of the waveform screen
-// are screen state. They are remembered in the plugin storage because Litzio mounts the
-// screen anew when it moves to another window, and a waveform window is set up once.
+// Graphs, their signals and axes, the time range, the cursors and the chosen run of the
+// waveform screen are screen state. The plugin host remembers them per circuit (see
+// `circuitStates`) because Litzio mounts the screen anew when it moves to another window,
+// and a waveform window is set up once. Earlier versions stored them under this key.
 export const WAVE_VIEW_KEY = "waveformView";
 export const MAX_GRAPHS = 16;
 const MAX_SIGNALS = 32;
@@ -1626,11 +1632,13 @@ function queryWaveTargets({ channel }, file, partPath, wait) {
 export async function circuitWaveTargets(adapter, file, partPath, latest) {
   const shown = await queryWaveTargets(adapter, file, partPath, REPLAY_WAIT_MS);
   if (shown) return shown;
-  const [{ runs }, view, result] = await Promise.all([
-    adapter.call("runs", { file }), waveViewSession(adapter.storage, file).restore(),
-    latest?.state === "completed" ? latest : resultSession(adapter.storage, null, file).restore(),
+  const [{ runs }, { view }, result] = await Promise.all([
+    adapter.call("runs", { file }), waveViewSession(adapter.call, file).restore(),
+    latest?.state === "completed" ? latest : resultSession(adapter.storage, null, file, circuitResult(adapter.call)).restore(),
   ]);
+  // The run the waveform tab would show, including the one it remembers (see `restoreRun` in waveform.jsx).
   const { runId } = chooseWaveformRun(runs, {
+    current: view?.run ? { file, ...view.run } : null,
     circuitFile: file, preferred: result?.runId, attemptId: latest?.runId ?? result?.runId,
   });
   const { run } = waveformRunSelection(runs.find(item => item.runId === runId), file);
@@ -1670,6 +1678,13 @@ export function newWaveGraph(signals = []) {
 export function removeWaveGraph(graphs, id) {
   if (graphs.length === 1 && graphs[0].id === id) return [{ ...graphs[0], signals: [] }];
   return graphs.filter(graph => graph.id !== id);
+}
+
+const runIdOrNull = value => (text(value) ? value : null);
+/** The run a waveform screen showed (see `chooseWaveformRun`). Its circuit is the view's own. */
+function waveRunChoice(value) {
+  return text(value?.runId)
+    ? { runId: value.runId, attemptId: runIdOrNull(value.attemptId), previousId: runIdOrNull(value.previousId) } : null;
 }
 
 /** The file is relative to the waveform tab's circuit directory, with "/" separators. */
@@ -1719,6 +1734,7 @@ export function waveViewSettings(stored) {
     pointerOnAllGraphs: value.pointerOnAllGraphs === true,
     showCursorValues: value.showCursorValues === true,
     cursor,
+    run: waveRunChoice(value.run),
   };
 }
 
@@ -1734,70 +1750,56 @@ export function waveTimeView(previous, full, sourceKey) {
   };
 }
 
-/**
- * The remembered view of one waveform screen, with the editor's rule for late replies:
- * `restore` answers null once the user touched the screen or a change was saved.
- */
-export function waveViewSession(storage, file, ready) {
-  const key = file ? circuitStorageKey(WAVE_VIEW_KEY, file) : WAVE_VIEW_KEY;
-  const scoped = file ? {
-    async get(key) {
-      const stored = await storage.get(key);
-      return sameFile(stored?.file, file) ? stored.view : null;
-    },
-    async set(key, view) {
-      if (ready && !(await ready)) throw new Error("The waveform view could not be moved.");
-      await storage.set(key, { file, view });
-    },
-  } : storage;
-  const store = viewStore(scoped, key, waveViewSettings);
-  let touched = false;
-  return {
-    touch() { touched = true; },
-    relocate(to, move) {
-      // Drain the old session and join the Host's move before saving to the new key.
-      const transferred = store.afterWrites().then(async () => {
-        if (ready && !(await ready)) return false;
-        await move(file, to);
-        return true;
-      }).catch(() => false);
-      return waveViewSession(storage, to, transferred);
-    },
-    async restore() {
-      let stored = await store.load();
-      if (file && !stored) {
-        const legacy = await viewStore(storage, WAVE_VIEW_KEY, waveViewSettings).load();
-        if (legacy?.sourceKey === waveViewSourceKey({ file })) stored = legacy;
-      }
-      return stored && !touched ? stored : null;
-    },
-    save(view) {
-      touched = true;
-      return store.save(view);
-    },
-  };
+/** How long a waveform screen waits for its remembered view before it lets the user change the graphs. */
+export const VIEW_READ_WAIT_MS = 3000;
+
+/** The per-circuit last result the plugin host keeps (see `circuitStates`). */
+export function circuitResult(call) {
+  return async file => (await call("readCircuitResult", { file })).result;
 }
 
-/** Run in the Host queue. Only the source supplies the view, and a successful move consumes it. */
-export async function moveWaveView(storage, from, to) {
-  if (sameFile(from, to)) return;
-  const previous = circuitStorageKey(WAVE_VIEW_KEY, from);
-  const next = circuitStorageKey(WAVE_VIEW_KEY, to);
-  const source = await storage.get(previous);
-  const scoped = sameFile(source?.file, from) && source.view != null;
-  const legacy = await storage.get(WAVE_VIEW_KEY);
-  const oldSource = waveViewSourceKey({ file: from });
-  const hasLegacy = legacy?.sourceKey === oldSource;
-  const saved = scoped ? source.view : hasLegacy ? legacy : null;
-  if (!saved) return;
-  const newSource = waveViewSourceKey({ file: to });
-  const view = waveViewSettings({ ...saved, sourceKey: saved.sourceKey === oldSource ? newSource : saved.sourceKey });
-  await storage.set(next, { file: to, view });
-  if (hasLegacy) {
-    // Keep the fileless view, but consume its association with the old circuit.
-    await storage.set(WAVE_VIEW_KEY, { ...legacy, sourceKey: newSource });
-  }
-  if (scoped && previous !== next) {
-    await storage.delete(previous);
-  }
+/**
+ * The remembered view of one waveform screen, read and written through the plugin host.
+ * `restore` tells a view that is not there (`none`) from one that could not be read
+ * (`failed`); a screen must not replace a view it could not read. Saves run in order and
+ * answer whether the storage kept the view: the host still hands the last one to a screen
+ * that mounts later, in another window too.
+ */
+export function waveViewSession(call, file, ready) {
+  let tail = Promise.resolve();
+  const path = file ?? null;
+  return {
+    /** The stored view; `onWaiting` runs once if it takes longer than `wait` ms. */
+    restore(onWaiting, wait = VIEW_READ_WAIT_MS) {
+      let settled = false;
+      const reading = (async () => {
+        try {
+          const { view } = await call("readWaveView", { file: path });
+          return view ? { status: "found", view: waveViewSettings(view) } : { status: "none", view: null };
+        } catch {
+          return { status: "failed", view: null };
+        } finally {
+          settled = true;
+        }
+      })();
+      if (onWaiting) void delay(wait).then(() => { if (!settled) onWaiting(); });
+      return reading;
+    },
+    /** The circuit file moved: drain this session, join the Host's move, then save under the new path. */
+    relocate(to) {
+      const transferred = tail.then(async () => {
+        if (ready && !(await ready)) return false;
+        await call("moveWaveView", { from: path, to });
+        return true;
+      }).catch(() => false);
+      return waveViewSession(call, to, transferred);
+    },
+    save(view) {
+      tail = tail.then(async () => {
+        if (ready && !(await ready)) return false;
+        return (await call("saveWaveView", { file: path, view: waveViewSettings(view) })).stored === true;
+      }).catch(() => false);
+      return tail;
+    },
+  };
 }
