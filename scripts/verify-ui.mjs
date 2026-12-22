@@ -162,13 +162,23 @@ async function verify() {
   }
 }
 
+// Spike #972/#973: VERIFY_UI_VIEWPORT=1920x1080, SPIKE_PLAN and PICKER_PLAN pick the window and the mockup.
+function spikeViewport() {
+  const [width, height] = (process.env.VERIFY_UI_VIEWPORT ?? "1440x900").split("x").map(Number);
+  return { width, height };
+}
+
 async function verifyFlow(id, work, expect) {
   const evidence = join(output, id);
   mkdirSync(evidence);
   const context = await browser.newContext({
-    locale: "ko-KR", colorScheme: "light", viewport: { width: 1440, height: 900 },
+    locale: "ko-KR", colorScheme: "light", viewport: spikeViewport(),
   });
   try {
+    await context.addInitScript(([run, picker]) => {
+      globalThis.__litzsimSpikePlan = run;
+      globalThis.__litzsimPickerPlan = picker;
+    }, [process.env.SPIKE_PLAN ?? "", process.env.PICKER_PLAN ?? ""]);
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = join(evidence, "console.log");

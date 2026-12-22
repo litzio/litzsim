@@ -78,7 +78,7 @@ function useDrawing(adapter, file, modified) {
   return drawing && drawing.file === file && drawing.modified === modified ? drawing : null;
 }
 
-function useExampleDrawings(adapter, gallery, rows) {
+export function useExampleDrawings(adapter, gallery, rows) {
   // A newly visible tab must request any cards canceled while it was hidden.
   const requested = React.useMemo(() => new Set(), [adapter]);
   const [drawings, setDrawings] = React.useState(() => new Map());
@@ -206,7 +206,7 @@ const ExampleCard = React.memo(function ExampleCard({ row, drawing, makeCopy, pe
   </button>;
 });
 
-function ExampleCards({ categories, rows, drawings, collapsedExamples, toggleExample, filter, ...props }) {
+export function ExampleCards({ categories, rows, drawings, collapsedExamples, toggleExample, filter, ...props }) {
   return exampleGroups(categories, rows, collapsedExamples, filter).map(({ category, items, open }) =>
     <section key={category} aria-label={category}>
       <h3><button type="button" aria-expanded={open} disabled={Boolean(filter)} onClick={() => toggleExample(category)}>
@@ -247,7 +247,17 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
   createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
   const root = React.useRef(null);
   const { entries, error, queries, examples } = useRecents(adapter, root);
-  const [requestedView, setView] = React.useState(null);
+  // Spike #973 plan a: the editor's 예제… button opens this screen on the examples view.
+  const [requestedView, setView] = React.useState(() => {
+    const view = globalThis.__litzsimStartView ?? null;
+    globalThis.__litzsimStartView = null;
+    return view;
+  });
+  React.useEffect(() => {
+    const show = event => { setView(event.detail); globalThis.__litzsimStartView = null; };
+    window.addEventListener("litzsim-spike-start-view", show);
+    return () => window.removeEventListener("litzsim-spike-start-view", show);
+  }, []);
   const [query, setQuery] = React.useState("");
   const [category, setCategory] = React.useState("");
   const [picked, setPicked] = React.useState("");
@@ -362,4 +372,38 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
       </div>
     </div>
   </ui.ScreenLayout>;
+}
+
+// Spike #973 plan b: the start screen's example cards in a dialog over the open circuit.
+export function SpikeExampleDialog({ ui, adapter, examples, open, onClose, makeCopy, pending }) {
+  const [query, setQuery] = React.useState("");
+  const [category, setCategory] = React.useState("");
+  const [collapsed, setCollapsed] = React.useState([]);
+  // The dialog mounts its body after opening; observe the gallery once it exists.
+  const [galleryNode, setGalleryNode] = React.useState(null);
+  const gallery = React.useMemo(() => ({ current: galleryNode }), [galleryNode]);
+  const queries = React.useMemo(() => ({ call: adapter.call, active: () => true }), [adapter]);
+  const filter = query.trim().toLowerCase();
+  const categories = [...new Set(examples.map(example => example.category || "기타"))];
+  const rows = examples.filter(entry => (!category || (entry.category || "기타") === category)
+    && [entry.title, entry.category, entry.description].join(" ").toLowerCase().includes(filter));
+  const drawings = useExampleDrawings(open ? queries : null, gallery, open ? rows : null);
+  return <ui.Dialog open={open} onOpenChange={shown => { if (!shown) onClose(); }} size="wide" title="예제 회로"
+    description="카드를 선택하면 사본을 저장할 위치를 묻습니다. 지금 회로는 그대로 열려 있습니다."
+    actions={<ui.Button onClick={onClose}>닫기</ui.Button>}>
+    <div className="litzsim-start" style={{ height: "min(70vh, 720px)" }} data-spike-example-dialog="">
+      <style>{css}</style>
+      <div className="bar">
+        <div className="search" style={{ width: 250 }}><ui.Input compact aria-label="예제 검색" placeholder="예제 검색" value={query}
+          onChange={event => setQuery(event.target.value)} /></div>
+        <div className="filter"><ui.Select compact label="분류" hideLabel value={category} onValueChange={setCategory}
+          options={[{ label: "전체", value: "" }, ...categories.map(name => ({ label: name, value: name }))]} /></div>
+      </div>
+      <div className="gallery" ref={setGalleryNode} aria-label="예제 목록" style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+        <ExampleCards categories={categories} rows={rows} drawings={drawings} collapsedExamples={collapsed}
+          toggleExample={name => setCollapsed(list => list.includes(name) ? list.filter(item => item !== name) : [...list, name])}
+          filter={filter} makeCopy={file => { onClose(); makeCopy(file); }} pending={pending} />
+      </div>
+    </div>
+  </ui.Dialog>;
 }

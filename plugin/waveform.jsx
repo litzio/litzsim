@@ -14,6 +14,7 @@ import {
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
+import { caseText, changeList, spikePlan, summary } from "./spike-run-changes.js";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -371,6 +372,75 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
       {!groups.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
     </div>
   </>;
+}
+
+// Spike #972 plan b: the run list as a table with what each run changed.
+function SpikeRunTable({ ui, runs, options, runId, names, setName, wide, onChoose }) {
+  const [anchor, setAnchor] = React.useState(null);
+  const [open, setOpen] = React.useState(false);
+  const [base, setBase] = React.useState("previous");
+  const chosen = options.find(option => option.value === runId);
+  const chosenRun = runs.find(run => run.runId === runId);
+  const head = [chosen?.time, names[runId] || summary(chosenRun, "previous", 1)].filter(Boolean).join(" · ");
+  const cell = { padding: "var(--space-1) var(--space-2)", borderBottom: "var(--border-width) solid var(--id-color-border)",
+    verticalAlign: "top", textAlign: "left", whiteSpace: "nowrap" };
+  return <>
+    <ui.Button size="sm" variant="outline" aria-haspopup="dialog" aria-expanded={open} aria-label="실행 기록"
+      style={{ width: wide ? "20rem" : "100%", minWidth: 0, justifyContent: "space-between", overflow: "hidden" }}
+      onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }}>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{head}</span><span aria-hidden="true">▾</span>
+    </ui.Button>
+    <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side="bottom" align="start" compact label="실행 기록">
+      {open && <div style={{ display: "grid", gap: "var(--space-2)", padding: "var(--space-1)", maxHeight: "70vh", overflow: "auto",
+        fontSize: "var(--font-size-sm)" }} data-spike-run-table="">
+        <div role="group" aria-label="비교 기준" style={{ display: "flex", gap: "var(--space-1)", alignItems: "center" }}>
+          <span>바꾼 값 비교 기준</span>
+          <ui.Button size="sm" variant={base === "previous" ? "default" : "ghost"} aria-pressed={base === "previous"}
+            onClick={() => setBase("previous")}>앞 실행</ui.Button>
+          <ui.Button size="sm" variant={base === "current" ? "default" : "ghost"} aria-pressed={base === "current"}
+            onClick={() => setBase("current")}>지금 회로</ui.Button>
+        </div>
+        <table style={{ borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" }}>
+          <thead><tr>{["시각", "이름", base === "previous" ? "앞 실행에서 바꾼 값" : "지금 회로와 다른 값 (실행 값 → 지금)", "길이"].map(label =>
+            <th key={label} style={{ ...cell, color: "var(--id-color-text-muted)", fontWeight: "normal" }}>{label}</th>)}</tr></thead>
+          <tbody>{runs.map(run => {
+            const option = options.find(item => item.value === run.runId);
+            const sweep = caseText(run);
+            const { note, items } = changeList(run, base);
+            const picked = run.runId === runId;
+            return <tr key={run.runId} aria-selected={picked} onClick={() => { onChoose(run.runId); setOpen(false); }}
+              style={{ cursor: "pointer", background: picked ? "var(--id-color-surface-selected, var(--id-color-surface-hover))" : undefined }}>
+              <td style={cell}>{option?.time}</td>
+              <td style={cell} onClick={event => event.stopPropagation()}>
+                <ui.Input compact aria-label={`${option?.time} 실행 이름`} value={names[run.runId] ?? ""} placeholder="이름 없음"
+                  style={{ width: "9rem" }} onChange={event => setName(run.runId, event.target.value)} />
+              </td>
+              <td style={{ ...cell, whiteSpace: "normal", maxWidth: "28rem" }}>
+                {sweep && <div>{sweep}</div>}
+                {items?.length ? items.map(text => <div key={text}>{text}</div>)
+                  : <span style={{ color: "var(--id-color-text-muted)" }}>{note}</span>}
+              </td>
+              <td style={cell}>{option?.length}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>}
+    </ui.Popover>
+  </>;
+}
+
+// Spike #972 plan c: one line above the graphs comparing the shown run with the circuit now.
+function SpikeChangeStrip({ run }) {
+  const { note, items } = changeList(run, "current");
+  const sweep = caseText(run);
+  return <div data-spike-change-strip="" style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1) var(--space-3)",
+    alignItems: "baseline", padding: "var(--space-1) var(--space-2)", fontSize: "var(--font-size-sm)",
+    borderBottom: "var(--border-width) solid var(--id-color-border)", background: "var(--id-color-surface-subtle)" }}>
+    <strong style={{ fontWeight: "var(--font-weight-semibold)" }}>이 실행 → 지금 회로</strong>
+    {sweep && <span>{sweep}</span>}
+    {items?.length ? items.map(text => <span key={text}>{text}</span>)
+      : <span style={{ color: "var(--id-color-text-muted)" }}>{note}</span>}
+  </div>;
 }
 
 function HeaderDetail({ text, style, children }) {
@@ -906,6 +976,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const [loaded, setLoaded] = useState(null);
   const loadedPublication = useRef(null);
   const [choice, setChoice] = useState(null);
+  // Spike #972 plan b: names typed in the run table, kept only while the screen is open.
+  const [spikeNames, setSpikeNames] = useState({});
   const runId = choice?.runId;
   const requestedRun = useRef(null);
   const [selectedGraphs, setGraphs] = useState(() => [{ id: 1, ...newWaveGraph() }]);
@@ -1767,6 +1839,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   const choices = waveformChoices(runs, circuitFile);
+  // Spike #972: plan a puts what changed from the older run in the list, b opens a table, c compares with the circuit now.
+  const plan = spikePlan();
   const runOptions = choices.map(item => {
     const date = new Date(item.startedAt);
     const time = date.toLocaleTimeString("ko-KR", runClock);
@@ -1779,8 +1853,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state];
     return {
       value: item.runId,
-      label: [time, length, Number.isFinite(size) && formatValue(size, "B", 3), day, matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
+      label: [time, spikeNames[item.runId], plan === "a" && summary(item, "previous"),
+        plan === "c" && summary(item, "current", 1), length, Number.isFinite(size) && formatValue(size, "B", 3), day,
+        matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
         item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean).join(" · "),
+      time, length, state,
     };
   });
   const editingIndex = graphs.findIndex(graph => graph.id === editing);
@@ -1898,6 +1975,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
         }</HeaderDetail>
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
+          plan === "b" ? <SpikeRunTable ui={ui} runs={choices} options={runOptions} runId={runId} names={spikeNames}
+            setName={(id, name) => setSpikeNames(names => ({ ...names, [id]: name }))}
+            wide={wideHeader} onChoose={value => {
+              requestedRun.current = null;
+              setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
+            }} /> :
           <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={value => {
             requestedRun.current = null;
             setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
@@ -2010,7 +2093,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   return frame(<>
-
+    {plan === "c" && selected && !selected.waveFile && <SpikeChangeStrip run={selected} />}
     <PlotReadouts areaRef={areaRef} canvases={canvases} live={live} call={adapter.call}
       pointerOnAllGraphs={pointerOnAllGraphs} readout={cursorsOn && showCursorValues ? readout : null}>
       {graphs.map((graph, index) => (

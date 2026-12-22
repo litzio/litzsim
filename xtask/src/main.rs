@@ -134,6 +134,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "host.mjs",
         "recent-circuits.mjs",
         "recent-runs.js",
+        "spike-run-changes.js",
         "screen.jsx",
         "editor.jsx",
         "editor-commands.js",

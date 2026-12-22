@@ -28,7 +28,7 @@ import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
-import { StartScreen } from "./start-screen.jsx";
+import { SpikeExampleDialog, StartScreen } from "./start-screen.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -372,6 +372,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Keep the current circuit's list in place while its new exclusion states are queried.
   const configuredRecordings = hasDefinitions && inspection?.file === file ? inspection.data.configuredRecordings : null;
   const [examples, setExamples] = useState([]);
+  const pickerPlan = globalThis.__litzsimPickerPlan || "now";
+  const [exampleDialog, setExampleDialog] = useState(false);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
   const [restoreVersion, setRestoreVersion] = useState(0);
@@ -2351,13 +2353,23 @@ export function Editor({ ui, adapter, fileOpen }) {
   const circuitActions = <>
     <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
     <ui.Button disabled={circuitActionPending} onClick={openCircuit}>열기…</ui.Button>
-    <div style={{ width: "8rem", minWidth: 0 }}>
+    {/* Spike #973: a sends 예제… to the start screen's cards, b opens them in a dialog over this circuit. */}
+    {pickerPlan === "a" || pickerPlan === "b"
+      ? <ui.Button disabled={circuitActionPending || !examples.length} onClick={() => {
+        if (pickerPlan === "b") return setExampleDialog(true);
+        globalThis.__litzsimStartView = "examples";
+        window.dispatchEvent(new CustomEvent("litzsim-spike-start-view", { detail: "examples" }));
+        if (!adapter.openStart?.()) setError("시작 화면을 열 수 없습니다.");
+      }}>예제…</ui.Button>
+      : <div style={{ width: "8rem", minWidth: 0 }}>
       <ui.Select label="예제…" hideLabel placeholder="예제…" value=""
         disabled={circuitActionPending || !examples.length} onValueChange={createCircuit}
         options={examples.map(({ file, title, description }) => ({
           value: file, label: `${title} · ${description}`,
         }))} />
-    </div>
+    </div>}
+    {pickerPlan === "b" && <SpikeExampleDialog ui={ui} adapter={adapter} examples={examples} open={exampleDialog}
+      onClose={() => setExampleDialog(false)} makeCopy={createCircuit} pending={circuitActionPending} />}
   </>;
 
   if (!sheet) {

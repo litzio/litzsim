@@ -24,6 +24,8 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     storage,
     channel,
     openCircuit: file => openScreen?.(...circuitTab(file)) === true,
+    // Spike #973 plan a: the start screen is the circuit screen without a file.
+    openStart: () => openScreen?.("main") === true,
     async openScreen(file, options) {
       return typeof openScreen === "function" && openScreen(...waveformTab(file, options));
     },

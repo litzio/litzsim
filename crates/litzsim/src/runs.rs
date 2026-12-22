@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod batch;
+mod changes;
 mod compute;
 pub mod sweeps;
 
@@ -1558,7 +1559,7 @@ fn watch_eof(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
 /// Runs of a circuit file, and runs without a recorded circuit, newest first.
 pub fn list_circuit(file: &Path) -> Response {
     let (directory, circuit) = circuit_file(file)?;
-    list(&directory, Some(&circuit))
+    list_with(&directory, Some(&circuit), Some(file))
 }
 
 /// Runs of a circuit folder, newest first, or only those of `circuit` and those
@@ -1566,6 +1567,10 @@ pub fn list_circuit(file: &Path) -> Response {
 /// signals of their result, read from its header. Folder listings omit runs
 /// with missing or damaged final waveforms.
 pub fn list(directory: &Path, circuit: Option<&str>) -> Response {
+    list_with(directory, circuit, None)
+}
+
+fn list_with(directory: &Path, circuit: Option<&str>, current: Option<&Path>) -> Response {
     let root = directory.join("runs");
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
@@ -1590,7 +1595,33 @@ pub fn list(directory: &Path, circuit: Option<&str>) -> Response {
         }
     }
     runs.sort_by(newest_first);
-    let runs: Vec<_> = runs.into_iter().map(|(_, _, run)| run).collect();
+    let mut runs: Vec<_> = runs.into_iter().map(|(_, id, run)| (id, run)).collect();
+    // Spike #972: what each run changed from the older run of its circuit and from the circuit now.
+    if std::env::var_os("LITZSIM_SPIKE_NO_CHANGES").is_none() {
+        let values: Vec<_> = runs.iter().map(|(id, _)| changes::read(&root.join(id).join(SNAPSHOT))).collect();
+        let now = current.and_then(changes::read);
+        for i in 0..runs.len() {
+            let circuit = runs[i].1["circuit"].clone();
+            let older = (i + 1..runs.len()).find(|&j| runs[j].1["circuit"] == circuit);
+            let path = root.join(&runs[i].0);
+            let run = &mut runs[i].1;
+            if let Some(case) = changes::case(&path) {
+                run["case"] = case;
+            }
+            let Some(mine) = &values[i] else {
+                run["changes"] = json!({"unavailable": true});
+                continue;
+            };
+            let previous = match older.map(|j| &values[j]) {
+                Some(Some(theirs)) => json!(changes::between(theirs, mine)),
+                Some(None) => json!({"unavailable": true}),
+                None => Value::Null,
+            };
+            let to_current = now.as_ref().map(|now| json!(changes::between(mine, now)));
+            run["changes"] = json!({"previous": previous, "current": to_current});
+        }
+    }
+    let runs: Vec<_> = runs.into_iter().map(|(_, run)| run).collect();
     Ok(ok(json!({ "runs": runs })))
 }
 
