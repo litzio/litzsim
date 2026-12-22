@@ -17,7 +17,7 @@ const fixed = (v, n = 2) => Number.isFinite(v) ? Number(v.toFixed(n)) : "—";
 const gains = r => "Kp " + concise(r.kp) + "　Ki " + concise(r.ki);
 const role = { inner: "안쪽 루프 · 바깥 지령 고정", outer: "바깥 루프 · 안쪽 제어 유지", single: "단일 루프" };
 
-export function useMapMenu(adapter, file, sheet, commit) {
+export function useMapMenu(adapter, file, sheet, commit, currentSheet) {
   const [context, setContext] = useState({});
   function check(part) {
     if (sheet.document.parts[part]?.type !== "pi") return setContext({});
@@ -33,8 +33,9 @@ export function useMapMenu(adapter, file, sheet, commit) {
     id: "tuning-map", group: "ac", label: "튜닝" + (reason ? " · " + reason : ""), disabled: !!reason,
     run: () => commit(async () => {
       try {
-        await adapter.call("startMap", { file, document: sheet.rootDocument,
-          expectedRevision: context.revision, blockId: context.blockId });
+        // Committing the drafts can have changed the circuit since the menu opened.
+        const { rootDocument, revision } = currentSheet();
+        await adapter.call("startMap", { file, document: rootDocument, expectedRevision: revision, blockId: context.blockId });
       } catch (e) { throw Error(mapReason(e)); }
       adapter.openStep(file);
     }),

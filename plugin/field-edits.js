@@ -1,5 +1,5 @@
 import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
-import { formulaProblem, refusedName, variableNameProblem } from "./formula.js";
+import { formulaNames, formulaProblem, refusedName, variableNameProblem } from "./formula.js";
 import { scalarInput } from "./parts.js";
 import { ownEntry } from "./subcircuits.js";
 
@@ -74,7 +74,7 @@ function moveVariableDraft(drafts, { name, newName }) {
   const { base, draft, attempted, pending } = drafts.get(name);
   updated.delete(name);
   // Re-preview the value at its new path instead of carrying an error for the old name.
-  if (draft !== undefined) updated.set(newName, { base, draft, attempted, pending });
+  if (draft !== undefined || pending) updated.set(newName, { base, draft, attempted, pending });
   return updated;
 }
 
@@ -89,7 +89,9 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, vari
     if (variableRename && Object.is(draft.base.value, current.value)) {
       // A rewritten reference is still the same value. Preview the untouched draft against the new names.
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous, failure: null, previewFailure: null }));
-    } else if (Object.is(draft.base.source, current.source)) {
+    } else if (draft.pending || Object.is(draft.base.source, current.source)) {
+      // An edit of this variable was accepted while its draft waits or has moved on. The text stays
+      // until `variableSubmissions` sees that edit's outcome, now against the new value.
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
     } else if (draft.rename !== undefined && draft.rename !== name) {
       // The value's blur can finish after typing has already begun in the name field.
@@ -98,6 +100,106 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, vari
   }
   return pruneVariableDrafts(rebased, variables);
 }
+
+/**
+ * Submits variable drafts. `pending` in a draft holds its edits still waiting for the core, so the
+ * outcome reaches the draft after a rename, a view change or more typing in the same field.
+ * `store` is the circuit's drafts, `snapshot` what the edit was typed against, `apply` resolves to
+ * `{ variables }` or `{ problem }`, and `track` makes toolbar commands wait for the outcome.
+ */
+export function variableSubmissions({ store, snapshot, apply, track }) {
+  const lastText = (name, draft, field) => draft.pending?.findLast(edit => edit.field === field)?.text
+    ?? (field === "name" ? name : String(draft.base.source));
+  const textOf = (name, draft, field) => field === "name" ? draft.rename ?? name : draft.draft ?? lastText(name, draft, field);
+  const change = (name, update) => store.update(drafts => drafts.has(name)
+    ? updateVariableDraft(drafts, name, drafts.get(name).base, update) : drafts);
+
+  function settle(edit, problem) {
+    const [name] = [...store.get()].find(([, draft]) => draft.pending?.includes(edit)) ?? [];
+    if (name === undefined) return;
+    change(name, ({ pending, ...draft }) => {
+      const rest = pending.filter(other => other !== edit);
+      const next = rest.length ? { ...draft, pending: rest } : draft;
+      // Newer text, or a newer edit of the same field, owns what the field shows.
+      if (rest.some(({ field }) => field === edit.field)) return next;
+      if (edit.field === "name") {
+        if (draft.rename !== edit.text) return next;
+        return problem ? { ...next, renameError: variableNameProblem(problem) } : { ...next, rename: undefined, renameError: undefined };
+      }
+      if (draft.draft !== edit.text) return next;
+      if (problem) return { ...next, failure: { problem, action: "edit" } };
+      const { rename, renameError } = draft;
+      return { ...(rename !== undefined && { rename, renameError }), ...(next.pending && { pending: next.pending }) };
+    });
+  }
+
+  // Values submitted together become one edit, so they can refer to each other.
+  function send(edits, ops) {
+    for (const edit of edits) change(edit.name, draft => ({ ...draft, attempted: edit.field === "value" || draft.attempted,
+      pending: [...draft.pending ?? [], edit] }));
+    const outcome = apply(ops, snapshot()).then(result => {
+      const { problem } = result;
+      const at = problem && /\/variables\/([^/]+)$/.exec(problem.path ?? "")?.[1];
+      const refused = problem && (edits.find(({ name }) => name === at) ?? edits[0]);
+      for (const edit of edits) {
+        if (!problem || edit === refused) settle(edit, problem);
+        else change(edit.name, ({ pending, ...draft }) => {
+          const rest = pending.filter(other => other !== edit);
+          return rest.length ? { ...draft, pending: rest } : draft;
+        });
+      }
+      return result;
+    });
+    for (const edit of edits) edit.outcome = outcome;
+    track(outcome);
+    return outcome;
+  }
+
+  /** Submits one field. Resolves to the outcome, or undefined when there is nothing new to submit. */
+  function submit(name, field) {
+    const draft = store.get().get(name);
+    if (!draft) return undefined;
+    const text = textOf(name, draft, field);
+    if (text === lastText(name, draft, field)) return undefined;
+    if (field === "name") return send([{ name, field, text }], [{ op: "renameVariable", name, newName: text }]);
+    if (!text.trim()) return void change(name, previous => ({ ...previous, attempted: true }));
+    return send([{ name, field, text }], [{ op: "setVariable", name, value: scalarInput(text) }]);
+  }
+
+  /**
+   * Submits every draft of an existing variable as it reads now, wherever it was left. Resolves to
+   * null once all are accepted, or to the variable to return to and why.
+   */
+  async function submitAll() {
+    const outcomes = [];
+    const values = [];
+    const renames = [];
+    let empty;
+    for (const [name, draft] of store.get()) {
+      if (name === undefined) continue;
+      const text = textOf(name, draft, "value");
+      if (text !== lastText(name, draft, "value")) {
+        if (text.trim()) values.push({ name, field: "value", text });
+        else {
+          empty ??= name;
+          submit(name, "value");
+        }
+      } else if (draft.pending) outcomes.push(draft.pending.findLast(({ field }) => field === "value")?.outcome);
+      if (textOf(name, draft, "name") !== lastText(name, draft, "name")) renames.push(name);
+      else if (draft.pending) outcomes.push(draft.pending.findLast(({ field }) => field === "name")?.outcome);
+    }
+    if (values.length) outcomes.push(send(values, values.map(({ name, text }) => ({ op: "setVariable", name, value: scalarInput(text) }))));
+    for (const name of renames) outcomes.push(submit(name, "name"));
+    const refused = (await Promise.all(outcomes)).find(result => result?.problem);
+    if (!refused && empty === undefined) return null;
+    const [name] = [...store.get()].find(([name, draft]) => name !== undefined
+      && (draft.failure?.action === "edit" || draft.renameError || name === empty)) ?? [];
+    return { name, problem: refused?.problem };
+  }
+
+  return { submit, submitAll };
+}
+
 // Edits made during a merge lookup invalidate the submitted label draft.
 export function labelDraftSubmission() {
   let version = 0;
@@ -217,31 +319,46 @@ export function pastedVariableEdits(variables, rows) {
     const change = !current ? "added" : String(current.source) === String(op.value) ? "same" : "changed";
     return { ...row, op, change, problem, previous: current && String(current.source) };
   });
-  return { rows: checked, ops: checked.filter(({ problem, change }) => !problem && change !== "same").map(({ op }) => op) };
+  return { rows: checked, variables, ops: checked.filter(({ problem, change }) => !problem && change !== "same").map(({ op }) => op) };
 }
+
+const STAND_IN = 1.2345;
 
 /**
  * Ask the core about the whole paste, since rows can refer to later rows. It names one problem
  * at a time: a refused row gets a stand-in value so that the next refused row can be found.
+ * A formula that reads a refused row can fail only because of the stand-in, so it is not blamed.
  * `preview` resolves to the core's problem, or nothing.
  */
-export async function checkPastedEdits({ rows, ops }, preview) {
+export async function checkPastedEdits({ rows, ops, variables = {} }, preview) {
   const problems = new Map(rows.filter(row => row.problem).map(({ line, problem }) => [line, { message: problem }]));
   // References to a row that never reached `ops` would look undefined.
   let trial = [...ops, ...rows.filter(({ line, name, change }) => problems.has(line) && change === "added"
-    && /^[A-Za-z_]\w*$/.test(name) && !ops.some(op => op.name === name)).map(({ op }) => ({ ...op, value: 1.2345 }))];
+    && /^[A-Za-z_]\w*$/.test(name) && !ops.some(op => op.name === name)).map(({ op }) => ({ ...op, value: STAND_IN }))];
+  const replaced = new Set(trial.filter(({ value }) => value === STAND_IN).map(({ name }) => name));
+  // Rows whose real value is not known yet: the wrong ones and those that read them.
+  const unknown = new Set(rows.filter(({ line }) => problems.has(line)).map(({ name }) => name));
+  const sourceOf = name => String(trial.find(op => op.name === name)?.value ?? ownEntry(variables, name)?.source ?? "");
+  const readsUnknown = (name, seen = new Set()) => formulaNames(sourceOf(name)).some(read => unknown.has(read)
+    || (!seen.has(read) && readsUnknown(read, seen.add(read))));
   while (trial.length) {
     const problem = await preview(trial);
     if (!problem) break;
     const name = /\/variables\/(.*)$/.exec(problem.path ?? "")?.[1];
     const row = rows.find(row => row.name === name && row.change !== "same" && !problems.has(row.line));
-    if (!row) return { problems, other: problem };
-    if (refusedName(problem)) {
-      problems.set(row.line, { message: variableNameProblem(problem) });
-      trial = trial.filter(op => op.name !== name);
-    } else {
-      problems.set(row.line, formulaProblem(problem, String(row.op.value), name));
-      trial = trial.map(op => op.name === name ? { ...op, value: 1.2345 } : op);
+    const { start, end } = problem.expression ?? {};
+    const caused = name && !replaced.has(name) && readsUnknown(name)
+      && (start === undefined || unknown.has(sourceOf(name).slice(start, end)));
+    if (!caused && !row) return { problems, other: problems.size ? undefined : problem };
+    unknown.add(name);
+    if (!caused) {
+      problems.set(row.line, refusedName(problem) ? { message: variableNameProblem(problem) }
+        : formulaProblem(problem, String(row.op.value), name));
+    }
+    trial = trial.filter(op => op.name !== name);
+    if (caused || !refusedName(problem)) {
+      replaced.add(name);
+      trial.push({ op: "setVariable", name, value: STAND_IN });
     }
   }
   return { problems };

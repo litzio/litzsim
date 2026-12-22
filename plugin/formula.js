@@ -59,6 +59,9 @@ export function problemText({ message, start }, source) {
   return `${line}줄 ${column}번째 글자 · ${message}`;
 }
 
+/** The names a formula reads. Units and functions can be among them. */
+export const formulaNames = source => source.match(/(?<![\w.])[A-Za-z_]\w*/g) ?? [];
+
 export const refusedName = problem => problem?.message === "Invalid or reserved variable name";
 
 export function variableNameProblem(problem) {

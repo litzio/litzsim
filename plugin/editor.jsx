@@ -15,7 +15,7 @@ import {
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, variableSubmissions } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -420,7 +420,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [variablesWide, setVariablesWide] = useState(false);
   const [variableSelection, setVariableSelection] = useState(undefined);
   const [widthPreview, setWidthPreview] = useState(null);
-  const [variableDrafts, setVariableDrafts] = useState(() => new Map());
+  const [variableDrafts, setShownVariableDrafts] = useState(() => new Map());
+  // Commands read the drafts right after an edit, before the next render.
+  const setVariableDrafts = React.useCallback(update => {
+    const drafts = typeof update === "function" ? update(latest.current.variableDrafts) : update;
+    latest.current.variableDrafts = drafts;
+    setShownVariableDrafts(drafts);
+  }, []);
   const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
     const current = ownEntry(latest.current.sheet?.layout.variables, name);
     if (name !== undefined && !sameVariableValue(base, current)
@@ -496,7 +502,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
-  const latest = useRef({ sheet: null, history: [], redoHistory: [], storage });
+  const latest = useRef({ sheet: null, history: [], redoHistory: [], storage, variableDrafts });
   const screenRoot = useRef(null);
   const reportCircuit = useRef(null);
   const reportActivity = useRef(null);
@@ -1040,9 +1046,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyEdit("apply", { ops }, { kind, ...options });
   }
 
-  function applyField(ops, options) {
+  function applyField(ops, options, typed = { sheet, history }) {
     const current = latest.current;
-    const resolved = queuedFieldOps(ops, sheet.rootDocument, history, current, sheet.scope);
+    const resolved = queuedFieldOps(ops, typed.sheet.rootDocument, typed.history, current, typed.sheet.scope);
     if (!resolved) {
       throw Object.assign(new Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요."), { reason: "revisionConflict" });
     }
@@ -1125,16 +1131,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function editDraft(ops) {
+  function editDraft(ops, typed) {
     return perform(async () => {
       try {
-        const next = await applyField(ops);
+        const next = await applyField(ops, undefined, typed);
         return { notices: next.notices.map(notice => notice.message), variables: next.layout.variables };
       } catch (problem) {
         return { problem };
       }
     });
   }
+
+  // The outcome stays with the draft, so a toolbar command only waits for it here.
+  const variableEdits = variableSubmissions({
+    store: { get: () => latest.current.variableDrafts, update: setVariableDrafts },
+    snapshot: () => ({ sheet: latest.current.sheet, history: latest.current.history }),
+    apply: editDraft,
+    track: outcome => { inputCommits.run(outcome, () => outcome.then(() => true)); },
+  });
 
   function editExtraction(session, field, name) {
     return perform(async () => {
@@ -1223,14 +1237,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     fitPending.current = true;
     clearWire();
   });
-  const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs);
+  const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs, () => latest.current.sheet);
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = message => runTuningCommand(message, {
     latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
   });
   // Popovers are outside the screen root. Variable drafts survive closing the table.
-  latest.current.variableDrafts = variableDrafts;
   latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit);
 
   useEffect(() => {
@@ -1449,14 +1462,21 @@ export function Editor({ ui, adapter, fileOpen }) {
     command.current = true;
     setCommandPending(true);
     try {
-      if (await inputCommits.accepted()) {
+      // Drafts can be left behind by a view change. Submit them as they read at the click.
+      const submitted = variableEdits.submitAll();
+      const accepted = await inputCommits.accepted();
+      const refused = await submitted;
+      if (refused) {
+        if (refused.name === undefined) setError(failureText(refused.problem));
+        else {
+          setVariableSelection(refused.name);
+          updatePanels(() => ({ leftView: "variables" }));
+        }
+      } else if (accepted) {
         return await afterPartValues(() => perform(() => {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
         }));
       }
-      // The refused value can belong to a variable that is no longer the selected one.
-      const [refused] = [...latest.current.variableDrafts].find(([name, draft]) => name !== undefined && draft.failure?.action === "edit") ?? [];
-      if (refused) setVariableSelection(refused);
     } catch (failure) {
       setError(failureText(failure));
     } finally {
@@ -2622,7 +2642,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               panels={panels} updatePanels={updatePanels} selection={variableSelection} setSelection={setVariableSelection}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
-              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+              disabled={switchingCircuit} commit={editDraft} submit={variableEdits.submit} jumpToPart={jumpToPart} />
           </section>}
           {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
             style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>
