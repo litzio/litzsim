@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { addRowKeys, canEditPartValues, dismissPartValues, partDismissals, fieldKeys, pastedRowsText, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { arrayText, clockParameterOps, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
 import { commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
@@ -423,4 +423,41 @@ test("a queued value edit cannot recreate a deleted variable", async () => {
   assert.equal(queuedFieldOps(queued, before.document, [], { sheet: removed, history }), null);
   const added = [{ op: "setVariable", name: "NEW_VALUE", value: 888 }];
   assert.deepEqual(queuedFieldOps(added, before.document, [], { sheet: removed, history }), added);
+});
+
+test("the new variable row adds on Tab only when filled and lets a composition finish", () => {
+  const calls = [];
+  const key = (key, extra = {}) => {
+    const event = { key, shiftKey: false, nativeEvent: { isComposing: false }, keyCode: 0, ...extra,
+      preventDefault() { this.prevented = true; } };
+    return event;
+  };
+  const filled = addRowKeys(() => calls.push("submit"), () => calls.push("cancel"), true);
+  const tab = key("Tab");
+  filled(tab);
+  assert.deepEqual([calls, tab.prevented], [["submit"], true]);
+  const back = key("Tab", { shiftKey: true });
+  filled(back);
+  assert.deepEqual([calls.length, back.prevented], [1, undefined]);
+  const composing = key("Tab", { keyCode: 229 });
+  filled(composing);
+  filled(key("Enter", { nativeEvent: { isComposing: true } }));
+  assert.deepEqual([calls.length, composing.prevented], [1, true]);
+  const empty = key("Tab");
+  addRowKeys(() => calls.push("submit"), null, false)(empty);
+  assert.deepEqual([calls.length, empty.prevented], [1, undefined]);
+});
+
+test("pasted spreadsheet rows become variables only when every row is valid", () => {
+  assert.equal(pastedVariableRows("Cr\t22n"), null);
+  assert.equal(pastedVariableRows("Cr\t22n\r\n\r\n"), null);
+  const rows = pastedVariableRows("Cr\t22n\r\n\r\nLm\t 50u \t\nn\t8\n");
+  assert.deepEqual(rows.map(({ line, name, value }) => [line, name, value]), [[1, "Cr", "22n"], [3, "Lm", "50u"], [4, "n", "8"]]);
+  const accepted = pastedVariableEdits({ Vin: {} }, rows);
+  assert.deepEqual(accepted, { ops: [
+    { op: "setVariable", name: "Cr", value: "22n" }, { op: "setVariable", name: "Lm", value: "50u" },
+    { op: "setVariable", name: "n", value: 8 }], problems: [] });
+  const refused = pastedVariableEdits({ Vin: {} }, pastedVariableRows("a\t1\nVin\t2\na\t3\nk\nx\t1\t2\n\t4"));
+  assert.deepEqual(refused.problems.map(({ line, name }) => [line, name]), [[2, "Vin"], [3, "a"], [4, "k"], [5, "x"], [6, ""]]);
+  assert.match(pastedRowsText(refused.problems), /^붙여넣은 변수를 추가하지 않았습니다\.\n2번째 줄 \(Vin\): 이미 정의된/);
 });

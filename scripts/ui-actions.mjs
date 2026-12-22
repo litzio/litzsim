@@ -135,14 +135,15 @@ export async function submit(input, value) {
   await input.press("Enter");
 }
 
-export async function composeHangul(input, expect) {
+export async function composeHangul(input, expect, key = "Enter") {
   const session = await input.page().context().newCDPSession(input.page());
   await input.fill("");
   await session.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
   await expect(input).toHaveValue("한");
-  await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229 });
+  const code = { Enter: 13, Tab: 9 }[key];
+  await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: 229 });
   await session.send("Input.insertText", { text: "한" });
-  await session.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code });
   await session.detach();
 }
 
