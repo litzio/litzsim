@@ -171,6 +171,8 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "compensator.js",
         "compensator.jsx",
         "part-tile.jsx",
+        "part-help.js",
+        "part-help.jsx",
         "source-preview.jsx",
         "transfer-function-panel.jsx",
         "transfer-function.js",

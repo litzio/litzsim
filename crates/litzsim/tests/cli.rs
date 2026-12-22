@@ -297,6 +297,34 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
             "step.phase_deg",
         ]
     );
+    let mut pin_units = Vec::new();
+    for part in parts {
+        for pin in part["pins"].as_array().unwrap() {
+            if let Some(unit) = pin.get("unit") {
+                pin_units.push(format!(
+                    "{}.{} {}",
+                    part["type"].as_str().unwrap(),
+                    pin["name"].as_str().unwrap(),
+                    unit.as_str().unwrap()
+                ));
+            }
+        }
+    }
+    pin_units.sort();
+    assert_eq!(
+        pin_units,
+        [
+            "alphaBetaToDq.theta rad",
+            "atan2.out rad",
+            "cos.in rad",
+            "dqToAlphaBeta.theta rad",
+            "phaseShiftPwm.frequency Hz",
+            "phaseShiftPwm.phase deg",
+            "sin.in rad",
+            "sine.theta rad",
+            "variableResistor.r ohm",
+        ]
+    );
     let functions = folder.run(&["functions"], true);
     let (mut child, mut input, mut output) = folder.serve();
     writeln!(input, "{}", json!({"op": "functions"})).unwrap();

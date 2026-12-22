@@ -7,7 +7,7 @@ import { ownEntry } from "./subcircuits.js";
 import { clockTargetOptions, NEW_CLOCK_INPUT } from "./clock-inputs.js";
 
 // Keep the editor's existing notation, including its omitted control units.
-const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "signal/s": "1/s" };
+export const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "signal/s": "1/s" };
 
 export function setParameter(id, key, value, current) {
   return Object.is(ownEntry(current, key), value) ? [] : [{ op: "setParameter", id, key, value }];

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::circuit::{
     Block, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, Sum, TURNS_RATIO,
-    has_value_label, math_block, theta_output_enabled, zero_pin_enabled,
+    has_value_label, math_block, pin_unit, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -1104,6 +1104,24 @@ pub(super) fn geometry<'a>(
                 at(anchor),
             ));
         }
+    }
+    if matches!(kind, Sin | Cos) {
+        // The angle unit beside the input: below a horizontal lead and left of a
+        // vertical one, across from the part name in every orientation.
+        let tip = at(offset("in"));
+        let [dx, dy] = [0, 1].map(|axis| (tip[axis] - center[axis]).signum());
+        let anchor = if dy == 0 {
+            [dx * 34, 13]
+        } else {
+            [-18, dy * 33]
+        };
+        labels.push(caption(
+            id,
+            LabelKind::Terminal,
+            pin_unit(kind, "in").expect("angle unit").into(),
+            Some("in"),
+            add(center, anchor),
+        ));
     }
     let mut current_arrow = None;
     let mark = match kind {

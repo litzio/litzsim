@@ -149,6 +149,8 @@ struct PinInfo {
     name: Cow<'static, str>,
     kind: PinKind,
     #[serde(skip_serializing_if = "Option::is_none")]
+    unit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     enabled_when: Option<&'static str>,
 }
 
@@ -220,14 +222,28 @@ struct KernelModels {
     finite: &'static str,
 }
 
-const RADIAN_OUTPUTS: [(PartKind, &str); 2] = [(Sine, "theta"), (Atan2, "out")];
+/// Signal terminals whose unit is fixed by the block's own equation. Any other
+/// signal carries whatever its driver means.
+const PIN_UNITS: [(PartKind, &str, &str); 9] = [
+    (Sine, "theta", "rad"),
+    (VariableResistor, "r", "ohm"),
+    (Sin, "in", "rad"),
+    (Cos, "in", "rad"),
+    (Atan2, "out", "rad"),
+    (AlphaBetaToDq, "theta", "rad"),
+    (DqToAlphaBeta, "theta", "rad"),
+    (PhaseShiftPwm, "frequency", "Hz"),
+    (PhaseShiftPwm, "phase", "deg"),
+];
+
+pub(crate) fn pin_unit(kind: PartKind, pin: &str) -> Option<&'static str> {
+    PIN_UNITS
+        .iter()
+        .find_map(|&(owner, name, unit)| (owner == kind && name == pin).then_some(unit))
+}
 
 fn output_unit(kind: PartKind, pin: &str) -> &'static str {
-    if RADIAN_OUTPUTS.contains(&(kind, pin)) {
-        "rad"
-    } else {
-        RecordQuantity::Output.unit()
-    }
+    pin_unit(kind, pin).unwrap_or(RecordQuantity::Output.unit())
 }
 
 #[derive(Debug, Serialize)]
@@ -380,9 +396,10 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
 }
 
 fn probe_recording_cases() -> Value {
-    let units: BTreeMap<_, _> = RADIAN_OUTPUTS
+    let units: BTreeMap<_, _> = PIN_UNITS
         .into_iter()
-        .map(|(kind, pin)| (format!("{}.{pin}", kind.as_str()), output_unit(kind, pin)))
+        .filter(|(kind, pin, _)| kind.definition().pin_kind(pin) == PinKind::SignalOutput)
+        .map(|(kind, pin, unit)| (format!("{}.{pin}", kind.as_str()), unit))
         .collect();
     json!({
         "electrical": {
@@ -446,9 +463,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     let mut pins: Vec<_> = part
         .pins()
         .into_iter()
-        .map(|(name, _, kind)| PinInfo {
+        .map(|(name, _, pin_kind)| PinInfo {
+            unit: pin_unit(kind, &name),
             name,
-            kind,
+            kind: pin_kind,
             enabled_when: None,
         })
         .collect();
@@ -461,6 +479,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         pins.push(PinInfo {
             name: name.into(),
             kind: definition.pin_kind(name),
+            unit: pin_unit(kind, name),
             enabled_when: Some(enabled_when),
         });
     }
