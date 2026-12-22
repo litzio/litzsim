@@ -142,21 +142,31 @@ impl Document {
                 outer_nets.insert(net.clone(), external);
             }
         }
-        if !self.0.routes.is_empty() {
-            // Before adding the port, each half of a label group must
-            // already resolve to the file net that will receive it.
-            let mut outer = Document::new().0;
-            outer.nets = outer_nets;
-            outer.parts = self
-                .0
-                .parts
+        // Labels on the other side of the cut may have been all that joined
+        // some of these file nets. Join them again before adding the port.
+        let mut outer = Document::new().0;
+        outer.nets = outer_nets;
+        outer.parts = self
+            .0
+            .parts
+            .iter()
+            .filter(|(id, _)| !selected(id))
+            .map(|(id, part)| (id.clone(), part.clone()))
+            .collect();
+        outer.bends = self.0.bends.as_ref().map(|bends| {
+            bends
                 .iter()
-                .filter(|(id, _)| !selected(id))
-                .map(|(id, part)| (id.clone(), part.clone()))
-                .collect();
-            check_fixed_cuts(&self.0, &connections, &cuts, &inner, &outer)?;
-            outer_nets = outer.nets;
-        }
+                .filter(|(pin, _)| !inside(pin))
+                .map(|(pin, bend)| (pin.clone(), bend.clone()))
+                .collect()
+        });
+        let mut joined = Vec::new();
+        let mut join = |sheet: &mut _, inside| {
+            join_cuts(&self.0, &connections, &cuts, sheet, inside, &mut joined)
+        };
+        let inner_ends = join(&mut inner, true)?;
+        let outer_ends = join(&mut outer, false)?;
+        let (mut outer_nets, outer_bends) = (outer.nets, outer.bends);
         // Copy before collision renames so those update the tree keys too.
         for (net, tree) in &self.0.routes {
             if let Some(pins) = inner.nets.get(net) {
@@ -212,6 +222,17 @@ impl Document {
                 })
                 .expect("available part ID");
             inner.rename(id, &replacement)?;
+            for pin in joined
+                .iter_mut()
+                .filter(|join| join.inside)
+                .flat_map(|join| &mut join.pins)
+            {
+                if let Some((part, terminal)) = pin.split_once('.')
+                    && part == id
+                {
+                    *pin = format!("{replacement}.{terminal}");
+                }
+            }
             selected_names.insert(id.clone(), replacement);
         }
         // Keep new ports outside the selected symbols, each on the row or
@@ -223,10 +244,10 @@ impl Document {
         let mut extent = None;
         let mut occupied = Vec::new();
         for (resolved, cut) in cuts {
-            let Some((local, external)) = cut.inner.zip(cut.outer) else {
+            let Some((_, external)) = cut.inner.zip(cut.outer) else {
                 continue;
             };
-            let local = cut.fixed.unwrap_or(local);
+            let (local, outside) = (inner_ends[resolved], outer_ends[resolved]);
             let extent = extent.get_or_insert_with(|| Extent::of(&inner, &inner_pins));
             let net = &connections.nets[resolved];
             let selected_pins = || inner.nets[local].iter().map(|pin| inner_pins[pin]);
@@ -237,10 +258,8 @@ impl Document {
                     (PartKind::InputPort, 0)
                 }
             } else {
-                let outside = outer_nets[cut.fixed.unwrap_or(external)]
-                    .iter()
-                    .map(|pin| outer_pins[pin]);
-                (PartKind::Port, extent.facing(outside, selected_pins()))
+                let targets = outer_nets[outside].iter().map(|pin| outer_pins[pin]);
+                (PartKind::Port, extent.facing(targets, selected_pins()))
             };
             let range = || Error::invalid(external, "Port outside the grid range");
             let anchor = inner.nets[local]
@@ -348,7 +367,7 @@ impl Document {
                 .expect("inner net")
                 .push(format!("{external}.p"));
             outer_nets
-                .get_mut(cut.fixed.unwrap_or(external))
+                .get_mut(outside)
                 .expect("outer net")
                 .push(format!("{block}.{external}"));
         }
@@ -368,9 +387,7 @@ impl Document {
         let geometry = circuit.block(name)?;
         circuit.parts.retain(|id, _| !selected(id));
         circuit.layout.retain(|id, _| !selected(id));
-        if let Some(bends) = &mut circuit.bends {
-            bends.retain(|pin, _| !inside(pin));
-        }
+        circuit.bends = outer_bends;
         circuit.nets = outer_nets;
         // Parts left outside follow a PWM that moved by its path in the block.
         for part in circuit.parts.values_mut() {
@@ -407,7 +424,31 @@ impl Document {
             block,
             home,
             spots,
+            joined,
         })
+    }
+
+    /// Refuse a fold that leaves a joined net's wire undrawn: the connection
+    /// would hold only in the file.
+    pub(super) fn check_joined(&self, name: &str, fold: Fold) -> Result<(), Error> {
+        if fold.joined.is_empty() {
+            return Ok(());
+        }
+        let body = self.scoped(name)?;
+        let (inner, outer) = (layout::layout(&body)?, layout::layout(self)?);
+        let (inner, outer) = (inner.pin_components(), outer.pin_components());
+        for join in fold.joined {
+            let (drawn, port) = if join.inside {
+                (&inner, format!("{}.p", join.port))
+            } else {
+                (&outer, format!("{}.{}", fold.block, join.port))
+            };
+            let mut pins = join.pins.iter().map(String::as_str);
+            if pins.any(|pin| drawn[pin] != drawn[port.as_str()]) {
+                return Err(join.refusal);
+            }
+        }
+        Ok(())
     }
 
     /// Without fixed wires nothing has to be rebuilt. Keep the port distance
@@ -626,6 +667,17 @@ pub(super) struct Fold {
     pub(super) home: Option<Placement>,
     /// Candidate positions with room around the block, the nearest first.
     pub(super) spots: Vec<Placement>,
+    joined: Vec<Join>,
+}
+
+/// A file net moved into the net at its label group's port.
+struct Join {
+    inside: bool,
+    port: String,
+    /// Its terminals, under their names on that side after the fold.
+    pins: Vec<String>,
+    /// The error when no wire reaches them.
+    refusal: Error,
 }
 
 #[derive(Default)]
@@ -635,48 +687,88 @@ struct Cut<'a> {
     fixed: Option<&'a str>,
 }
 
-fn check_fixed_cuts(
-    original: &Circuit,
-    before: &crate::circuit::connections::Connections<'_>,
-    cuts: &BTreeMap<&str, Cut<'_>>,
-    inner: &Circuit,
-    outer: &Circuit,
-) -> Result<(), Error> {
-    let fixed: BTreeSet<_> = original
-        .routes
-        .keys()
-        .filter_map(|net| before.resolved_id(net))
-        .collect();
-    for (sheet, inside) in [(inner, true), (outer, false)] {
-        let after = sheet.connections();
-        for (net, pins) in &sheet.nets {
-            if pins.is_empty() {
-                continue;
-            }
-            let group = before.resolved_id(net).expect("original file net");
-            if !fixed.contains(group) {
-                continue;
-            }
-            let cut = &cuts[group];
-            let Some((local, external)) = cut.inner.zip(cut.outer) else {
-                continue;
-            };
-            let anchor = cut.fixed.unwrap_or(if inside { local } else { external });
-            if after.resolved_id(net) != after.resolved_id(anchor) {
-                let mut error = Error::invalid(net, format!(
-                    "Folding net {net} would disconnect {} from label group {group} at port {external}",
-                    pins.join(", ")
-                )).at("subcircuitLabelSplit", format!("/nets/{}", variables::pointer_token(net)));
-                error.related_ids = pins.clone();
-                error = before.nets[group].describe_labels(error, false);
-                error
-                    .message
-                    .push_str(". Select the matching labels or parts in the same group together.");
-                return Err(error);
-            }
+/// Join each cut label group into one net on this side of the cut, as the wire
+/// to its single port, and return the file net that takes the port. File nets
+/// that labels on this side still join stay apart. Two fixed trees cannot
+/// become one without changing a wire the user drew, so those are refused.
+fn join_cuts<'a>(
+    original: &'a Circuit,
+    before: &crate::circuit::connections::Connections<'a>,
+    cuts: &BTreeMap<&'a str, Cut<'a>>,
+    sheet: &mut Circuit,
+    inside: bool,
+    joined: &mut Vec<Join>,
+) -> Result<BTreeMap<&'a str, &'a str>, Error> {
+    // The pieces of each group: file nets that this side already joins.
+    let mut groups = BTreeMap::<&str, BTreeMap<String, Vec<&str>>>::new();
+    let after = sheet.connections();
+    for (net, pins) in &original.nets {
+        let Some(piece) = after.resolved_id(net).filter(|_| !pins.is_empty()) else {
+            continue;
+        };
+        let group = before.resolved_id(net).expect("original file net");
+        let cut = &cuts[group];
+        if cut.inner.is_some() && cut.outer.is_some() {
+            let pieces = groups.entry(group).or_default();
+            pieces.entry(piece.to_owned()).or_default().push(net);
         }
     }
-    Ok(())
+    let fixed = |net: &str| original.routes.contains_key(net);
+    let mut ends = BTreeMap::new();
+    for (group, pieces) in groups {
+        let cut = &cuts[group];
+        let first = if inside { cut.inner } else { cut.outer };
+        // Automatic wires can come to a piece that is fixed throughout.
+        let whole = pieces
+            .values()
+            .find(|nets| pieces.len() > 1 && nets.iter().all(|net| fixed(net)));
+        let end = cut
+            .fixed
+            .or(whole.map(|nets| nets[0]))
+            .or(first)
+            .expect("crossing file net");
+        ends.insert(group, end);
+        for nets in pieces.values().filter(|nets| !nets.contains(&end)) {
+            let automatic = nets.iter().copied().find(|net| !fixed(net));
+            let net = automatic.unwrap_or(nets[0]);
+            let port = cut.outer.expect("crossing file net");
+            let pins = &sheet.nets[net];
+            let mut refusal = Error::invalid(
+                net,
+                format!(
+                    "Folding net {net} would disconnect {} from label group {group} at port {port}",
+                    pins.join(", ")
+                ),
+            )
+            .at(
+                "subcircuitLabelSplit",
+                format!("/nets/{}", variables::pointer_token(net)),
+            );
+            refusal.related_ids = pins.clone();
+            refusal = before.nets[group].describe_labels(refusal, false);
+            refusal
+                .message
+                .push_str(". Select the matching labels or parts in the same group together.");
+            if automatic.is_none() {
+                return Err(refusal);
+            }
+            let pins = sheet.nets.remove(net).expect("file net on this side");
+            joined.push(Join {
+                inside,
+                port: port.to_owned(),
+                pins: pins.clone(),
+                refusal,
+            });
+            // A net has either a fixed tree or bends.
+            if fixed(end)
+                && let Some(bends) = &mut sheet.bends
+            {
+                bends.retain(|pin, _| !pins.contains(pin));
+            }
+            sheet.nets.get_mut(end).expect("end").extend(pins);
+        }
+    }
+    Ok(ends)
 }
 
 /// The selection as its new ports see it, in grid units.
