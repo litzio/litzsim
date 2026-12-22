@@ -5,7 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { CORE_STOPPED, fileKey, moveWaveView, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from "./rules.js";
+import { CORE_STOPPED, fileKey, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from "./rules.js";
+import { circuitStates } from "./circuit-state.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 
@@ -162,7 +163,7 @@ function spawnCore(executable, replyMs) {
   child.on("error", fail);
   child.stdin.on("error", cause => fail(new Error("계산 프로그램과 연결이 끊겼습니다.", { cause })));
   child.stderr.on("error", fail);
-  child.on("close", (code, signal) => fail(new Error(`계산 프로그램이 종료되었습니다 (${signal ?? code}).`)));
+  child.on("close", (code, signal) => fail(new Error(`계산 프로그램이 종료되었습니다 (종료 코드 ${signal ?? code}).`)));
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on("error", fail);
   lines.on("line", line => {
@@ -262,6 +263,13 @@ function packWavePoints(reply) {
 
 // Keep the fast path to one round trip. The Host times out the entire RPC,
 // including time spent queued. Poll the same promise, never resubmit a write.
+// A remembered view belongs to an absolute circuit or waveform file, or to the screen without one.
+async function viewFile(file) {
+  if (file === null || file === undefined) return null;
+  if (typeof file === "string" && path.isAbsolute(file)) return file;
+  throw new Error("Expected an absolute file path.");
+}
+
 function shortCalls() {
   const jobs = new Map();
 
@@ -356,7 +364,10 @@ function coreConnection(executable, replyMs = REPLY_MS) {
 
 export async function activate({ storage } = {}) {
   const circuits = openCircuits();
-  const recent = recentCircuits(storage);
+  const states = circuitStates(storage);
+  const recent = recentCircuits(states);
+  // Older versions kept a key per circuit. Move those of the recent circuits now, which also frees keys.
+  if (storage) void states.readPaths().then(paths => states.adoptAll(paths.filter(file => typeof file === "string" && file))).catch(() => {});
   const waveOpens = waveformOpens();
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
@@ -759,13 +770,17 @@ export async function activate({ storage } = {}) {
       prepareWaveformOpen: payload => respond(waveOpens.prepare(payload)),
       readWaveformOpen: payload => respond(waveOpens.read(payload)),
       clearWaveformOpen: payload => respond(waveOpens.clear(payload)),
-      moveWaveView: ({ from, to }) => respond(enqueue(async () => {
+      moveWaveView: ({ from, to }) => respond((async () => {
         if (![from, to].every(file => typeof file === "string" && path.isAbsolute(file))) {
           throw new Error("Expected absolute circuit paths.");
         }
-        await moveWaveView(storage, from, to);
+        await states.move(from, to);
         return { ok: true };
-      })),
+      })()),
+      readWaveView: ({ file }) => respond(viewFile(file).then(file => states.readView(file)).then(view => ({ ok: true, view }))),
+      saveWaveView: ({ file, view }) => respond(viewFile(file).then(file => states.saveView(file, view)).then(stored => ({ ok: true, stored }))),
+      readCircuitResult: ({ file }) => respond(viewFile(file).then(file => states.readResult(file)).then(result => ({ ok: true, result }))),
+      saveCircuitResult: ({ result }) => respond(viewFile(result?.file).then(() => states.saveResult(result)).then(stored => ({ ok: true, stored }))),
       ping: () => respond(invoke("ping")),
       parts: () => respond(interactive.invoke("parts")),
       create: payload => respond(interactive.invoke("create", payload)),

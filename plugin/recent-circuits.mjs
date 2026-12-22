@@ -2,7 +2,6 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileKey } from "./rules.js";
 
-const KEY = "recentCircuitPaths";
 const LIMIT = 20;
 
 const validPath = file => typeof file === "string" && path.isAbsolute(file) && /\.litzsim$/i.test(file);
@@ -80,7 +79,8 @@ function folderLabels(entries) {
   return entries.map((entry, i) => label(i));
 }
 
-export function recentCircuits(storage) {
+/** The recent circuit paths, kept with the per-circuit screen state (see `circuitStates`). */
+export function recentCircuits(states) {
   let queue = Promise.resolve();
   let version = 0;
   const changes = new Map();
@@ -92,8 +92,7 @@ export function recentCircuits(storage) {
   }
 
   async function read() {
-    const saved = await storage?.get(KEY);
-    return Array.isArray(saved) ? saved : [];
+    return states.readPaths();
   }
 
   function paths(saved) {
@@ -123,7 +122,7 @@ export function recentCircuits(storage) {
       const saved = await read();
       const next = paths([file, ...saved.filter(item => !validPath(item) || keyOf(item) !== previous)]);
       if (next.length !== saved.length || next.some((item, index) => item !== saved[index])) {
-        await storage?.set(KEY, next);
+        await states.writePaths(next);
       }
       return { ok: true };
     }),
@@ -157,7 +156,7 @@ export function recentCircuits(storage) {
       }));
       const entries = checked.filter(Boolean);
       folderLabels(entries).forEach((folder, i) => { entries[i].folder = folder; });
-      if (entries.length !== saved.length) await storage?.set(KEY, entries.map(entry => entry.file));
+      if (entries.length !== saved.length) await states.writePaths(entries.map(entry => entry.file));
       return { ok: true, entries };
     }),
   };

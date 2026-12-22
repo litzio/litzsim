@@ -9,12 +9,13 @@ import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
-  MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
-  HELLO_SIGNAL, OPEN_CIRCUIT_ACTION, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
-  circuitFolder, fileOpenRequest, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  MAX_GRAPHS, addCircuitSignal, circuitResult, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
+  HELLO_SIGNAL, OPEN_CIRCUIT_ACTION, circuitStorageKey, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
+  circuitFolder, fileOpenRequest, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
-import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
+import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
+import { MAX_CIRCUITS, MAX_STATE_BYTES, STATE_KEY, circuitStates } from "./circuit-state.js";
 import { observeRun, runDisplay } from "./run-progress.js";
 import { locatedPart } from "./subcircuits.js";
 
@@ -194,12 +195,12 @@ test("the circuit menu uses recorded owners, visible legend names and graph orde
 test("the circuit waits for the restored tab, ignores duplicates and refuses a different run", async () => {
   const open = screenChannels();
   const file = path.resolve("buck.litzsim");
-  const channel = open(), wave = open(), storage = memoryStorage();
+  const channel = open(), wave = open(), storage = memoryStorage(), host = stateCall(storage);
   const run = { runId: "1", state: "completed", channels: [{ name: "Vout", partPath: "VC" }] };
   const graph = { signals: [{ name: "missing" }, { name: "Vout", label: "출력" }] };
   const received = [];
   const adapter = { channel, storage,
-    call: async op => op === "runs" ? { runs: [run] } : { file },
+    call: async (op, input) => op === "runs" ? { runs: [run] } : op.startsWith("read") ? host(op, input) : { file },
     openScreen: async (target, options) => {
       assert.equal(target, file);
       assert.deepEqual(options, { ifAbsent: true, preserveFocus: true });
@@ -208,7 +209,7 @@ test("the circuit waits for the restored tab, ignores duplicates and refuses a d
   };
   const fresh = await circuitWaveTargets({ ...adapter, channel: null }, file, "VC");
   assert.deepEqual(fresh.graphs, [{ id: 1, label: "" }]);
-  await waveViewSession(storage, file).save({ graphs: [graph] });
+  await waveViewSession(host, file).save({ graphs: [graph] });
   const targets = await circuitWaveTargets(adapter, file, "VC");
   assert.deepEqual(targets.graphs, [{ id: 1, label: "출력" }]);
   let ready = false;
@@ -625,7 +626,7 @@ test("screens: remount only applies the newest result before looking up channels
   let graphs = [{ id: 1, signals: addPlotSignal([], "VC_V", "V"), settings: {} }];
   const lookedUp = [];
   const saved = memoryStorage();
-  const view = waveViewSession(saved);
+  const view = waveViewSession(stateCall(saved));
   await view.restore();
   let answer;
   const session = resultSession({ get: () => new Promise(resolve => { answer = resolve; }) });
@@ -640,7 +641,7 @@ test("screens: remount only applies the newest result before looking up channels
   await apply(session.receive({ type: "result", ...a, replay: true }));
   answer(b);
   await apply(await mounted);
-  assert.deepEqual({ lookedUp, signals: saved.kept.get(WAVE_VIEW_KEY).graphs[0].signals.map(signal => signal.name) },
+  assert.deepEqual({ lookedUp, signals: saved.kept.get(STATE_KEY).circuits[0].view.graphs[0].signals.map(signal => signal.name) },
     { lookedUp: ["b"], signals: ["VC_V"] });
 });
 
@@ -950,11 +951,11 @@ test("a waveform file is read by the same core view and measurement as the run i
   }
 });
 
-test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
+test("the waveform view is remembered across mounts, sanitized, and a slow or failed read is told apart", async () => {
   const axis = { auto: true, min: null, max: null, step: null };
   const blank = { signals: [], settings: { major: true, minor: false, left: axis, right: axis } };
   const empty = { graphs: [blank], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false,
-    cursorsOn: false, tableCollapsed: false, pointerOnAllGraphs: false, showCursorValues: false, cursor: null };
+    cursorsOn: false, tableCollapsed: false, pointerOnAllGraphs: false, showCursorValues: false, cursor: null, run: null };
   assert.deepEqual(waveViewSettings(undefined), empty);
   assert.deepEqual(waveViewSettings({ graphs: [] }), empty);
   assert.deepEqual(waveViewSettings({ graphs: [null, false] }), empty);
@@ -979,7 +980,7 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
         { name: "VREF", unit: "V", axis: "left", color: TRACE_COLORS[0] }], settings: { major: true, minor: false, left: axis, right: axis } },
     ],
     sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, tableCollapsed: true, cursor: [0.0012, 0.0018],
-    pointerOnAllGraphs: true, showCursorValues: true,
+    pointerOnAllGraphs: true, showCursorValues: true, run: null,
   });
   assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
 
@@ -991,28 +992,32 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
 
   // Moved to another window: the new mount gets the graphs and the zoomed range back.
   const storage = memoryStorage();
-  const first = waveViewSession(storage);
-  assert.equal(await first.restore(), null);
+  const host = stateCall(storage);
+  const first = waveViewSession(host);
+  assert.deepEqual(await first.restore(), { status: "none", view: null });
   assert.equal(await first.save(stored), true);
-  assert.deepEqual([...storage.kept.keys()], [WAVE_VIEW_KEY]);
-  const moved = waveViewSession(storage);
-  const again = await moved.restore();
+  assert.deepEqual([...storage.kept.keys()], [STATE_KEY]);
+  const moved = waveViewSession(host);
+  const { status, view: again } = await moved.restore();
+  assert.equal(status, "found");
   assert.deepEqual(again, stored);
+  assert.deepEqual((await waveViewSession(stateCall(storage)).restore()).view, stored, "a restarted Host reads the stored view");
   // The remembered range follows the rule of a new run: kept where the result has rows.
   assert.deepEqual(keepView(again.view, again.full, [0, 0.0015]), [0.001, 0.0015]);
   assert.deepEqual(keepSignals(again.graphs, [{ name: "L1_A" }]).map(graph => graph.signals.length), [0, 1]);
 
-  // The user already added a graph while the storage was slow: the reply is dropped and not overwritten by defaults.
+  // A slow read only tells the screen it is waiting; the view still arrives. Presses no longer drop it.
   let reply;
-  const writes = [];
-  const session = waveViewSession({ get: () => new Promise(resolve => { reply = resolve; }), set: async (key, value) => { writes.push(value); } });
-  const late = session.restore();
-  session.touch();
-  reply(stored);
-  assert.equal(await late, null);
-  assert.deepEqual(writes, []);
-  const failing = waveViewSession({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
-  assert.equal(await failing.restore(), null);
+  let waiting = 0;
+  const slow = waveViewSession(async op => (op === "readWaveView" ? new Promise(resolve => { reply = resolve; }) : { stored: true }));
+  const late = slow.restore(() => waiting++, 5);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waiting, 1);
+  reply({ view: stored });
+  assert.deepEqual(await late, { status: "found", view: stored });
+  // A read that failed is told apart from a missing view, so the screen does not overwrite it.
+  const failing = waveViewSession(async () => { throw new Error("offline"); });
+  assert.deepEqual(await failing.restore(), { status: "failed", view: null });
   assert.equal(await failing.save(stored), false);
 });
 
@@ -1023,14 +1028,14 @@ test("a remembered X range and cursor follow the circuit, across runs and screen
   const view = [0.0008, 0.001];
   const cursor = [0.00085, 0.00095];
   const sourceKey = waveViewSourceKey({ file: "C:\\circuits\\A.litzsim", runId: "first" });
-  await waveViewSession(storage).save({ sourceKey, full: short, view, cursor, cursorsOn: true, tableCollapsed: true });
-  const remembered = await waveViewSession(storage).restore();
+  await waveViewSession(stateCall(storage)).save({ sourceKey, full: short, view, cursor, cursorsOn: true, tableCollapsed: true });
+  const { view: remembered } = await waveViewSession(stateCall(storage)).restore();
   assert.equal(remembered.tableCollapsed, true);
   assert.equal(remembered.pointerOnAllGraphs, false);
   assert.equal(remembered.showCursorValues, false);
   for (const [pointerOnAllGraphs, showCursorValues] of [[true, false], [false, true], [true, true]]) {
-    await waveViewSession(storage).save({ ...remembered, cursorsOn: false, pointerOnAllGraphs, showCursorValues });
-    const restored = await waveViewSession(storage).restore();
+    await waveViewSession(stateCall(storage)).save({ ...remembered, cursorsOn: false, pointerOnAllGraphs, showCursorValues });
+    const { view: restored } = await waveViewSession(stateCall(storage)).restore();
     assert.equal(restored.pointerOnAllGraphs, pointerOnAllGraphs);
     assert.equal(restored.showCursorValues, showCursorValues);
   }
@@ -1050,10 +1055,11 @@ test("file-bound waveforms restore only their circuit's result and graph setting
   // The SDK's 128-byte storage-key limit also applies to deeply nested files.
   const bottom = "긴 폴더/".repeat(45) + "buck.litzsim";
   const [a, b] = ["C:/a/" + bottom, "C:/b/" + bottom];
-  const publisher = resultPublisher({ storage, channel: open() });
+  const host = stateCall(storage);
+  const publisher = resultPublisher({ storage, channel: open(), call: host });
   await publisher.publish({ file: a, runId: "a", elapsedMs: 120 });
   await publisher.publish({ file: b, runId: "b", elapsedMs: 360 });
-  const scoped = resultSession(storage, undefined, a);
+  const scoped = resultSession(storage, undefined, a, circuitResult(stateCall(storage)));
   assert.equal(scoped.receive({ file: b, runId: "b", at: Date.now() + 1000 }), null);
   const { runId, elapsedMs } = await scoped.restore(0);
   assert.deepEqual({ runId, elapsedMs }, { runId: "a", elapsedMs: 120 });
@@ -1063,19 +1069,19 @@ test("file-bound waveforms restore only their circuit's result and graph setting
   const signal = { name: "VC_V", unit: "V" };
   const saved = { graphs: [{ signals: [signal, { ...signal, runRef }, { ...signal, runRef },
     { ...signal, runRef: { ...runRef, file: "C:/example/buck.litzsim" } }] }] };
-  await waveViewSession(storage, a).save(saved);
-  await waveViewSession(storage, b).save({ graphs: [{ signals: [{ name: "I_A", unit: "A" }] }] });
-  const aView = await waveViewSession(storage, a).restore();
+  await waveViewSession(host, a).save(saved);
+  await waveViewSession(host, b).save({ graphs: [{ signals: [{ name: "I_A", unit: "A" }] }] });
+  const { view: aView } = await waveViewSession(stateCall(storage), a).restore();
   assert.deepEqual(aView.graphs[0].signals.map(trace => trace.runRef ?? null), [null, runRef]);
   assert.equal(keepSignals(aView.graphs, [signal])[0].signals.length, 1);
-  assert.equal((await waveViewSession(storage, b).restore()).graphs[0].signals[0].name, "I_A");
-  assert.equal(await waveViewSession(storage).restore(), null);
+  assert.equal((await waveViewSession(stateCall(storage), b).restore()).view.graphs[0].signals[0].name, "I_A");
+  assert.equal((await waveViewSession(stateCall(storage)).restore()).status, "none");
   assert.ok([...storage.kept.keys()].every(key => Buffer.byteLength(key) <= 128));
-  const legacy = { ...saved, sourceKey: waveViewSourceKey({ file: a }) };
-  await waveViewSession(storage).save(legacy);
-  const onlyLegacy = { get: key => key === WAVE_VIEW_KEY ? storage.get(key) : undefined };
-  assert.equal((await waveViewSession(onlyLegacy, a).restore()).sourceKey, legacy.sourceKey);
-  assert.equal(await waveViewSession(onlyLegacy, b).restore(), null);
+  // Versions before per-circuit views kept one view, bound to its circuit by the source key.
+  const legacy = waveViewSettings({ ...saved, sourceKey: waveViewSourceKey({ file: a }) });
+  const onlyLegacy = { get: async key => key === WAVE_VIEW_KEY ? legacy : undefined };
+  assert.equal((await waveViewSession(stateCall(onlyLegacy), a).restore()).view.sourceKey, legacy.sourceKey);
+  assert.equal((await waveViewSession(stateCall(onlyLegacy), b).restore()).status, "none");
 });
 
 test("working revision yields to the disk when its circuit screen closes", { timeout: 1000 }, async t => {
@@ -1290,36 +1296,206 @@ test("progress opens a missing waveform tab once after publication or completion
   assert.match(errors.at(-1), /파형 화면을 열 수 없습니다/);
 });
 
+/** Plugin storage with the Host's limits: 128 keys, 64 KiB a value, 1 MiB in all. */
+function limitedStorage(entries = {}) {
+  const kept = new Map(Object.entries(entries));
+  const size = map => Buffer.byteLength(JSON.stringify(Object.fromEntries(map)));
+  return {
+    kept,
+    get: async key => structuredClone(kept.get(key)),
+    async set(key, value) {
+      if (Buffer.byteLength(JSON.stringify(value)) > 64 * 1024) throw new Error("storage_limit value");
+      const next = new Map(kept).set(key, structuredClone(value));
+      if (next.size > 128 || size(next) > 1024 * 1024) throw new Error("storage_limit");
+      kept.set(key, next.get(key));
+    },
+    delete: async key => { kept.delete(key); },
+  };
+}
+
+const storageCircuits = storage => storage.kept.get(STATE_KEY).circuits.map(entry => entry.file);
+
+test("per-circuit views stay within the storage limits, and a full storage recovers on update (#981)", async () => {
+  const view = (name, label = name) => ({ graphs: [{ signals: [{ name, unit: "V", label }] }] });
+  const name = value => value?.graphs[0].signals[0].name;
+  const file = i => `C:/work/c${i}.litzsim`;
+
+  // Many circuits: one key, the newest circuits kept, and never past the value limit.
+  const storage = limitedStorage();
+  const host = circuitStates(storage);
+  for (let i = 0; i < 100; i++) assert.equal(await host.saveView(file(i), view("V" + i, "출력 전압 ".repeat(20))), true);
+  assert.deepEqual([...storage.kept.keys()], [STATE_KEY]);
+  const { circuits } = storage.kept.get(STATE_KEY);
+  assert.ok(circuits.length <= MAX_CIRCUITS && Buffer.byteLength(JSON.stringify(storage.kept.get(STATE_KEY))) <= MAX_STATE_BYTES);
+  assert.equal(circuits[0].file, file(99));
+  const restarted = circuitStates(storage);
+  assert.equal(name(await restarted.readView(file(99))), "V99");
+  assert.equal(await restarted.readView(file(0)), null, "the least recently changed circuit went first");
+
+  // An install of 0.13.2 that reached 128 keys: its fixed keys, two circuits it still knows and dead keys.
+  const [known, recent] = ["C:/old/known.litzsim", "C:/old/recent.litzsim"];
+  const legacy = {
+    recentCircuitPaths: [recent], lastResult: { file: known, runId: "r1", at: 1 }, editorView: {},
+    [circuitStorageKey(WAVE_VIEW_KEY, known)]: { file: known, view: view("VK") },
+    [circuitStorageKey(RESULT_KEY, known)]: { file: known, runId: "r1", at: 1 },
+    [circuitStorageKey(WAVE_VIEW_KEY, recent)]: { file: recent, view: view("VR") },
+  };
+  for (let i = 0; Object.keys(legacy).length < 128; i++) legacy[`waveformView:dead${i}`] = { file: `C:/gone/${i}.litzsim`, view: {} };
+  const full = limitedStorage(legacy);
+  await assert.rejects(full.set(circuitStorageKey(WAVE_VIEW_KEY, "C:/new/fresh.litzsim"), {}), /storage_limit/);
+  const updated = circuitStates(full);
+  assert.equal(await updated.saveView("C:/new/fresh.litzsim", view("VF")), true, "a circuit first shown after the storage filled");
+  assert.deepEqual((await updated.readPaths()), [recent]);
+  assert.equal(name(await updated.readView(known)), "VK", "an old per-circuit view is read and kept");
+  assert.equal((await updated.readResult(known)).runId, "r1");
+  await updated.adoptAll([recent]);
+  assert.equal(full.kept.size, 125, "the moved keys are gone");
+  for (const key of [circuitStorageKey(WAVE_VIEW_KEY, known), circuitStorageKey(RESULT_KEY, known), circuitStorageKey(WAVE_VIEW_KEY, recent)]) {
+    assert.equal(full.kept.has(key), false);
+  }
+  const reread = circuitStates(full);
+  assert.deepEqual(await Promise.all(["C:/new/fresh.litzsim", known, recent].map(async path => name(await reread.readView(path)))), ["VF", "VK", "VR"]);
+  // Without the fixed key, the old keys of the circuit in use make room for it.
+  const { recentCircuitPaths: _, ...noFixed } = legacy;
+  const crowded = limitedStorage({ ...noFixed, filler: 1 });
+  assert.equal(await circuitStates(crowded).saveView(known, view("VK2")), true);
+  assert.equal(name(await circuitStates(crowded).readView(known)), "VK2");
+
+  // 20 recent circuits whose old views and results together pass the value limit. The Host
+  // moves them in at its start; those left out for room keep their old keys, also after one of
+  // them is opened again and the Host restarts. No circuit loses its view or result.
+  const wide = i => ({ graphs: Array.from({ length: 8 }, (_, g) => ({ signals: Array.from({ length: 4 }, (_, s) => ({ name: `W${i}_${g}_${s}`, unit: "V", label: "출력 전압 측정 신호" })) })) });
+  const recents = Array.from({ length: 20 }, (_, i) => `C:/wide/c${i}.litzsim`);
+  const old = { recentCircuitPaths: recents };
+  recents.forEach((path, i) => Object.assign(old, {
+    [circuitStorageKey(WAVE_VIEW_KEY, path)]: { file: path, view: wide(i) },
+    [circuitStorageKey(RESULT_KEY, path)]: { file: path, runId: "r" + i, at: i },
+  }));
+  for (let i = 0; Object.keys(old).length < 128; i++) old[`waveformView:dead${i}`] = { file: `C:/gone/${i}.litzsim`, view: {} };
+  const wideStorage = limitedStorage(old);
+  const start = async () => {
+    const states = circuitStates(wideStorage);
+    await states.readPaths().then(paths => states.adoptAll(paths));
+    return states;
+  };
+  const everyCircuit = async () => {
+    const states = circuitStates(wideStorage);
+    return Promise.all(recents.map(async path => [name(await states.readView(path)), (await states.readResult(path))?.runId]));
+  };
+  const expected = recents.map((_, i) => [`W${i}_0_0`, "r" + i]);
+  await start();
+  const movedIn = storageCircuits(wideStorage);
+  assert.ok(movedIn.length > 0 && movedIn.length < 20, "only part of them fits");
+  assert.ok(Buffer.byteLength(JSON.stringify(wideStorage.kept.get(STATE_KEY))) <= MAX_STATE_BYTES);
+  const left = recents.filter(path => !movedIn.includes(path));
+  assert.ok(left.every(path => wideStorage.kept.has(circuitStorageKey(WAVE_VIEW_KEY, path)) && wideStorage.kept.has(circuitStorageKey(RESULT_KEY, path))));
+  assert.ok(movedIn.every(path => !wideStorage.kept.has(circuitStorageKey(WAVE_VIEW_KEY, path))), "the moved ones free their keys");
+  assert.equal(name(await circuitStates(wideStorage).readView(left.at(-1))), `W${recents.indexOf(left.at(-1))}_0_0`, "a circuit left out opens again");
+  await start();
+  assert.deepEqual(storageCircuits(wideStorage), movedIn, "opening it pushes no other circuit out");
+  assert.deepEqual(await everyCircuit(), expected);
+
+  // Review case: 32 circuits in use and a recent circuit with only an old key, opened in the editor alone.
+  const busy = limitedStorage({ [circuitStorageKey(WAVE_VIEW_KEY, file(40))]: { file: file(40), view: view("V40") } });
+  const busyHost = circuitStates(busy);
+  for (let i = 0; i < MAX_CIRCUITS; i++) await busyHost.saveView(file(i), view("V" + i));
+  await busyHost.writePaths([file(40)]);
+  const busyStart = circuitStates(busy);
+  await busyStart.readPaths().then(paths => busyStart.adoptAll(paths));
+  assert.equal(name(await circuitStates(busy).readView(file(40))), "V40", "after a restart");
+
+  // A view alone past the value limit fails by itself; the other circuits keep theirs.
+  const huge = { graphs: Array.from({ length: 16 }, (_, g) => ({ signals: Array.from({ length: 32 }, (_, s) => ({ name: `S${g}_${s}`.padEnd(120, "x"), unit: "V" })) })) };
+  assert.equal(await busyHost.saveView(file(50), huge), false);
+  assert.equal(storageCircuits(busy).length, MAX_CIRCUITS);
+  assert.equal(name(await circuitStates(busy).readView(file(1))), "V1");
+  assert.equal(name(await busyHost.readView(file(50))), "S0_0".padEnd(120, "x"), "this Host session still has it");
+
+  // When old keys were deleted to make room and the value is still refused, they come back;
+  // when they cannot, this Host session keeps what they held.
+  const lone = "C:/old/lone.litzsim";
+  const loneKeys = { [circuitStorageKey(WAVE_VIEW_KEY, lone)]: { file: lone, view: view("VL") }, [circuitStorageKey(RESULT_KEY, lone)]: { file: lone, runId: "rl", at: 1 } };
+  const refusing = (entries, refuse) => {
+    const store = limitedStorage(entries);
+    const set = store.set;
+    return Object.assign(store, { set: async (key, value) => { if (refuse(key)) throw new Error("disk"); return set(key, value); } });
+  };
+  const putBack = refusing(loneKeys, key => key === STATE_KEY);
+  assert.equal(name(await circuitStates(putBack).readView(lone)), "VL");
+  assert.deepEqual([...putBack.kept.keys()], Object.keys(loneKeys), "the old keys are written back");
+  const lost = refusing(loneKeys, () => true);
+  const lostHost = circuitStates(lost);
+  assert.equal(name(await lostHost.readView(lone)), "VL");
+  assert.equal(lost.kept.size, 0);
+  assert.deepEqual([name(await lostHost.readView(lone)), (await lostHost.readResult(lone))?.runId], ["VL", "rl"]);
+
+  // Screens of two windows and the recent list write at the same time through one Host: none is lost.
+  const sharedStorage = limitedStorage();
+  const shared = circuitStates(sharedStorage);
+  assert.deepEqual(await Promise.all([
+    shared.saveView(file(1), view("A1")), shared.saveView(file(2), view("B1")), shared.writePaths([file(1), file(2)]),
+    shared.saveResult({ file: file(2), runId: "b", at: 2 }), shared.saveView(file(1), view("A2")),
+  ]), [true, true, undefined, true, true]);
+  const after = circuitStates(sharedStorage);
+  assert.deepEqual(await after.readPaths(), [file(1), file(2)]);
+  assert.deepEqual([name(await after.readView(file(1))), name(await after.readView(file(2))), (await after.readResult(file(2))).runId], ["A2", "B1", "b"]);
+});
+
+test("a view the storage refuses still reaches a screen mounted later, and the chosen run follows it (#981)", async () => {
+  const file = "C:/work/buck.litzsim";
+  const refusing = { get: async () => undefined, set: async () => { throw new Error("storage_limit"); }, delete: async () => {} };
+  const host = stateCall(refusing);
+  const run = { runId: "older", attemptId: "newest", previousId: null };
+  const view = { graphs: [{ signals: [{ name: "VC_V", unit: "V" }] }], cursorsOn: true, cursor: [0, 1], run };
+  assert.equal(await waveViewSession(host, file).save(view), false, "the screen is told, to show its notice");
+  const { status, view: moved } = await waveViewSession(host, file).restore();
+  assert.equal(status, "found", "the window it moved to gets the last view from the Host");
+  assert.deepEqual([moved.graphs[0].signals[0].name, moved.cursorsOn, moved.run], ["VC_V", true, run]);
+  assert.equal((await waveViewSession(stateCall(refusing), file).restore()).status, "none", "only a Host restart loses it");
+
+  // The restored choice keeps the older run while no newer run started; a new run or a deleted one ends it.
+  const runs = [{ runId: "newest", state: "completed" }, { runId: "older", state: "completed" }];
+  const current = { file, ...moved.run };
+  assert.equal(chooseWaveformRun(runs, { current, preferred: "newest", circuitFile: file, attemptId: "newest" }).runId, "older");
+  const next = [{ runId: "next", state: "running" }, ...runs];
+  assert.equal(chooseWaveformRun(next, { current, preferred: "newest", circuitFile: file, attemptId: "next" }).runId, "next");
+  assert.equal(chooseWaveformRun(runs.slice(0, 1), { current, preferred: "newest", circuitFile: file, attemptId: "newest" }).runId, "newest");
+  assert.equal(waveViewSettings({ run: { runId: 3 } }).run, null);
+});
+
 test("renaming a circuit moves saved graphs with the waveform screen closed", async () => {
   const storage = memoryStorage();
-  storage.delete = async key => storage.kept.delete(key);
+  const host = stateCall(storage);
+  const restore = async file => (await waveViewSession(stateCall(storage), file).restore()).view;
   const from = "C:/work/buck.litzsim";
   const to = "C:/work/buck-renamed.litzsim";
   const save = { graphs: [{ signals: [{ name: "VC_V", label: "output" }] }],
-    sourceKey: waveViewSourceKey({ file: from }), view: [1, 2], full: [0, 3] };
-  await waveViewSession(storage, from).save(save);
+    sourceKey: waveViewSourceKey({ file: from }), view: [1, 2], full: [0, 3], run: { runId: "old" } };
+  await waveViewSession(host, from).save(save);
   const before = { request: 1, path: from, actionId: "" };
   const change = fileOpenRequest({ ...before, path: to }, before);
   assert.equal(change.kind, "moved");
-  await moveWaveView(storage, change.from, change.path);
-  const restored = await waveViewSession(storage, to).restore();
+  await host("moveWaveView", { from: change.from, to: change.path });
+  const restored = await restore(to);
   assert.equal(restored.graphs[0].signals[0].label, "output");
   assert.equal(restored.sourceKey, waveViewSourceKey({ file: to }));
   assert.deepEqual(restored.view, [1, 2]);
-  assert.equal(await waveViewSession(storage, from).restore(), null);
+  assert.equal(restored.run, null, "the runs stay with the old path");
+  assert.equal(await restore(from), null);
+  assert.equal((await waveViewSession(host, from).restore()).view, null);
   // A deleted circuit formerly used the destination name and left a different view.
-  await waveViewSession(storage, from).save(save);
-  await waveViewSession(storage, to).save({ graphs: [{ signals: [{ name: "V_B", label: "old B" }] }] });
-  await waveViewSession(storage).save({ ...save, graphs: [] });
-  await moveWaveView(storage, from, to);
-  await moveWaveView(storage, from, to);
-  assert.equal((await waveViewSession(storage, to).restore()).graphs[0].signals[0].label, "output");
-  assert.equal(await waveViewSession(storage, from).restore(), null);
+  await waveViewSession(host, from).save(save);
+  await waveViewSession(host, to).save({ graphs: [{ signals: [{ name: "V_B", label: "old B" }] }] });
+  await waveViewSession(host).save({ ...save, graphs: [] });
+  await host("moveWaveView", { from, to });
+  await host("moveWaveView", { from, to });
+  assert.equal((await restore(to)).graphs[0].signals[0].label, "output");
+  assert.equal(await restore(from), null);
 
-  await waveViewSession(storage, from).save(save);
+  await waveViewSession(host, from).save(save);
   const full = { ...storage, set: async () => { throw new Error("storage limit"); } };
-  await assert.rejects(moveWaveView(full, from, "C:/work/another.litzsim"), /storage limit/);
-  assert.equal((await waveViewSession(storage, from).restore()).graphs[0].signals[0].label, "output");
+  await assert.rejects(stateCall(full)("moveWaveView", { from, to: "C:/work/another.litzsim" }), /storage limit/);
+  assert.equal((await restore(from)).graphs[0].signals[0].label, "output");
 });
 
 test("the selected execution's state is available without enabling partial plotting", () => {

@@ -70,7 +70,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(lost.first(), "종료 안내").toBeVisible();
   log(await lost.first().innerText());
   await expect(circuit.getByText("스윕 중단됨", { exact: true })).toBeVisible();
-  await button(panel, "2개 실행").click();
+  await button(panel, "2개 다시 실행").click();
   await expect(stop, "화면을 다시 열지 않고 재실행").toBeVisible();
   await stop.click();
   await expect(circuit.getByText("스윕 중지됨", { exact: true })).toBeVisible();
