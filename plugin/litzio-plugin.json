@@ -3,18 +3,18 @@
   "name": "LitzSim",
   "version": "0.13.2",
   "repository": "https://github.com/litzio/litzsim",
-  "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.62.0 이상을 포함한 Litzio가 필요합니다.",
-  "icon": "ChartColumn",
+  "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.63.0 이상을 포함한 Litzio가 필요합니다.",
+  "icon": "CircuitBoard",
   "entry": "host.mjs",
   "screen": "screen.jsx",
   "screens": [
     { "id": "bode", "title": "보드선도", "icon": "ChartColumn", "entry": "bode-screen.jsx" },
     { "id": "step", "title": "계단 응답", "icon": "ChartColumn", "entry": "step-screen.jsx" },
-    { "id": "waveform", "title": "파형", "icon": "ChartColumn", "entry": "waveform-screen.jsx" }
+    { "id": "waveform", "title": "파형", "icon": "AudioWaveform", "entry": "waveform-screen.jsx" }
   ],
   "fileActions": [
-    { "id": "open-circuit", "label": "LitzSim에서 회로 열기", "icon": "ChartColumn", "extensions": [".litzsim"], "openByDefault": true },
-    { "id": "open-waveform", "label": "LitzSim 파형으로 열기", "icon": "ChartColumn", "extensions": [".litzwave"], "screenId": "waveform", "openByDefault": true }
+    { "id": "open-circuit", "label": "LitzSim에서 회로 열기", "icon": "CircuitBoard", "extensions": [".litzsim"], "openByDefault": true },
+    { "id": "open-waveform", "label": "LitzSim 파형으로 열기", "icon": "AudioWaveform", "extensions": [".litzwave"], "screenId": "waveform", "openByDefault": true }
   ],
   "operations": [{
     "id": "list-open-circuits",

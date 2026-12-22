@@ -1,4 +1,4 @@
-import { button, checkTrace, cursorAverage, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
+import { chooseRun, runPicker, button, checkTrace, cursorAverage, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
 import { parseSI } from "../../plugin/parts.js";
 
 export const feature = "파형 커서와 이전 실행 결과";
@@ -46,8 +46,7 @@ export async function run(page, work, log, expect) {
   await expect(value, "옮긴 A 위치의 전류").not.toHaveText(beforeValue);
   log(`Cursor A ${beforeTime} s ${beforeValue} -> ${await time()} s ${await value.innerText()}`);
 
-  const runs = wave.getByRole("combobox", { name: "실행 기록" });
-  const first = await runs.inputValue();
+  const first = await runPicker(wave).getAttribute("data-run-id");
   await button(circuit, "전체 보기").click();
   await graph.evaluate(pixelsChangedSince, true);
   const changed = () => graph.evaluate(pixelsChangedSince);
@@ -60,7 +59,7 @@ export async function run(page, work, log, expect) {
   log(`Pixels changed by the second run ${await changed()}`);
   await expect.poll(changed, { message: "새 실행의 그래프에서 바뀐 픽셀" }).toBeGreaterThan(1000);
 
-  await runs.selectOption(first);
+  await chooseRun(wave, first);
   await expect(wave.getByText("이전 결과", { exact: true })).toBeVisible();
   await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "이전 실행의 평균 전류" }).toBe(firstAverage);
   await expect.poll(changed, { message: "이전 실행의 그래프에서 바뀐 픽셀" }).toBeLessThan(300);

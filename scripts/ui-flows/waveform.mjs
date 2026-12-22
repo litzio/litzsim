@@ -18,6 +18,7 @@ export async function run(page, work, log, expect) {
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   await button(circuit, "전체 보기").click();
   log(await checkTrace(page, wave, log));
+  await expect(button(wave, "회로")).toHaveAttribute("title", "‘buck.litzsim’ 회로를 엽니다.");
 
   const tools = wave.getByRole("button", { name: /^그래프 1( 그림 복사|에 신호 추가| 축·격자| 삭제)$/ });
   await expect(tools).toHaveCount(4);

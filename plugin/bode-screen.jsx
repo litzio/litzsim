@@ -64,6 +64,7 @@ function Bode({ ui, adapter, file, request }) {
 
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
     {(error ?? runError) && <span role="alert" style={{ color: danger }}>{acMessage(error ?? runError)}</span>}
+    {result?.interrupted?.length && <span role="alert" style={{ color: danger }}>{result.interrupted}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
     {result && <ResponseView key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
       stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}

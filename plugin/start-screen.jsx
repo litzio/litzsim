@@ -122,7 +122,7 @@ function RunState({ run }) {
     ? Math.min(99, Math.max(0, Math.floor(run.simulatedTime / run.stopTime * 100))) : null;
   const detail = run.state === "running" && progress !== null ? ` ${progress}%`
     : run.state === "failed" && run.error?.targetId ? ` · ${run.error.targetId}`
-    : run.pinned ? " · 고정" : "";
+    : run.pinned ? " · 고정" : run.name ? ` · ${run.name}` : "";
   const label = (statusLabels[run.state] ?? "상태 확인 중") + detail;
   return <span className={`run-state ${run.state}`} title={label}>
     <span className="status-text">{label}</span>

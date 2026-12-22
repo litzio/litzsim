@@ -567,9 +567,9 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(completed.sweepId, first.sweepId);
   assert.equal(completed.state, "completed");
   assert.deepEqual(await finish(), completed);
-  const owner = children.at(-1);
   const next = await call("acSweepStart", { file, document, expectedRevision: revision,
     settings: { ...settings, to_Hz: 5000, points: 81, jobs: 1 } });
+  const owner = children.at(-1);
   const editor = () => call("readAcSweep", { file, editor: true });
   await waitFor(async () => (await editor()).sweep, sweep => sweep.counts.completed > 0);
   await disconnect(owner);
@@ -580,6 +580,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(lost.sweep.sweepId, next.sweepId);
   assert.equal(lost.sweep.state, "incomplete");
   assert.equal(acState(lost.sweep), "실행 연결 끊김 · 미완료");
+  assert.match(lost.sweep.interrupted, /종료되었습니다.*AC 스윕이 중단/);
   assert.deepEqual(lost.sweep.rows, partial.rows);
   assert.deepEqual(plot.sweep, lost.sweep);
   assert.deepEqual((await read()).sweep, lost.sweep);
@@ -771,7 +772,7 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
   assert.equal(children[0].child.kill("SIGKILL"), true);
   await children[0].closed;
   const lost = await read();
-  assert.equal(lost.interrupted, true);
+  assert.match(lost.interrupted, /종료되었습니다.*계단 응답이 중단/);
   assert.equal(lost.step, null);
   assert.equal((await read()).step, null);
   await call("stepResponseStart", single);
@@ -866,6 +867,44 @@ test("step trace retains pre-edge midpoints and both extrema in a single column"
   assert.deepEqual(points, [{ t: -.5, v: 2 }, { t: 1.5, v: 8 }, { t: 3.5, v: -1 }, { t: 4.5, v: 5 }]);
 });
 
+test("runs compare with the shared document of the asked revision or with the saved file", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-host-"));
+  const file = path.join(folder, "rc.litzsim");
+  const source = JSON.parse(readFileSync(new URL("../examples/rc.litzsim", import.meta.url), "utf8"));
+  writeFileSync(file, JSON.stringify(source));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const opened = await call("inspect", { file });
+  // A finished run as saved. A real one would still be writing here when the test compares or cleans up.
+  const runId = "20261222-120000";
+  const runFolder = path.join(folder, "runs", runId);
+  mkdirSync(runFolder, { recursive: true });
+  writeFileSync(path.join(runFolder, "circuit.litzsim"), JSON.stringify(opened.document));
+  writeFileSync(path.join(runFolder, "status.lock"), "");
+  writeFileSync(path.join(runFolder, "status.json"), JSON.stringify({
+    runId, circuit: "rc.litzsim", startedAt: Date.parse("2026-12-22T12:00:00"), revision: opened.revision,
+    state: "completed", simulatedTime: source.simulation.stopTime_s, stopTime: source.simulation.stopTime_s,
+  }));
+  const edited = await call("apply", { document: opened.document, expectedRevision: opened.revision,
+    ops: [{ op: "setSimulation", key: "stopTime_s", value: 2 * source.simulation.stopTime_s }] });
+  const revision = edited.layout.revision;
+  await call("shareTuningSource", { file, revision, document: edited.document });
+  const compare = input => call("compareRuns", { file, ...input });
+  const working = await compare({ expectedRevision: revision, editor: true });
+  assert.equal(working.revision, revision);
+  assert.deepEqual(working.runs[runId].changes.map(change => change.key), ["stopTime_s"]);
+  // A newer edit was not shared yet, and a closed editor leaves its document behind.
+  await assert.rejects(compare({ expectedRevision: opened.revision, editor: true }), /회로가 바뀌었습니다/);
+  const saved = await compare({ expectedRevision: revision, editor: false });
+  assert.equal(saved.revision, opened.revision);
+  assert.deepEqual(saved.runs[runId].changes, []);
+});
+
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
   assert.ok(executable, "build the core first: cargo build --release");
   const children = trackCore(t);
@@ -902,7 +941,18 @@ test("Host respawns after the real core is killed, recovers the run status and s
     await call("ping");
     assert.equal(children.length, 3, "the interactive reader survived the owner restart");
     assert.ok(processAlive(children[1].child.pid));
-    assert.equal((await call("status", query)).state, "canceled");
+    const lost = await call("status", query);
+    assert.equal(lost.state, "canceled");
+    assert.match(lost.interrupted, /종료되었습니다.*실행이 중단/);
+    const next = await call("start", { file, document: edited.document, expectedRevision: edited.layout.revision });
+    const stopped = { file, runId: next.runId };
+    await waitFor(() => call("status", stopped), status => status.solverPid);
+    await call("stop", stopped);
+    await waitFor(() => call("status", stopped), status => status.state === "canceled");
+    const owner = children.at(-1);
+    owner.child.kill("SIGKILL");
+    await owner.closed;
+    assert.equal((await call("status", stopped)).interrupted, undefined, "a stopped run was not lost with its core");
     const after = await call("apply", {
       document: edited.document, expectedRevision: edited.layout.revision,
       ops: [
@@ -923,37 +973,140 @@ test("Host respawns after the real core is killed, recovers the run status and s
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });
 
-test("Host closes a timed-out core before the next request and never replays the failed call", async t => {
-  // Measure the delayed request without charging Node startup to the initial ping.
-  const fixture = fakeCore(`
+// Answers every request, or holds the replies back like a core on a busy PC. While
+// held it also ignores the end of its input, so only a kill can end it. The
+// parent hears of each request as it arrives, so no test waits for the clock.
+function gatedCore(options, status = { state: "running" }) {
+  return fakeCore(`
     import { createInterface } from "node:readline";
-    setInterval(() => {}, 1000); // Stay alive even after the Host closes stdin.
-    process.stderr.write("!");
-    for await (const line of createInterface({ input: process.stdin })) {
-      const { op } = JSON.parse(line);
-      if (op === "ping") console.log(JSON.stringify({ ok: true, version: "fixture" }));
-      else setTimeout(() => console.log(JSON.stringify({ ok: true, late: op })), 3200);
+    let held = false, id = 0;
+    const waiting = [];
+    const replies = {
+      ping: () => ({ version: "fixture" }), status: () => (${JSON.stringify(status)}),
+      start: () => ({ runId: "run" + ++id, state: "running" }),
+      batchStart: () => ({ batchId: process.pid * 10 + ++id }), batchStatus: () => ({ done: false, rows: [] }),
+      stepResponseStart: () => ({ stepId: "s" + ++id }), acSweepStart: () => ({ sweepId: "a" + ++id }),
+      tuningMapStart: () => ({ mapId: "m" + ++id }), tuningMapCheck: () => ({ selection: {} }),
+      runs: () => ({ sweeps: [], sweep: { ok: false } }),
+    };
+    function drain() {
+      while (!held && waiting.length) {
+        const op = waiting.shift();
+        console.log(JSON.stringify({ ok: true, op, ...replies[op]?.() }));
+      }
     }
-  `, { windowsHide: true });
-  t.after(() => fixture.kill("SIGKILL"));
-  const [ready] = await once(fixture.stderr, "data", { signal: AbortSignal.timeout(5000) });
-  assert.equal(ready.toString(), "!");
-  const children = trackCore(t, (options, index) =>
-    index === 0 ? fixture : realSpawn(executable, ["serve"], options));
+    process.on("message", value => { held = value; drain(); process.send(value ? "held" : "released"); });
+    createInterface({ input: process.stdin }).on("line", line => {
+      const { op } = JSON.parse(line);
+      waiting.push(op);
+      process.send(op);
+      drain();
+    }).on("close", () => { if (!held) process.exit(); });
+  `, { ...options, stdio: ["pipe", "pipe", "pipe", "ipc"] });
+}
+
+async function heard({ child }, wanted, act) {
+  const seen = Promise.withResolvers();
+  const listen = message => { if (message === wanted) seen.resolve(); };
+  child.on("message", listen);
+  const result = act();
+  await seen.promise;
+  child.off("message", listen);
+  return result;
+}
+const setHeld = (core, held) => heard(core, held ? "held" : "released", () => { core.child.send(held); });
+
+test("a slow owner keeps its jobs, answers in order and takes a stop at once; a silent one ends", { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const children = trackCore(t, gatedCore);
+  const host = await activate();
+  t.after(() => host.dispose());
+  const call = coreCall((op, input) => host.operations[op](input));
+  const file = path.resolve("slow.litzsim");
+  const start = () => call("batchStart", { file, snapshot: {} });
+  const { batchId } = await start();
+  const { runId } = await call("start", { file });
+  const [owner] = children;
+
+  await setHeld(owner, true);
+  // Wrap the pending replies: an async function would otherwise wait for them.
+  const { status } = await heard(owner, "batchStatus", () => ({ status: call("batchStatus", { batchId }) }));
+  t.mock.timers.tick(59_000);
+  const { stop } = await heard(owner, "batchStop", () => ({ stop: call("batchStop", { batchId }) }));
+  // A run's progress and stop, the waveform tab's lookup, edits and saves go on beside the waiting owner.
+  assert.equal((await call("status", { file, runId })).op, "status");
+  assert.equal((await call("status", { directory: path.dirname(file), runId })).op, "status");
+  assert.equal((await call("stop", { file, runId })).op, "stop");
+  assert.equal((await call("apply")).op, "apply");
+  assert.equal((await call("save")).op, "save");
+  await setHeld(owner, false);
+  assert.equal((await status).op, "batchStatus");
+  assert.equal((await stop).op, "batchStop");
+  assert.equal((await call("batchStatus", { batchId })).op, "batchStatus");
+  assert.equal(children.length, 2, "one owner and one interactive core");
+
+  await setHeld(owner, true);
+  const { silent } = await heard(owner, "batchStatus", () => ({ silent: call("batchStatus", { batchId }) }));
+  const failed = assert.rejects(silent, error => error.code === "coreStopped"
+    && /60초 동안 응답하지 않아.*스윕이 중단/.test(error.message));
+  t.mock.timers.tick(60_000);
+  await failed;
+  assert.equal(processAlive(owner.child.pid), false);
+  await assert.rejects(call("readSweep", { file }), { code: "coreStopped" });
+  const again = await start();
+  assert.notEqual(again.batchId, batchId);
+  assert.equal((await call("batchStatus", again)).op, "batchStatus");
+});
+
+test("each lost job names the ended core and itself, and starts again without reopening", { timeout: 20000 }, async t => {
+  let owner;
+  const children = trackCore(t, options => {
+    const child = gatedCore(options, { state: "canceled", ownerClosed: true });
+    child.on("message", op => { if (/start$/i.test(op)) owner = child; });
+    return child;
+  });
+  const host = await activate();
+  t.after(() => host.dispose());
+  const call = coreCall((op, input) => host.operations[op](input));
+  const file = path.resolve("lost.litzsim");
+  await call("shareTuningSource", { file, revision: "r", document: {} });
+  const base = { file, expectedRevision: "r", document: {} };
+  for (const [job, start, read] of [
+    ["실행", () => call("start", base), async ({ runId }) => (await call("status", { file, runId })).interrupted],
+    ["스윕", () => call("batchStart", { ...base, snapshot: {} }),
+      ({ batchId }) => call("batchStatus", { batchId }).then(() => null, error => error.message)],
+    ["계단 응답", () => call("stepResponseStart", { ...base, version: 0 }), async () => (await call("readStep", { file })).interrupted],
+    ["AC 스윕", () => call("acSweepStart", base), () => call("readAcSweep", { file }).then(() => null, error => error.message)],
+    ["응답 지도", () => call("startMap", base), async () => (await call("readMap", { file })).map.result.error.message],
+  ]) {
+    const started = await start();
+    const { child, closed } = children.find(({ child }) => child === owner);
+    child.kill("SIGKILL");
+    await closed;
+    assert.match(await read(started), new RegExp(`종료되었습니다 \\(종료 코드 SIGKILL\\)\\. 진행 중이던 ${job}[이가] 중단`), job);
+    await start();
+    assert.notEqual(owner, child, job);
+  }
+});
+
+test("Host closes a timed-out core before the next request and never replays the failed call", { timeout: 10000 }, async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const children = trackCore(t, gatedCore);
   const host = await activate();
   try {
-    assert.equal((await finalReply(host, "ping")).version, "fixture");
-    const startedAt = performance.now();
     const call = coreCall((op, input) => host.operations[op](input));
-    const failedCheck = assert.rejects(call("apply"), /did not respond/);
-    const queued = call("ping");
-    await failedCheck;
-    assert.ok(performance.now() - startedAt >= 3000);
-    const reply = await queued;
-    assert.equal(reply.ok, true);
-    assert.notEqual(reply.version, "fixture");
-    assert.equal(children.length, 2);
-    assert.equal(processAlive(children[0].child.pid), false);
+    await call("inspect");
+    const interactive = children[1];
+    await setHeld(interactive, true);
+    const { edit } = await heard(interactive, "apply", () => ({ edit: call("apply") }));
+    const failed = assert.rejects(edit, /3초 동안 응답하지 않아/);
+    const queued = call("inspect");
+    t.mock.timers.tick(3000);
+    await failed;
+    assert.equal((await queued).op, "inspect");
+    assert.equal(children.length, 3);
+    assert.equal(processAlive(interactive.child.pid), false);
+    assert.equal(processAlive(children[0].child.pid), true, "an edit that times out leaves the jobs alone");
   } finally {
     await host.dispose();
   }
@@ -1038,7 +1191,7 @@ test("a first wave or measurement can take over three seconds without restarting
     const queued = host.operations.measure({});
     const skipped = call("startQuery", { session: "hidden", operation: "runs", input: { directory: path.resolve(".") } });
     await call("cancelStart", { session: "hidden" });
-    assert.equal((await call("apply")).pid, children[0].child.pid);
+    assert.equal((await call("apply")).pid, children[2].child.pid);
     assert.equal((await call("inspect")).pid, children[2].child.pid);
     const second = await queued;
     assert.ok(second.pendingId, "queue time also counts toward the RPC deadline");
@@ -1054,9 +1207,9 @@ test("a first wave or measurement can take over three seconds without restarting
       assert.equal(processAlive(children[0].child.pid), true);
     }
     await rejected;
-    await assert.rejects(call("startQuery", { session: "shown", operation: "runs", input: { file: path.resolve("rc.litzsim") } }), /did not respond/);
+    await assert.rejects(call("startQuery", { session: "shown", operation: "runs", input: { file: path.resolve("rc.litzsim") } }), /3초 동안 응답하지 않아/);
     assert.equal(processAlive(children[1].child.pid), false);
-    assert.equal((await call("apply")).pid, children[0].child.pid);
+    assert.equal((await call("apply")).pid, children[2].child.pid);
     assert.equal((await call("inspect")).pid, children[2].child.pid);
     assert.equal((await call("waveInfo")).pid, children[3].child.pid);
   } finally {
@@ -1082,13 +1235,12 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
   try {
     children[0].child.kill("SIGKILL");
     await children[0].closed;
-    await assert.rejects(finalReply(host, "apply", {}), error => {
-      assert.match(error.message, /core exited/i);
-      assert.match(error.message, /final diagnostic \(ping\)/);
-      assert.doesNotMatch(error.message, /old diagnostic/);
-      assert.ok(error.message.length < 4500);
-      return true;
-    });
+    const { error } = await finalReply(host, "start", {});
+    assert.equal(error.code, "coreStopped");
+    assert.match(error.message, /종료되었습니다/);
+    assert.match(error.message, /final diagnostic \(ping\)/);
+    assert.doesNotMatch(error.message, /old diagnostic/);
+    assert.ok(error.message.length < 4500);
     assert.equal(children.length, 2, "a failed ping does not spawn again in the same call");
     assert.equal(host.status().available, false);
     assert.equal((await finalReply(host, "ping")).ok, true);

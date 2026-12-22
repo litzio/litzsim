@@ -6,7 +6,7 @@ Windows x64에서 Edge, [`.node-version`](../../.node-version)에 지정된 버�
 node scripts/verify-ui.mjs
 ```
 
-[실행 스크립트](../../scripts/verify-ui.mjs)는 실행할 흐름이 있으면 한 번 `cargo xtask plugin`을 실행한다. 처음에는 [고정한 Litzio](https://github.com/litzio/litzio/commit/5467e728aaaf334b589bae3634ad2a1e8c4c9ce4)를 내려받아 별도 작업 트리에서 잠금 파일대로 설치하고 Editor와 CLI를 빌드한다. 다음부터는 같은 빌드와 그 안의 Playwright를 쓴다. 한 명령에서 Host와 Edge는 한 번만 시작한다. 각 흐름에는 전용 작업 폴더와 새 브라우저 컨텍스트를 주고, 전용 Host의 LitzSim 저장소도 매번 비운다. 실행 종료나 Ctrl+C 때 창과 Host를 닫고 세션 폴더를 지운다.
+[실행 스크립트](../../scripts/verify-ui.mjs)는 실행할 흐름이 있으면 한 번 `cargo xtask plugin`을 실행한다. 처음에는 [고정한 Litzio](https://github.com/litzio/litzio/commit/646512ec919944ac3134dffbed77193c8edd03d3)를 내려받아 별도 작업 트리에서 잠금 파일대로 설치하고 Editor와 CLI를 빌드한다. 다음부터는 같은 빌드와 그 안의 Playwright를 쓴다. 한 명령에서 Host와 Edge는 한 번만 시작한다. 각 흐름에는 전용 작업 폴더와 새 브라우저 컨텍스트를 주고, 전용 Host의 LitzSim 저장소도 매번 비운다. 실행 종료나 Ctrl+C 때 창과 Host를 닫고 세션 폴더를 지운다.
 
 출력의 `Evidence` 폴더에 단계별 시간(`verify.log`), `host.log`, 설치 응답(`install.json`)이 남는다. 각 흐름의 하위 폴더에는 캡처(`screen.png`)와 브라우저 오류(`console.log`)가 남는다. 실패한 페이지는 `failure.png`와 접근성 트리(`failure.txt`)를 남긴다. 남은 흐름은 계속 실행하며 하나라도 실패하면 종료 코드는 0이 아니다. 로그와 실패 화면에는 로컬 정보가 들어갈 수 있다.
 

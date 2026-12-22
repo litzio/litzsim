@@ -4,7 +4,8 @@ use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Caption, Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
-    RecordQuantity, Sum, choice_parameter, numeric_parameter, part_definition, transfer,
+    RecordQuantity, SampleTiming, Sum, choice_parameter, numeric_parameter, part_definition,
+    transfer,
 };
 use crate::circuit::PartKind;
 use schemars::JsonSchema;
@@ -425,6 +426,36 @@ impl LayoutTransform {
             },
         };
         position.normalize_orientation();
+    }
+}
+
+/// Whether some variable can be set to `value`. Like the two below, this checks a
+/// recorded edit without its circuit: only the form, not the formula or range.
+pub fn is_variable_value(value: &Value) -> bool {
+    value.is_number() || value.is_string()
+}
+
+/// Whether some part's parameter `key` can be set to `value`.
+pub fn is_parameter_value(key: &str, value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Number(_) | Value::String(_) => true,
+        Value::Bool(_) => false,
+        Value::Array(items) => {
+            (COEFFICIENT_KEYS.contains(&key) && items.iter().all(is_variable_value))
+                || (key == transfer::INITIAL_STATE && items.iter().all(Value::is_number))
+        }
+        Value::Object(_) => {
+            matches!(key, "soc" | "sampleClock") && SampleTiming::read("", key, value).is_ok()
+        }
+    }
+}
+
+/// Whether the simulation setting `key` can be set to `value`.
+pub fn is_simulation_value(key: &str, value: &Value) -> bool {
+    match key {
+        "timeStep_s" | "stopTime_s" | "outputStep_s" | "outputStart_s" => value.is_number(),
+        "integrationMethod" => IntegrationMethod::deserialize(value).is_ok(),
+        _ => false,
     }
 }
 
