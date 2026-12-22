@@ -1,4 +1,4 @@
-import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
+import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft, variableEdit } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 
 /** Resolve queued field edits through accepted edits to the same working copy. */
@@ -117,8 +117,10 @@ export function labelSubmitKey(event) {
   if (!event.repeat) event.currentTarget.requestSubmit();
 }
 
+export const PORT_TYPES = ["port", "inputPort", "outputPort"];
+
 export function opensNamePopover(type) {
-  return ["label", "voltageProbe", "voltmeter", "ammeter"].includes(type);
+  return ["label", "voltageProbe", "voltmeter", "ammeter", ...PORT_TYPES].includes(type);
 }
 
 export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
@@ -162,6 +164,56 @@ export function fieldKeys(submit, cancel) {
     if (event.key === "Enter") { event.preventDefault(); submit(event); }
     if (event.key === "Escape") cancel?.();
   };
+}
+
+// Tab in the new variable row's value field adds a filled row. An empty row keeps the usual
+// Tab order. Shift+Tab returns to the name, and a key that ends a composition only ends it.
+export function addRowKeys(submit, cancel, filled) {
+  const keys = fieldKeys(submit, cancel);
+  return event => {
+    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (isComposing(event)) return event.preventDefault();
+      if (filled && !event.shiftKey) {
+        event.preventDefault();
+        return submit(event);
+      }
+    }
+    keys(event);
+  };
+}
+
+/** Tab-separated name and value rows copied from a spreadsheet. A single row pastes as text. */
+export function pastedVariableRows(text) {
+  const rows = [];
+  text.split(/\r\n|\n|\r/).forEach((row, index) => {
+    if (!row.trim()) return;
+    const cells = row.split("\t").map(cell => cell.trim());
+    while (cells.length > 2 && !cells.at(-1)) cells.pop();
+    rows.push({ line: index + 1, name: cells[0], value: cells[1] ?? "", extra: cells.length > 2 });
+  });
+  return rows.length > 1 ? rows : null;
+}
+
+/** Check every pasted row against the table and the rows above it before anything is added. */
+export function pastedVariableEdits(variables, rows) {
+  const names = { ...variables };
+  const problems = [];
+  const ops = [];
+  for (const { line, name, value, extra } of rows) {
+    const { op, nameError, valueError } = variableEdit(names, undefined, name, value);
+    const message = extra ? "이름과 수식/값 두 칸만 붙여넣으세요." : nameError || valueError;
+    if (message || !op) problems.push({ line, name, message: message || "변수 이름을 입력하세요." });
+    else {
+      names[op.name] = {};
+      ops.push(op);
+    }
+  }
+  return { ops, problems };
+}
+
+export function pastedRowsText(problems) {
+  return ["붙여넣은 변수를 추가하지 않았습니다.",
+    ...problems.map(({ line, name, message }) => `${line}번째 줄${name ? ` (${name})` : ""}: ${message}`)].join("\n");
 }
 
 // A field may change owner while its submission is still queued. Only the current

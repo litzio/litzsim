@@ -1,7 +1,9 @@
-import { button, checkTrace, start, waitForRun } from "../ui-actions.mjs";
+import { copyFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { button, checkTrace, chooseFile, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "시작 화면에서 최근 회로와 실행 열기";
-export const expected = "검색한 최근 회로의 도면과 완료 실행이 보이고 그 실행의 파형과 회로가 다시 열린다";
+export const expected = "검색한 최근 회로의 도면과 완료 실행이 보이고 그 실행의 파형과 회로가 다시 열린다. 이름이 같은 두 회로는 상위 폴더로 구분되고 상위 폴더 이름으로 찾는다";
 export const files = [
   "plugin/start-screen.jsx", "plugin/recent-runs.js", "plugin/recent-circuits.mjs", "plugin/host.mjs",
   "plugin/editor.jsx", "plugin/waveform.jsx",
@@ -33,4 +35,30 @@ export async function run(page, work, log, expect) {
   await page.getByRole("tab", { name: "LitzSim", exact: true }).click();
   await button(preview, "도면 열기").click();
   await expect(canvas.locator('[data-part="R1"]'), "다시 연 회로").toBeVisible();
+
+  // Two more buck.litzsim in x\work and y\work. The open folder is also named work, so the
+  // folder column shows each parent that tells the three apart.
+  for (const parent of ["x", "y"]) {
+    const folder = join(work, parent, "work");
+    mkdirSync(folder, { recursive: true });
+    copyFileSync(join(work, "buck.litzsim"), join(folder, "buck.litzsim"));
+    await button(circuit, "열기…").click();
+    await chooseFile(page, join(folder, "buck.litzsim"));
+    // Litzio names tabs of files with the same name by their folders.
+    const copy = page.getByRole("tab", { name: `buck.litzsim — ${parent}/work`, exact: true });
+    await copy.waitFor();
+    const opened = page.getByRole("tabpanel", { name: `buck.litzsim — ${parent}/work` });
+    await opened.locator('[data-part="R1"]').waitFor();
+    await button(page, `buck.litzsim — ${parent}/work 닫기`).click();
+    await copy.waitFor({ state: "detached" });
+  }
+  await page.getByRole("tab", { name: "LitzSim", exact: true }).click();
+  await search.fill("");
+  const folders = recent.locator("tbody td:nth-child(2)");
+  await expect(folders, "같은 이름 회로의 폴더 칸").toHaveText(["y\\work", "x\\work", "recentCircuit\\work"]);
+  await expect(folders.first(), "폴더 칸 도움말의 전체 경로").toHaveAttribute("title", join(work, "y", "work"));
+  await search.fill("\\x\\");
+  await expect(folders, "상위 폴더 이름으로 찾기").toHaveText(["x\\work"]);
+  await search.fill("");
+  await expect(recent.getByRole("row"), "검색을 지운 최근 표").toHaveCount(4);
 }

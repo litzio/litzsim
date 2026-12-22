@@ -585,41 +585,209 @@ pub(super) fn ink_bounds(
         .map(move |stroke| transform_bounds(local_bounds(&stroke), placement, center))
 }
 
+/// Drops a decimal fraction's trailing zeros, keeping an integer's.
+fn trim_fraction(text: String) -> String {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
+}
+
+/// A value rounded to four significant digits, as the decimal digits of
+/// `mantissa × 10^exponent` with `1 ≤ |mantissa| < 10`.
+fn significant(value: f64) -> (f64, i32) {
+    let scientific = format!("{value:.3e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+    (
+        mantissa.parse().expect("mantissa"),
+        exponent.parse().expect("exponent"),
+    )
+}
+
+/// Every number on a drawing label: four significant digits, decimal from
+/// 0.001 to below 10000 and scientific outside it.
+pub(super) fn format_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    let (mantissa, exponent) = significant(value);
+    // The unrounded size picks the notation, so 9999.9 reads 10000.
+    if (0.001..10000.0).contains(&value.abs()) {
+        let decimals = usize::try_from(3 - exponent).unwrap_or(0);
+        trim_fraction(format!("{value:.decimals$}"))
+    } else {
+        format!("{}e{exponent}", trim_fraction(format!("{mantissa:.3}")))
+    }
+}
+
+/// A value with a unit and an SI prefix from p to G, keeping four significant digits.
+pub(super) fn format_quantity(value: f64, unit: &str) -> String {
+    if value == 0.0 {
+        return format!("0 {unit}");
+    }
+    let (mantissa, exponent) = significant(value);
+    let group = exponent.div_euclid(3);
+    let Some(prefix) = usize::try_from(group + 4)
+        .ok()
+        .and_then(|index| ["p", "n", "µ", "m", "", "k", "M", "G"].get(index))
+    else {
+        return format!("{} {unit}", format_number(value));
+    };
+    let shift = exponent - 3 * group;
+    let number = mantissa * 10f64.powi(shift);
+    let decimals = usize::try_from(3 - shift).expect("shift below three");
+    format!(
+        "{} {prefix}{unit}",
+        trim_fraction(format!("{number:.decimals$}"))
+    )
+}
+
+/// A polynomial in `s` from descending coefficients, without zero terms,
+/// parenthesized when it has more than one term.
+fn polynomial_text(coefficients: &[f64]) -> String {
+    let order = coefficients.len().saturating_sub(1);
+    let terms: Vec<String> = coefficients
+        .iter()
+        .enumerate()
+        .filter(|(_, coefficient)| **coefficient != 0.0)
+        .map(|(index, &coefficient)| {
+            let power = order - index;
+            let variable = match power {
+                0 => String::new(),
+                1 => "s".into(),
+                _ => format!("s^{power}"),
+            };
+            match (coefficient, power) {
+                (_, 0) => format_number(coefficient),
+                (1.0, _) => variable,
+                (-1.0, _) => format!("-{variable}"),
+                _ => format!("{}·{variable}", format_number(coefficient)),
+            }
+        })
+        .collect();
+    match terms.len() {
+        0 => "0".into(),
+        1 => terms.join(""),
+        _ => format!("({})", terms.join("+").replace("+-", "-")),
+    }
+}
+
+/// The parameters that tell same-kind parts apart, or None when the part has
+/// no such value, shows only a default or would need more than one short line.
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
     use PartKind::*;
+    const MAX_FORMULA_CHARS: usize = 24;
+    let parameters = part.parameters;
+    let number = |key: &str| parameters.get(key).and_then(serde_json::Value::as_f64);
+    let quantity = |key: &str, unit: &str| Some(format_quantity(number(key)?, unit));
+    let range = || {
+        Some(format!(
+            "[{}, {}]",
+            format_number(number("min")?),
+            format_number(number("max")?)
+        ))
+    };
     let (key, unit, scale) = match part.kind {
         MathFunction => {
-            let source = part.parameters["expression"].as_str()?.trim();
-            return (source.len() <= 24).then(|| source.to_owned());
+            let source = parameters["expression"].as_str()?.trim();
+            return (source.chars().count() <= MAX_FORMULA_CHARS).then(|| source.to_owned());
         }
-        Constant => {
-            let value = part.parameters["value"].as_f64().expect("validated value");
-            return Some(if value == 0.0 {
-                "0".into()
-            } else if (0.001..10000.0).contains(&value.abs()) {
-                format!("{value:.3}")
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_owned()
-            } else {
-                let scientific = format!("{value:.3e}");
-                let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
-                format!(
-                    "{}e{exponent}",
-                    mantissa.trim_end_matches('0').trim_end_matches('.')
-                )
-            });
+        Constant => return number("value").map(format_number),
+        Gain => return number("gain").map(format_number),
+        VoltageSensor | CurrentSensor | SignalVoltage | SignalCurrent => {
+            return number("gain")
+                .filter(|gain| *gain != 1.0)
+                .map(format_number);
         }
         IdealTransformer => {
-            let ratio = part.parameters[TURNS_RATIO]
-                .as_f64()
-                .expect("validated ratio");
-            return Some(if (0.001..10000.0).contains(&ratio) {
-                let rounded = format!("{ratio:.3}");
-                format!("{}:1", rounded.trim_end_matches('0').trim_end_matches('.'))
-            } else {
-                format!("{ratio:.3e}:1")
+            return number(TURNS_RATIO).map(|ratio| format!("{}:1", format_number(ratio)));
+        }
+        Limiter => return range(),
+        // The controller as Kp + Ki/s, narrow enough to keep the output lead clear.
+        Pi => {
+            let text = format!(
+                "{}+{}/s",
+                format_number(number("kp")?),
+                format_number(number("ki")?)
+            );
+            return Some(text.replace("+-", "-"));
+        }
+        Step => {
+            return Some(format!(
+                "{}→{} @{}",
+                format_number(number("before")?),
+                format_number(number("after")?),
+                format_quantity(number("stepTime_s")?, "s")
+            ));
+        }
+        Ramp => return Some(format!("{}/s", format_number(number("slope_per_s")?))),
+        Carrier => {
+            let frequency = quantity("frequency_Hz", "Hz")?;
+            return Some(match number("phase_deg") {
+                Some(phase) if phase != 0.0 => format!("{frequency} {}°", format_number(phase)),
+                _ => frequency,
             });
+        }
+        PhaseShiftPwm => {
+            return Some(format!(
+                "{}–{}",
+                quantity("minFrequency_Hz", "Hz")?,
+                quantity("maxFrequency_Hz", "Hz")?
+            ));
+        }
+        Sampler => {
+            let soc = parameters.get("soc")?;
+            let pwm = soc["pwm"].as_str();
+            return match soc["mode"].as_str()? {
+                "fixed" => {
+                    let frequency = format_quantity(soc["frequency_Hz"].as_f64()?, "Hz");
+                    Some(match soc["phase_deg"].as_f64() {
+                        Some(phase) if phase != 0.0 => {
+                            format!("{frequency} {}°", format_number(phase))
+                        }
+                        _ => frequency,
+                    })
+                }
+                "pwm" => Some(format!(
+                    "{} @{}",
+                    pwm?,
+                    format_number(soc["position"].as_f64()?)
+                )),
+                "onCenter" => Some(format!("{} on-center", pwm?)),
+                "offCenter" => Some(format!("{} off-center", pwm?)),
+                "pwmSoc" => Some(format!("{} SOC", pwm?)),
+                _ => None,
+            };
+        }
+        TransferFunction => {
+            let coefficients = |key: &str| -> Option<Vec<f64>> {
+                parameters
+                    .get(key)?
+                    .as_array()?
+                    .iter()
+                    .map(serde_json::Value::as_f64)
+                    .collect()
+            };
+            let text = format!(
+                "{}/{}",
+                polynomial_text(&coefficients("numerator")?),
+                polynomial_text(&coefficients("denominator")?)
+            );
+            return (text.chars().count() <= MAX_FORMULA_CHARS).then_some(text);
+        }
+        Diode => {
+            let texts: Vec<String> = [("forwardVoltage_V", "V"), ("onResistance_ohm", "Ω")]
+                .into_iter()
+                .filter(|(key, _)| number(key).is_some_and(|value| value != 0.0))
+                .filter_map(|(key, unit)| quantity(key, unit))
+                .collect();
+            return (!texts.is_empty()).then(|| texts.join(" "));
+        }
+        Nmos => {
+            return number("onResistance_ohm")
+                .filter(|resistance| *resistance != 0.0)
+                .map(|resistance| format_quantity(resistance, "Ω"));
         }
         Resistor => ("resistance_ohm", "Ω", 1.0),
         Inductor => ("inductance_H", "H", 1.0),
@@ -628,31 +796,15 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         Sine => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
         Pwm | DutyPwm | DigitalPwm => ("frequency_Hz", "Hz", 1.0),
         TimedSwitch => ("switchTime_s", "s", 1.0),
-        SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos
-        | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-        | VoltageSensor | CurrentSensor | Step | Ramp | Multiply | Divide | Atan2 | Sum
-        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-        | Limiter | Integrator | Pi | TransferFunction | AcInjection | Not | Sin | Cos | Port
+        // These parts have no parameters, take their value from a signal or
+        // hold per-use overrides of a definition. An integrator has no gain,
+        // and its output limits rarely tell one integrator from another.
+        Integrator | VariableResistor | Ground | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
+        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port
         | InputPort | OutputPort | Subcircuit => return None,
     };
-    let value = part.parameters[key].as_f64().expect("validated parameter") * scale;
-    let (number, prefix) = match value.abs() {
-        magnitude if magnitude >= 1000.0 => (value / 1000.0, "k"),
-        magnitude if (0.001..1.0).contains(&magnitude) => (value * 1000.0, "m"),
-        magnitude if magnitude > 0.0 && magnitude < 0.001 => (value * 1e6, "µ"),
-        _ => (value, ""),
-    };
-    let rendered = if number == 0.0 {
-        "0".into()
-    } else if (0.001..10000.0).contains(&number.abs()) {
-        format!("{number:.3}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    } else {
-        format!("{number:.3e}")
-    };
-    Some(format!("{rendered} {prefix}{unit}"))
+    Some(format_quantity(number(key)? * scale, unit))
 }
 
 fn caption<'a>(
@@ -1038,11 +1190,21 @@ pub(super) fn geometry<'a>(
     let value = value_text(&part);
     let (id_pos, value_pos) = if kind == Nmos {
         let [x, y] = placement.orient([1, 0]);
-        let away = if x == 0 { 48 } else { 40 + width / 2 };
-        (
-            add(center, [i64::from(x) * away, i64::from(y) * away]),
-            center,
-        )
+        let (x, y) = (i64::from(x), i64::from(y));
+        let value_width = value
+            .as_ref()
+            .map_or(0, |value| 8 * value.chars().count() as i64 + 4);
+        if x == 0 {
+            // The value stacks beyond the name on the side away from the gate.
+            (add(center, [0, y * 48]), add(center, [0, y * 68]))
+        } else if value.is_some() {
+            (
+                add(center, [x * (40 + width / 2), -11]),
+                add(center, [x * (40 + value_width / 2), 12]),
+            )
+        } else {
+            (add(center, [x * (40 + width / 2), 0]), center)
+        }
     } else if horizontal {
         let terminal_gap = if transformer_side_leads { 18 } else { 0 };
         let above = [center[0], bounds.min[1] - 14 - terminal_gap];

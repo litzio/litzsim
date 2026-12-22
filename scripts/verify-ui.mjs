@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { affectedFlows, flows } from "./ui-flows.mjs";
 
-const revision = "2d3835b9217a7d641b0601a5b008a4f051e46910";
+const revision = "5467e728aaaf334b589bae3634ad2a1e8c4c9ce4";
 const root = resolve(import.meta.dirname, "..");
 const tmp = join(root, "tmp");
 const source = join(tmp, "lz-" + revision.slice(0, 10));
@@ -178,7 +178,7 @@ async function verifyFlow(id, work, expect) {
     });
     page.on("pageerror", error => appendFileSync(errors, error.stack + "\n"));
     await page.goto(origin);
-    const result = await flows.get(id).run(page, work, log, expect);
+    const result = await flows.get(id).run(page, work, log, expect, evidence);
     if (result) log(result);
     await page.screenshot({ path: join(evidence, "screen.png") });
     log("PASS " + id);

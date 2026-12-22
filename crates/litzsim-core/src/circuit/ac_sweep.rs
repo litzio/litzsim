@@ -69,6 +69,7 @@ pub fn recording_for(
         let driver = |pin: &str| nets.driver(&format!("{name}.{pin}"))?.rsplit_once('.');
         use PartKind::*;
         match part.kind() {
+            Integrator if part.parameters["limitMode"] == "wrap" => {}
             Pi | Limiter | Integrator => limit((name, "out"), value("min"), value("max")),
             DutyPwm | DigitalPwm => {
                 if let Some(driver) = driver("duty") {

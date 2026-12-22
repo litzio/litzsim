@@ -55,7 +55,7 @@ fn add_save_and_reopen_preserves_only_the_location() {
     .document;
     let bytes = added.to_bytes();
     let stored: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(stored["version"], 23);
+    assert_eq!(stored["version"], 24);
     assert_eq!(
         stored["parts"]["AC1"],
         json!({"type":"acInjection","parameters":{}})
@@ -164,6 +164,17 @@ fn recording_preserves_both_pi_and_duty_limits_and_stops_at_shared_inputs() {
         limits(&read(&v), "INJ"),
         [("PI_out".into(), 0., 1.), ("PI_out".into(), 0., 1.)]
     );
+    // A wrapped angle is not saturated, but the PWM still has its own limits.
+    let mut angle = v.clone();
+    angle["parts"]["PI"] =
+        json!({"type":"integrator","parameters":{"initialValue":0,"min":-1,"max":1}});
+    assert_eq!(
+        limits(&read(&angle), "INJ"),
+        [("PI_out".into(), -1., 1.), ("PI_out".into(), 0., 1.)]
+    );
+    angle["parts"]["PI"]["parameters"]["limitMode"] = json!("wrap");
+    assert_eq!(limits(&read(&angle), "INJ"), [("PI_out".into(), 0., 1.)]);
+
     // The other PWM shares the PI output, not the downstream path of INJ.
     v.as_object_mut().unwrap().remove("routes");
     v["parts"]["OTHER"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":7000}});

@@ -105,7 +105,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 23);
+    assert_eq!(stored["version"], 24);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -156,7 +156,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 23"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 24"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -646,14 +646,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 24] {
-        let bytes = rc.replacen(r#""version": 23"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 25] {
+        let bytes = rc.replacen(r#""version": 24"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v23)")
+            format!("unsupported circuit version: {version} (supported: v17–v24)")
         );
     }
     for (old, new, id, reason) in [
@@ -1506,6 +1506,7 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
         {"op": "connect", "a": "INT1.out", "b": "PI1.in"},
         {"op": "add", "type": "constant"},
         {"op": "connect", "a": "CONST1.out", "b": "INT1.in"},
+        {"op": "setParameter", "id": "INT1", "key": "limitMode", "value": "wrap"},
         {"op": "setParameter", "id": "INT1", "key": "initialValue", "value": 0.25},
         {"op": "setParameter", "id": "PI1", "key": "ki", "value": 125},
         {"op": "setRecording", "id": "PI1", "quantity": "output", "enabled": true},
@@ -2293,7 +2294,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 23);
+    assert_eq!(stored["version"], 24);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2356,7 +2357,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 23);
+    assert_eq!(stored["version"], 24);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2497,7 +2498,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 23);
+    assert_eq!(stored["version"], 24);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -2740,7 +2741,7 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     }
     file["subcircuits"] = json!({"Stage":body});
     let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap());
-    for version in 17..=22 {
+    for version in 17..=23 {
         file["version"] = json!(version);
         let doc = read(&file).unwrap();
         let saved: Value = serde_json::from_slice(&doc.to_bytes()).unwrap();

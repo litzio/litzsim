@@ -85,7 +85,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 23;
+const FILE_VERSION: i32 = 24;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -793,7 +793,10 @@ pub struct ClockMode<'a> {
 }
 
 fn optional_choice(key: &str) -> bool {
-    matches!(key, "zeroSequence" | "alignment" | "thetaOutput")
+    matches!(
+        key,
+        "zeroSequence" | "alignment" | "thetaOutput" | "limitMode"
+    )
 }
 
 impl Part {
@@ -1014,6 +1017,11 @@ impl Document {
                 if part.parameters.get(key).and_then(Value::as_f64) == Some(default) {
                     part.parameters.remove(key);
                 }
+            }
+            if part.kind.known() == Some(PartKind::Integrator)
+                && part.parameters.get("limitMode").and_then(Value::as_str) == Some("clamp")
+            {
+                part.parameters.remove("limitMode");
             }
             if part.kind.known() == Some(PartKind::Sine) {
                 if part.parameters["phase_deg"].as_f64() == Some(0.0) {

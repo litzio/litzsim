@@ -48,6 +48,7 @@ export function partStateShortcut(event, actions) {
 
 export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
 export const NAME_VIEW_SHORTCUT = "Ctrl+Shift+;";
+export const VALUE_VIEW_SHORTCUT = "Ctrl+Shift+'";
 export const RECORDING_QUANTITIES = {
   voltage: { label: "전압", tag: "V" },
   current: { label: "전류", tag: "I" },
@@ -173,7 +174,7 @@ export function updateVariableDraft(drafts, name, base, update) {
   const edited = next && (name === undefined
     ? next.newName || next.draft
     : (next.rename ?? name) !== name || (next.draft !== undefined && next.draft !== String(base.source)));
-  if (next && (edited || next.failure || next.pending || next.attempted)) {
+  if (next && (edited || next.failure || next.pending || next.attempted || next.notice)) {
     changed.set(name, name === undefined ? next : { ...next, base });
   } else changed.delete(name);
   return changed;
@@ -189,10 +190,12 @@ export function clipboardShortcut(event) {
   if (ownsEditingKeys(event.target) || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
   const key = event.key.toLowerCase();
   if (key === "c") return "copy";
+  if (key === "x") return "cut";
   if (key === "v") return "paste";
   return null;
 }
 
+/** Resolves true once a circuit fragment has been pasted. */
 export async function pasteClipboard({ pending, systemText, localText }, applyPaste) {
   async function tryPaste(text) {
     if (!text) return false;
@@ -205,12 +208,9 @@ export async function pasteClipboard({ pending, systemText, localText }, applyPa
     }
   }
 
-  if (pending) {
-    await tryPaste(await pending);
-    return;
-  }
-  if (await tryPaste(systemText)) return;
-  if (localText !== systemText) await tryPaste(localText);
+  if (pending) return tryPaste(await pending);
+  if (await tryPaste(systemText)) return true;
+  return localText !== systemText && tryPaste(localText);
 }
 
 /** Apply the paper accent only to nets classified as signals by the core. */

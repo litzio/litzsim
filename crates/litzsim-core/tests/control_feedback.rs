@@ -230,3 +230,98 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
     assert_eq!(voltage[2], (0.2, x[1].1));
     assert_eq!(sensed[2].1, x[1].1);
 }
+#[test]
+fn wrapping_integrator_handles_both_edges_and_clocked_steps() {
+    let clock = json!({"mode":"fixed","frequency_Hz":4,"phase_deg":0});
+    let mut file = json!({
+        "version":24, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.5},
+        "parts":{
+            "X":{"type":"constant","parameters":{"value":18}},
+            "I":{"type":"integrator","parameters":{"initialValue":-5.5,"min":-1,"max":1,"limitMode":"wrap"},"record":{"output":true}}
+        }, "nets":{"x":["X.out","I.in"]}
+    });
+    let output = |file: &Value| samples(&simulate(&document(file), || false).unwrap(), "I_out");
+    assert_eq!(
+        output(&file),
+        [
+            (0., 0.5),
+            (0.125, 0.75),
+            (0.25, -1.),
+            (0.375, -0.75),
+            (0.5, -0.5)
+        ]
+    );
+    file["parts"]["I"]["parameters"]["sampleClock"] = clock;
+    file["parts"]["X"]["parameters"]["value"] = json!(-18);
+    assert_eq!(
+        output(&file),
+        [
+            (0., 0.),
+            (0.125, 0.),
+            (0.25, -0.5),
+            (0.375, -0.5),
+            (0.5, -1.)
+        ]
+    );
+    for max in [-1., -2.] {
+        file["parts"]["I"]["parameters"]["max"] = json!(max);
+        let err = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap_err();
+        assert!(err.message.contains("min < max"));
+    }
+}
+
+#[test]
+fn correction_uses_wrapped_prediction_but_starts_from_accepted_state() {
+    // x' = 1.5 - 4x. Euler predicts 1.5 -> 0.5, so the second slope
+    // is -0.5 and the corrected value from zero is 0.5 without wrapping.
+    let mut file = first_order(
+        json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1,"limitMode":"wrap"},"record":{"output":true}}),
+    );
+    file["simulation"] = json!({"timeStep_s":1,"stopTime_s":1});
+    file["parts"]["Reference"]["parameters"]["value"] = json!(1.5);
+    file["parts"]["Gain"] = json!({"type":"gain","parameters":{"gain":4}});
+    file["nets"]["feedback"] = json!(["State.out", "Gain.in"]);
+    file["nets"]["scaled"] = json!(["Gain.out", "Error.in2"]);
+    let wave = simulate(&document(&file), || false).unwrap();
+    assert_eq!(samples(&wave, "State_out"), [(0., 0.), (1., 0.5)]);
+}
+
+#[test]
+fn pll_angle_and_periodic_outputs_match_unbounded_phase() {
+    let mut file: Value =
+        serde_json::from_str(include_str!("../../../examples/sogi-pll.litzsim")).unwrap();
+    for id in ["SINB", "COSB"] {
+        file["parts"][id]["record"] = json!({"output":true});
+    }
+    file["parts"]["Park"] =
+        json!({"type":"alphaBetaToDq","parameters":{"alignment":"cos"},"record":{"output":true}});
+    for (net, pin) in [("al", "alpha"), ("be", "beta"), ("th", "theta")] {
+        file["nets"][net]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("Park.{pin}")));
+    }
+    let wrapped = simulate(&document(&file), || false).unwrap();
+    file["parts"]["TH"]["parameters"] = json!({"initialValue":0,"min":-1e9,"max":1e9});
+    let reference = simulate(&document(&file), || false).unwrap();
+    for name in ["TH_out", "SINB_out", "COSB_out", "Park_d", "Park_q"] {
+        let actual = samples(&wrapped, name);
+        let expected = samples(&reference, name);
+        assert_eq!(actual.len(), expected.len());
+        let mut peak: f64 = 0.;
+        for ((t, a), (u, b)) in actual.into_iter().zip(expected) {
+            assert_eq!(t, u);
+            let err = if name == "TH_out" {
+                let tau = std::f64::consts::TAU;
+                assert!((0.0..tau).contains(&a));
+                let delta = (a - b).rem_euclid(tau);
+                delta.min(tau - delta)
+            } else {
+                (a - b).abs()
+            };
+            peak = peak.max(err);
+        }
+        println!("{name}: {peak:e}");
+        assert!(peak < 1e-8);
+    }
+}
