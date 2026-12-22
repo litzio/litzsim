@@ -829,6 +829,7 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
   const latest = { current: {
     sheet: { scope: "controller", document: { name: "controller" }, rootDocument: { name: "buck" }, revision: "edited" },
     storage: { file, disk: { diskRevision: "old-bytes", revision: "saved" } },
+    variableDrafts: new Map(),
   } };
   const waiting = { current: 0 };
   let finishWrite;

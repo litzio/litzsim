@@ -566,6 +566,32 @@ test("a command applies every variable draft left behind, and a refused one keep
   assert.equal(await editor.command(), null);
 });
 
+test("a command adds a new variable once it has a name and a value", async () => {
+  const editor = await draftEditor({ Kp: 2 });
+  editor.type(undefined, { newName: "gain", draft: "2*Kp" });
+  editor.type("Kp", { draft: "gain0 + 1" });
+  assert.equal((await editor.command()).name, "Kp");
+  editor.type("Kp", { draft: "3" });
+  assert.equal(await editor.command(), null);
+  assert.deepEqual([editor.source("gain"), editor.source("Kp"), editor.drafts.size], ["2*Kp", 3, 0]);
+
+  // Neither a wrong formula nor a name in use loses what was typed or lets the command go on.
+  for (const fields of [{ newName: "wrong", draft: "1+" }, { newName: "Kp", draft: "5" }]) {
+    editor.type(undefined, fields);
+    const refused = await editor.command();
+    assert.deepEqual([refused.name, refused.gone], [undefined, false]);
+    const { newName, draft } = editor.drafts.get(undefined);
+    assert.deepEqual({ newName, draft }, fields);
+  }
+  assert.equal(editor.source("Kp"), 3);
+
+  editor.type(undefined, { newName: "late", draft: "1" });
+  const command = editor.command();
+  editor.type(undefined, { newName: "later" });
+  assert.equal(await command, null);
+  assert.deepEqual([editor.source("late"), editor.drafts.get(undefined).newName], [1, "later"], "text typed while it was added stays");
+});
+
 test("an earlier outcome keeps the text typed after it was submitted", async () => {
   const editor = await draftEditor({ Kp: 2 });
   const hold = () => {

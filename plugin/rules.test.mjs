@@ -14,7 +14,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
+  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -1243,6 +1243,23 @@ test("a new circuit with only a changed simulation setting is unsaved", async ()
     document: timed.document, expectedAfter: timed.revision, expectedBefore: blank.revision, previous: blank.document,
   });
   assert.equal(isDirty(undone.layout.revision, created.revision), false);
+});
+
+test("closing asks about a variable draft that would be lost, and only then", () => {
+  const Kp = { source: 0.05, value: 0.05 };
+  const storage = { disk: { revision: "saved" } };
+  let drafts = new Map();
+  const unsaved = (name, fields) => {
+    drafts = updateVariableDraft(drafts, name, name && Kp, previous => ({ ...previous, ...fields }));
+    return hasUnsavedWork("saved", storage, drafts);
+  };
+  assert.equal(hasUnsavedWork("edited", storage, drafts), true);
+  assert.deepEqual([unsaved("Kp", { draft: "0.07" }), unsaved("Kp", { draft: "0.05" }), unsaved("Kp", { draft: "" })], [true, false, true]);
+  assert.equal(unsaved("Kp", { draft: undefined, attempted: true }), false, "a left field without a change");
+  assert.deepEqual([unsaved("Kp", { rename: "Kq" }), unsaved("Kp", { rename: "Kp" })], [true, false]);
+  assert.deepEqual([unsaved(undefined, { newName: "gain" }), unsaved(undefined, { draft: "2*Kp" })], [false, true],
+    "a new variable needs a name and a value");
+  assert.equal(unsaved(undefined, { newName: " " }), false);
 });
 
 test("undo after keeping local edits remains dirty against the external disk revision", async () => {

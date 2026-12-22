@@ -11,7 +11,7 @@ import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEnt
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
-  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
+  circuitFolder, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
@@ -1225,7 +1225,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
-  const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
+  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, variableDrafts));
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
@@ -1290,12 +1290,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (inFlight) return;
       pending = false;
       inFlight = true;
-      const { sheet, storage } = latest.current;
+      const { sheet, storage, variableDrafts } = latest.current;
       const path = closed ? null : storage.file;
       const report = {
         id, file: path,
         lastActiveAt: lastActiveAt.current,
-        dirty: path !== null && isDiskDirty(sheet.revision, storage),
+        dirty: path !== null && hasUnsavedWork(sheet.revision, storage, variableDrafts),
       };
       // The next state change or heartbeat restores the entry after a Host reload.
       adapter.call("reportOpenCircuit", report).catch(() => {}).finally(() => {
@@ -1417,8 +1417,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   }, [file, adapter]);
 
   async function discardChanges(title) {
-    const { sheet, storage } = latest.current;
-    return !sheet || !isDiskDirty(sheet.revision, storage)
+    const { sheet, storage, variableDrafts } = latest.current;
+    return !sheet || !hasUnsavedWork(sheet.revision, storage, variableDrafts)
       || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
@@ -1467,7 +1467,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const accepted = await inputCommits.accepted();
       const refused = await submitted;
       if (refused) {
-        if (refused.name === undefined) setError(failureText(refused.problem));
+        if (refused.gone) setError(failureText(refused.problem));
         else {
           setVariableSelection(refused.name);
           updatePanels(() => ({ leftView: "variables" }));

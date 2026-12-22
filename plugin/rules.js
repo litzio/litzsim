@@ -229,6 +229,17 @@ export function isDiskDirty(revision, { disk }) {
   return Boolean(disk && isDirty(revision, disk.revision));
 }
 
+/** Whether a draft holds an edit to lose. A new variable needs both its name and value to be one. */
+export function editsVariable(name, { base, rename = name, newName = "", draft }) {
+  return name === undefined ? Boolean(newName.trim() && draft?.trim())
+    : rename !== name || (draft !== undefined && draft !== String(base.source));
+}
+
+/** What closing or replacing the circuit would lose: accepted edits and variable drafts. */
+export function hasUnsavedWork(revision, storage, variableDrafts) {
+  return isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
+}
+
 export function diskChange(revision, storage, opened) {
   if (opened.unchanged || opened.diskRevision === storage.disk.diskRevision) return "unchanged";
   return isDiskDirty(revision, storage) ? "conflict" : "reload";
