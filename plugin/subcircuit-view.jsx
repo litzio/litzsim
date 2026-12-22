@@ -1,4 +1,5 @@
 import React from "react";
+import { clockTargetOptions } from "./clock-inputs.js";
 import { Icon } from "./properties.jsx";
 
 const row = { display: "flex", alignItems: "center", gap: "var(--space-1)", flexWrap: "wrap" };
@@ -73,6 +74,45 @@ export function SubcircuitNamePopover({ ui, session, onClose, onApply }) {
       <div style={{ ...row, justifyContent: "end" }}>
         <ui.Button size="sm" type="button" variant="ghost" disabled={pending} onClick={() => onClose()}>취소</ui.Button>
         <ui.Button size="sm" type="submit" disabled={pending || !name.trim()}>{detach ? "링크 끊기" : "만들기"}</ui.Button>
+      </div>
+    </form>
+  </ui.Popover>;
+}
+
+/** Asks which PWM to follow before an edit the core refused without one. Each row is one choice. */
+export function ClockTargetPopover({ ui, session, anchor, onClose }) {
+  const { title, note, rows, action, apply } = session;
+  // A PWM is filled in only when it is the only one, so none is followed by accident.
+  const [picked, setPicked] = React.useState(() => new Map(rows.map(({ key, references }) => [key, references.length === 1 ? references[0] : ""])));
+  const [error, setError] = React.useState("");
+  const [pending, setPending] = React.useState(false);
+  const submitting = React.useRef(false);
+  const ready = [...picked.values()].every(Boolean);
+  async function submit(event) {
+    event.preventDefault();
+    if (!ready || submitting.current) return;
+    submitting.current = true;
+    setPending(true);
+    const result = await apply(Object.fromEntries(picked));
+    if (result?.applied) return onClose();
+    setError(result?.error ?? "");
+    submitting.current = false;
+    setPending(false);
+  }
+  return <ui.Popover anchor={anchor} open compact side="right" align="start" label={title}
+    onOpenChange={open => { if (!open && !submitting.current) onClose(false); }}>
+    <form onSubmit={submit} style={{ ...grid, minWidth: "14rem", maxWidth: "20rem" }}>
+      <strong>{title}</strong>
+      {note && <span style={muted}>{note}</span>}
+      {rows.map(({ key, label, detail, references }) => <div key={key} style={{ display: "grid", gap: "var(--space-1)" }}>
+        <ui.Select compact label={label} value={picked.get(key)} options={clockTargetOptions(references)} placeholder="PWM 고르기"
+          disabled={pending} onValueChange={pwm => { setPicked(current => new Map(current).set(key, pwm)); setError(""); }} />
+        {detail && <span style={muted}>{detail}</span>}
+      </div>)}
+      {error && <div role="alert" style={{ ...muted, color: "var(--id-color-warning)" }}>{error}</div>}
+      <div style={{ ...row, justifyContent: "end" }}>
+        <ui.Button size="sm" type="button" variant="ghost" disabled={pending} onClick={() => onClose()}>취소</ui.Button>
+        <ui.Button size="sm" type="submit" disabled={pending || !ready}>{action}</ui.Button>
       </div>
     </form>
   </ui.Popover>;

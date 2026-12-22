@@ -6,7 +6,8 @@ import { tuningPart } from "./compensator.js";
 import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
-import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
+import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
+import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
@@ -366,6 +367,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [sheet, setSheet] = useState(null);
   const [inspection, setInspection] = useState(null);
   const [subcircuitNameEdit, setSubcircuitNameEdit] = useState(null);
+  // An edit waiting for the user to choose the PWMs it follows, and the mark its popover points at.
+  const [clockChoice, setClockChoice] = useState(null);
+  const [clockMark, setClockMark] = useState(null);
   const [importSubcircuit, setImportSubcircuit] = useState(null);
   const [definitionInUse, setDefinitionInUse] = useState(null);
   const cameras = useRef(new Map());
@@ -735,6 +739,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     cameras.current.clear();
     pendingCamera.current = null;
     setSubcircuitNameEdit(null);
+    setClockChoice(null);
     setImportSubcircuit(null);
     setDefinitionInUse(null);
     lastActiveAt.current = Date.now();
@@ -823,6 +828,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const inspectFields = [
     hasDefinitions && (sheet?.scope || leftView === "measurements") && "subcircuits",
+    propertiesOpen && sheet?.scope && selectedId && "instances",
     hasDefinitions && leftView === "measurements" && "configuredRecordings",
     propertiesOpen && !sheet?.scope && !selectedCount && "stepGuidance",
   ].filter(Boolean).join(",");
@@ -855,6 +861,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setTransferEditId(null);
     setQuickInsert(null);
     setSubcircuitNameEdit(null);
+    setClockChoice(null);
     setDefinitionInUse(null);
     setSuggestion(null);
     setRecordingHover(null);
@@ -973,6 +980,102 @@ export function Editor({ ui, adapter, fileOpen }) {
         }
       }
     });
+  }
+
+  function closePopover(setSession, focus = true) {
+    setSession(null);
+    if (focus) requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
+  }
+
+  /**
+   * Opens the PWM choice for an edit that needs one. `send` tries the edit with one PWM per row
+   * key without keeping it, and `submit` applies it, at once if `direct` and no row has a second PWM.
+   * Returns false when a row has no PWM to offer.
+   */
+  async function chooseClocks({ rows, send, submit, direct, ...session }) {
+    const before = latest.current.sheet;
+    const choices = await clockTargetChoices(rows.map(({ key }) => key), send);
+    if (!rows.every(({ key }) => choices.get(key)?.length)) return false;
+    if (direct && [...choices.values()].every(({ length }) => length === 1)) {
+      await submit(Object.fromEntries([...choices].map(([key, [only]]) => [key, only])));
+      return true;
+    }
+    setClockChoice({
+      ...session,
+      rows: rows.map(row => ({ ...row, references: choices.get(row.key) })),
+      apply: picked => perform(async () => {
+        if (latest.current.sheet !== before) return { error: "회로가 바뀌었습니다. 닫고 다시 시도하세요." };
+        try {
+          return { applied: Boolean(await submit(picked)) };
+        } catch (failure) {
+          return { error: failureText(failure) };
+        }
+      }),
+    });
+    return true;
+  }
+
+  const tryEdit = (before, ops) => adapter.call("apply", { ...scopedRequest(before), expectedRevision: before.revision, ops });
+
+  /** Where on the canvas a popover for grid point `at` belongs. */
+  function markAt([x, y]) {
+    const box = scrollRef.current.getBoundingClientRect();
+    const point = new DOMPoint(x * GRID, y * GRID).matrixTransform(svgRef.current.getScreenCTM());
+    return [[point.x - box.left, box.width], [point.y - box.top, box.height]].map(([value, size]) => Math.max(0, Math.min(value, size - 1)));
+  }
+
+  /**
+   * Lets a part follow a PWM through a new clock input, which every block of the definition has to
+   * be given. `clockOf` makes the clock from the part's values at that time.
+   */
+  function startClockInput(id, key, clockOf) {
+    return afterPartValues(() => perform(async () => {
+      const current = latest.current;
+      const [target] = queuedFieldOps([{ id }], sheet.rootDocument, history, current, sheet.scope) ?? [];
+      if (!target) throw Error("회로가 바뀌었습니다. 소자를 다시 선택하세요.");
+      const before = current.sheet;
+      const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
+      const input = unusedClockInput(subcircuits[before.scope].clockInputs);
+      const set = { op: "setParameter", id: target.id, key, value: { ...clockOf(before.document.parts[target.id].parameters), pwm: `@${input}` } };
+      try {
+        return await applyNow([set]);
+      } catch (failure) {
+        if (failure.reason !== "missingClockInput") throw failure;
+        const withBlocks = blocks => [set, { op: "assignClockInput", input, blocks }];
+        const opened = await chooseClocks({
+          part: target.id,
+          title: `새 시계 입력 ${input}`,
+          note: "이 정의를 쓰는 블록마다 따를 PWM을 고르세요.",
+          action: "적용",
+          rows: failure.uses.map(path => ({ key: path, label: `${definitionUseLabel(path)} 블록` })),
+          send: blocks => tryEdit(before, withBlocks(blocks)),
+          submit: blocks => applyNow(withBlocks(blocks)),
+        });
+        if (!opened) throw Error("이 정의를 쓰는 블록이 있는 도면에 따를 수 있는 PWM이 없습니다. 그 도면에 PWM을 먼저 놓으세요.");
+      }
+    }));
+  }
+
+  /** A block whose definition has clock inputs cannot be placed before their PWMs are known. */
+  async function placeWithClocks(add) {
+    const before = latest.current.sheet;
+    const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
+    const inputs = Object.entries(subcircuits[add.definition].clockInputs);
+    const withClocks = clockInputs => [{ ...add, clockInputs }];
+    const opened = await chooseClocks({
+      mark: markAt(add.grid),
+      title: `${add.definition} 블록이 따를 PWM`,
+      action: "배치",
+      direct: true,
+      rows: inputs.map(([key, { consumers }]) => ({ key, label: inputs.length > 1 ? key : "따르는 PWM", detail: `쓰는 소자 ${consumers.join(", ")}` })),
+      send: clockInputs => tryEdit(before, withClocks(clockInputs)),
+      submit: async clockInputs => {
+        const next = await applyNow(withClocks(clockInputs), { kind: "add" });
+        if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
+        return next;
+      },
+    });
+    if (!opened) throw Error(`${add.definition} 블록이 따를 PWM이 이 도면에 없습니다. PWM을 먼저 놓고 다시 배치하세요.`);
   }
 
   function removeDefinition(name) {
@@ -1175,6 +1278,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         const ops = batch ? operations(targets.map(values), targets.map(target => target.id))
           : operations(values(targets[0]), targets[0].id);
         if (!ops.length) return {};
+        if (!clockTargetsKept(ops, document.parts, current.history.slice(history.length))) {
+          throw Error("그 사이 회로가 바뀌었습니다. PWM을 다시 고르세요.");
+        }
         const next = await applyNow(ops, { partSession, onApplied });
         return { notices: next.notices.map(notice => notice.message) };
       } catch (problem) {
@@ -1868,7 +1974,15 @@ export function Editor({ ui, adapter, fileOpen }) {
   async function place(type, grid, definition) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
-    const next = await edit([{ op: "add", type, grid: at, definition }], { kind: "add" });
+    const add = { op: "add", type, grid: at, definition };
+    const next = await afterPartValues(() => perform(async () => {
+      try {
+        return await applyNow([add], { kind: "add" });
+      } catch (failure) {
+        if (failure.reason !== "missingClockInput") throw failure;
+        await placeWithClocks(add);
+      }
+    }));
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
@@ -2393,13 +2507,34 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function pasteFragment(source, grid) {
-    return pasteClipboard(source, text => applyEdit("paste", { text, grid, documentId: clipboardFile() }, {
-      kind: "paste",
-      review: response => {
+    return pasteClipboard(source, async text => {
+      const input = { text, grid, documentId: clipboardFile() };
+      const paste = clocks => applyEdit("paste", { ...input, clocks }, {
+        kind: "paste",
+        review: response => {
+          setError("");
+          return confirmShortedSources(response);
+        },
+      });
+      try {
+        return await paste();
+      } catch (failure) {
+        // Only the sheet the parts were copied from has the PWMs they follow.
+        if (failure.reason !== "clockPasteTarget") throw failure;
+        const before = latest.current.sheet;
+        const opened = await chooseClocks({
+          mark: markAt(grid ?? visibleCenter()),
+          title: "붙여넣을 소자가 따를 PWM",
+          note: "복사한 도면의 PWM 대신 이 도면에서 고르세요.",
+          action: "붙여넣기",
+          rows: failure.relatedIds.map(key => ({ key, label: `${clockTargetName(key)} 대신` })),
+          send: clocks => adapter.call("paste", { ...scopedRequest(before), expectedRevision: before.revision, ...input, clocks }),
+          submit: paste,
+        });
+        if (!opened) throw failure;
         setError("");
-        return confirmShortedSources(response);
-      },
-    }));
+      }
+    });
   }
 
   function onPaste(event) {
@@ -2635,7 +2770,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, catalog, busy, edit),
     ...recordingActions(sheet, selectedId, busy, edit),
-    { id: "create-subcircuit", label: "서브회로로 만들기…", group: "subcircuit", visible: selected.parts.length > 1, disabled: busy, run: () => {
+    { id: "create-subcircuit", label: "서브회로로 만들기…", group: "subcircuit", visible: selected.parts.length > 0, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
       openSubcircuitName({ op: "createSubcircuit", ids: selected.parts }, id);
     } },
@@ -2841,6 +2976,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               </div>
               {!quickParts.length && <span role="status">검색 결과 없음</span>}
             </div>}
+            {clockChoice?.mark && <span key={clockChoice.mark.join()} ref={setClockMark} aria-hidden="true"
+              style={{ position: "absolute", left: clockChoice.mark[0], top: clockChoice.mark[1], width: 1, height: 1 }} />}
             {!propertiesOpen && <button type="button" style={styles.reveal} aria-label={revealLabel} title={revealLabel}
               data-properties-show="" onClick={() => togglePanel("properties")}>
               <Icon name="properties" size={16} />
@@ -2859,6 +2996,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
               history={scopeHistory} common={common} blockActions={blockActions} catalog={catalog}
               stepGuidance={currentInspection?.stepGuidance}
+              instances={currentInspection?.instances} onNewInput={startClockInput}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
@@ -2893,10 +3031,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     {leftView === "library" && definitionInUse?.anchor.isConnected && <DefinitionInUsePopover ui={ui} problem={definitionInUse}
       onClose={() => setDefinitionInUse(null)} />}
     {subcircuitNameEdit && <SubcircuitNamePopover ui={ui} session={subcircuitNameEdit}
-      onApply={name => applySubcircuitName(subcircuitNameEdit, name)} onClose={(focus = true) => {
-        setSubcircuitNameEdit(null);
-        if (focus) requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
-      }} />}
+      onApply={name => applySubcircuitName(subcircuitNameEdit, name)} onClose={focus => closePopover(setSubcircuitNameEdit, focus)} />}
+    {clockChoice && <ClockTargetPopover ui={ui} session={clockChoice}
+      anchor={clockChoice.mark ? clockMark : svgRef.current?.querySelector(`[data-part="${CSS.escape(clockChoice.part)}"]`)}
+      onClose={focus => closePopover(setClockChoice, focus)} />}
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
       onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
     {nameEdit && <NamePopover key={nameEdit.id} ui={ui} anchor={nameEdit.anchor} drawing={scrollRef.current}

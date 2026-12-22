@@ -124,7 +124,7 @@ test("sampling that crosses a subcircuit boundary stays selected in the clock fi
   const { text } = await call("copy", { document, partIds: ["ZOH_V"], documentId: "here" });
   assert.equal((await call("paste", { ...input, text, documentId: "here" })).document.parts.ZOH1.parameters.soc.pwm, "X2/PWM");
   assert.equal(await refused("paste", { text, documentId: "there" }),
-    "ZOH_V의 샘플링 기준이 복사한 도면에만 있습니다. 다음 PWM도 함께 복사하세요: X2/PWM");
+    "ZOH_V의 샘플링 기준이 복사한 도면에만 있습니다. 이 도면에 대신 따를 PWM이 없으니 다음 PWM도 함께 복사하세요: X2/PWM");
 });
 
 test("definition and variable names that match JavaScript keys use only explicit file scope and own values", async () => {
