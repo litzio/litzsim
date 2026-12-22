@@ -1,6 +1,6 @@
 import { Editor } from "./editor.jsx";
 import { coreCall } from "./rules.js";
-import { circuitTab, waveformTab } from "./editor-commands.js";
+import { circuitTab, startTab, waveformTab } from "./editor-commands.js";
 
 // The circuit screen (`main`). This is the only layer of it that touches Litzio: file
 // pickers, confirmation, UI parts, the plugin invoke channel, the plugin storage that
@@ -24,6 +24,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     storage,
     channel,
     openCircuit: file => openScreen?.(...circuitTab(file)) === true,
+    openStart: () => openScreen?.(...startTab()) === true,
     async openScreen(file, options) {
       return typeof openScreen === "function" && openScreen(...waveformTab(file, options));
     },

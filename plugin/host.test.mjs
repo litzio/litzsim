@@ -1034,7 +1034,7 @@ test("a first wave or measurement can take over three seconds without restarting
     assert.equal(processAlive(children[1].child.pid), false);
     assert.equal((await call("apply")).pid, children[0].child.pid);
     assert.equal((await call("inspect")).pid, children[2].child.pid);
-    assert.equal((await call("listExamples")).pid, children[3].child.pid);
+    assert.equal((await call("waveInfo")).pid, children[3].child.pid);
   } finally {
     await host.dispose();
   }

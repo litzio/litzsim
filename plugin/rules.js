@@ -1224,6 +1224,7 @@ export function readSignal(message) {
   if (!message || typeof message !== "object") return null;
   switch (message.type) {
     case "hello": return HELLO_SIGNAL;
+    case "showExamples": return { type: "showExamples" };
     case "result": {
       const result = resultPointer(message);
       return result && { type: "result", ...result,
