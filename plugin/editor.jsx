@@ -431,6 +431,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const drafts = typeof update === "function" ? update(latest.current.variableDrafts) : update;
     latest.current.variableDrafts = drafts;
     setShownVariableDrafts(drafts);
+    followDrafts();
   }, []);
   const changeVariableDraft = React.useCallback((name, base, update) => {
     const current = ownEntry(latest.current.sheet?.layout.variables, name);
@@ -517,7 +518,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
-  const latest = useRef({ sheet: null, history: [], redoHistory: [], storage, variableDrafts });
+  const latest = useRef({ sheet: null, history: [], redoHistory: [], storage, variableDrafts, hasRefused });
   const screenRoot = useRef(null);
   const reportCircuit = useRef(null);
   const reportActivity = useRef(null);
@@ -560,8 +561,20 @@ export function Editor({ ui, adapter, fileOpen }) {
     requestAnimationFrame(() => { (find() || null)?.focus(options); });
   }
 
+  function refusedCommit(commits) {
+    const info = commits?.refused();
+    return info && { info, live: () => commits.refused() === info };
+  }
+
+  /** The refused property field a command has to return to: { info, live }. */
+  function refusedProperty() {
+    const kept = valueDrafts.first();
+    return kept ? { info: kept.info, live: () => valueDrafts.refused(kept) } : refusedCommit(inputCommits);
+  }
+
   function followDrafts() {
-    setHasRefused(Boolean(valueDrafts.first()));
+    latest.current.hasRefused = Boolean(refusedProperty() || refusedCommit(activePartEdit.current?.commits));
+    setHasRefused(latest.current.hasRefused);
     setBlocked(current => current?.live() ? current : null);
   }
 
@@ -1267,7 +1280,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
-  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, { waiting: editWaiting, variableDrafts }));
+  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, { waiting: editWaiting, variableDrafts, hasRefused }));
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
@@ -1332,12 +1345,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (inFlight) return;
       pending = false;
       inFlight = true;
-      const { sheet, storage, variableDrafts } = latest.current;
+      const { sheet, storage, variableDrafts, hasRefused } = latest.current;
       const path = closed ? null : storage.file;
       const report = {
         id, file: path,
         lastActiveAt: lastActiveAt.current,
-        dirty: path !== null && hasUnsavedWork(sheet.revision, storage, { waiting: editsOnTheirWay.current > 0, variableDrafts }),
+        dirty: path !== null && hasUnsavedWork(sheet.revision, storage, { waiting: editsOnTheirWay.current > 0, variableDrafts, hasRefused }),
       };
       // The next state change or heartbeat restores the entry after a Host reload.
       adapter.call("reportOpenCircuit", report).catch(() => {}).finally(() => {
@@ -1459,9 +1472,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   }, [file, adapter]);
 
   async function discardChanges(title) {
-    const { sheet, storage, variableDrafts } = latest.current;
+    const { sheet, storage, variableDrafts, hasRefused } = latest.current;
     // This runs in the edit queue, so every earlier edit is already in the revision or back in a draft.
-    return !sheet || !hasUnsavedWork(sheet.revision, storage, { variableDrafts })
+    return !sheet || !hasUnsavedWork(sheet.revision, storage, { variableDrafts, hasRefused })
       || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
@@ -1511,27 +1524,29 @@ export function Editor({ ui, adapter, fileOpen }) {
       const accepted = await inputCommits.accepted();
       const refusedVariable = await submitted;
       if (refusedVariable) {
-        if (!refusedVariable.explained) setError(failureText(refusedVariable.problem));
-        if (refusedVariable.name !== null) {
-          setVariableSelection(refusedVariable.name);
-          updatePanels(() => ({ leftView: "variables" }));
-        }
+        const { name, problem, explained } = refusedVariable;
+        if (!explained) setError(failureText(problem));
+        if (name === null) return;
+        const refused = variableEdits.refusal(name);
+        returnToVariable(name, refused.field);
+        noteStop(action, refused);
         return;
       }
-      const refused = valueDrafts.first();
-      if (accepted && !refused) {
-        const partSession = activePartEdit.current;
-        const result = await afterPartValues(() => perform(() => {
-          if (session === circuitSession.current && !circuitSwitches.current) return task();
-        }));
-        const info = partSession?.commits.refused();
-        if (info && activePartEdit.current === partSession) noteStop(action, info, () => partSession.commits.refused() === info);
-        return result;
+      const refused = refusedProperty();
+      if (refused) {
+        returnToField(refused.info);
+        noteStop(action, refused);
+        return;
       }
-      const info = refused?.info ?? inputCommits.refused();
-      if (!info) return;
-      returnToField(info);
-      noteStop(action, info, refused ? () => valueDrafts.refused(refused) : () => inputCommits.refused() === info);
+      if (!accepted) return;
+      const partSession = activePartEdit.current;
+      const result = await afterPartValues(() => perform(() => {
+        if (session === circuitSession.current && !circuitSwitches.current) return task();
+      }));
+      // The value popover keeps its own refused field open.
+      const kept = activePartEdit.current === partSession && refusedCommit(partSession?.commits);
+      if (kept) noteStop(action, kept);
+      return result;
     } catch (failure) {
       setError(failureText(failure));
     } finally {
@@ -1545,8 +1560,15 @@ export function Editor({ ui, adapter, fileOpen }) {
     return ownedParts(info.owners, sheet.document, inScope(sheet, history))?.flatMap(({ id }) => id ?? []) ?? [];
   }
 
-  function noteStop(action, info, live) {
+  function noteStop(action, { info, live }) {
     setBlocked({ text: refusedText(action, ownersOf(info), info), live });
+  }
+
+  function returnToVariable(name, field) {
+    setVariableSelection(name);
+    updatePanels(() => ({ leftView: "variables" }));
+    focusNextFrame(() => screenRoot.current?.querySelector("[data-left-view='variables']")
+      ?.querySelector(field === "review" ? "[data-variable-review]" : `[data-variable-editor] [data-variable-field="${field}"]`));
   }
 
   function returnToField(info) {
@@ -1570,10 +1592,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function startAcSweep(plan) {
+    const previewed = plan.revision === latest.current.sheet.revision;
     withCommittedInputs(async () => {
+      // Values on their way at the click belong to this sweep. A change on disk still needs a new preview.
+      const revision = previewed ? latest.current.sheet.revision : plan.revision;
       if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
-      const { sheet: current, storage } = latest.current;
-      if (sameFile(file, storage.file) && await ac.start(current, plan)) updateRun(null);
+      const { sheet, storage } = latest.current;
+      if (sameFile(file, storage.file) && await ac.start(sheet, { ...plan, revision })) updateRun(null);
     }, "실행");
   }
 
@@ -2634,7 +2659,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
-      <ui.Button disabled={busy || !(history.length || hasRefused)} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
+      <ui.Button disabled={busy || !(history.length || valueDrafts.last())} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}

@@ -622,6 +622,7 @@ test("a command applies every variable draft left behind, and a refused one keep
   }
   editor.type("G", { draft: " " });
   assert.equal((await editor.command()).name, "G");
+  assert.equal(editor.refusal("G").info.blank, true);
   editor.type("G", { draft: "Kint*2", rename: "Kp" });
   assert.equal((await editor.command()).name, "G");
   assert.match(editor.drafts.get("G").renameError, /이미 정의된/);
@@ -682,6 +683,11 @@ test("every variable edit on its way counts as unsaved, and a command waits for 
     name: draft => [draft.rename, /이미 정의된/.test(draft.renameError)], remove: draft => [draft.failure.action, draft.failure.problem.reason],
     paste: draft => [draft.pasted.length],
   };
+  const notes = {
+    add: ["value", "실행 안 함 · 새 변수 gain: 입력 오류"], value: ["value", "실행 안 함 · 변수 Kp: 입력 오류"],
+    name: ["name", "실행 안 함 · 변수 Kp: 입력 오류"], remove: ["value", "실행 안 함 · 변수 Kp: 삭제할 수 없음"],
+    paste: ["review", "실행 안 함 · 붙여넣은 변수: 입력 오류"],
+  };
   const expected = { add: ["gain", "1+", "edit"], value: ["1+", "edit"], name: ["Ki", true], remove: ["delete", "inUse"], paste: [2] };
   for (const [path, begin] of Object.entries(paths)) for (const wrong of [false, true]) {
     const editor = await draftEditor({ Kp: 2, Ki: "Kp*3" });
@@ -702,6 +708,10 @@ test("every variable edit on its way counts as unsaved, and a command waits for 
       const at = path === "add" || path === "paste" ? undefined : "Kp";
       assert.deepEqual([refused.name, refused.explained], [at, path !== "paste"], label);
       assert.deepEqual(left[path](editor.drafts.get(at)), expected[path], label);
+      const { info, field, live } = editor.refusal(at);
+      assert.deepEqual([field, refusedText("실행", [], info), live()], [...notes[path], true], label);
+      editor.type(at, { draft: "" });
+      assert.equal(live(), false, label + " and changed");
       assert.equal(editor.sheet.revision, revision, label);
     } else {
       assert.equal(refused, null, label);

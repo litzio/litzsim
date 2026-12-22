@@ -283,7 +283,29 @@ export function variableSubmissions({ store, snapshot, apply, track }) {
     return { name, explained: !!refused.explained && name !== null, problem };
   }
 
-  return { submit, add, remove, paste, submitAll };
+  /**
+   * Where `submitAll` stopped, described like a refused property field: `info` names it for the note,
+   * `field` is what to return to and `live` tells whether that draft still stands as it was refused.
+   */
+  function refusal(name) {
+    const held = store.get().get(name);
+    const { base, rename, renameError, newName = "", draft = String(base?.source ?? ""), pasted, failure } = held;
+    const live = () => {
+      const now = store.get().get(name);
+      return Boolean(now) && ["draft", "rename", "newName", "pasted"].every(key => now[key] === held[key])
+        && now.failure?.action === failure?.action;
+    };
+    if (pasted) return { info: { label: "붙여넣은 변수" }, field: "review", live };
+    const inName = name === undefined
+      ? refusedName(failure?.problem) || Boolean(variableEdit(currentVariables(), name, newName, draft).nameError)
+      : !failure && Boolean(renameError);
+    const label = name === undefined ? `새 변수 ${newName.trim()}` : `변수 ${name}`;
+    const text = !inName ? draft : name === undefined ? newName : rename;
+    return { info: { label, blank: !text.trim(), reason: failure?.action === "delete" ? "삭제할 수 없음" : undefined },
+      field: inName ? "name" : "value", live };
+  }
+
+  return { submit, add, remove, paste, submitAll, refusal };
 }
 
 // Edits made during a merge lookup invalidate the submitted label draft.
@@ -458,9 +480,9 @@ export function clearedValue({ optional, auxiliary, default: value }) {
 }
 
 /** Why a command stopped: the parts and the value that has to be fixed first. */
-export function refusedText(action, ids, { label, blank }) {
+export function refusedText(action, ids, { label, blank, reason = blank ? "비어 있음" : "입력 오류" }) {
   const shown = ids.length > 3 ? `${ids.slice(0, 3).join(", ")} 외 ${ids.length - 3}개` : ids.join(", ");
-  return `${action} 안 함 · ${[shown, label].filter(Boolean).join(" ")}: ${blank ? "비어 있음" : "입력 오류"}`;
+  return `${action} 안 함 · ${[shown, label].filter(Boolean).join(" ")}: ${reason}`;
 }
 
 /** The current parts of a field's owners as `[{ id, values }]`, or null once one is gone. */

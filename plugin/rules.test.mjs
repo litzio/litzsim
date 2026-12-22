@@ -1256,6 +1256,7 @@ test("closing asks about a variable draft that would be lost, and only then", ()
   };
   assert.equal(hasUnsavedWork("edited", storage, { variableDrafts: drafts }), true);
   assert.equal(hasUnsavedWork("saved", storage, { waiting: true, variableDrafts: drafts }), true, "an edit on its way");
+  assert.equal(hasUnsavedWork("saved", storage, { hasRefused: true, variableDrafts: drafts }), true, "a refused property value");
   assert.deepEqual([unsaved("Kp", { draft: "0.07" }), unsaved("Kp", { draft: "0.05" }), unsaved("Kp", { draft: "" })], [true, false, true]);
   assert.equal(unsaved("Kp", { draft: undefined, attempted: true }), false, "a left field without a change");
   assert.deepEqual([unsaved("Kp", { rename: "Kq" }), unsaved("Kp", { rename: "Kp" })], [true, false]);

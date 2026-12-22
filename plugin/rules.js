@@ -245,10 +245,11 @@ export function editsVariable(name, { base, rename = name, newName = "", draft }
 
 /**
  * What closing the circuit would lose: accepted edits, edits on their way and drafts left in fields.
- * `waiting` tells whether an edit is on its way. Every kind of draft that outlives its field belongs here.
+ * `waiting` tells whether an edit is on its way, `hasRefused` whether a property field's value was refused.
+ * Every kind of draft that outlives its field belongs here.
  */
-export function hasUnsavedWork(revision, storage, { waiting, variableDrafts }) {
-  return waiting || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
+export function hasUnsavedWork(revision, storage, { waiting, hasRefused, variableDrafts }) {
+  return Boolean(waiting || hasRefused) || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
 }
 
 export function diskChange(revision, storage, opened) {
