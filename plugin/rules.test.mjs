@@ -11,14 +11,14 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   hangulToKeys, plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
-  coreCall, exampleGroups, sweepInterval, waveViewSession, waveViewSettings,
+  coreCall, exampleGroups, expressionProblem, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
@@ -780,6 +780,26 @@ test("sampler SOC and local clock edits use core PWM references", async () => {
   ]);
   assert.equal(timed.document.parts.PI1.parameters.sampleClock.pwm, "Carrier");
   assert.equal(timed.document.parts.ZOH1.parameters.soc.pwm, "Carrier");
+});
+
+test("unlimited limits say where inf goes and what to set before wrapping", async () => {
+  const sheet = await apply(await rc(), [{ op: "add", type: "integrator" }, { op: "add", type: "limiter" }]);
+  assert.deepEqual([sheet.layout.resolvedParameters.INT1.min, sheet.layout.resolvedParameters.INT1.max], ["-inf", "inf"]);
+  const [, max] = parameterFields(sheet.document.parts.LIM1, sheet.layout.symbols.find(({ id }) => id === "LIM1"));
+  const edited = await apply(sheet, max.operations(scalarInput("inf"), sheet.document.parts.LIM1.parameters, "LIM1"));
+  assert.equal(edited.document.parts.LIM1.parameters.max, "inf");
+  const problem = async (id, key, value) => {
+    // Go through the screen's own call, which copies each error field it needs.
+    const failure = await coreCall(send)("preview", {
+      document: edited.document, expectedRevision: edited.revision, ops: [{ op: "setParameter", id, key, value }],
+    }).then(() => assert.fail(`${id}.${key} accepted ${value}`), error => error);
+    return expressionProblem(failure);
+  };
+  const where = "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+  assert.equal(await problem("R1", "resistance_ohm", "inf"), where);
+  assert.equal(await problem("LIM1", "max", "2*inf"), where);
+  assert.equal(await problem("INT1", "limitMode", "wrap"),
+    "되감기에는 유한한 하한과 상한이 필요합니다. 하한과 상한을 먼저 숫자로 바꾸세요.");
 });
 
 test("clock properties show core inheritance and conflicts, and an override replaces inheritance", async () => {

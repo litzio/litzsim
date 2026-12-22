@@ -627,9 +627,7 @@ fn refusal(target: &str, reason: &'static str, message: impl Into<String>) -> Er
 }
 
 fn number(part: &Part, key: &str) -> f64 {
-    part.parameters[key]
-        .as_f64()
-        .expect("validated numeric part")
+    super::slot_number(&part.parameters[key]).expect("validated numeric part")
 }
 
 fn align(time: f64, period: f64) -> Result<f64, Error> {

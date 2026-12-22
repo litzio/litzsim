@@ -650,6 +650,12 @@ fn tuning_copy_uses_the_settled_post_limit_command_and_preserves_the_outer_loop(
     let op = limited.operating_point.unwrap();
     assert!((op.value - 2.).abs() < 1e-9);
     assert!(op.saturated.iter().any(|id| id == "I_REF"));
+    v["parts"]["I_REF"]["parameters"]["min"] = json!("-inf");
+    v["parts"]["I_REF"]["parameters"]["max"] = json!("inf");
+    let unlimited = prepare(&read(&v), "PI_I", || false).unwrap();
+    let op = unlimited.operating_point.unwrap();
+    assert!(op.value > 2.1);
+    assert!(op.saturated.is_empty());
     v["simulation"]["stopTime_s"] = json!(0.001);
     let short = read(&v);
     assert!(check(&short, "PI_I").is_ok());

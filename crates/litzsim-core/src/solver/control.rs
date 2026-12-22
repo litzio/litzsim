@@ -7,7 +7,8 @@ use crate::circuit::timing::{
 };
 use crate::circuit::{
     Document, Error, MAX_TRANSFER_ORDER, PHASE_SHIFT_GATES, Part, PartKind, PinKind,
-    RecordQuantity, SampleTiming, ScalarEvaluator, TransferFunction, math_block, zero_pin_enabled,
+    RecordQuantity, SampleTiming, ScalarEvaluator, TransferFunction, math_block, slot_number,
+    zero_pin_enabled,
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
@@ -185,7 +186,7 @@ impl Equation {
         pin: &str,
     ) -> Result<Self, Error> {
         use PartKind::*;
-        let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+        let param = |key: &str| slot_number(&part.parameters[key]).expect("validated parameter");
         Ok(match part.kind() {
             Sine => {
                 let signed = part.parameters["thetaOutput"].as_str() == Some("minusPiToPi");

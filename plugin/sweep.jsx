@@ -36,7 +36,9 @@ function targets(document, scope, layout) {
     for (const field of parameterFields({ ...part, parameters }, symbol)) {
       if (!field.scalar || field.textExpression || field.options) continue;
       const key = field.name;
-      if (field.value !== undefined && !Number.isFinite(ownEntry(ownEntry(layout.resolvedParameters, id), key))) continue;
+      const resolved = ownEntry(ownEntry(layout.resolvedParameters, id), key);
+      // The only resolved text is inf or -inf, an unlimited limit that a sweep can replace with numbers.
+      if (field.value !== undefined && !Number.isFinite(resolved) && typeof resolved !== "string") continue;
       items.push({ op: { op: "setParameter", id, key, in: scope }, label: id + " · " + field.label,
         name: id, unit: field.unit, source: field.value });
     }
