@@ -439,6 +439,8 @@ test("circuit clipboard shortcuts leave editable controls and modified keys to t
   const event = { target, ctrlKey: true, key: "c" };
   assert.equal(clipboardShortcut(event), "copy");
   assert.equal(clipboardShortcut({ ...event, key: "V", ctrlKey: false, metaKey: true }), "paste");
+  assert.equal(clipboardShortcut({ ...event, key: "X" }), "cut");
+  assert.equal(clipboardShortcut({ ...event, key: "x", target: { isContentEditable: true } }), null);
   assert.equal(clipboardShortcut({ ...event, shiftKey: true }), null);
   assert.equal(clipboardShortcut({ ...event, key: "v", altKey: true }), null);
   assert.equal(clipboardShortcut({ ...event, target: { closest: () => ({}) } }), null);
@@ -473,13 +475,18 @@ test("system circuit text takes precedence over the copy saved after a denied wr
 
   for (const [systemText, created] of [[undefined, "R2"], ["ordinary text", "R2"], [external, "C2"]]) {
     const edits = [];
-    await pasteClipboard({ systemText, localText: local }, async text => {
+    const pasted = await pasteClipboard({ systemText, localText: local }, async text => {
       const result = await send("paste", { ...input, text });
       if (!result.ok) throw result.error;
       edits.push(...result.receipt.created);
     });
     assert.deepEqual(edits, [created]);
+    assert.equal(pasted, true);
   }
+  // The menu reports why nothing was pasted.
+  const refuse = async () => { throw Object.assign(new Error("not a fragment"), { code: "invalidFragment" }); };
+  assert.equal(await pasteClipboard({ systemText: "ordinary text" }, refuse), false);
+  assert.equal(await pasteClipboard({}, refuse), false);
 });
 
 test("paste waits for an in-progress copy before using older system text", async () => {

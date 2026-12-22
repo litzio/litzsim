@@ -385,6 +385,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [menuWire, setMenuWire] = useState(null);
   const [waveMenu, setWaveMenu] = useState(null);
   const menuRequest = useRef(0);
+  const menuGrid = useRef(undefined);
   useEffect(() => {
     if (!menuWire) return;
     // ContextMenu has no dismissal callback. Clear the scope at the next input.
@@ -498,7 +499,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const firstBackgroundClick = useRef(false);
   const libraryDrag = useRef(null);
   const pointer = useRef(null);
-  const circuitClipboard = useRef({ pending: null, local: null });
+  // `local` stands in for a denied clipboard write. `copied` serves the menu when a read is denied.
+  const circuitClipboard = useRef({ pending: null, local: null, copied: null });
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
   // The circuit file of the run being polled (the editor can show another circuit by
@@ -2193,15 +2195,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (at) place(active.part.type, gridOf(at), active.part.definition);
   }
 
-  function copySelection(partIds) {
+  function copySelection(partIds, cut = false) {
     const clipboard = circuitClipboard.current;
     const pending = perform(async () => {
       const { text } = await adapter.call("copy", { ...scopedRequest(latest.current.sheet), partIds });
+      clipboard.copied = text;
       try {
         await navigator.clipboard.writeText(text);
         clipboard.local = null;
       } catch {
         clipboard.local = text;
+      }
+      // Delete only once the fragment is held. A refused delete keeps the parts and the copy.
+      if (cut) {
+        try {
+          await applyNow(deleteSelection({ parts: partIds, wires: [] }));
+        } catch (failure) {
+          setError(failureText(failure));
+        }
       }
       return text;
     });
@@ -2211,6 +2222,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  function pasteFragment(source, grid) {
+    return pasteClipboard(source, text => applyEdit("paste", { text, grid }, {
+      kind: "paste",
+      review: response => {
+        setError("");
+        return confirmShortedSources(response);
+      },
+    }));
+  }
+
   function onPaste(event) {
     if (!sheet || variablesCoverCanvas || ownsEditingKeys(event.target)) return;
     const systemText = event.clipboardData?.getData("text/plain");
@@ -2218,13 +2239,21 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!systemText && !pending && !local) return;
     event.preventDefault();
     const grid = pointer.current ? gridOf(pointer.current) : undefined;
-    perform(() => pasteClipboard({ pending, systemText, localText: local }, text => applyEdit("paste", { text, grid }, {
-      kind: "paste",
-      review: response => {
-        setError("");
-        return confirmShortedSources(response);
-      },
-    })), { clearError: false });
+    perform(() => pasteFragment({ pending, systemText, localText: local }, grid), { clearError: false });
+  }
+
+  function pasteFromMenu(grid) {
+    const clipboard = circuitClipboard.current;
+    const { pending } = clipboard;
+    // Read while the menu click still counts as a user gesture.
+    const read = pending ? null : navigator.clipboard.readText().then(text => ({ text }), () => ({ blocked: true }));
+    perform(async () => {
+      const { text: systemText, blocked } = (await read) ?? {};
+      const localText = blocked ? clipboard.local ?? clipboard.copied : clipboard.local;
+      if (await pasteFragment({ pending, systemText, localText }, grid)) return;
+      setError(blocked ? "브라우저가 클립보드 읽기를 막았고 화면에 보관한 회로 조각도 없습니다. 도면에서 Ctrl+V로 붙여넣으세요."
+        : "붙여넣을 회로 조각이 없습니다. 먼저 소자를 복사하거나 잘라내세요.");
+    }, { clearError: false });
   }
 
   function onKeyDown(event) {
@@ -2246,9 +2275,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     const clipboard = clipboardShortcut(event);
-    if (clipboard === "copy" && selected.parts.length) {
+    if ((clipboard === "copy" || clipboard === "cut") && selected.parts.length) {
       event.preventDefault();
-      copySelection(selected.parts);
+      if (clipboard === "copy") copySelection(selected.parts);
+      else if (!marquee) copySelection(selected.parts, true);
       return;
     }
     const modifier = event.ctrlKey || event.metaKey;
@@ -2445,6 +2475,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, group: "transform", visible: canTransform, disabled: busy, run: rotateSelection },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
+    { id: "cut", label: "잘라내기 (Ctrl+X)", icon: null, group: "clipboard", visible: selected.parts.length > 0, disabled: busy,
+      run: () => afterPartValues(() => copySelection(selected.parts, true)) },
+    { id: "copy", label: "복사 (Ctrl+C)", icon: null, group: "clipboard", visible: selected.parts.length > 0,
+      run: () => copySelection(selected.parts) },
+    { id: "paste", label: "붙여넣기 (Ctrl+V)", icon: null, group: "clipboard", disabled: busy,
+      run: () => pasteFromMenu(menuGrid.current) },
     { id: "extract-variable", label: extractLabel, icon: null, group: "variables", visible: extraction.ids.length > 0,
       disabled: busy || !extraction.values.some(value => !value.problem), run: () => {
         const anchorId = extraction.ids.includes(extractAnchor.current) ? extractAnchor.current : extraction.ids[0];
@@ -2577,6 +2613,8 @@ export function Editor({ ui, adapter, fileOpen }) {
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
+                const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
+                menuGrid.current = scene ? gridOf(scene) : undefined;
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
                 mapMenu.check(extractAnchor.current);
                 acDrawing.menuTarget(wire ? { net: wire.netId } : event.target.dataset);
