@@ -226,6 +226,7 @@ pub enum Operation {
         /// timeStep_s, stopTime_s, outputStep_s, outputStart_s or integrationMethod.
         key: String,
         /// Time in seconds, or "trapezoidal" / "backwardEuler" for integrationMethod.
+        /// null removes outputStep_s (record every step) or outputStart_s (record from 0).
         value: Value,
     },
     /// Fix one file net. Supply exactly one of route and junctionGrid.
@@ -715,6 +716,11 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"X1", "key":"Kp", "value":"Kp_i"},
         ],
         [{"op":"setParameter", "id":"X1", "key":"Kp", "value":null}],
+        // Record every step from the start again.
+        [
+            {"op":"setSimulation", "key":"outputStep_s", "value":null},
+            {"op":"setSimulation", "key":"outputStart_s", "value":null},
+        ],
         [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V","DPWM1"], "name":"Controller"}],
         // Only the controller moves; X1 gets clock input sync and keeps following DPWM1.
         [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V"], "name":"Regulator"}],
@@ -1947,6 +1953,8 @@ impl Circuit {
                 match key.as_str() {
                     "timeStep_s" => simulation.time_step_s = seconds()?,
                     "stopTime_s" => simulation.stop_time_s = seconds()?,
+                    "outputStep_s" if value.is_null() => simulation.output_step_s = None,
+                    "outputStart_s" if value.is_null() => simulation.output_start_s = None,
                     "outputStep_s" => simulation.output_step_s = Some(seconds()?),
                     "outputStart_s" => {
                         simulation.output_start_s = Some(value.as_f64().ok_or_else(|| {

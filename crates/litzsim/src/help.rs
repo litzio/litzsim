@@ -20,7 +20,7 @@ it follows. On another sheet, copy the PWM too or name one: "clocks":{"PWM1":"PW
     (
         "parts",
         "[TYPE]",
-        "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.
+        "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults (auxiliary marks the values an editor resets to their default when cleared), and recordable and alwaysRecorded for waveform quantities.
 bypass reports short, signalThrough or null (unsupported).
 port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit). Use apply createSubcircuit for a selection or import to bring a definition from another file.",
     ),
@@ -119,6 +119,7 @@ Use litzsim import for definitions from another file, or importSubcircuit with a
 Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
 setParameter on a block takes a numeric definition variable as key and a number or expression in the
 variables where the block is placed; null restores the definition's value.
+Use setSimulation with key and value. null removes outputStart_s (record from 0) or outputStep_s (record every step).
 --in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable,
 renameVariable and removeVariable its variables. Renaming updates block override keys. Expressions inside a definition use only its own variables.
 Before removing a definition variable, clear any block overrides for it with setParameter null.

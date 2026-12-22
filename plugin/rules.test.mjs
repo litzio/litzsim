@@ -818,6 +818,7 @@ test("unlimited limits say where inf goes and what to set before wrapping", asyn
   const where = "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   assert.equal(await problem("R1", "resistance_ohm", "inf"), where);
   assert.equal(await problem("LIM1", "max", "2*inf"), where);
+  for (const text of ["Inf", "infinity"]) assert.match(await problem("LIM1", "max", text), /소문자 inf로 씁니다/);
   assert.equal(await problem("INT1", "limitMode", "wrap"),
     "되감기에는 유한한 하한과 상한이 필요합니다. 하한과 상한을 먼저 숫자로 바꾸세요.");
 });
@@ -1275,6 +1276,7 @@ test("closing asks about a variable draft that would be lost, and only then", ()
   };
   assert.equal(hasUnsavedWork("edited", storage, { variableDrafts: drafts }), true);
   assert.equal(hasUnsavedWork("saved", storage, { waiting: true, variableDrafts: drafts }), true, "an edit on its way");
+  assert.equal(hasUnsavedWork("saved", storage, { hasRefused: true, variableDrafts: drafts }), true, "a refused property value");
   assert.deepEqual([unsaved("Kp", { draft: "0.07" }), unsaved("Kp", { draft: "0.05" }), unsaved("Kp", { draft: "" })], [true, false, true]);
   assert.equal(unsaved("Kp", { draft: undefined, attempted: true }), false, "a left field without a change");
   assert.deepEqual([unsaved("Kp", { rename: "Kq" }), unsaved("Kp", { rename: "Kp" })], [true, false]);
@@ -2163,9 +2165,9 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
 test("part state choices follow the core catalog and edit the selection as one batch", async () => {
   const { parts: catalog } = await call("parts");
   const parts = { R: { type: "resistor" }, C: { type: "capacitor" }, TF: { type: "transferFunction", state: "disabled" } };
-  const modes = Object.fromEntries(catalog.map(({ type, bypass }) => [type, bypass]));
+  const byType = Object.fromEntries(catalog.map(part => [part.type, part]));
   const batches = [];
-  const actions = ids => partStateActions(parts, ids, modes, false, ops => batches.push(ops));
+  const actions = ids => partStateActions(parts, ids, byType, false, ops => batches.push(ops));
   const mixed = actions(["R", "C", "TF"]);
   assert.deepEqual(mixed.map(({ id }) => id), ["disable-state", "bypass-state", "restore-state"]);
   assert.deepEqual(mixed.map(action => action.label),
@@ -2179,7 +2181,7 @@ test("part state choices follow the core catalog and edit the selection as one b
   assert.equal(partStateShortcut(disable, actions(["TF"])), undefined);
   assert.equal(partStateShortcut(restore, actions(["R"])), undefined);
   assert.equal(partStateShortcut(disable, actions([])), undefined);
-  assert.equal(partStateShortcut(disable, partStateActions(parts, ["R"], modes, true)), undefined);
+  assert.equal(partStateShortcut(disable, partStateActions(parts, ["R"], byType, true)), undefined);
   for (const extra of [{ repeat: true }, { shiftKey: true }, { altKey: true }, { ctrlKey: false }, { key: "b" }]) {
     assert.equal(partStateShortcut({ ...disable, ...extra }, mixed), undefined);
   }

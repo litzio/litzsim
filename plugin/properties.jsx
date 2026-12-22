@@ -6,12 +6,12 @@ import {
 import {
   PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
-import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
-import { fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
+import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
+import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
-import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
+import { RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -49,19 +49,22 @@ const ICONS = {
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
-function useValueDraft({ shown, document, owner, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch }) {
-  const [draft, setDraft] = React.useState(null);
-  const [feedback, setFeedback] = React.useState(null);
+/** `owners` are the parts the value belongs to, none for a circuit setting. `label` names it when a run stops here. */
+function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch, keepRefused = true }) {
   const fieldCommit = useFieldCommit();
-  const [field] = React.useState(() => valueDraft({ owner, value: confirmedValue, restoreVersion }, fieldCommit,
+  const refused = React.useContext(RefusedDrafts);
+  const info = { owners, name, label, confirm };
+  const [field] = React.useState(() => valueDraft({ owner, info, value: confirmedValue, restoreVersion }, fieldCommit,
     (draft, feedback) => {
       setDraft(draft);
       setFeedback(feedback);
-    }));
+    }, keepRefused ? refused : undefined));
+  const [draft, setDraft] = React.useState(field.initial.draft);
+  const [feedback, setFeedback] = React.useState(field.initial.feedback);
   const { change, hasDraft } = field;
   const submit = () => field.submit(editValue, operations);
   React.useLayoutEffect(() => {
-    field.sync({ owner, value: confirmedValue, restoreVersion, variableRename }, document);
+    field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename }, document);
   }, [confirmedValue, owner, restoreVersion, document, variableRename]);
   const compact = React.useContext(CompactValues);
   const failure = feedback?.problem;
@@ -69,25 +72,31 @@ function useValueDraft({ shown, document, owner, restoreVersion, variableRename,
   const target = batch && failure?.targetId;
   return {
     onKeyDown: fieldKeys(submit, compact ? undefined : () => change(null)),
-    draft: draft?.text ?? shown, change, submit, hasDraft,
+    draft: draft?.text ?? shown, change, submit, hasDraft, blank: Boolean(failure?.blank),
     problem: target && !problem.includes(target) ? `${target}: ${problem}` : problem,
     notice: feedback?.notices?.join(" "),
   };
 }
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
-  editValue, document, read = values => values[name], operations, format = formatSI, toParameter = Number,
+  editValue, document, owners, read = values => values[name], confirm = ([{ values }]) => JSON.stringify(read(values)),
+  operations, format = formatSI, toParameter = Number, clearing = {}, defaultText,
   context, resolved, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
   const shown = display(value);
   const parse = text => textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
   const convert = value => typeof value === "string" ? value : toParameter(value);
-  const submission = useValueDraft({ shown, document, owner: fieldOwner, restoreVersion, variableRename, editValue, confirmedValue, batch,
-    operations: (text, values, id) => {
-      if ((batch && !text.trim()) || text === display(read(values))) return [];
+  const submission = useValueDraft({ shown, document, owner: fieldOwner, owners, name, label: text, confirm,
+    restoreVersion, variableRename, editValue, confirmedValue, batch,
+    operations: (text, values, id, given) => {
+      if (given !== undefined) return operations(given, values, id);
+      const current = display(read(values));
+      // An empty field that started empty shows a default or several values. Leave them alone.
+      if (text === current || (!text.trim() && !current)) return [];
+      if (!text.trim()) return operations(clearedValue(clearing), values, id);
       const parameter = convert(parse(text));
-      if (!text.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) throw Error(invalidMessage);
+      if (typeof parameter !== "string" && !Number.isFinite(parameter)) throw Error(invalidMessage);
       return operations(parameter, values, id);
     } });
   const { draft, problem, change, submit } = submission;
@@ -111,6 +120,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   return <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
     {!compact && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
+    <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />
   </>}>
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       compact={compact || undefined} size={compact ? 1 : undefined} title={compact && resultText || undefined}
@@ -169,10 +179,24 @@ function ValueField({ text, children, suffix, below }) {
   </label>;
 }
 
+/** Offers the part's default after clearing a value that is not filled in by itself. */
+function DefaultButton({ ui, submission: { blank, draft, change, submit }, input, value, text }) {
+  if (!blank || draft.trim() || value === undefined) return null;
+  return <ui.Button type="button" size="sm" data-fill-default=""
+    style={{ justifySelf: "start", alignSelf: "start", height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "var(--font-size-xs)" }}
+    // Keep the caret in the field, and Enter on the button from closing the value popover.
+    onMouseDown={event => event.preventDefault()} onKeyDown={event => { if (event.key === "Enter") event.stopPropagation(); }}
+    onClick={() => {
+      change(text, value);
+      submit();
+      input.current?.focus({ preventScroll: true });
+    }}>기본값 {text} 넣기</ui.Button>;
+}
+
 function ValueSelect({ ui, label, value, scope, read, operations, ...props }) {
   const compact = React.useContext(CompactValues);
   const input = React.useRef(null);
-  const submission = useValueDraft({ ...scope, shown: value,
+  const submission = useValueDraft({ ...scope, shown: value, label, keepRefused: false,
     operations: (next, current, id) => next === read(current) ? [] : operations(next, current, id) });
   usePartValueDraft(input, submission);
   const { draft, problem, change, submit } = submission;
@@ -191,34 +215,32 @@ function FormulaProblem({ message }) {
   return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
 }
 
-/** Enter or blur commits the text. Esc restores the accepted value. */
-function NameField({ ui, id, disabled, onRename, labelText }) {
+/** Enter or blur commits the text. Esc restores the accepted value. `onRename` resolves to a refusal. */
+function NameField({ ui, id, scope, disabled, onRename, labelText }) {
   const value = labelText ?? id;
-  const [draft, setDraft] = React.useState(value);
-  const [problem, setProblem] = React.useState(null);
-  const owner = React.useRef(id);
-  const fieldCommit = useFieldCommit();
-  function change(text) { setDraft(text); setProblem(null); fieldCommit.clear(); }
-  React.useEffect(() => { owner.current = id; change(value); }, [id, value]);
-  function commit() {
-    if (draft === value) return;
-    return fieldCommit.run(async () => {
-      const reason = await onRename(id, draft);
-      if (owner.current === id) setProblem(reason);
-      return !reason;
-    });
-  }
+  const submission = useValueDraft({ ...scope, shown: value, name: labelText === undefined ? "id" : "text",
+    label: labelText === undefined ? "이름" : "라벨",
+    confirm: ([part]) => labelText === undefined ? part.id : part.values.text,
+    operations: text => text,
+    editValue: async operations => {
+      const text = operations(labelText === undefined ? undefined : { text: labelText }, id);
+      const reason = labelText !== undefined && !text.trim() ? "라벨 이름을 입력하세요."
+        : text === value ? null : await onRename(id, text);
+      return reason ? { problem: Object.assign(Error(reason), { blank: !text.trim() }) } : {};
+    } });
+  const { draft, problem, change, submit } = submission;
   return <label style={styles.field}>
     <span>{labelText === undefined ? "이름" : "라벨"}</span>
     <ui.Input value={draft} disabled={disabled} aria-invalid={problem ? true : undefined}
       data-circuit-draft={draft !== value || undefined}
       data-name={labelText === undefined ? id : undefined} data-parameter={labelText === undefined ? undefined : "text"}
       spellCheck={false} autoComplete="off" onChange={event => change(event.target.value)}
-      onBlur={commit} onKeyDown={fieldKeys(commit, () => change(value))} />
+      onBlur={submit} onKeyDown={submission.onKeyDown} />
     {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
   </label>;
 }
 
+// A setting with a hint is optional: cleared, it goes back to what the hint says.
 const SIMULATION = [
   ["timeStep_s", "해석 간격", "s"],
   ["stopTime_s", "종료 시각", "s"],
@@ -228,21 +250,21 @@ const SIMULATION = [
 
 function ParameterField({ ui, field, scope, disabled, context, resolved }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
-    toParameter, invalidMessage = name === "expression" ? "수식을 입력하세요." : undefined } = field;
+    confirm, toParameter, invalidMessage } = field;
   const placeholder = mixed ? "여러 값" : field.placeholder;
   if (options) return <ValueSelect ui={ui} scope={{ ...scope, confirmedValue }} label={label}
     value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
-    confirmedValue={confirmedValue} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
+    confirmedValue={confirmedValue} confirm={confirm} clearing={field} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     scalar={scalar} textExpression={textExpression} context={context} resolved={resolved}
     format={field.match && !unit ? String : formatSI}
     toParameter={toParameter} invalidMessage={invalidMessage} />;
 }
 
-function ClockProperties({ ui, property, scope, disabled }) {
+function ClockProperties({ ui, property, info, scope, disabled }) {
   const { clock, inherited } = property;
   const compact = React.useContext(CompactValues);
-  const [timing, ...details] = clockFields(property);
+  const [timing, ...details] = clockFields(property, info);
   return <>
     <ParameterField ui={ui} field={timing} scope={scope} disabled={disabled} />
     {!clock && inherited && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
@@ -259,11 +281,16 @@ function SumProperties({ ui, fields, scope, disabled }) {
   const inputs = inputField.value;
   const input = React.useRef(null);
   const compact = React.useContext(CompactValues);
-  const submission = useValueDraft({ ...scope, shown: inputs, operations: inputField.operations });
+  const submission = useValueDraft({ ...scope, shown: inputs, name: "inputs", label: inputField.label,
+    confirm: ([{ values }]) => values.inputs,
+    operations: (text, values, id, given) => inputField.operations(given ?? (text.trim() ? text : clearedValue(inputField)), values, id) });
   const { draft, change, submit, problem } = submission;
   usePartValueDraft(input, submission);
   return <>
-    <ValueField text={inputField.label} below={problem && <FormulaProblem message={problem} />}>
+    <ValueField text={inputField.label} below={problem && <>
+      <FormulaProblem message={problem} />
+      <DefaultButton ui={ui} submission={submission} input={input} value={inputField.default} text={inputField.default} />
+    </>}>
       <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!problem}
         data-circuit-draft={draft !== inputs || undefined}
         onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={submission.onKeyDown} />
@@ -276,7 +303,8 @@ function SumProperties({ ui, fields, scope, disabled }) {
 function ArrayField({ ui, name, value, scope, disabled }) {
   const shown = arrayText(value);
   const input = React.useRef(null);
-  const submission = useValueDraft({ ...scope, shown, operations: (text, values, id) =>
+  const submission = useValueDraft({ ...scope, shown, name, label: PARAMETER_LABELS[name] ?? name,
+    confirm: ([{ values }]) => arrayText(values[name]), operations: (text, values, id) =>
     text === arrayText(values[name]) ? [] : setParameter(id, name, text, values) });
   const { draft, change, submit, problem, notice } = submission;
   usePartValueDraft(input, submission);
@@ -300,28 +328,28 @@ export function hasPartValues(sheet, id) {
     || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, compact }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
-  const scope = { document: sheet.document, owner: fieldOwner, restoreVersion, variableRename: sheet.variableRename,
+  const info = ownEntry(catalog, part.type);
+  const scope = { document: sheet.document, owner: fieldOwner, owners: [fieldOwner], restoreVersion, variableRename: sheet.variableRename,
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
-  const defaults = definitionDefaults(sheet.document, part, resolved);
-  const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part, resolved) }, symbol)
-    .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
-  const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+  const parameters = shownFields(sheet, selectedId, info);
+  const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage, ...field }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : label} unit={unit}
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
     context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
     toParameter={isRms ? value => sinePeakFromInput(value, true) : toParameter}
-    invalidMessage={invalidMessage}
+    invalidMessage={invalidMessage} clearing={field}
+    defaultText={isRms && field.default !== undefined ? formatSI(sineRmsFromPeak(field.default)) : undefined}
     read={values => isRms ? sineRmsFromPeak(values.amplitude_V) : values.amplitude_V}
     operations={(next, values, id) => setParameter(id, "amplitude_V", next, values)} />;
   const values = <>
@@ -340,7 +368,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
         <span>각도는 하한과 상한을 0 ~ 2π 또는 −π ~ π로 설정하세요.</span>}
     </FieldGroup>}
     {clock && <FieldGroup>
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} scope={scope} disabled={busy} />
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} info={info} scope={scope} disabled={busy} />
     </FieldGroup>}
   </>;
   return <CompactValues.Provider value={Boolean(compact)}>
@@ -350,9 +378,9 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
 
 function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, editValue }) {
   const { ids, fields } = common;
-  const owner = JSON.stringify(ids.map(id => partFieldOwner(id, history)));
+  const owners = ids.map(id => partFieldOwner(id, history));
   const scope = {
-    document: sheet.document, owner, restoreVersion, variableRename: sheet.variableRename, batch: true,
+    document: sheet.document, owner: JSON.stringify(owners), owners, restoreVersion, variableRename: sheet.variableRename, batch: true,
     editValue: (operations, onApplied) => editValue(ids, operations, onApplied),
   };
   return <FieldGroup>
@@ -378,7 +406,7 @@ function StepGuidance({ ui, guidance, edit, busy }) {
   </div>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, bypassCatalog, stepGuidance }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -405,7 +433,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
         <h4 style={{ margin: 0 }}>해석 설정</h4>
         {SIMULATION.map(([name, text, unit, placeholder]) => <React.Fragment key={name}>
           <NumberField ui={ui} owner="simulation"
-            restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
+            restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} clearing={{ optional: Boolean(placeholder) }}
+            value={simulation[name]} disabled={busy}
             document={sheet.document} editValue={(operations, onApplied) => editValue(undefined, operations, onApplied)}
             operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]} />
           {name === "timeStep_s" && stepGuidance?.coarse &&
@@ -446,9 +475,11 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
   const transfer = part.type === "transferFunction";
+  const nameOwner = partFieldOwner(selectedId, history);
+  const nameScope = { document: sheet.document, owner: nameOwner, owners: [nameOwner], restoreVersion };
   const state = part.state ?? "active";
   const stateOptions = Object.entries(PART_STATE_LABELS)
-    .filter(([value]) => value !== "bypassed" || value === state || ownEntry(bypassCatalog, part.type))
+    .filter(([value]) => value !== "bypassed" || value === state || ownEntry(catalog, part.type)?.bypass)
     .map(([value, label]) => ({ value, label }));
   return <>
     {head(partLabel(part.type))}
@@ -469,14 +500,14 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       onEdit={() => openTransferEdit(selectedId)} />}
     <div style={styles.group}>
       {part.type === "label" ? <>
-        <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
+        <NameField key={selectedId} ui={ui} id={selectedId} scope={nameScope} labelText={part.parameters.text}
           disabled={busy} onRename={editLabelText} />
         <span style={{ fontSize: "var(--font-size-sm)", color: labelCount === 1 ? "var(--id-color-warning)" : undefined }}>
           같은 라벨: {labelCount}개
         </span>
       </> : part.type === "ground" ? (
         <span>기준 접지 (0 V · 모든 접지 기호는 같은 기준 노드로 연결됩니다)</span>
-      ) : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
+      ) : <NameField ui={ui} id={selectedId} scope={nameScope} disabled={busy} onRename={rename} />}
       {part.type !== "label" && <label style={styles.fact}>
         <span>이름 표시</span>
         <input type="checkbox" checked={part.showName !== false} disabled={busy}
@@ -489,7 +520,7 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       </label>}
     </div>
     {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
-      history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} />}
+      history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} catalog={catalog} />}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
       adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
