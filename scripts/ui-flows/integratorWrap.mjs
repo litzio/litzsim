@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { button, checkTrace, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "적분기 한계 동작과 단상 SOGI-PLL";
-export const expected = "상한 inf를 넣고 되돌리며, 새 PI는 제한 없이 시작하고, 무한대 한계에서 되감기를 고르면 먼저 고칠 칸을 알리고, 되감기로 실행한 위상과 추정 주파수를 두 그래프에 표시한다";
+export const expected = "상한 inf를 넣고 되돌리며, 새 PI는 제한 없이 시작하고, 무한대 한계에서 되감기를 고르면 먼저 고칠 칸을 알리며 되돌리기나 Esc로 버린 뒤 저장되고, 되감기로 실행한 위상과 추정 주파수를 두 그래프에 표시한다";
 export const files = ["plugin/properties.jsx", "plugin/parts.js", "plugin/rules.js"];
 
 export async function run(page, work, log, expect, evidence) {
@@ -33,6 +34,20 @@ export async function run(page, work, log, expect, evidence) {
   await expect(circuit.getByText("상한을 먼저 숫자로 바꾸세요.", { exact: false }), "먼저 고칠 칸").toBeVisible();
   await expect(mode).toHaveValue("clamp");
   await page.screenshot({ path: join(evidence, "wrap-refused.png") });
+  // The refused choice goes first, by undo or Esc. Only the next undo takes back the accepted limit.
+  const alerts = circuit.getByRole("alert");
+  await mode.press("Escape");
+  await expect(alerts, "Esc로 버린 되감기").toHaveCount(0);
+  await mode.selectOption("wrap");
+  await expect(alerts).toHaveCount(1);
+  await button(circuit, "저장").click();
+  await expect(circuit.locator("[data-run-blocked]")).toHaveText("저장 안 함 · TH 한계 동작: 입력 오류");
+  await button(circuit, "되돌리기").click();
+  await expect(alerts, "되돌리기로 버린 되감기").toHaveCount(0);
+  await expect(max).toHaveValue("inf");
+  await button(circuit, "저장").click();
+  await expect.poll(() => JSON.parse(readFileSync(join(work, "sogi-pll.litzsim"), "utf8")).parts.TH.parameters.max,
+    { message: "버린 뒤의 저장" }).toBe("inf");
   await button(circuit, "되돌리기").click();
   await expect(max, "되돌린 상한").toHaveValue(turn);
   await expect(min).toHaveValue("0");

@@ -1275,8 +1275,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (!targets) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
         const { document } = current.sheet;
         const values = target => target.id === undefined ? document.simulation : document.parts[target.id].parameters;
-        const ops = batch ? operations(targets.map(values), targets.map(target => target.id))
-          : operations(values(targets[0]), targets[0].id);
+        const parts = targets.map(({ id }) => document.parts[id]);
+        const ops = batch ? operations(targets.map(values), targets.map(target => target.id), parts)
+          : operations(values(targets[0]), targets[0].id, parts[0]);
         if (!ops.length) return {};
         if (!clockTargetsKept(ops, document.parts, current.history.slice(history.length))) {
           throw Error("그 사이 회로가 바뀌었습니다. PWM을 다시 고르세요.");
@@ -1690,7 +1691,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     updatePanels(() => ({ propertiesOpen: true }));
     setReturning({ find() {
       const panel = screenRoot.current?.querySelector("[data-panel='properties']");
-      return panel?.querySelector(`[data-parameter="${CSS.escape(info.name)}"]`) ?? (info.name === "id" ? panel?.querySelector("[data-name]") : null);
+      const name = CSS.escape(info.name);
+      return panel?.querySelector(`[data-parameter="${name}"], [data-parameter-choice="${name}"] select`) ?? (info.name === "id" ? panel?.querySelector("[data-name]") : null);
     } });
   }
 
@@ -2811,7 +2813,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
-      <ui.Button disabled={busy || !(history.length || valueDrafts.last())} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
+      {/* Leaving a refused field submits it again. That must not disable the button under the click. */}
+      <ui.Button disabled={!valueDrafts.last() && (busy || !history.length)} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}
