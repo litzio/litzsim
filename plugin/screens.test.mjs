@@ -901,14 +901,14 @@ test("file association routes circuit and waveform files to their own screens", 
   // Runs of unknown circuit stay listed under any name and are not counted.
   const oldRuns = [
     { runId: "a", circuit: "buck.litzsim", pinned: true },
-    { runId: "b", circuit: "Buck.litzsim", pinned: false },
+    { runId: "b", circuit: "Buck.litzsim", pinned: false, name: "기준" },
     { runId: "c", circuit: "pfc.litzsim", pinned: false },
     { runId: "d", circuit: null, pinned: false },
   ];
   const moved = movedRunsNotice(circuit.path, renamed.path, oldRuns);
   assert.equal(moved.severity, "warning");
-  assert.match(moved.message, /^이전 이름의 buck\.litzsim 실행 2개\(고정 1개 포함\)는 실행 선택에 나오지 않습니다\. 회로 폴더의 runs/);
-  assert.match(movedRunsNotice(circuit.path, "C:\\work\\sub\\buck.litzsim", oldRuns.slice(1)).message,
+  assert.match(moved.message, /^이전 이름의 buck\.litzsim 실행 2개\(고정하거나 이름을 붙인 2개 포함\)는 실행 선택에 나오지 않습니다\. 회로 폴더의 runs/);
+  assert.match(movedRunsNotice(circuit.path, "C:\\work\\sub\\buck.litzsim", [{ ...oldRuns[1], name: undefined }]).message,
     /^옮기기 전 폴더의 buck\.litzsim 실행 1개는 .* 그 폴더의 runs/);
   assert.equal(movedRunsNotice(circuit.path, renamed.path, oldRuns.slice(2)), null);
   assert.equal(circuitFolder(circuit.path), "C:\\work\\");

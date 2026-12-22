@@ -558,6 +558,13 @@ export async function activate({ storage } = {}) {
     return interactive.invoke("stepResponsePreview", { document: state.document });
   }
 
+  /** Compares saved runs with the editor's document, shared just before, or with the saved file. */
+  async function compareRuns({ file, expectedRevision, editor }) {
+    const { revision, document } = editor ? tuningState(file) : {};
+    if (editor && revision !== expectedRevision) throw Error("회로가 바뀌었습니다.");
+    return background.invoke("compareRuns", { file, document });
+  }
+
   // A terminal status can be collected once. Keep it even if the requesting tab closed.
   async function stepStatus(key, session) {
     if (session.result) return session.result;
@@ -837,6 +844,8 @@ export async function activate({ storage } = {}) {
       status: payload => respond(runStatus("status", payload)),
       stop: payload => respond(runStatus("stop", payload)),
       runs: payload => respond(background.invoke("runs", payload)),
+      compareRuns: payload => respond(compareRuns(payload)),
+      nameRun: payload => respond(invoke("nameRun", startRequest(payload))),
       pin: payload => respond(changePin("pin", payload)),
       unpin: payload => respond(changePin("unpin", payload)),
       delete: payload => respond(invoke("delete", startRequest(payload))),

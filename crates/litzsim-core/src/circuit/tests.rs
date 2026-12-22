@@ -4398,3 +4398,111 @@ fn subcircuit_layout_keeps_open_ports_and_states_until_execution() {
     assert_eq!(source.revision(), reopened.revision());
     assert_eq!(source.simulation_revision(), reopened.simulation_revision());
 }
+
+#[test]
+fn run_changes_name_values_and_structure_but_not_the_drawing() {
+    let source = json!({
+        "version":25, "variables":{"Imax":8, "Gc":"1/(s+1)"},
+        "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "subcircuits":{"Stage":{"variables":{"Rload":2},"parts":{
+            "p":{"type":"port","parameters":{"side":"left"}},
+            "R1":{"type":"resistor","parameters":{"resistance_ohm":"Rload"}}
+        },"nets":{"a":["p.p","R1.p"]},"layout":{"R1":{"x":4,"y":0}}}},
+        "parts":{
+            "X":{"type":"subcircuit","definition":"Stage","parameters":{}},
+            "V1":{"type":"dc","parameters":{"voltage_V":5}},
+            "R2":{"type":"resistor","parameters":{"resistance_ohm":"Imax"}},
+            "GND":{"type":"ground","parameters":{}}
+        },
+        "nets":{"in":["V1.p","X.p","R2.p"],"gnd":["GND.ref","V1.n","R2.n"]},
+        "layout":{"V1":{"x":0,"y":0}}
+    });
+    let inputs = |v: &Value| {
+        let document = Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap();
+        (document.run_inputs(), document.simulation_revision())
+    };
+    let (old, old_revision) = inputs(&source);
+    let check = |edit: &dyn Fn(&mut Value), expected: Value| {
+        let mut edited = source.clone();
+        edit(&mut edited);
+        let (new, revision) = inputs(&edited);
+        let changes = json!(new.changes_since(&old));
+        assert_eq!(changes, expected);
+        // The header's "circuit changed" notice and this list must agree.
+        assert_eq!(revision == old_revision, changes == json!([]));
+    };
+    check(
+        &|v| {
+            v["layout"]["V1"] = json!({"x": 20, "y": 8, "rotation": 90});
+            v["subcircuits"]["Stage"]["layout"]["R1"]["x"] = json!(12);
+            v["subcircuits"]["Stage"]["parts"]["p"]["parameters"]["side"] = json!("right");
+            v["parts"]["V1"]["showName"] = json!(false);
+            v["parts"]["V1"]["parameters"]["voltage_V"] = json!(5.0);
+            v["nets"]["in"] = json!(["R2.p", "X.p", "V1.p"]);
+        },
+        json!([]),
+    );
+    check(
+        &|v| {
+            v["simulation"]["stopTime_s"] = json!(0.002);
+            v["variables"]["Imax"] = json!("2*5");
+            v["parts"]["V1"]["parameters"]["voltage_V"] = json!(12);
+            v["parts"]["X"]["parameters"]["Rload"] = json!(4);
+            v["parts"]["R2"]["state"] = json!("disabled");
+            v["parts"]["R2"]["record"] = json!({"current": true});
+            v["subcircuits"]["Stage"]["variables"]["Rload"] = json!(3);
+        },
+        json!([
+            {"kind":"variable","name":"Imax","from":8,"to":"2*5"},
+            {"kind":"state","id":"R2","to":"disabled"},
+            {"kind":"recording","id":"R2","from":{},"to":{"current":true}},
+            {"kind":"parameter","id":"V1","key":"voltage_V","from":5.0,"to":12.0},
+            {"kind":"blockVariable","id":"X","name":"Rload","to":4.0},
+            {"kind":"variable","in":"Stage","name":"Rload","from":2,"to":3},
+            {"kind":"simulation","key":"stopTime_s","from":0.001,"to":0.002},
+        ]),
+    );
+    check(
+        &|v| {
+            v["parts"]["R3"] = json!({"type":"resistor","parameters":{"resistance_ohm":1}});
+            v["parts"].as_object_mut().unwrap().remove("R2");
+            v["nets"] = json!({"in":["V1.p","X.p","R3.p"],"gnd":["GND.ref","V1.n","R3.n"]});
+            v["subcircuits"]["Unused"] = json!({"parts":{},"nets":{},"layout":{}});
+        },
+        json!([
+            {"kind":"partRemoved","id":"R2","from":"resistor"},
+            {"kind":"partAdded","id":"R3","to":"resistor"},
+            {"kind":"wiring"},
+            {"kind":"definitionAdded","name":"Unused"},
+        ]),
+    );
+    check(
+        &|v| {
+            let pins = v["nets"].as_object_mut().unwrap().remove("in").unwrap();
+            v["nets"]["bus"] = pins;
+        },
+        json!([{"kind":"netIds"}]),
+    );
+    // The format before unlimited limits: only the limit itself differs.
+    let mut v25: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ))
+    .unwrap();
+    v25["version"] = json!(25);
+    v25["parts"]["PI_V"]["parameters"]["max"] = json!(1);
+    let mut v26 = v25.clone();
+    v26["version"] = json!(26);
+    assert_eq!(
+        json!(inputs(&v26).0.changes_since(&inputs(&v25).0)),
+        json!([])
+    );
+    v26["parts"]["PI_V"]["parameters"]["max"] = json!("inf");
+    v26["parts"]["PI_V"]["parameters"]["min"] = json!("-inf");
+    assert_eq!(
+        json!(inputs(&v26).0.changes_since(&inputs(&v25).0)),
+        json!([
+            {"kind":"parameter","id":"PI_V","key":"max","from":1.0,"to":"inf"},
+            {"kind":"parameter","id":"PI_V","key":"min","from":"Imin","to":"-inf"},
+        ])
+    );
+}

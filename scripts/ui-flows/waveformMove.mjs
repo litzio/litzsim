@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { button, checkTrace, chooseFile, runAgain, start, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, chooseFile, chooseRun, openRuns, runAgain, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "파형 탭을 새 창으로 옮기고 주 창으로 돌려보내기";
 export const expected = "설정을 읽는 동안 눌러도, 저장 항목 128개가 찬 설치본에서도 새 창과 주 창에 그래프·커서·고른 이전 실행이 이어지고, 저장하지 못하면 한 번 알린다";
@@ -32,10 +32,9 @@ export async function run(page, work, log, expect) {
   };
 
   async function state(scope) {
-    const select = scope.getByRole("combobox", { name: "실행 기록" });
     return {
       graphs: await graphLabels(scope),
-      run: await select.inputValue(),
+      run: await runPicker(scope).getAttribute("data-run-id"),
       cursor: await button(scope, "커서").getAttribute("aria-pressed"),
     };
   }
@@ -49,7 +48,7 @@ export async function run(page, work, log, expect) {
     const region = popup.getByRole("region", { name: "LitzSim 파형 창" });
     await region.waitFor();
     await during?.(popup, region);
-    await expect(popup.getByRole("combobox", { name: "실행 기록" })).toBeVisible();
+    await expect(runPicker(popup)).toBeVisible();
     await popup.waitForTimeout(1500);
     return popup;
   }
@@ -60,7 +59,7 @@ export async function run(page, work, log, expect) {
     await popup.getByRole("menuitem", { name: "주 창으로 돌려보내기" }).click();
     await closed;
     const wave = page.getByRole("tabpanel", { name });
-    await expect(wave.getByRole("combobox", { name: "실행 기록" })).toBeVisible();
+    await expect(runPicker(wave)).toBeVisible();
     await page.waitForTimeout(1500);
     return wave;
   }
@@ -74,10 +73,11 @@ export async function run(page, work, log, expect) {
   let wave = page.getByRole("tabpanel", { name });
   log(await checkTrace(page, wave, log));
   await runAgain(circuit, wave);
-  const select = wave.getByRole("combobox", { name: "실행 기록" });
-  const runs = await select.locator("option").evaluateAll(options => options.map(option => option.value));
-  await select.selectOption(runs[1]);
-  await expect(select).toHaveValue(runs[1]);
+  const table = await openRuns(wave);
+  const runs = await table.locator("[data-run-id]").evaluateAll(rows => rows.map(row => row.dataset.runId));
+  await page.keyboard.press("Escape");
+  await chooseRun(wave, runs[1]);
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", runs[1]);
   await page.waitForTimeout(1000);
   // The last change goes out with the move, before its delayed save.
   await button(wave, "커서").click();

@@ -15,6 +15,8 @@ import {
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
+import { runSummary } from "./run-changes.js";
+import { RunPicker } from "./run-table.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -1221,9 +1223,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // A closed or unreachable editor cannot keep a working revision alive.
   useEffect(() => {
     if (!revisionFile) return undefined;
-    return watchCircuitRevision(adapter, revisionFile, (value, simulationRevision) => {
+    return watchCircuitRevision(adapter, revisionFile, (value, simulationRevision, editor = false) => {
       setRevision(known => known?.file === revisionFile && known.value === value && known.simulationRevision === simulationRevision
-        ? known : { file: revisionFile, value, simulationRevision });
+        && known.editor === editor ? known : { file: revisionFile, value, simulationRevision, editor });
     });
   }, [adapter, revisionFile]);
 
@@ -1294,6 +1296,23 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => { live.request += 1; };
   }, [restored, viewSettled, publication, attemptKey, adapter]);
 
+  /** Resolves to whether the name was saved. */
+  async function nameRun({ runId }, name) {
+    const shown = live.source;
+    try {
+      const response = await adapter.call("nameRun", { file: shown.file, runId, name });
+      if (live.closed) return true;
+      setError("");
+      setLoaded(state => (state?.source !== shown ? state : {
+        ...state, runs: state.runs.map(item => (item.runId === runId ? { ...item, name: response.name } : item)),
+      }));
+      return true;
+    } catch (failure) {
+      if (!live.closed) fail(failure);
+      return false;
+    }
+  }
+
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
     const current = live.run;
@@ -1319,9 +1338,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       });
       if (!confirmed || live.closed) return;
       await adapter.call("delete", request);
+      // The run after the deleted one no longer has a run to compare with.
+      const listed = await adapter.call("runs", { file: shown.file }).catch(() => null);
       if (live.closed || live.source !== shown) return;
       setError("");
-      const remaining = live.runs.filter(item => item.runId !== current.runId);
+      const remaining = (listed?.runs ?? live.runs).filter(item => item.runId !== current.runId);
       setLoaded(state => ({ ...state, source: shown, runs: remaining }));
       setChoice({ file: circuitFile, runId: defaultRun(remaining, shown.runId, circuitFile), attemptId });
     } catch (failure) {
@@ -1807,22 +1828,22 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   const choices = waveformChoices(runs, circuitFile);
-  const runOptions = choices.map(item => {
+  function describeRun(item) {
     const date = new Date(item.startedAt);
-    const time = date.toLocaleTimeString("ko-KR", runClock);
-    const day = date.toLocaleDateString("ko-KR", { month: "2-digit", day: "2-digit" });
     const status = waveformRunSelection(item, file, attempt).status;
     const state = status?.state ?? item.state;
     const size = status?.sizeBytes ?? item.sizeBytes;
-    const length = item.state === "completed" && item.timeRange
-      ? formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)
-      : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state];
     return {
-      value: item.runId,
-      label: [time, length, Number.isFinite(size) && formatValue(size, "B", 3), day, matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
-        item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean).join(" · "),
+      time: date.toLocaleTimeString("ko-KR", runClock),
+      day: date.toLocaleDateString("ko-KR", { month: "2-digit", day: "2-digit" }),
+      length: item.state === "completed" && item.timeRange
+        ? formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)
+        : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state],
+      size: Number.isFinite(size) ? formatValue(size, "B", 3) : undefined,
+      marks: [matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
+        item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean),
     };
-  });
+  }
   const editingIndex = graphs.findIndex(graph => graph.id === editing);
   // The core sends A as `from`, B as `to` and their differences; the screen only formats them.
   const readoutRows = tableCollapsed || readout?.summaryOnly ? [] : readout?.channels.map(series => {
@@ -1878,8 +1899,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const pickerWidth = headerWidth < 700 ? 224 : 274;
   const wideHeader = headerWidth >= WIDE_HEADER;
   const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
-  const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
-  const runDetail = [circuitFile ? fileName(circuitFile) : shownName, selectedRunLabel, circuitFile && runId].filter(Boolean).join(" · ");
+  const shownRun = choices.find(item => item.runId === runId);
+  const described = shownRun && !shownRun.waveFile ? describeRun(shownRun) : null;
+  const runText = described ? `${described.time} · ${runSummary(shownRun)}` : "";
+  const runDetail = [circuitFile ? fileName(circuitFile) : shownName, runText,
+    ...(described ? [described.length, described.size, described.day, ...described.marks] : []), circuitFile && runId].filter(Boolean).join(" · ");
   const hasSelection = Boolean(selected);
   const completion = run?.state === "completed" && !run.waveFile && (circuitFile ? !display.visible
     : (!display.finish && !display.active
@@ -1937,14 +1961,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
         }</HeaderDetail>
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
-          <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={value => {
-            requestedRun.current = null;
-            setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
-          }}
-            aria-describedby={hintId} style={{
-              width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem", minWidth: 0,
-              textOverflow: "ellipsis", paddingInlineStart: "var(--space-2)", paddingInlineEnd: "var(--space-6)",
-            }} />
+          <RunPicker ui={ui} adapter={adapter} text={runText} hintId={hintId} runs={choices} describe={describeRun} runId={runId}
+            circuit={{ file: revisionFile, value: circuitRevision, editor: Boolean(revision?.editor) }}
+            onName={nameRun} onChoose={value => {
+              requestedRun.current = null;
+              setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
+            }} style={{ width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem" }} />
         }</HeaderDetail>)}
       <div style={{ ...styles.toolbar, flex: "none" }} data-result-status="">
         <RunStatus ui={ui} run={progress} display={completion ? { ...display, finish: null } : display} waveform />
@@ -1977,7 +1999,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           {!wideHeader && <MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton>}
           {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
-              title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
+              title="고정한 실행은 자동 정리에서 빠집니다. 고정하지도 이름을 붙이지도 않은 실행은 회로마다 최근 10개만 남습니다."
               onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
             <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
@@ -2008,12 +2030,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-signal-group:enabled:hover { background: var(--id-color-surface-hover); cursor: pointer; }
       .litzsim-signal-group:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
-      .litzsim-wave-detail:has(select) > label { width: 100%; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
         border: var(--border-width) solid var(--id-color-border); border-radius: var(--id-radius-sm); box-shadow: var(--shadow-overlay); }
       .litzsim-wave-detail:hover .litzsim-wave-hint, .litzsim-wave-detail:focus-within .litzsim-wave-hint { visibility: visible; }
+      .litzsim-wave-detail:has(> [aria-expanded="true"]) .litzsim-wave-hint,
       .litzsim-wave-legend-label[aria-expanded="true"] .litzsim-wave-hint { visibility: hidden !important; }
       [data-graph] .litzsim-wave-danger { color: var(--id-color-text-muted); }
       [data-graph] .litzsim-wave-danger:hover, [data-graph] .litzsim-wave-danger:focus-visible { color: var(--id-color-danger); }
@@ -2025,6 +2047,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-wave-legend:has(.litzsim-wave-legend-label:focus-visible) .litzsim-wave-legend-label:not(:focus-visible) .litzsim-wave-hint {
         visibility: hidden;
       }
+      .litzsim-run-row { cursor: pointer; }
+      .litzsim-run-row:hover { background: var(--id-color-surface-hover); }
+      .litzsim-run-row[aria-selected="true"] { background: var(--id-color-surface-selected); }
+      .litzsim-run-row:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       .litzsim-wave-legend-label:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       [data-graph] canvas:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
     `}</style>
