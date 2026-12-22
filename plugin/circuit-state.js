@@ -11,7 +11,8 @@ import {
 // that already holds the recent circuit paths. Every install that showed a circuit has that
 // key, so a full storage still lets it be overwritten. Only the plugin host writes it, one
 // change at a time, so screens in several windows keep each other's entries. An old
-// per-circuit key is moved into the value when its circuit is used and is then deleted.
+// per-circuit key is moved into the value when its circuit is used. It is deleted only once
+// the value written holds what it held: a circuit left out for room keeps its old keys.
 export const STATE_KEY = "recentCircuitPaths";
 /** Circuits remembered; the least recently changed one goes first. */
 export const MAX_CIRCUITS = 32;
@@ -47,6 +48,9 @@ function fit(state) {
   return value;
 }
 
+/** Whether the value holds the circuit's view or result. */
+const holds = (value, file, kind) => value.circuits.some(entry => matches(entry, file) && entry[kind]);
+
 /** Put the circuit's changed entry first. An entry left with nothing to remember goes away. */
 function upsert(state, file, change) {
   const index = state.circuits.findIndex(entry => matches(entry, file));
@@ -80,12 +84,13 @@ export function circuitStates(storage) {
     return { ...circuitStateValue(stored), stored: stored !== undefined };
   }
 
-  // The view and result in the keys of earlier versions, and the keys to delete once moved.
+  // The view and result in the keys of earlier versions, and each key with what it held: it
+  // goes once the value written holds the circuit's view or result in its place.
   async function legacy(file) {
-    if (!storage) return { view: null, result: null, keys: [], fixed: null };
+    if (!storage) return { view: null, result: null, stale: [], fixed: null };
     const fixed = await storage.get(WAVE_VIEW_KEY);
     const plain = fixed && typeof fixed === "object" && !Array.isArray(fixed) ? fixed : null;
-    if (!file) return { view: plain, result: null, keys: [], fixed: null };
+    if (!file) return { view: plain, result: null, stale: [], fixed: null };
     const [viewKey, resultKey] = [circuitStorageKey(WAVE_VIEW_KEY, file), circuitStorageKey(RESULT_KEY, file)];
     const [scoped, stored] = await Promise.all([storage.get(viewKey), storage.get(resultKey)]);
     const own = sameFile(scoped?.file, file) && scoped.view != null ? scoped.view : null;
@@ -93,38 +98,70 @@ export function circuitStates(storage) {
     const pointer = resultPointer(stored);
     const result = pointer && sameFile(pointer.file, file) ? pointer : null;
     return {
-      view: own ?? adopted, result,
-      keys: [own && viewKey, result && resultKey].filter(Boolean), fixed: adopted,
+      view: own ?? adopted, result, fixed: adopted,
+      stale: [
+        own && { key: viewKey, raw: scoped, file, kind: "view", keep: waveViewSettings(own) },
+        result && { key: resultKey, raw: stored, file, kind: "result", keep: result },
+      ].filter(Boolean),
     };
   }
 
-  async function write(state, stale = []) {
+  async function remove(stale) {
+    const removed = [];
+    for (const old of stale) {
+      if (await storage.delete?.(old.key).then(() => true, () => false)) removed.push(old);
+    }
+    return removed;
+  }
+
+  // Old keys deleted to make room come back when the value still cannot be written. If one
+  // cannot, what it held stays in memory for the rest of this Host session.
+  async function putBack(removed) {
+    for (const old of removed) {
+      if (await storage.set(old.key, old.raw).then(() => true, () => false)) continue;
+      const key = memoryKey(old.file);
+      if (old.kind === "view" && !views.has(key)) remember(views, key, { file: old.file, view: old.keep });
+      if (old.kind === "result" && !results.has(key)) remember(results, key, old.keep);
+    }
+  }
+
+  // `changed` names the circuit a screen changed: when its entry alone is past the limit,
+  // nothing is written, and only that save fails.
+  async function write(state, stale = [], changed) {
     if (!storage) return null;
     const value = fit(state);
-    const remove = async () => {
-      for (const key of stale.splice(0)) await storage.delete?.(key).catch(() => {});
-    };
+    if (changed && !value.circuits.some(entry => matches(entry, changed.file))) {
+      throw new Error("The circuit's waveform settings are larger than the plugin storage allows.");
+    }
+    const moved = stale.filter(old => holds(value, old.file, old.kind));
     try {
       await storage.set(STATE_KEY, value);
     } catch (error) {
       // A full storage refuses a key it does not hold yet. The old keys moved into the value make room.
-      if (!stale.length || state.stored) throw error;
-      await remove();
-      await storage.set(STATE_KEY, value);
+      if (!moved.length || state.stored) throw error;
+      const removed = await remove(moved);
+      try {
+        await storage.set(STATE_KEY, value);
+      } catch (again) {
+        await putBack(removed);
+        throw again;
+      }
+      return value;
     }
-    await remove();
+    await remove(moved);
     return value;
   }
 
-  // A circuit without an entry may still have keys of earlier versions. Its entry takes
-  // their content, first or (for older circuits) last, and the keys go once it is written.
+  // A circuit without an entry may still have keys of earlier versions. Its entry takes their
+  // content. A screen's change puts it first; reading only moves it in last, where it never
+  // pushes out another circuit and is itself left out when there is no room.
   async function adopt(state, file, last = false) {
     if (state.circuits.some(entry => matches(entry, file))) return [];
     const old = await legacy(file);
     if (!old.view && !old.result) return [];
     const entry = { file: file ?? null, ...(old.view && { view: waveViewSettings(old.view) }), ...(old.result && { result: old.result }) };
     state.circuits = last ? [...state.circuits, entry] : [entry, ...state.circuits];
-    return old.keys;
+    return old.stale;
   }
 
   // One write covers every change to the same circuit queued before it starts.
@@ -145,7 +182,7 @@ export function circuitStates(storage) {
       if (kept) return Promise.resolve(kept.view);
       return serial(async () => {
         const state = await load();
-        const stale = await adopt(state, file);
+        const stale = await adopt(state, file, true);
         const view = state.circuits.find(entry => matches(entry, file))?.view;
         if (stale.length) await write(state, stale).catch(() => {});
         return view ? waveViewSettings(view) : null;
@@ -161,7 +198,7 @@ export function circuitStates(storage) {
         const state = await load();
         const stale = await adopt(state, file);
         upsert(state, file, entry => ({ ...entry, view: latest }));
-        const value = await write(state, stale);
+        const value = await write(state, stale, { file });
         return Boolean(value?.circuits.some(entry => matches(entry, file) && entry.view));
       }).catch(() => false);
     },
@@ -184,7 +221,7 @@ export function circuitStates(storage) {
         const state = await load();
         const stale = await adopt(state, result.file);
         upsert(state, result.file, entry => ({ ...entry, result: latest }));
-        const value = await write(state, stale);
+        const value = await write(state, stale, { file: result.file });
         return Boolean(value?.circuits.some(entry => matches(entry, result.file) && entry.result));
       }).catch(() => false);
     },
@@ -202,11 +239,13 @@ export function circuitStates(storage) {
         // Runs stay with the old path, so the chosen one does not follow.
         const view = waveViewSettings({ ...source, sourceKey: source.sourceKey === oldSource ? newSource : source.sourceKey, run: null });
         upsert(state, from, ({ view: _, ...entry }) => entry);
-        const stale = [...old?.keys ?? [], ...await adopt(state, to)];
+        // The old path's view key goes once the new path holds the view.
+        const moved = (old?.stale ?? []).map(key => (key.kind === "view" ? { ...key, file: to, keep: view } : key));
+        const stale = [...moved, ...await adopt(state, to)];
         upsert(state, to, entry => ({ ...entry, view }));
         views.delete(memoryKey(from));
         remember(views, memoryKey(to), { file: to, view });
-        await write(state, stale);
+        await write(state, stale, { file: to });
         // Keep the fileless view of earlier versions, without its association with the old path.
         if (old?.fixed) await storage.set(WAVE_VIEW_KEY, { ...old.fixed, sourceKey: newSource });
       });

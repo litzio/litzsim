@@ -1257,6 +1257,8 @@ function limitedStorage(entries = {}) {
   };
 }
 
+const storageCircuits = storage => storage.kept.get(STATE_KEY).circuits.map(entry => entry.file);
+
 test("per-circuit views stay within the storage limits, and a full storage recovers on update (#981)", async () => {
   const view = (name, label = name) => ({ graphs: [{ signals: [{ name, unit: "V", label }] }] });
   const name = value => value?.graphs[0].signals[0].name;
@@ -1302,6 +1304,74 @@ test("per-circuit views stay within the storage limits, and a full storage recov
   const crowded = limitedStorage({ ...noFixed, filler: 1 });
   assert.equal(await circuitStates(crowded).saveView(known, view("VK2")), true);
   assert.equal(name(await circuitStates(crowded).readView(known)), "VK2");
+
+  // 20 recent circuits whose old views and results together pass the value limit. The Host
+  // moves them in at its start; those left out for room keep their old keys, also after one of
+  // them is opened again and the Host restarts. No circuit loses its view or result.
+  const wide = i => ({ graphs: Array.from({ length: 8 }, (_, g) => ({ signals: Array.from({ length: 4 }, (_, s) => ({ name: `W${i}_${g}_${s}`, unit: "V", label: "출력 전압 측정 신호" })) })) });
+  const recents = Array.from({ length: 20 }, (_, i) => `C:/wide/c${i}.litzsim`);
+  const old = { recentCircuitPaths: recents };
+  recents.forEach((path, i) => Object.assign(old, {
+    [circuitStorageKey(WAVE_VIEW_KEY, path)]: { file: path, view: wide(i) },
+    [circuitStorageKey(RESULT_KEY, path)]: { file: path, runId: "r" + i, at: i },
+  }));
+  for (let i = 0; Object.keys(old).length < 128; i++) old[`waveformView:dead${i}`] = { file: `C:/gone/${i}.litzsim`, view: {} };
+  const wideStorage = limitedStorage(old);
+  const start = async () => {
+    const states = circuitStates(wideStorage);
+    await states.readPaths().then(paths => states.adoptAll(paths));
+    return states;
+  };
+  const everyCircuit = async () => {
+    const states = circuitStates(wideStorage);
+    return Promise.all(recents.map(async path => [name(await states.readView(path)), (await states.readResult(path))?.runId]));
+  };
+  const expected = recents.map((_, i) => [`W${i}_0_0`, "r" + i]);
+  await start();
+  const movedIn = storageCircuits(wideStorage);
+  assert.ok(movedIn.length > 0 && movedIn.length < 20, "only part of them fits");
+  assert.ok(Buffer.byteLength(JSON.stringify(wideStorage.kept.get(STATE_KEY))) <= MAX_STATE_BYTES);
+  const left = recents.filter(path => !movedIn.includes(path));
+  assert.ok(left.every(path => wideStorage.kept.has(circuitStorageKey(WAVE_VIEW_KEY, path)) && wideStorage.kept.has(circuitStorageKey(RESULT_KEY, path))));
+  assert.ok(movedIn.every(path => !wideStorage.kept.has(circuitStorageKey(WAVE_VIEW_KEY, path))), "the moved ones free their keys");
+  assert.equal(name(await circuitStates(wideStorage).readView(left.at(-1))), `W${recents.indexOf(left.at(-1))}_0_0`, "a circuit left out opens again");
+  await start();
+  assert.deepEqual(storageCircuits(wideStorage), movedIn, "opening it pushes no other circuit out");
+  assert.deepEqual(await everyCircuit(), expected);
+
+  // Review case: 32 circuits in use and a recent circuit with only an old key, opened in the editor alone.
+  const busy = limitedStorage({ [circuitStorageKey(WAVE_VIEW_KEY, file(40))]: { file: file(40), view: view("V40") } });
+  const busyHost = circuitStates(busy);
+  for (let i = 0; i < MAX_CIRCUITS; i++) await busyHost.saveView(file(i), view("V" + i));
+  await busyHost.writePaths([file(40)]);
+  const busyStart = circuitStates(busy);
+  await busyStart.readPaths().then(paths => busyStart.adoptAll(paths));
+  assert.equal(name(await circuitStates(busy).readView(file(40))), "V40", "after a restart");
+
+  // A view alone past the value limit fails by itself; the other circuits keep theirs.
+  const huge = { graphs: Array.from({ length: 16 }, (_, g) => ({ signals: Array.from({ length: 32 }, (_, s) => ({ name: `S${g}_${s}`.padEnd(120, "x"), unit: "V" })) })) };
+  assert.equal(await busyHost.saveView(file(50), huge), false);
+  assert.equal(storageCircuits(busy).length, MAX_CIRCUITS);
+  assert.equal(name(await circuitStates(busy).readView(file(1))), "V1");
+  assert.equal(name(await busyHost.readView(file(50))), "S0_0".padEnd(120, "x"), "this Host session still has it");
+
+  // When old keys were deleted to make room and the value is still refused, they come back;
+  // when they cannot, this Host session keeps what they held.
+  const lone = "C:/old/lone.litzsim";
+  const loneKeys = { [circuitStorageKey(WAVE_VIEW_KEY, lone)]: { file: lone, view: view("VL") }, [circuitStorageKey(RESULT_KEY, lone)]: { file: lone, runId: "rl", at: 1 } };
+  const refusing = (entries, refuse) => {
+    const store = limitedStorage(entries);
+    const set = store.set;
+    return Object.assign(store, { set: async (key, value) => { if (refuse(key)) throw new Error("disk"); return set(key, value); } });
+  };
+  const putBack = refusing(loneKeys, key => key === STATE_KEY);
+  assert.equal(name(await circuitStates(putBack).readView(lone)), "VL");
+  assert.deepEqual([...putBack.kept.keys()], Object.keys(loneKeys), "the old keys are written back");
+  const lost = refusing(loneKeys, () => true);
+  const lostHost = circuitStates(lost);
+  assert.equal(name(await lostHost.readView(lone)), "VL");
+  assert.equal(lost.kept.size, 0);
+  assert.deepEqual([name(await lostHost.readView(lone)), (await lostHost.readResult(lone))?.runId], ["VL", "rl"]);
 
   // Screens of two windows and the recent list write at the same time through one Host: none is lost.
   const sharedStorage = limitedStorage();
