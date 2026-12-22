@@ -640,6 +640,122 @@ fn power_stage_folds_keep_both_drawings_clean_with_ports_toward_their_wires() {
     }
 }
 
+/// Fold `ids` and return the circuit with the block expanded again, after
+/// checking that both keep every terminal of `original` on its net.
+fn fold_keeps_connections(original: &Document, ids: &[&str]) -> [Document; 2] {
+    let before = json!(original);
+    let folded = edit(
+        original,
+        None,
+        json!([{"op":"createSubcircuit","ids":ids,"name":"Fold"}]),
+    )
+    .unwrap_or_else(|error| panic!("{ids:?}: {error:?}"));
+    let folded = Document::from_bytes(&folded.to_bytes()).unwrap();
+    let after = json!(folded);
+    let block = after["parts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|id| before["parts"].get(id).is_none())
+        .unwrap();
+    let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":block}])).unwrap();
+    // A selected part whose ID a port took carries a suffix.
+    let connected = |sheet: &Document, prefix: &str| {
+        let mut groups = connections(sheet, prefix);
+        for pins in &mut groups {
+            for pin in pins.iter_mut() {
+                *pin = pin.replace("_inner.", ".");
+            }
+            pins.sort();
+        }
+        groups.sort();
+        groups
+    };
+    let expected = connected(&original.flatten().unwrap(), "");
+    let flat = folded.flatten().unwrap();
+    assert_eq!(connected(&flat, &format!("{block}/")), expected, "{ids:?}");
+    let flat = expanded.flatten().unwrap();
+    assert_eq!(connected(&flat, &format!("{block}_")), expected, "{ids:?}");
+    [folded, expanded]
+}
+
+#[test]
+fn folding_pieces_of_a_label_group_joins_them_at_one_port() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
+    let stop = 200.0 * source["simulation"]["timeStep_s"].as_f64().unwrap();
+    source["simulation"]["stopTime_s"] = json!(stop);
+    let original = document(&source);
+    let issues = |sheet: &Document| litzsim_core::layout::layout(sheet).unwrap().issues.len();
+
+    // Only the label iref joins the two reference inputs.
+    let ids = ["Error1", "Error2", "PI1", "PI2"];
+    let [folded, expanded] = fold_keeps_connections(&original, &ids);
+    let body = &json!(folded)["subcircuits"]["Fold"];
+    assert_eq!(
+        body["nets"]["reference_2"],
+        json!(["Error1.in1", "Error2.in1", "reference.p"])
+    );
+    assert_eq!(issues(&folded), 0);
+    assert_eq!(issues(&folded.scoped("Fold").unwrap()), 0);
+    assert_same_run(&folded, &expanded);
+
+    // The labels alone move inside, which splits the wires left outside; a
+    // net whose driver, one input and one label move; a whole file net.
+    for ids in [
+        &["Tag_iref_2", "Tag_iref_3"][..],
+        &["Iref", "Error2", "Tag_iref_1"],
+        &["Error1", "Tag_iref_2", "Error2"],
+    ] {
+        let [folded, _] = fold_keeps_connections(&original, ids);
+        run(&folded);
+    }
+
+    // The whole selection is unchanged when no wire can join the pieces.
+    let error = edit(
+        &original,
+        None,
+        json!([{"op":"createSubcircuit","ids":["Tag_vac_1","Tag_vac_2","Tag_vac_4"],"name":"Fold"}]),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Some("subcircuitLabelSplit"));
+    assert!(error.message.contains("vac"), "{}", error.message);
+}
+
+#[test]
+fn folding_everything_on_a_label_but_the_labels_keeps_each_example_connected() {
+    let mut folds = 0;
+    for example in [
+        "buck-analog-open-loop",
+        "buck-analog-pi",
+        "buck-dual-loop",
+        "buck-transfer-function",
+        "clllc-current-loop",
+        "control-signals-labels",
+        "digital-pwm-buck",
+        "interleaved-buck",
+        "pfc",
+    ] {
+        let path = format!(
+            "{}/../../examples/{example}.litzsim",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let original = Document::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        let stored = json!(original);
+        for group in connections(&original, "") {
+            let (labels, others): (Vec<_>, Vec<_>) = group
+                .iter()
+                .map(|pin| pin.split_once('.').unwrap().0)
+                .partition(|id| stored["parts"][id]["type"] == "label");
+            if labels.len() > 1 && others.len() > 1 {
+                fold_keeps_connections(&original, &others);
+                folds += 1;
+            }
+        }
+    }
+    assert!(folds > 20, "{folds}");
+}
+
 #[test]
 fn a_block_without_terminals_folds_again() {
     // A whole sheet folds into a block without ports, which leaves the next
