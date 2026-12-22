@@ -1080,9 +1080,13 @@ fn apply_batch(
                 }
             }
             .map(|()| {
-                edits
-                    .moved
-                    .retain(|_, place| clock_ref::head(place) != Some(id));
+                edits.moved.retain(|part, place| {
+                    let kept = clock_ref::head(place) != Some(id);
+                    if !kept {
+                        edits.deleted.insert(part.clone(), id.clone());
+                    }
+                    kept
+                });
                 edits.clocks.remove(id);
                 rerouted.retain(|p| !p.split_once('.').is_some_and(|(part, _)| part == id));
                 origins.remove(id.as_str());
@@ -1283,7 +1287,7 @@ fn apply_definition(
         .update_ports(name, &deleted, &renamed)
         .map_err(deleted_by)?;
     next.0
-        .follow_clock_paths(&document.0, name, &edits.moved)
+        .follow_clock_paths(&document.0, name, &edits.moved, &edits.deleted)
         .map_err(deleted_by)?;
     for op in ops {
         if let Operation::RenameClockInput {
@@ -1378,9 +1382,11 @@ struct EditPaths {
     /// The last import that could replace a definition.
     imported: Option<usize>,
     /// Edited definition only: each surviving original part to its path now,
-    /// the clock inputs needed before the edit under their new names, and the
-    /// assignments to blocks outside the definition.
+    /// each other one to the ID its deletion named, the clock inputs needed
+    /// before the edit under their new names, and the assignments to blocks
+    /// outside the definition.
     moved: BTreeMap<String, String>,
+    deleted: BTreeMap<String, String>,
     inputs: BTreeSet<String>,
     assignments: Vec<usize>,
 }

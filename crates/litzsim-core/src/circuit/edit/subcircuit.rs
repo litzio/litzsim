@@ -1334,7 +1334,20 @@ impl Circuit {
                 .map(|(id, _)| id),
         );
         let net_names = expanded_ids(id, self.nets.keys(), body.nets.keys());
-        let clock_inputs = block.clock_inputs.clone();
+        // Followers of a PWM inside the block follow its new ID on this sheet.
+        // A PWM in a nested block keeps the rest of its path.
+        let released = |reference: &str| {
+            let below = reference.strip_prefix(id)?.strip_prefix('/')?;
+            let head = clock_ref::head(below)?;
+            Some(clock_ref::with_head(below, &part_names[head]))
+        };
+        // The block itself can be one of them.
+        let mut clock_inputs = block.clock_inputs.clone();
+        for reference in clock_inputs.values_mut() {
+            if let Some(new) = released(reference) {
+                *reference = new;
+            }
+        }
         let names = InlineNames::Edit {
             parts: &part_names,
             nets: &net_names,
@@ -1355,14 +1368,8 @@ impl Circuit {
         self.parts.remove(id);
         self.layout.remove(id);
         self.layout.extend(layout);
-        // Followers of a PWM inside the block follow its new ID on this sheet.
-        // A PWM in a nested block keeps the rest of its path.
         for part in self.parts.values_mut() {
-            part.change_clock_references(|reference| {
-                let below = reference.strip_prefix(id)?.strip_prefix('/')?;
-                let head = clock_ref::head(below)?;
-                Some(clock_ref::with_head(below, &part_names[head]))
-            });
+            part.change_clock_references(released);
         }
         if let Some(existing) = &mut self.bends {
             existing.retain(|pin, _| !pin.split_once('.').is_some_and(|(part, _)| part == id));

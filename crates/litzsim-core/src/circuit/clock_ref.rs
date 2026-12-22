@@ -21,6 +21,11 @@ pub(super) fn input_name(reference: &str) -> Option<&str> {
     reference.strip_prefix('@')
 }
 
+/// Whether a reference has an `@` without a valid clock input name after it.
+fn malformed(reference: &str) -> bool {
+    input_name(reference).is_some_and(|name| !identifier(name))
+}
+
 fn input_reference(name: &str) -> String {
     format!("@{name}")
 }
@@ -454,6 +459,16 @@ impl Circuit {
             }
             return self.validate_block_inputs(&mut index);
         }
+        // A malformed name is wrong where it is written. Do not ask the blocks
+        // around that definition to supply it.
+        for (name, definition) in definitions {
+            let mut references = definition.parts.values().flat_map(Part::clock_references);
+            if references.any(malformed) {
+                self.body(name)?
+                    .validate_input_names(&mut index)
+                    .map_err(|error| super::subcircuit::in_definition(error, name))?;
+            }
+        }
         let mut missing: Option<(Error, String, String)> = None;
         for (prefix, id, part) in self.file_blocks() {
             let name = part.definition.as_deref().expect("block definition");
@@ -480,6 +495,22 @@ impl Circuit {
             return Err(error);
         }
         self.validate_block_inputs(&mut index)
+    }
+
+    fn validate_input_names(&self, index: &mut InputIndex<'_>) -> Result<(), Error> {
+        for (id, part) in &self.parts {
+            if let Some(name) = part.definition.as_deref() {
+                let inputs = index.of(name);
+                for (input, reference) in &part.clock_inputs {
+                    if malformed(reference) {
+                        self.validate_block_input(id, name, inputs, input, reference)?;
+                    }
+                }
+            } else if part.clock_references().any(malformed) {
+                self.validate_part_clock(id, part)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_block_inputs(&self, index: &mut InputIndex<'_>) -> Result<(), Error> {
@@ -726,12 +757,14 @@ impl Circuit {
     /// Follow parts that moved inside `definition`: every reference from
     /// another sheet that passes through it gets the part's new place.
     /// `before` still holds the file from before the edit, `moved` maps each
-    /// surviving old part ID to its place, and a missing one was deleted.
+    /// surviving old part ID to its place, and `deleted` maps each missing one
+    /// to the ID its deletion named.
     pub(super) fn follow_clock_paths(
         &mut self,
         before: &Self,
         definition: &str,
         moved: &BTreeMap<String, String>,
+        deleted: &BTreeMap<String, String>,
     ) -> Result<(), Error> {
         let mut lost = BTreeMap::<String, Vec<(String, String)>>::new();
         let mut follow = |prefix: &str, parts: &mut BTreeMap<String, Part>| {
@@ -766,6 +799,7 @@ impl Circuit {
                     changed.then(|| place.join("/"))
                 });
                 for id in removed.into_inner() {
+                    let id = deleted.get(&id).cloned().unwrap_or(id);
                     lost.entry(id).or_default().push((
                         user.clone(),
                         format!("{prefix}/parts/{}", pointer_token(user)),
