@@ -685,7 +685,6 @@ export async function activate({ storage } = {}) {
       ping: () => respond(invoke("ping")),
       parts: () => respond(interactive.invoke("parts")),
       create: payload => respond(invoke("create", payload)),
-      listExamples: () => respond(background.invoke("listExamples", { directory: examples })),
       exampleDrawings: ({ files }) => respond(exampleDrawings(background.invoke, examples, files)),
       createExample: ({ file, example }) => respond(invoke("createExample", { directory: examples, file, example })),
       inspect: payload => respond(interactive.invoke("inspect", payload)),

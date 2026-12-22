@@ -1,10 +1,72 @@
 import { repeatSettings } from "./compensator.js";
-import { failureText, isDiskDirty, openCircuitWaveform, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
+import { failureText, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
 import { activeRun, observeRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 // File-bound tabs keep the Host's exact spelling of the path.
 export function circuitTab(file) {
   return ["main", { file }];
+}
+
+// The start screen is the circuit screen's one tab without a file.
+export function startTab() {
+  return ["main"];
+}
+
+export const EXAMPLES_REQUEST_KEY = "showExamples";
+// A start tab that is still loading takes the request later; an older one is left behind.
+export const EXAMPLES_REQUEST_MS = 120_000;
+
+/**
+ * 예제… in a circuit tab: the start tab, open or not yet, shows its example cards. The
+ * request waits in the storage for a start tab that mounts later; an open one hears the
+ * signal. Resolves to whether the Host took the tab request.
+ */
+export async function openExamples(adapter, now = Date.now()) {
+  try {
+    await adapter.storage?.set(EXAMPLES_REQUEST_KEY, { at: now });
+  } catch { /* an open start tab still hears the signal */ }
+  postSignal(adapter.channel, { type: "showExamples" });
+  if (adapter.openStart()) return true;
+  await dropExamplesRequest(adapter.storage);
+  return false;
+}
+
+async function dropExamplesRequest(storage) {
+  try {
+    await storage?.delete?.(EXAMPLES_REQUEST_KEY);
+  } catch { /* the request expires on its own */ }
+}
+
+/**
+ * Calls `show` for a request made just before this start tab mounted and for each later
+ * one. Each request is taken once, so a start tab opened another time keeps its own view.
+ */
+export function watchExamplesRequests({ storage, channel }, show, now = Date.now) {
+  let live = true;
+  (async () => {
+    let stored;
+    try {
+      stored = await storage?.get(EXAMPLES_REQUEST_KEY);
+    } catch {
+      return;
+    }
+    if (!live || !stored) return;
+    const age = now() - stored.at;
+    await dropExamplesRequest(storage);
+    if (live && age >= 0 && age < EXAMPLES_REQUEST_MS) show();
+  })();
+  let unsubscribe;
+  try {
+    unsubscribe = channel?.subscribe?.(message => {
+      if (readSignal(message)?.type !== "showExamples") return;
+      dropExamplesRequest(storage);
+      show();
+    });
+  } catch { /* without the channel, only a newly opened start tab follows the button */ }
+  return () => {
+    live = false;
+    if (typeof unsubscribe === "function") unsubscribe();
+  };
 }
 
 export function waveformTab(file, { ifAbsent, preserveFocus } = {}) {

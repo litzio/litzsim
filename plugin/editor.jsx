@@ -1,5 +1,5 @@
 import React from "react";
-import { fileCommands, pickerStart, runCommands, runTuningCommand, saveCircuit } from "./editor-commands.js";
+import { fileCommands, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
@@ -371,7 +371,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const hasDefinitions = Object.keys(sheet?.rootDocument.subcircuits ?? {}).length > 0;
   // Keep the current circuit's list in place while its new exclusion states are queried.
   const configuredRecordings = hasDefinitions && inspection?.file === file ? inspection.data.configuredRecordings : null;
-  const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
   const [restoreVersion, setRestoreVersion] = useState(0);
@@ -717,15 +716,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   const ready = Boolean(sheet);
-  useEffect(() => {
-    if (!ready) return;
-    let live = true;
-    adapter.call("listExamples").then(result => {
-      if (live) setExamples(result.examples);
-    }, failure => { if (live) setError(failureText(failure)); });
-    return () => { live = false; };
-  }, [adapter, ready]);
-
+  // 예제… in a circuit tab asks the start tab, the only one without a file, for its examples.
+  const startTab = !fileOpen;
+  const [examplesRequest, setExamplesRequest] = useState(0);
+  useEffect(() => startTab ? watchExamplesRequests(adapter, () => setExamplesRequest(count => count + 1)) : undefined,
+    [adapter, startTab]);
   useEffect(() => {
     if (!ready) return undefined;
     let live = true;
@@ -1425,6 +1420,13 @@ export function Editor({ ui, adapter, fileOpen }) {
       }
       openCircuitTab(path);
     }, { switchCircuit: true });
+  }
+
+  // The start tab shows the example cards; this tab keeps its unsaved work.
+  function showExamples() {
+    openExamples(adapter).then(opened => {
+      if (!opened) setError("시작 화면을 열 수 없습니다. 작업 막대에서 LitzSim을 열어 예제를 고르세요.");
+    });
   }
 
   const { openCircuit, openCircuitTab } = fileCommands({ adapter, perform, setError,
@@ -2355,13 +2357,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const circuitActions = <>
     <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
     <ui.Button disabled={circuitActionPending} onClick={openCircuit}>열기…</ui.Button>
-    <div style={{ width: "8rem", minWidth: 0 }}>
-      <ui.Select label="예제…" hideLabel placeholder="예제…" value=""
-        disabled={circuitActionPending || !examples.length} onValueChange={createCircuit}
-        options={examples.map(({ file, title, description }) => ({
-          value: file, label: `${title} · ${description}`,
-        }))} />
-    </div>
+    <ui.Button disabled={circuitActionPending} onClick={showExamples}>예제…</ui.Button>
   </>;
 
   if (!sheet) {
@@ -2374,7 +2370,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         </div>
       </ui.ScreenLayout>;
     }
-    return <StartScreen ui={ui} adapter={adapter} pending={circuitActionPending} openError={error?.message}
+    return <StartScreen ui={ui} adapter={adapter} examplesRequest={examplesRequest} pending={circuitActionPending} openError={error?.message}
       collapsedExamples={panels.collapsedExamples}
       toggleExample={category => updatePanels(view => ({ collapsedExamples: toggleGroup(view.collapsedExamples, category) }))}
       createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}

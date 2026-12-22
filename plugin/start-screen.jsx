@@ -243,7 +243,7 @@ function RecentRuns({ ui, entry, openWave, stop, stopping }) {
   </section>;
 }
 
-export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleExample, pending,
+export function StartScreen({ ui, adapter, examplesRequest, openError, collapsedExamples, toggleExample, pending,
   createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
   const root = React.useRef(null);
   const { entries, error, queries, examples } = useRecents(adapter, root);
@@ -254,6 +254,17 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
   const [stopping, setStopping] = React.useState(null);
   const [actionError, setActionError] = React.useState("");
   const view = requestedView ?? (entries && (entries.length ? "recent" : "examples"));
+  const [seenRequest, setSeenRequest] = React.useState(examplesRequest);
+  // 예제… in a circuit tab. A search typed in the example view stays.
+  if (examplesRequest !== seenRequest) {
+    setSeenRequest(examplesRequest);
+    setView("examples");
+    if (view !== "examples") {
+      setQuery("");
+      setPicked("");
+      setActionError("");
+    }
+  }
   const isRecent = view === "recent";
   const filter = query.trim().toLowerCase();
   const matches = React.useCallback((...fields) => fields.join(" ").toLowerCase().includes(filter), [filter]);

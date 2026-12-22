@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { circuitTab, waveformTab, fileCommands, runCommands, saveCircuit } from "./editor-commands.js";
+import { EXAMPLES_REQUEST_KEY, EXAMPLES_REQUEST_MS, circuitTab, openExamples, startTab, watchExamplesRequests, waveformTab, fileCommands, runCommands, saveCircuit } from "./editor-commands.js";
 import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
@@ -1155,6 +1155,62 @@ test("the file picker starts in the open circuit's folder and routes the chosen 
   open();
   await task;
   assert.deepEqual(starts, ["C:\\Work\\deep", "C:\\Work\\deep", "C:\\Work\\deep", null]);
+});
+
+test("예제… sends an open or a later start tab to its examples once and leaves no request behind", async () => {
+  const storage = { ...memoryStorage(), delete: async key => { storage.kept.delete(key); } };
+  const listeners = new Set();
+  const channel = {
+    post: message => listeners.forEach(listener => listener(structuredClone(message))),
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+  const tabs = [];
+  let opens = true;
+  const button = { storage, channel, openStart: () => { tabs.push(startTab()); return opens; } };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  let now = 1000;
+
+  // An open start tab, whatever its view, follows the signal.
+  let shown = 0;
+  const stop = watchExamplesRequests({ storage, channel }, () => shown++, () => now);
+  assert.equal(await openExamples(button, now), true);
+  await settle();
+  assert.equal(shown, 1);
+  assert.deepEqual(tabs, [["main"]]);
+  assert.equal(storage.kept.has(EXAMPLES_REQUEST_KEY), false);
+  stop();
+  channel.post({ type: "showExamples" });
+  assert.equal(shown, 1);
+
+  // A closed start tab opens later and finds the request; a tab opened another time does not.
+  assert.equal(await openExamples(button, now), true);
+  now += EXAMPLES_REQUEST_MS - 1;
+  shown = 0;
+  watchExamplesRequests({ storage }, () => shown++, () => now)();
+  await settle();
+  assert.equal(shown, 0, "an unmounted tab ignores its own late read");
+  watchExamplesRequests({ storage }, () => shown++, () => now);
+  await settle();
+  assert.equal(shown, 1);
+  watchExamplesRequests({ storage }, () => shown++, () => now);
+  await settle();
+  assert.equal(shown, 1);
+
+  await openExamples(button, now);
+  now += EXAMPLES_REQUEST_MS;
+  watchExamplesRequests({ storage }, () => shown++, () => now);
+  await settle();
+  assert.equal(shown, 1, "a request older than a slow load is dropped");
+  assert.equal(storage.kept.has(EXAMPLES_REQUEST_KEY), false);
+
+  // A refused tab keeps no request for a start tab opened later.
+  opens = false;
+  assert.equal(await openExamples(button, now), false);
+  assert.equal(storage.kept.has(EXAMPLES_REQUEST_KEY), false);
+  // A Host without storage or channel still opens the tab.
+  opens = true;
+  assert.equal(await openExamples({ openStart: button.openStart }, now), true);
+  assert.equal(tabs.length, 5);
 });
 
 test("progress opens a missing waveform tab once after publication or completion", async () => {

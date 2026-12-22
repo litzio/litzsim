@@ -7,8 +7,8 @@ use crate::circuit::subcircuit::{
     is_port,
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
-use crate::circuit::{Part, identifier, variables};
-use crate::layout::Wires;
+use crate::circuit::{PORT_SIDES, Part, identifier, variables};
+use crate::layout::{self, Rect, Wires};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,11 +40,7 @@ impl Document {
         Ok(self.0.require_definition(name)?.source.as_ref())
     }
 
-    pub(super) fn create_subcircuit(
-        &mut self,
-        ids: &[String],
-        name: &str,
-    ) -> Result<BTreeMap<String, String>, Error> {
+    pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<Fold, Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
             let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
             error.reason = Some("invalidSubcircuitName");
@@ -238,52 +234,114 @@ impl Document {
             inner.rename(id, &replacement)?;
             selected_names.insert(id.clone(), replacement);
         }
-        // With fixed wires, keep new ports outside the selected symbols.
-        let anchors = (!inner.routes.is_empty()).then(|| {
-            let left = inner.layout.values().map(|at| at.x).min().unwrap();
-            let right = inner.layout.values().map(|at| at.x).max().unwrap();
-            (
-                left,
-                right,
-                crate::circuit::pin_positions(&inner.parts, &inner.layout),
-            )
-        });
-        let mut occupied = BTreeSet::new();
+        // Keep new ports outside the selected symbols, each on the row or
+        // column of the selected terminal nearest to its side.
+        let inner_pins = crate::circuit::pin_positions(&inner.parts, &inner.layout);
+        let outer_pins = crate::circuit::pin_positions(&self.0.parts, &self.0.layout);
+        // A selection without a crossing net gets no port, and one without
+        // terminals, such as a block that has none, has no extent to measure.
+        let mut extent = None;
+        let mut occupied = Vec::new();
         for (resolved, cut) in cuts {
             let Some((local, external)) = cut.inner.zip(cut.outer) else {
                 continue;
             };
             let local = cut.fixed.unwrap_or(local);
+            let extent = extent.get_or_insert_with(|| Extent::of(&inner, &inner_pins));
             let net = &connections.nets[resolved];
+            let selected_pins = || inner.nets[local].iter().map(|pin| inner_pins[pin]);
             let (kind, side) = if net.flow.is_signal() {
                 if net.flow.output.is_some_and(inside) {
-                    (PartKind::OutputPort, "right")
+                    (PartKind::OutputPort, 1)
                 } else {
-                    (PartKind::InputPort, "left")
+                    (PartKind::InputPort, 0)
                 }
             } else {
-                (PartKind::Port, "left")
+                let outside = outer_nets[cut.fixed.unwrap_or(external)]
+                    .iter()
+                    .map(|pin| outer_pins[pin]);
+                (PartKind::Port, extent.facing(outside, selected_pins()))
             };
-            let at = &inner.nets[local][0];
-            let mut position = inner.layout[at.split_once('.').expect("terminal").0];
-            if let Some((left, right, pins)) = &anchors {
-                position.x = if side == "left" { *left } else { *right };
-                position.y = i32::try_from(pins[at][1]).unwrap_or(position.y);
+            let range = || Error::invalid(external, "Port outside the grid range");
+            let anchor = inner.nets[local]
+                .iter()
+                .min_by_key(|pin| {
+                    let [x, y] = inner_pins[*pin];
+                    match side {
+                        0 => (x, y),
+                        1 => (-x, y),
+                        2 => (y, x),
+                        _ => (-y, x),
+                    }
+                })
+                .expect("crossing net has a selected terminal");
+            // A wire enters a terminal along its lead, which leaves the
+            // symbol through the nearest edge of its box. When the lead runs
+            // along the port's side, come in one cell beyond the terminal.
+            let pin = inner_pins[anchor];
+            let id = anchor.split_once('.').expect("terminal").0;
+            let owner = inner.layout[id];
+            let drawn = layout::symbol_box(&inner.parts[id], owner);
+            let gap = |axis: usize| {
+                let at = pin[axis] * layout::GRID_PITCH;
+                [at - drawn.min[axis], drawn.max[axis] - at]
+            };
+            let nearest = [0, 1].map(|axis| gap(axis).into_iter().min().expect("two edges"));
+            let mut lead = [pin[0] - i64::from(owner.x), pin[1] - i64::from(owner.y)];
+            if nearest[0] != nearest[1] {
+                let axis = usize::from(nearest[1] < nearest[0]);
+                let [before, after] = gap(axis);
+                lead[axis] = if before < after { -1 } else { 1 };
+                lead[1 - axis] = 0;
+            } else if lead[0] != 0 && lead[1] != 0 {
+                lead[usize::from(owner.rotation.unwrap_or_default() % 180 == 0)] = 0;
             }
-            // Without fixed wires, ports on the same side can share a row in different columns.
-            let x = position
-                .x
-                .saturating_add(if side == "left" { -4 } else { 4 });
-            while !occupied.insert((side, x, position.y)) {
-                position.y = position
-                    .y
-                    .checked_add(2)
-                    .ok_or_else(|| Error::invalid(external, "Port outside the grid range"))?;
-            }
+            let axis = usize::from(side < 2);
+            let across = extent.clear[side];
+            let preferred = pin[axis] + lead[axis].signum();
+            // Prefer a place whose straight run to the terminal crosses no
+            // other selected symbol and no other net's terminal. Ports on one
+            // side stay two cells apart for their names.
+            let run = |along: i64| {
+                let mut ends = [[along; 2]; 2];
+                ends[0][1 - axis] = i64::from(across) + if side % 2 == 0 { 1 } else { -1 };
+                ends[1][1 - axis] = pin[1 - axis];
+                ends
+            };
+            let scene = |at: [i64; 2]| at.map(|n| n * layout::GRID_PITCH);
+            let clear = |along: i64| {
+                let [from, to] = run(along);
+                let wire = Rect::between(scene(from), scene(to));
+                let grid = Rect::between(from, to);
+                extent.boxes.iter().all(|drawn| {
+                    wire.intersection(*drawn)
+                        .is_none_or(|touch| touch.min == scene(pin) && touch.max == scene(pin))
+                }) && inner_pins.iter().all(|(other, at)| {
+                    inner.nets[local].contains(other)
+                        || grid.intersection(Rect::point(*at)).is_none()
+                })
+            };
+            let free = |along: i64| {
+                occupied.iter().all(|&(other, taken): &(usize, i64)| {
+                    other != side || (taken - along).abs() >= 2
+                })
+            };
+            let along = [preferred, pin[axis]]
+                .into_iter()
+                .chain((1..=4).flat_map(|step| [preferred + step, preferred - step]))
+                .find(|&along| free(along) && clear(along))
+                .or_else(|| {
+                    (0..)
+                        .map(|step| preferred + 2 * step)
+                        .find(|&along| free(along))
+                })
+                .expect("a free place");
+            occupied.push((side, along));
+            let along = i32::try_from(along).map_err(|_| range())?;
             let part = Part {
                 kind: kind.into(),
                 definition: None,
-                parameters: BTreeMap::from([("side".into(), side.into())]),
+                parameters: BTreeMap::from([("side".into(), PORT_SIDES[side].into())]),
                 record: Default::default(),
                 show_name: None,
                 show_value: None,
@@ -293,9 +351,13 @@ impl Document {
             inner.layout.insert(
                 external.to_owned(),
                 Placement {
-                    x,
-                    y: position.y,
-                    ..Default::default()
+                    x: if side < 2 { across } else { along },
+                    y: if side < 2 { along } else { across },
+                    // An electrical port's lead points right; turn it inward.
+                    rotation: (kind == PartKind::Port)
+                        .then_some([0, 180, 90, 270][side])
+                        .filter(|&turn| turn != 0),
+                    mirror: None,
                 },
             );
             inner.parts.insert(external.to_owned(), part);
@@ -331,7 +393,7 @@ impl Document {
         circuit.nets = outer_nets;
         circuit.layout.insert(block.clone(), center);
         circuit.parts.insert(
-            block,
+            block.clone(),
             Part {
                 kind: PartKind::Subcircuit.into(),
                 definition: Some(name.into()),
@@ -343,30 +405,72 @@ impl Document {
                 block: Some(geometry),
             },
         );
-        Ok(selected_names)
+        let (home, spots) = clear_spots(circuit, &block);
+        if let Some(at) = spots.first() {
+            circuit.layout.insert(block.clone(), *at);
+        }
+        Ok(Fold {
+            selected_names,
+            block,
+            home,
+            spots,
+        })
+    }
+
+    /// Without fixed wires nothing has to be rebuilt. Keep the port distance
+    /// and the block position whose drawings add the fewest diagnostics, the
+    /// earlier candidate first.
+    pub(super) fn settle_fold(
+        &mut self,
+        before: &Document,
+        name: &str,
+        fold: &Fold,
+    ) -> Result<(), Error> {
+        let ports = fold_ports(self.0.require_definition(name)?);
+        let mut least = None;
+        for offset in [0, 2, 4] {
+            let mut body = self.0.require_definition(name)?.clone();
+            widen(&mut body, &ports, offset);
+            let mut candidate = self.clone();
+            candidate.0.definitions_mut().insert(name.into(), body);
+            let issues = layout::layout(&candidate.scoped(name)?)?.issues.len();
+            if least.as_ref().is_none_or(|(fewest, _)| issues < *fewest) {
+                least = Some((issues, candidate));
+            }
+            if issues == 0 {
+                break;
+            }
+        }
+        *self = least.expect("at least one port distance").1;
+        self.0.refresh_blocks();
+
+        let mut known = None;
+        let mut least = None;
+        for &spot in fold.home.iter().chain(&fold.spots) {
+            self.0.layout.insert(fold.block.clone(), spot);
+            let added = added_issues(self, before, &mut known)?;
+            if least.is_none_or(|(fewest, _)| added < fewest) {
+                least = Some((added, spot));
+            }
+            if added == 0 {
+                break;
+            }
+        }
+        if let Some((_, spot)) = least {
+            self.0.layout.insert(fold.block.clone(), spot);
+        }
+        Ok(())
     }
 
     pub(super) fn route_fold(
         &mut self,
         before: &Document,
         name: &str,
-        selected_names: &BTreeMap<String, String>,
+        fold: &Fold,
         yielded: &mut routes::Yielded,
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
-        let body = self.0.require_definition(name)?;
-        let mut ports: Vec<_> = body
-            .parts
-            .iter()
-            .filter(|(_, part)| is_port(&part.kind))
-            .map(|(id, part)| {
-                (
-                    part.parameters["side"] == "right",
-                    body.layout[id].y,
-                    id.clone(),
-                )
-            })
-            .collect();
-        ports.sort();
+        let selected_names = &fold.selected_names;
+        let ports = fold_ports(self.0.require_definition(name)?);
         // Try moving the ports farther out before changing their order.
         // Swapping neighbors also changes the corresponding block pins.
         let wider = [0, 2, 4].into_iter().map(|offset| (offset, None));
@@ -375,6 +479,7 @@ impl Document {
             .filter(|p| p[0].0 == p[1].0)
             .map(|p| (2, Some(p)));
         let mut first_error = None;
+        let mut known = None;
         // Only accept automatic failures at the original placement after
         // exhausting all placements with and without fixed wire release.
         use routes::Routing;
@@ -412,13 +517,12 @@ impl Document {
                 }
                 let mut candidate = self.clone();
                 let def = candidate.0.definitions_mut().get_mut(name).unwrap();
-                for (right, _, id) in &ports {
-                    let at = def.layout.get_mut(id).unwrap();
-                    at.x = at.x.saturating_add(if *right { offset } else { -offset });
-                }
+                widen(def, &ports, offset);
                 if let Some(pair) = swap {
-                    def.layout.get_mut(&pair[0].2).unwrap().y = pair[1].1;
-                    def.layout.get_mut(&pair[1].2).unwrap().y = pair[0].1;
+                    for (port, other) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+                        let at = def.layout.get_mut(&port.2).unwrap();
+                        *(if port.0 < 2 { &mut at.y } else { &mut at.x }) = other.1;
+                    }
                 }
                 candidate.0.refresh_blocks();
                 let mut body = candidate.scoped(name)?;
@@ -430,14 +534,50 @@ impl Document {
                     Err(e) => (in_definition(e, name), &mut inner_error),
                     Ok(inside) => {
                         candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
-                        match route(&mut candidate, routes::RouteEdit::Other, &mut trial) {
-                            Ok(outside) => {
-                                yielded.extend(trial);
-                                *self = candidate;
-                                return Ok((inside, outside));
-                            }
-                            Err(e) => (e, &mut outer_error),
+                        // The same ports give the same block, so only its
+                        // position is left to try, and only while no fixed
+                        // wire has to give way. Each other port order keeps
+                        // the nearest position with room.
+                        let mut places = Vec::new();
+                        if offset == 0 && swap.is_none() && !allow {
+                            places.extend(fold.home.iter().chain(&fold.spots));
                         }
+                        if places.is_empty() {
+                            places.push(candidate.0.layout[&fold.block]);
+                        }
+                        let several = places.len() > 1;
+                        let mut failure = None;
+                        let mut routed = None;
+                        for spot in places {
+                            let mut moved = candidate.clone();
+                            moved.0.layout.insert(fold.block.clone(), spot);
+                            match route(&mut moved, routes::RouteEdit::Other, &mut trial) {
+                                // With other positions left, one whose drawing
+                                // gains a diagnostic waits for a clean one.
+                                Ok(outside) => {
+                                    if several && added_issues(&moved, before, &mut known)? > 0 {
+                                        routed.get_or_insert((moved, outside));
+                                        continue;
+                                    }
+                                    routed = Some((moved, outside));
+                                    break;
+                                }
+                                Err(e) => {
+                                    let routing =
+                                        matches!(e.reason, Some("routeFailed" | "routeConflict"));
+                                    failure.get_or_insert(e);
+                                    if !routing {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((moved, outside)) = routed {
+                            yielded.extend(trial);
+                            *self = moved;
+                            return Ok((inside, outside));
+                        }
+                        (failure.expect("the preferred position"), &mut outer_error)
                     }
                 };
                 if !matches!(error.reason, Some("routeFailed" | "routeConflict")) {
@@ -452,6 +592,47 @@ impl Document {
         }
         Err(first_error.unwrap())
     }
+}
+
+/// A definition's ports as (side, place along that side, ID), in block order.
+fn fold_ports(body: &Subcircuit) -> Vec<(usize, i32, String)> {
+    let mut ports: Vec<_> = body
+        .parts
+        .iter()
+        .filter(|(_, part)| is_port(&part.kind))
+        .map(|(id, part)| {
+            let side = PORT_SIDES
+                .iter()
+                .position(|side| part.parameters["side"] == *side)
+                .expect("validated side");
+            let at = body.layout[id];
+            (side, if side < 2 { at.y } else { at.x }, id.clone())
+        })
+        .collect();
+    ports.sort();
+    ports
+}
+
+/// Move every port `offset` cells farther out from the body.
+fn widen(body: &mut Subcircuit, ports: &[(usize, i32, String)], offset: i32) {
+    for (side, _, id) in ports {
+        let at = body.layout.get_mut(id).unwrap();
+        let across = if *side < 2 { &mut at.x } else { &mut at.y };
+        *across = across.saturating_add(if side % 2 == 1 { offset } else { -offset });
+    }
+}
+
+/// A selection just folded into a block, before its drawings are checked.
+#[derive(Default)]
+pub(super) struct Fold {
+    /// Selected part IDs and their IDs inside the definition, with fixed wires.
+    pub(super) selected_names: BTreeMap<String, String>,
+    pub(super) block: String,
+    /// Where the selection was, while nothing is under the block there but
+    /// it lacks room around it.
+    pub(super) home: Option<Placement>,
+    /// Candidate positions with room around the block, the nearest first.
+    pub(super) spots: Vec<Placement>,
 }
 
 #[derive(Default)]
@@ -503,6 +684,339 @@ fn check_fixed_cuts(
         }
     }
     Ok(())
+}
+
+/// The selection as its new ports see it, in grid units.
+struct Extent {
+    /// The box around the selected terminals.
+    pins: [[i64; 2]; 2],
+    /// Where a port on each side clears the selected symbols: the column of
+    /// a left or right port and the row of a top or bottom one.
+    clear: [i32; 4],
+    /// The selected symbols' boxes in scene units.
+    boxes: Vec<Rect>,
+}
+
+impl Extent {
+    /// `pins` holds a terminal: a crossing net has one in the selection.
+    fn of(body: &Circuit, pins: &BTreeMap<String, [i64; 2]>) -> Self {
+        let span = |axis: usize| {
+            let values = pins.values().map(|at| at[axis]);
+            [values.clone().min(), values.max()].map(|end| end.expect("a selected terminal"))
+        };
+        let ([left, right], [top, bottom]) = (span(0), span(1));
+        let pitch = layout::GRID_PITCH;
+        let mut clear = [i32::MAX, i32::MIN, i32::MAX, i32::MIN];
+        let mut boxes = Vec::new();
+        for (id, part) in &body.parts {
+            let at = body.layout[id];
+            let drawn = layout::symbol_box(part, at);
+            boxes.push(drawn);
+            for (side, center) in [(0, at.x), (1, at.x), (2, at.y), (3, at.y)] {
+                let axis = side / 2;
+                // Four cells from the outermost centre, as a part with unit
+                // leads needs, or two cells from a wider symbol's edge.
+                clear[side] = if side % 2 == 0 {
+                    let edge = drawn.min[axis].div_euclid(pitch) - 2;
+                    clear[side].min(center.saturating_sub(4).min(saturate(edge)))
+                } else {
+                    let edge = -(-drawn.max[axis]).div_euclid(pitch) + 2;
+                    clear[side].max(center.saturating_add(4).max(saturate(edge)))
+                };
+            }
+        }
+        Self {
+            pins: [[left, top], [right, bottom]],
+            clear,
+            boxes,
+        }
+    }
+
+    /// The side where most of a crossing net's outside terminals lie. Each
+    /// votes for the longer axis of its offset from the selected terminals'
+    /// box. Without a majority the port takes the box edge nearest to the
+    /// net's selected terminals, so a rail passing by leaves on its own side.
+    fn facing(
+        &self,
+        outside: impl Iterator<Item = [i64; 2]>,
+        selected: impl Iterator<Item = [i64; 2]>,
+    ) -> usize {
+        let [min, max] = self.pins;
+        let mut votes = [0usize; 4];
+        for at in outside {
+            let [dx, dy] = [0, 1].map(|axis| at[axis] - at[axis].clamp(min[axis], max[axis]));
+            if dx != 0 || dy != 0 {
+                let side = if dx.abs() >= dy.abs() {
+                    usize::from(dx > 0)
+                } else {
+                    2 + usize::from(dy > 0)
+                };
+                votes[side] += 1;
+            }
+        }
+        let most = votes.into_iter().max().unwrap();
+        let leading = |side: usize| votes[side] == most;
+        if let [side] = (0..4).filter(|&side| leading(side)).collect::<Vec<_>>()[..] {
+            return side;
+        }
+        // A net that leaves both ways along one axis passes the selection by;
+        // its port goes on one of the two sides along that pass.
+        let passes = [leading(0) && leading(1), leading(2) && leading(3)];
+        let admitted = |side: usize| match passes {
+            [true, false] => side >= 2,
+            [false, true] => side < 2,
+            _ => leading(side),
+        };
+        let mut depth = [0; 4];
+        for at in selected {
+            depth[0] += at[0] - min[0];
+            depth[1] += max[0] - at[0];
+            depth[2] += at[1] - min[1];
+            depth[3] += max[1] - at[1];
+        }
+        (0..4)
+            .filter(|&side| admitted(side))
+            .min_by_key(|&side| (depth[side], side))
+            .expect("a tie has at least two sides")
+    }
+}
+
+/// How many of a sheet's diagnostics were not there before the fold. `known`
+/// keeps the earlier ones once a comparison needed them.
+fn added_issues(
+    sheet: &Document,
+    before: &Document,
+    known: &mut Option<Vec<layout::Issue>>,
+) -> Result<usize, Error> {
+    let issues = layout::layout(sheet)?.issues;
+    if issues.is_empty() {
+        return Ok(0);
+    }
+    if known.is_none() {
+        *known = Some(layout::layout(before)?.issues);
+    }
+    let old = known.as_ref().expect("issues before the fold");
+    Ok(issues
+        .iter()
+        .filter(|issue| {
+            !old.iter()
+                .any(|was| was.code == issue.code && was.targets == issue.targets)
+        })
+        .count())
+}
+
+fn saturate(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// Where a new block can go: positions around its own where its symbol clears
+/// the sheet's other symbols and the fixed wires that do not end on it, and
+/// where none of its terminals lands on another net's terminal. The nearest
+/// with room comes first, then the one with the shortest wires to its
+/// terminals, then the nearest ones at least two cells away from every earlier
+/// candidate. Its own position is returned apart while it only lacks room.
+/// Without either, the candidates are the nearest positions past the sheet.
+fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placement>) {
+    const COUNT: usize = 5;
+    const REACH: i32 = 24;
+    let pitch = layout::GRID_PITCH;
+    let scene = |at: [i64; 2]| at.map(|n| n * pitch);
+    let part = &circuit.parts[block];
+    let origin = circuit.layout[block];
+    let home = layout::symbol_box(part, origin);
+    let boxes: Vec<_> = circuit
+        .parts
+        .iter()
+        .filter(|(id, _)| *id != block)
+        .map(|(id, part)| {
+            let at = circuit.layout.get(id).copied().unwrap_or_default();
+            layout::symbol_box(part, at)
+        })
+        .collect();
+    let positions = crate::circuit::pin_positions(&circuit.parts, &circuit.layout);
+    let prefix = format!("{block}.");
+    // Every other terminal with its net, and each block terminal with its
+    // lead direction and the terminals it will be wired to.
+    let mut taken = BTreeMap::<_, Vec<_>>::new();
+    let mut own = Vec::new();
+    let mut loose: BTreeSet<_> = positions.keys().map(String::as_str).collect();
+    let [half_width, half_height] = part.block.as_ref().expect("block geometry").half;
+    for (net, pins) in &circuit.nets {
+        let (mine, others): (Vec<_>, Vec<_>) =
+            pins.iter().partition(|pin| pin.starts_with(&prefix));
+        let targets: Vec<_> = others.iter().map(|pin| positions[*pin]).collect();
+        for pin in pins {
+            loose.remove(pin.as_str());
+        }
+        for at in &targets {
+            taken.entry(*at).or_default().push(Some(net));
+        }
+        for pin in mine {
+            let at = positions[pin];
+            let [x, y] = [at[0] - i64::from(origin.x), at[1] - i64::from(origin.y)];
+            let lead = if x.abs() > half_width.into() {
+                [x.signum(), 0]
+            } else {
+                debug_assert!(y.abs() > half_height.into());
+                [0, y.signum()]
+            };
+            own.push((at, lead, Some(net), targets.clone()));
+        }
+    }
+    for pin in loose {
+        if !pin.starts_with(&prefix) {
+            taken.entry(positions[pin]).or_default().push(None);
+        }
+    }
+    // The fold has not rebuilt the fixed wires yet. A net left inside has
+    // none any more. A net that now ends on the block keeps the rest of its
+    // tree, so a new position stays off it, but the block's own position
+    // only has to clear the other nets.
+    let wires = |own: bool| -> Vec<_> {
+        circuit
+            .routes
+            .iter()
+            .filter(|(net, _)| {
+                circuit
+                    .nets
+                    .get(*net)
+                    .is_some_and(|pins| own || !pins.iter().any(|pin| pin.starts_with(&prefix)))
+            })
+            .flat_map(|(_, tree)| {
+                tree.edges
+                    .iter()
+                    .map(|&[a, b]| Rect::between(scene(tree.points[a]), scene(tree.points[b])))
+            })
+            .collect()
+    };
+    let (kept, foreign) = (wires(true), wires(false));
+    // Half a cell of margin leaves room for the captions around a symbol and
+    // a whole cell for the block's own name above it. A side with terminals
+    // needs a free cell for each wire to leave, and a left or right side the
+    // width of the terminal names drawn beyond it.
+    let mut margin = [pitch / 2, pitch / 2, pitch, pitch / 2];
+    for (pin, at) in positions.iter().filter(|(pin, _)| pin.starts_with(&prefix)) {
+        let [x, y] = [at[0] - i64::from(origin.x), at[1] - i64::from(origin.y)];
+        let text = 8 * pin[prefix.len()..].chars().count() as i64 + 12;
+        let (side, room) = if x.abs() > half_width.into() {
+            (usize::from(x > 0), pitch.max(text))
+        } else {
+            (2 + usize::from(y > 0), pitch)
+        };
+        margin[side] = margin[side].max(room);
+    }
+    let moved = |at: [i64; 2], by: [i64; 2]| [at[0] + by[0], at[1] + by[1]];
+    let fits = |[dx, dy]: [i32; 2], margin: [i64; 4], wires: &[Rect]| {
+        let shift = [i64::from(dx) * pitch, i64::from(dy) * pitch];
+        let grown = Rect {
+            min: moved(home.min, [shift[0] - margin[0], shift[1] - margin[2]]),
+            max: moved(home.max, [shift[0] + margin[1], shift[1] + margin[3]]),
+        };
+        let body = Rect {
+            min: moved(home.min, shift),
+            max: moved(home.max, shift),
+        };
+        boxes.iter().all(|other| grown.overlap(*other).is_none())
+            && wires.iter().all(|wire| body.intersection(*wire).is_none())
+            && own.iter().all(|(at, _, net, _)| {
+                taken
+                    .get(&moved(*at, [dx.into(), dy.into()]))
+                    .is_none_or(|others| others.iter().all(|other| other == net))
+            })
+    };
+    let mut clear: Vec<_> = (-REACH..=REACH)
+        .flat_map(|dy| (-REACH..=REACH).map(move |dx| [dx, dy]))
+        .filter(|&spot| fits(spot, margin, &kept))
+        .filter(|&[dx, dy]| {
+            origin.x.checked_add(dx).is_some() && origin.y.checked_add(dy).is_some()
+        })
+        .collect();
+    clear.sort_by_key(|&[dx, dy]| (dx * dx + dy * dy, dy.abs(), dy, dx));
+    let stays = || fits([0, 0], [0; 4], &foreign);
+    // A crowded sheet has no room within reach and may not even leave the
+    // block's own position free. Only then look past the sheet's edge:
+    // straight out each way, one cell beyond every other symbol, kept wire
+    // and terminal.
+    if clear.is_empty() && !stays() {
+        let drawn = boxes.iter().chain(&kept).copied();
+        let pins = taken.keys().map(|at| Rect::point(scene(*at)));
+        if let Some(sheet) = drawn.chain(pins).reduce(Rect::union) {
+            let before = |axis: usize, side: usize| {
+                (sheet.min[axis] - home.max[axis] - margin[side]).div_euclid(pitch) - 1
+            };
+            let after = |axis: usize, side: usize| {
+                -(home.min[axis] - margin[side] - sheet.max[axis]).div_euclid(pitch) + 1
+            };
+            let out = [
+                [before(0, 1), 0],
+                [after(0, 0), 0],
+                [0, before(1, 3)],
+                [0, after(1, 2)],
+            ];
+            clear.extend(
+                out.into_iter()
+                    .filter_map(|[dx, dy]| Some([i32::try_from(dx).ok()?, i32::try_from(dy).ok()?]))
+                    .filter(|&[dx, dy]| {
+                        origin.x.checked_add(dx).is_some() && origin.y.checked_add(dy).is_some()
+                    })
+                    .filter(|&spot| fits(spot, margin, &kept)),
+            );
+            clear.sort_by_key(|&[dx, dy]| {
+                (dx.unsigned_abs().max(dy.unsigned_abs()), dy != 0, dy, dx)
+            });
+        }
+    }
+    // A wire leaves along the lead: straight ahead costs its length, a
+    // target to the side one turn more, and one behind the block a way
+    // around it.
+    let wiring = |[dx, dy]: [i32; 2]| -> i64 {
+        own.iter()
+            .filter_map(|(at, lead, _, targets)| {
+                let [x, y] = moved(*at, [dx.into(), dy.into()]);
+                targets
+                    .iter()
+                    .map(|target| {
+                        let [across, ahead] = if lead[0] != 0 {
+                            [target[1] - y, (target[0] - x) * lead[0]]
+                        } else {
+                            [target[0] - x, (target[1] - y) * lead[1]]
+                        };
+                        let turns = if ahead < 0 || (ahead == 0 && across != 0) {
+                            6
+                        } else {
+                            i64::from(across != 0)
+                        };
+                        across.abs() + ahead.abs() + turns
+                    })
+                    .min()
+            })
+            .sum()
+    };
+    let home = (clear.first() != Some(&[0, 0]) && stays()).then_some(origin);
+    let mut chosen: Vec<[i32; 2]> = clear.first().copied().into_iter().collect();
+    // `min_by_key` keeps the first of equals, so the nearest of equal wiring.
+    chosen.extend(clear.iter().copied().min_by_key(|&spot| wiring(spot)));
+    chosen.dedup();
+    for &[dx, dy] in &clear {
+        if chosen.len() >= COUNT {
+            break;
+        }
+        if chosen
+            .iter()
+            .all(|&[x, y]| dx.abs_diff(x).max(dy.abs_diff(y)) >= 2)
+        {
+            chosen.push([dx, dy]);
+        }
+    }
+    let spots = chosen
+        .into_iter()
+        .map(|[dx, dy]| Placement {
+            x: origin.x + dx,
+            y: origin.y + dy,
+            ..origin
+        })
+        .collect();
+    (home, spots)
 }
 
 fn selection_center(layout: &BTreeMap<String, Placement>) -> Placement {

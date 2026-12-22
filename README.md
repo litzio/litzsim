@@ -131,7 +131,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 
 ## 기본 예제
 
-플러그인 패키지에는 [개루프 벅 컨버터](examples/buck.litzsim)와 [폐루프(이중루프) 벅 컨버터](examples/buck-dual-loop.litzsim)가 항상 포함됩니다. 제어 라이브러리와 빠른 삽입에서 캐리어와 비교기를 검색할 수 있습니다. 두 아날로그 예제도 플러그인의 예제 메뉴에서 열 수 있습니다.
+플러그인 패키지에는 [개루프 벅 컨버터](examples/buck.litzsim)와 [폐루프(이중루프) 벅 컨버터](examples/buck-dual-loop.litzsim)가 항상 포함됩니다. 제어 라이브러리와 빠른 삽입에서 캐리어와 비교기를 검색할 수 있습니다. 두 아날로그 예제도 플러그인의 예제 카드에서 열 수 있습니다.
 
 - [아날로그 개루프 벅](examples/buck-analog-open-loop.litzsim)은 100 kHz 상승 톱니파와 5/12 상수 지령을 비교해 NMOS를 구동합니다. `litzsim run examples/buck-analog-open-loop.litzsim buck-analog-open-loop.litzwave`로 실행하고 `CAR1_out`, `CMD_out`, `CMP1_out`, `VC_V`, `L1_A`를 확인할 수 있습니다.
 - [아날로그 PI 폐루프 벅](examples/buck-analog-pi.litzsim)은 출력 전압 센서를 합산 블록에 직결하고, PI 출력으로 비교기를 구동해 5 V를 추종합니다. 10 ms에 5 Ω이 병렬 연결됩니다. `litzsim run examples/buck-analog-pi.litzsim buck-analog-pi.litzwave`로 실행하고 `VC_V`와 `L1_A`에서 부하 계단 응답을 확인할 수 있습니다. 예제는 인덕터 전류 0 A에서 시작합니다. [PLECS 비교 기록](docs/reviews/plecs-comparison.md)을 재현하려면 `L1`의 초기 전류를 1.85 A로 지정하세요.
