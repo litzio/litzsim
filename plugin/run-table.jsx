@@ -62,7 +62,7 @@ function NameField({ ui, run, label, tabIndex, onName, onLeave }) {
     }
     setDraft(null);
   };
-  return <ui.Input compact aria-label={label} value={draft ?? saved} placeholder="이름 없음" maxLength={MAX_NAME}
+  return <ui.Input compact aria-label={label} value={draft ?? saved} placeholder="이름 없음" title="이름을 붙인 실행은 자동 정리에서 빠집니다." maxLength={MAX_NAME}
     spellCheck={false} autoComplete="off" tabIndex={tabIndex} style={{ width: "9rem" }}
     onChange={event => setDraft(event.target.value)} onBlur={commit}
     onKeyDown={event => {

@@ -1999,7 +1999,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           {!wideHeader && <MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton>}
           {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
-              title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
+              title="고정한 실행은 자동 정리에서 빠집니다. 고정하지도 이름을 붙이지도 않은 실행은 회로마다 최근 10개만 남습니다."
               onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
             <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>

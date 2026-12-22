@@ -39,11 +39,11 @@ const ACTIVE: &str = ".active.lock";
 /// Suffix of the reservation a circuit file's run keeps until its supervisor holds the lock.
 const STARTING: &str = ".starting";
 const PINNED: &str = "pinned";
-/// A name the user gave the run. It neither pins the run nor changes its status.
+/// A name the user gave the run. It keeps the run like a pin, without setting the pin.
 const LABEL: &str = "label.json";
 const MAX_NAME: usize = 100;
 const DELETING: &str = ".deleting";
-/// Limits for the unpinned runs of one circuit file.
+/// Limits for the runs of one circuit file that are neither pinned nor named.
 const KEEP: usize = 10;
 const KEEP_BYTES: u64 = 2_000_000_000;
 const POLL: Duration = Duration::from_millis(10);
@@ -552,7 +552,7 @@ fn prevent_pipe_inheritance() -> io::Result<()> {
 }
 
 /// Admits a run of `document`, saved as the circuit `file`, into the `runs`
-/// folder next to it, then removes the circuit's oldest unpinned runs.
+/// folder next to it, then removes the circuit's oldest runs over the limits.
 fn admit(
     file: &Path,
     document: &Document,
@@ -739,8 +739,17 @@ fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
     Ok((directory, name.into()))
 }
 
-/// Removes the circuit's oldest unpinned runs to meet the count and size
-/// limits. The new run and runs in progress count but stay. Locked runs and
+/// Whether the user keeps the run by pinning or naming it. A name that cannot be
+/// read still counts: removing the run could not be undone.
+fn kept(path: &Path) -> bool {
+    [PINNED, LABEL]
+        .iter()
+        .any(|mark| !matches!(path.join(mark).try_exists(), Ok(false)))
+}
+
+/// Removes the circuit's oldest runs to meet the count and size limits, which
+/// leave out runs the user keeps. The caller holds the admission lock, as pinning
+/// and naming do, so a run cannot gain a mark during the pass. The new run and runs in progress count but stay. Locked runs and
 /// `*.deleting` folders are retried at later admissions and completions.
 /// Runs without a recorded circuit are never removed here.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
@@ -758,7 +767,7 @@ fn prune_except(
         return Vec::new();
     };
     let current = root.join(current_id);
-    let (slots, bytes) = if current.join(PINNED).exists() {
+    let (slots, bytes) = if kept(&current) {
         (KEEP, Some(0))
     } else {
         (KEEP - 1, directory_size(&current).ok())
@@ -773,7 +782,7 @@ fn prune_except(
             let _ = fs::remove_dir_all(&path);
             continue;
         }
-        if id == current_id || !valid_run_id(&id) || path.join(PINNED).exists() {
+        if id == current_id || !valid_run_id(&id) || kept(&path) {
             continue;
         }
         // Runs of other circuit files may be publishing their status meanwhile.
@@ -869,7 +878,7 @@ fn run_entry(path: &Path) -> Result<(PathBuf, String, File), Value> {
     Ok((root, id, admission))
 }
 
-/// Pins a run so automatic pruning never removes it, or unpins it. The mark is an
+/// Pins a run so automatic pruning never removes it, or removes the pin. The mark is an
 /// empty `pinned` file in the run folder.
 pub fn pin(path: &Path, pinned: bool) -> Response {
     let status = read_status(path)?;
@@ -934,7 +943,7 @@ fn run_name(path: &Path) -> Option<String> {
         .filter(|name| !name.trim().is_empty() && valid_name(name))
 }
 
-/// Deletes a finished run folder, pinned or not.
+/// Deletes a finished run folder, even if it is pinned or named.
 pub fn delete(path: &Path) -> Response {
     // Settle a run whose supervisor died before checking its state.
     let status = recover_run(path)?;
@@ -2023,15 +2032,20 @@ mod tests {
             fs::write(path.join(STATUS), status.to_string()).unwrap();
             (id, path)
         };
-        let (old_id, old) = make_run(0, "failed", Some(circuit));
-        let (_, newer) = make_run(1, "failed", Some(circuit));
-        let (_, running) = make_run(2, "running", Some(circuit));
-        let (_, stopping) = make_run(3, "stopping", Some(circuit));
-        let (_, pinned) = make_run(4, "failed", Some(circuit));
+        // The oldest runs stay for their name, even one that cannot be read.
+        let (_, named) = make_run(0, "failed", Some(circuit));
+        name(&named, "기준").unwrap();
+        let (_, damaged) = make_run(1, "failed", Some(circuit));
+        fs::write(damaged.join(LABEL), "{\"na").unwrap();
+        let (old_id, old) = make_run(2, "failed", Some(circuit));
+        let (_, newer) = make_run(3, "failed", Some(circuit));
+        let (_, running) = make_run(4, "running", Some(circuit));
+        let (_, stopping) = make_run(5, "stopping", Some(circuit));
+        let (_, pinned) = make_run(6, "failed", Some(circuit));
         File::create_new(pinned.join(PINNED)).unwrap();
-        let (_, other) = make_run(5, "failed", Some("other.litzsim"));
-        let (_, legacy) = make_run(6, "failed", None);
-        let (current_id, current) = make_run(7, "running", Some(circuit));
+        let (_, other) = make_run(7, "failed", Some("other.litzsim"));
+        let (_, legacy) = make_run(8, "failed", None);
+        let (current_id, current) = make_run(9, "running", Some(circuit));
 
         let cap: u64 = [&newer, &running, &stopping, &current]
             .into_iter()
@@ -2045,7 +2059,7 @@ mod tests {
         {
             let reader = File::open(old.join("extra/data")).unwrap();
             // Eleven runs: only the oldest is outside the count limit.
-            let extra: Vec<_> = (8..14)
+            let extra: Vec<_> = (10..16)
                 .map(|i| make_run(i, "completed", Some(circuit)).1)
                 .collect();
             assert!(prune(&root, circuit, &current_id, u64::MAX).is_empty());
@@ -2074,6 +2088,14 @@ mod tests {
         )
         .unwrap();
         fs::write(current.join(STAGED), [0; 4096]).unwrap();
+        // While this run finishes, another process is naming a run.
+        let (raced_id, raced) = make_run(10, "failed", Some(circuit));
+        let label = raced.join(LABEL);
+        let naming = admission_lock(&root).unwrap();
+        ON_ADMISSION_WAIT.set(Some(Box::new(move || {
+            fs::write(label, r#"{"name":"방금"}"#).unwrap();
+            drop(naming);
+        })));
         finish_run(
             &current,
             &root,
@@ -2082,7 +2104,18 @@ mod tests {
             cap,
         )
         .unwrap();
-        assert!(!newer.exists());
+        assert!(!newer.exists() && raced.is_dir());
+        // Without its name the run goes at the next pass. A name that arrives
+        // during that pass is refused instead of reported as saved.
+        name(&raced, "").unwrap();
+        let pruning = admission_lock(&root).unwrap();
+        let pass = (root.clone(), current_id.clone());
+        ON_ADMISSION_WAIT.set(Some(Box::new(move || {
+            assert_eq!(prune(&pass.0, circuit, &pass.1, cap), [raced_id]);
+            drop(pruning);
+        })));
+        assert!(name(&raced, "늦은 이름").is_err());
+        assert!(!raced.exists());
         let finished = status(&current).unwrap();
         assert_eq!(finished["state"], "completed");
         assert_eq!(
@@ -2090,7 +2123,9 @@ mod tests {
             4096 + 256 + fs::metadata(current.join(STATUS)).unwrap().len()
         );
         assert!(finished["sizeBytes"].as_u64().unwrap() > cap);
-        for retained in [&running, &stopping, &pinned, &other, &legacy] {
+        for retained in [
+            &named, &damaged, &running, &stopping, &pinned, &other, &legacy,
+        ] {
             assert!(retained.is_dir());
         }
         fs::remove_dir_all(root).unwrap();

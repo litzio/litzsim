@@ -108,7 +108,7 @@ pub(super) struct State {
 }
 
 impl Progress {
-    // Admission keeps latest and pins stable. Let status and stop through
+    // Admission keeps latest, pins and names stable. Let status and stop through
     // while the scan waits for older records, then hold progress from the
     // first eviction check through removal and publication of pruned paths.
     pub fn prune(&self, group: &RunGroup, state: MutexGuard<'_, State>) {

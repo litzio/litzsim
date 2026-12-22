@@ -238,12 +238,12 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "unpin",
         "RUN_DIR",
-        "Make a run eligible for automatic removal again.",
+        "Remove the pin. The run can be removed automatically again unless it has a name.",
     ),
     (
         "name",
         "RUN_DIR NAME",
-        "Name a run in the runs list, or remove its name with \"\". A name does not keep the run from automatic removal; use pin.",
+        "Name a run in the runs list, or remove its name with \"\". A named run is kept like a pinned one when old results are automatically removed.",
     ),
     (
         "delete",

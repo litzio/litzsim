@@ -4617,7 +4617,7 @@ fn without_comparison(mut listed: Value) -> Value {
 }
 
 #[test]
-fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
+fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circuit() {
     use std::fs;
     let folder = TestDirectory::new("retention");
     let rc = include_bytes!("../../../examples/rc.litzsim");
@@ -4666,6 +4666,9 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     let pinned = start("a.litzsim");
     let pinned_dir = pinned["runDirectory"].as_str().unwrap();
     assert_eq!(folder.run(&["pin", pinned_dir], true)["pinned"], true);
+    let named = start("a.litzsim");
+    let named_dir = named["runDirectory"].as_str().unwrap();
+    folder.run(&["name", named_dir, "기준"], true);
     let mut unpinned: Vec<Value> = Vec::new();
     for count in 1..=12 {
         let started = start("a.litzsim");
@@ -4686,25 +4689,33 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     let listed = listed["runs"].as_array().unwrap();
     let mut expected = ids(&unpinned[2..]);
     expected.reverse();
-    expected.extend([pinned["runId"].clone(), json!(stale), json!(legacy)]);
+    expected.extend([
+        named["runId"].clone(),
+        pinned["runId"].clone(),
+        json!(stale),
+        json!(legacy),
+    ]);
     assert_eq!(ids(listed), expected);
     let latest_dir = unpinned.last().unwrap()["runDirectory"].as_str().unwrap();
     assert_eq!(
         listed[0]["sizeBytes"],
         folder.run(&["status", latest_dir], true)["sizeBytes"]
     );
-    assert_eq!(listed[10]["pinned"], true);
-    assert_eq!(listed[11]["circuit"], "a.litzsim");
-    assert_eq!(listed[12]["circuit"], Value::Null);
-    assert_eq!(listed[12]["startedAt"], 0.0);
-    assert!(listed[12].get("build").is_none());
+    // Naming a run does not pin it.
+    assert_eq!(listed[10]["name"], "기준");
+    assert_eq!(listed[10]["pinned"], false);
+    assert_eq!(listed[11]["pinned"], true);
+    assert_eq!(listed[12]["circuit"], "a.litzsim");
+    assert_eq!(listed[13]["circuit"], Value::Null);
+    assert_eq!(listed[13]["startedAt"], 0.0);
+    assert!(listed[13].get("build").is_none());
     let old = folder.run(&["status", root.join(legacy).to_str().unwrap()], true);
     assert_eq!(old["state"], "canceled");
     assert!(old.get("build").is_none());
     // Listing settled the stale run as failed; it is now an old, finished run.
-    assert_eq!(listed[11]["state"], "failed");
+    assert_eq!(listed[12]["state"], "failed");
     let all = folder.run(&["runs", "."], true);
-    assert_eq!(all["runs"].as_array().unwrap().len(), 14);
+    assert_eq!(all["runs"].as_array().unwrap().len(), 15);
     assert!(ids(all["runs"].as_array().unwrap()).contains(&other["runId"]));
 
     // A run whose files another program holds open stays; admission goes on.
@@ -4744,10 +4755,19 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     assert!(!PathBuf::from(&oldest).exists());
     let listed = folder.run(&["runs", "a.litzsim"], true);
     let listed = listed["runs"].as_array().unwrap();
-    let kept = listed
-        .iter()
-        .filter(|run| run["circuit"] == "a.litzsim" && run["pinned"] == false);
+    let kept = listed.iter().filter(|run| {
+        run["circuit"] == "a.litzsim" && run["pinned"] == false && run.get("name").is_none()
+    });
     assert_eq!(kept.count(), 10);
+
+    // A run that loses its name goes at the next admission, unless it is pinned.
+    folder.run(&["name", pinned_dir, "고정과 이름"], true);
+    folder.run(&["name", pinned_dir, ""], true);
+    folder.run(&["name", named_dir, ""], true);
+    let next = start("a.litzsim");
+    let pruned = next["pruned"].as_array().unwrap();
+    assert!(pruned.contains(&named["runId"]), "{pruned:?}");
+    assert!(!PathBuf::from(named_dir).exists() && PathBuf::from(pinned_dir).is_dir());
 
     // Unpinning and deleting by hand; deleted runs leave no folder behind.
     assert_eq!(folder.run(&["unpin", pinned_dir], true)["pinned"], false);

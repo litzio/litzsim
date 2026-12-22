@@ -1524,11 +1524,11 @@ export function movedRunsNotice(from, to, runs) {
   const name = fileName(from);
   const left = (runs ?? []).filter(run => text(run?.circuit) && fileKey(run.circuit) === fileKey(name));
   if (!left.length) return null;
-  const pinned = left.filter(run => run.pinned).length;
+  const kept = left.filter(run => run.pinned || run.name).length;
   const moved = fileKey(circuitFolder(from)) !== fileKey(circuitFolder(to));
   return {
     id: `moved:${fileKey(to)}`, severity: "warning",
-    message: `${moved ? "옮기기 전 폴더" : "이전 이름"}의 ${name} 실행 ${left.length}개${pinned ? `(고정 ${pinned}개 포함)` : ""}는 실행 선택에 나오지 않습니다. ${moved ? "그 폴더" : "회로 폴더"}의 runs에 남아 있습니다.`,
+    message: `${moved ? "옮기기 전 폴더" : "이전 이름"}의 ${name} 실행 ${left.length}개${kept ? `(고정하거나 이름을 붙인 ${kept}개 포함)` : ""}는 실행 선택에 나오지 않습니다. ${moved ? "그 폴더" : "회로 폴더"}의 runs에 남아 있습니다.`,
   };
 }
 
