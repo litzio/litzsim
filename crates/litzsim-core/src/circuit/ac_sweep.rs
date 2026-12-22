@@ -4,7 +4,7 @@ pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
 use super::{Document, Error, part_catalog};
-use crate::circuit::PartKind;
+use crate::circuit::{PartKind, slot_number};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,7 +65,7 @@ pub fn recording_for(
             continue;
         }
         let name = name.as_str();
-        let value = |key: &str| part.parameters[key].as_f64().unwrap();
+        let value = |key: &str| slot_number(&part.parameters[key]).unwrap();
         let driver = |pin: &str| nets.driver(&format!("{name}.{pin}"))?.rsplit_once('.');
         use PartKind::*;
         match part.kind() {

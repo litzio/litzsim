@@ -1,5 +1,5 @@
 {
-  "version": 25,
+  "version": 26,
   "variables": {"fsw": "10kHz"},
   "simulation": {
     "timeStep_s": 5e-07,

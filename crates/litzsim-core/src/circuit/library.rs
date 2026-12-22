@@ -107,7 +107,7 @@ impl PartDefinition {
             | InputPort | Subcircuit => self
                 .defaults
                 .iter()
-                .map(|&(key, value)| (key.to_owned(), value.into()))
+                .map(|&(key, value)| (key.to_owned(), slot_value(value)))
                 .chain(
                     self.choices
                         .iter()
@@ -345,7 +345,11 @@ define_part_terminals! {
         Limiter("limiter", "LIM") => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
         Integrator("integrator", "INT") => (
             &["in", "out"],
-            &[("initialValue", 0.0), ("min", -1.0), ("max", 1.0)],
+            &[
+                ("initialValue", 0.0),
+                ("min", f64::NEG_INFINITY),
+                ("max", f64::INFINITY),
+            ],
         ),
         Pi("pi", "PI") => (
             &["in", "out"],
@@ -353,8 +357,8 @@ define_part_terminals! {
                 ("kp", 1.0),
                 ("ki", 1.0),
                 ("initialIntegral", 0.0),
-                ("min", 0.0),
-                ("max", 1.0),
+                ("min", f64::NEG_INFINITY),
+                ("max", f64::INFINITY),
             ],
         ),
         MathFunction("mathFunction", "MATH") => (&["in1", "out"], &[]),
@@ -603,10 +607,44 @@ impl PartKind {
     }
 }
 
+/// The canonical text of an unlimited limit. It stays text in the numeric
+/// circuit too, because JSON has no infinity.
+pub(super) fn unlimited(kind: PartKind, key: &str, value: &Value) -> Option<&'static str> {
+    if !matches!(kind, Limiter | Integrator | Pi) {
+        return None;
+    }
+    [("min", "-inf"), ("max", "inf")]
+        .into_iter()
+        .find(|&(limit, text)| {
+            limit == key && value.as_str().is_some_and(|value| value.trim() == text)
+        })
+        .map(|(_, text)| text)
+}
+
+/// The value of a validated numeric slot, infinite for an unlimited limit.
+pub(crate) fn slot_number(value: &Value) -> Option<f64> {
+    match value.as_str() {
+        Some("inf") => Some(f64::INFINITY),
+        Some("-inf") => Some(f64::NEG_INFINITY),
+        _ => value.as_f64(),
+    }
+}
+
+/// The JSON of a numeric slot's value, the reverse of `slot_number`.
+pub(super) fn slot_value(number: f64) -> Value {
+    if number == f64::INFINITY {
+        "inf".into()
+    } else if number == f64::NEG_INFINITY {
+        "-inf".into()
+    } else {
+        number.into()
+    }
+}
+
 /// Check local constraints on the numeric slots before inspecting connectivity
 /// or building solver equations. Optional parameters use the library defaults.
 pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(), super::Error> {
-    let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+    let number = |key: &str| slot_number(&part.parameters[key]).expect("validated parameter");
     let domain = |key: &str, message: String| super::Error::parameter_domain(id, key, message);
     let kind = part.kind.known().expect("validated part");
     let definition = kind.definition();
@@ -618,6 +656,39 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
             .is_some_and(|value| value < 0.0)
         {
             return Err(domain(key, format!("{key} must be nonnegative")));
+        }
+    }
+    if kind == Integrator
+        && part
+            .parameters
+            .get("limitMode")
+            .is_some_and(|mode| mode == "wrap")
+    {
+        let mut unlimited = ["min", "max"]
+            .into_iter()
+            .filter(|key| number(key).is_infinite());
+        if let Some(key) = unlimited.next() {
+            let other = unlimited.next();
+            let limits = match other {
+                Some(_) => "min and max to numbers".to_owned(),
+                None => format!("{key} to a number"),
+            };
+            let error = domain(
+                key,
+                format!("Wrapping integrator requires finite limits: set {limits} first"),
+            )
+            .with_expression(super::expression::Detail::whole(
+                "finiteLimitRequired",
+                part.parameters
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ))
+            .related_parameter(id, "limitMode");
+            return Err(match other {
+                Some(other) => error.related_parameter(id, other),
+                None => error,
+            });
         }
     }
     let positive =

@@ -685,11 +685,13 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
     let number = |key: &str| parameters.get(key).and_then(serde_json::Value::as_f64);
     let quantity = |key: &str, unit: &str| Some(format_quantity(number(key)?, unit));
     let range = || {
-        Some(format!(
-            "[{}, {}]",
-            format_number(number("min")?),
-            format_number(number("max")?)
-        ))
+        // An unlimited side is already text.
+        let limit = |key: &str| {
+            let text = parameters.get(key).and_then(serde_json::Value::as_str);
+            text.map(str::to_owned)
+                .or_else(|| number(key).map(format_number))
+        };
+        Some(format!("[{}, {}]", limit("min")?, limit("max")?))
     };
     let (key, unit, scale) = match part.kind {
         MathFunction => {

@@ -26,6 +26,17 @@ pub struct Detail {
     pub end: usize,
 }
 
+impl Detail {
+    /// The whole of `text`, for a value that is not wrong by itself.
+    pub(super) fn whole(reason: &'static str, text: &str) -> Option<Box<Self>> {
+        Some(Box::new(Self {
+            reason,
+            start: 0,
+            end: text.encode_utf16().count(),
+        }))
+    }
+}
+
 impl Problem {
     pub fn new(reason: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -41,6 +52,15 @@ impl Problem {
 
     pub fn domain(message: impl Into<String>) -> Self {
         Self::new("domain", message)
+    }
+
+    /// A name nothing defines. `inf` is known but not a value to calculate with.
+    pub fn undefined(what: &str, name: &str) -> Self {
+        if name == INFINITY {
+            Self::domain(INFINITY_USE)
+        } else {
+            Self::new("undefined", format!("Undefined {what}: {name}"))
+        }
     }
 
     /// `start..end` are byte offsets into `text`.
@@ -95,6 +115,11 @@ pub(super) fn reserved(name: &str) -> bool {
 /// math function blocks) and s-expressions (variables and transfer functions).
 const EVERYWHERE: &[&str] = &["numeric", "sExpression"];
 const S_EXPRESSION: &[&str] = &["sExpression"];
+/// The whole text of a limit, never part of an expression.
+const LIMIT: &[&str] = &["limit"];
+
+pub(super) const INFINITY: &str = "inf";
+pub(super) const INFINITY_USE: &str = "inf cannot be used here. Only the limits of a pi, a limiter or a clamping integrator can be unlimited: write inf alone as max or -inf alone as min";
 
 struct Constant {
     name: &'static str,
@@ -112,6 +137,11 @@ const CONSTANTS: &[Constant] = &[
         name: "s",
         contexts: S_EXPRESSION,
         description: "Laplace variable",
+    },
+    Constant {
+        name: INFINITY,
+        contexts: LIMIT,
+        description: "No limit: inf alone as max or -inf alone as min of a pi, a limiter or a clamping integrator",
     },
 ];
 
@@ -564,6 +594,7 @@ impl<'a> Expression<'a> {
             "undefined" => "undefinedVariable",
             "cycle" => "cycle",
             "syntax" => "ambiguousName",
+            "domain" if name == INFINITY => "infinityNotAllowed",
             "domain" => return self.at_s_expression(problem),
             _ => return problem,
         };
@@ -677,11 +708,9 @@ impl<'a> Expression<'a> {
                 Node::Number { value, .. } => Term::Number(finite(value)?),
                 Node::Pi => Term::Number(std::f64::consts::PI),
                 Node::Name(name) => {
-                    let value =
-                        values.get(name).ok_or_else(|| {
-                            Problem::new("undefined", format!("Undefined variable: {name}"))
-                                .at_token("undefinedVariable", self.1, name)
-                        })?;
+                    let value = values
+                        .get(name)
+                        .ok_or_else(|| self.at_name(Problem::undefined("variable", name), name))?;
                     (*value).into().referenced(name)?
                 }
                 Node::S => Term::s(),

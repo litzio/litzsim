@@ -1,4 +1,5 @@
 use super::expression::{self, Expression, Problem, Syntax, Term};
+use super::library::{slot_number, slot_value, unlimited};
 use super::math_block;
 use super::part_catalog::parameter_unit;
 use super::subcircuit::{in_definition, instance_variables};
@@ -108,6 +109,12 @@ impl<'a> Formula<'a> {
 }
 
 fn validate_variable_name(name: &str) -> Result<(), Error> {
+    if name == expression::INFINITY {
+        return Err(variable_error(
+            name,
+            Problem::syntax("inf is a reserved name for an unlimited limit"),
+        ));
+    }
     if !expression::identifier(name) || expression::reserved(name) {
         return Err(variable_error(
             name,
@@ -197,8 +204,7 @@ pub(super) fn resolve_variables(
                     continue;
                 }
                 let Some(source) = definitions.get(dependency) else {
-                    let problem =
-                        Problem::new("undefined", format!("Undefined variable: {dependency}"));
+                    let problem = Problem::undefined("variable", dependency);
                     return Err(variable_error(
                         name,
                         at_name(&definitions, name, problem, dependency),
@@ -306,14 +312,16 @@ impl Circuit {
                 .collect();
         } else {
             for &(key, default) in definition.defaults {
-                if let Some(value @ Value::String(_)) = part.parameters.get_mut(key) {
+                if let Some(value @ Value::String(_)) = part.parameters.get_mut(key)
+                    && unlimited(definition.kind, key, value).is_none()
+                {
                     let resolved = evaluate(value, values).unwrap_or_else(|_| {
                         previous
                             .and_then(|part| part.parameters.get(key))
-                            .and_then(Value::as_f64)
+                            .and_then(slot_number)
                             .unwrap_or(default)
                     });
-                    *value = resolved.into();
+                    *value = slot_value(resolved);
                 }
             }
         }
@@ -372,6 +380,10 @@ impl Circuit {
             } else if let Some(definition) = part.kind.definition() {
                 for &(key, _) in definition.defaults {
                     if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
+                        if let Some(text) = unlimited(definition.kind, key, parameter) {
+                            *parameter = text.into();
+                            continue;
+                        }
                         let source = parameter.as_str().expect("string parameter");
                         let failure =
                             |problem| parameter_error(id, parameter_path(id, key), problem);
@@ -713,6 +725,36 @@ impl Circuit {
         self.variables.insert(new_name.into(), source);
         Ok(())
     }
+
+    /// Until v25 `inf` was an ordinary name. Rename such a variable, in every
+    /// scope of the file, so each expression keeps its value under v26.
+    pub(super) fn rename_infinity_variables(&mut self) -> Result<(), Error> {
+        let free = |variables: &BTreeMap<String, Value>| {
+            (1..)
+                .map(|index| format!("{}_{index}", expression::INFINITY))
+                .find(|name| !variables.contains_key(name))
+                .expect("unbounded names")
+        };
+        if self.variables.contains_key(expression::INFINITY) {
+            let name = free(&self.variables);
+            self.rename_variable(expression::INFINITY, &name)?;
+        }
+        let definitions: Vec<_> = self
+            .subcircuits
+            .iter()
+            .filter(|(_, definition)| definition.variables.contains_key(expression::INFINITY))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for definition in definitions {
+            let mut body = self.body(&definition)?;
+            let name = free(&body.variables);
+            body.rename_variable(expression::INFINITY, &name)
+                .map_err(|error| in_definition(error, &definition))?;
+            self.store_body(&definition, body);
+            self.rename_overrides(&definition, expression::INFINITY, &name)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -771,8 +813,9 @@ impl Document {
             let numbers = part
                 .parameters
                 .iter()
-                .filter(|(_, value)| {
+                .filter(|(key, value)| {
                     value.is_number()
+                        || unlimited(part.kind(), key, value).is_some()
                         || value
                             .as_array()
                             .is_some_and(|items| items.iter().all(Value::is_number))

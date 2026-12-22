@@ -41,7 +41,8 @@ test("the name list comes from the core and refuses names that would close a loo
   const list = formulaCandidates(variables, "Kp", catalog);
   assert.deepEqual(list.filter(item => item.blocked).map(({ name }) => name), ["Gc"]);
   assert.equal(list.some(({ name }) => name === "Kp"), false);
-  for (const { name, description } of [...catalog.functions, ...catalog.constants]) {
+  assert.equal(list.some(({ name }) => name === "inf"), false, "only the limits of a part can use inf");
+  for (const { name, description } of [...catalog.functions, ...catalog.constants.filter(({ name }) => name !== "inf")]) {
     assert.notEqual(list.find(item => item.name === name).detail, description, name + "의 한국어 설명");
   }
   assert.equal(formulaCandidates({}, undefined, { functions: [{ name: "erf", signature: "erf(x)", description: "Error function" }] })[0].detail, "Error function");

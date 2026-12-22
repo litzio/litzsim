@@ -62,7 +62,7 @@ export function problemText({ message, start }, source) {
 /** The names a formula reads. Units and functions can be among them. */
 export const formulaNames = source => source.match(/(?<![\w.])[A-Za-z_]\w*/g) ?? [];
 
-export const refusedName = problem => problem?.message === "Invalid or reserved variable name";
+export const refusedName = problem => /^(Invalid or reserved variable name$|inf is a reserved name)/.test(problem?.message);
 
 export function variableNameProblem(problem) {
   const { message, path } = problem;
@@ -126,7 +126,7 @@ export function formulaCandidates(variables, self, catalog) {
     ...Object.keys(variables).filter(name => name !== self).sort(alphabetical).map(name => ({ name, insert: name,
       detail: blocked.has(name) ? "순환 참조" : (variables[name].kind === "transfer" ? "s-수식 " : "") + variableResult(variables[name]),
       blocked: blocked.has(name) })),
-    ...(catalog?.constants ?? []).map(({ name, description }) => ({ name, insert: name, detail: CONSTANT_TEXT[name] ?? description })),
+    ...(catalog?.constants ?? []).filter(({ contexts }) => contexts.includes("sExpression")).map(({ name, description }) => ({ name, insert: name, detail: CONSTANT_TEXT[name] ?? description })),
     ...(catalog?.functions ?? []).map(({ name, aliases, signature, description }) => ({ name, aliases, insert: name + "(",
       label: signature, detail: FUNCTION_TEXT[name] ?? description })),
   ];

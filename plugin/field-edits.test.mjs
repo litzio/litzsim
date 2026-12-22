@@ -478,6 +478,10 @@ test("pasted lines become one checked edit, or none when any line is wrong", asy
     [5, undefined, "예약어이거나 변수 이름"], [7, undefined, "수식 또는 값을 입력하"],
   ]);
   assert.equal(refused.other, undefined);
+  for (const [text, expected] of [["inf = 3\nh = 1+", ["예약어이거나 변수 이름", "숫자, 이름 또는 여는"]], ["g = inf", ["inf는 PI·리미터와"]]]) {
+    const { problems } = await check(text);
+    assert.deepEqual([...problems.keys()].sort().map(line => problems.get(line).message.slice(0, 12)), expected);
+  }
   const columns = await check("a\t1\nk\nx\t1\t2\n\t4\n= 5", true);
   assert.deepEqual([...columns.problems.keys()].sort(), [2, 3, 4, 5], "a missing value, three columns and two empty names");
   assert.match(columns.problems.get(3).message, /두 칸만/);

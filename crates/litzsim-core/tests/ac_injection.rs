@@ -55,7 +55,7 @@ fn add_save_and_reopen_preserves_only_the_location() {
     .document;
     let bytes = added.to_bytes();
     let stored: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(stored["version"], 25);
+    assert_eq!(stored["version"], 26);
     assert_eq!(
         stored["parts"]["AC1"],
         json!({"type":"acInjection","parameters":{}})
@@ -163,6 +163,12 @@ fn recording_preserves_both_pi_and_duty_limits_and_stops_at_shared_inputs() {
     assert_eq!(
         limits(&read(&v), "INJ"),
         [("PI_out".into(), 0., 1.), ("PI_out".into(), 0., 1.)]
+    );
+    let mut unlimited = v.clone();
+    unlimited["parts"]["PI"]["parameters"]["max"] = json!("inf");
+    assert_eq!(
+        limits(&read(&unlimited), "INJ")[0],
+        ("PI_out".into(), 0., f64::INFINITY)
     );
     // A wrapped angle is not saturated, but the PWM still has its own limits.
     let mut angle = v.clone();

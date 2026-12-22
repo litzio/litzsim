@@ -1,5 +1,5 @@
 {
-  "version": 25,
+  "version": 26,
   "parts": {
     "CS1": {
       "type": "currentSensor",

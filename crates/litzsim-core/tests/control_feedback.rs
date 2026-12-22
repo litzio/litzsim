@@ -234,7 +234,7 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
 fn wrapping_integrator_handles_both_edges_and_clocked_steps() {
     let clock = json!({"mode":"fixed","frequency_Hz":4,"phase_deg":0});
     let mut file = json!({
-        "version":25, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.5},
+        "version":26, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.5},
         "parts":{
             "X":{"type":"constant","parameters":{"value":18}},
             "I":{"type":"integrator","parameters":{"initialValue":-5.5,"min":-1,"max":1,"limitMode":"wrap"},"record":{"output":true}}
@@ -323,5 +323,53 @@ fn pll_angle_and_periodic_outputs_match_unbounded_phase() {
         }
         println!("{name}: {peak:e}");
         assert!(peak < 1e-8);
+    }
+}
+
+/// Continuous prediction and correction, clocked updates and anti-windup.
+#[test]
+fn unlimited_limits_run_exactly_like_limits_out_of_reach() {
+    let clock = json!({"mode":"fixed","frequency_Hz":100,"phase_deg":0});
+    for clocked in [false, true] {
+        let mut file = first_order(json!({
+            "type":"integrator","parameters":{"initialValue":0},"record":{"output":true}
+        }));
+        file["parts"]["Drive"] = json!({
+            "type":"pi","parameters":{"kp":0.5,"ki":3,"initialIntegral":0.1},"record":{"output":true}
+        });
+        file["parts"]["Limit"] = json!({"type":"limiter","parameters":{},"record":{"output":true}});
+        file["nets"]["reference"] = json!(["Reference.out", "Drive.in"]);
+        file["nets"]["drive"] = json!(["Drive.out", "Limit.in"]);
+        file["nets"]["limited"] = json!(["Limit.out", "Error.in1", "TF.in"]);
+        if clocked {
+            // A continuous loop takes no clocked input, so the integrator runs open.
+            file["parts"]["Drive"]["parameters"]["sampleClock"] = clock.clone();
+            file["parts"].as_object_mut().unwrap().remove("Error");
+            let nets = file["nets"].as_object_mut().unwrap();
+            nets.remove("feedback");
+            nets.remove("rate");
+            nets.insert("limited".into(), json!(["Limit.out", "State.in", "TF.in"]));
+        }
+        let mut run = |min: Value, max: Value| {
+            for id in ["State", "Drive", "Limit"] {
+                file["parts"][id]["parameters"]["min"] = min.clone();
+                file["parts"][id]["parameters"]["max"] = max.clone();
+            }
+            simulate(&document(&file), || false).unwrap()
+        };
+        let mut check = |unlimited: [Value; 2], distant: [Value; 2]| {
+            let [min, max] = unlimited;
+            let actual = run(min, max);
+            let [min, max] = distant;
+            let expected = run(min, max);
+            assert_eq!(actual.rows().len(), expected.rows().len());
+            for (a, b) in actual.rows().zip(expected.rows()) {
+                assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+            assert!(actual.rows().flatten().all(|value| value.is_finite()));
+        };
+        check([json!("-inf"), json!("inf")], [json!(-1e9), json!(1e9)]);
+        // The other side still limits: the ramping PI stops at 0.8.
+        check([json!("-inf"), json!(0.8)], [json!(-1e9), json!(0.8)]);
     }
 }
