@@ -485,12 +485,12 @@ export function refusedText(action, ids, { label, blank, reason = blank ? "비�
   return `${action} 안 함 · ${[shown, label].filter(Boolean).join(" ")}: ${reason}`;
 }
 
-/** The current parts of a field's owners as `[{ id, values }]`, or null once one is gone. */
+/** The current parts of a field's owners as `[{ id, values, part }]`, or null once one is gone. */
 export function ownedParts(owners, document, history) {
   if (!owners) return [{ values: document.simulation }];
   const ids = Object.keys(document.parts);
   const found = owners.map(owner => ids.find(id => partFieldOwner(id, history) === owner));
-  return found.includes(undefined) ? null : found.map(id => ({ id, values: document.parts[id].parameters }));
+  return found.includes(undefined) ? null : found.map(id => ({ id, values: document.parts[id].parameters, part: document.parts[id] }));
 }
 
 /**
@@ -536,7 +536,7 @@ export function refusedDrafts(changed = () => {}) {
 // A field may change owner while its submission is still queued. Only the current
 // owner can publish changes to the visible draft and its validation feedback.
 // `confirmed.info` describes the field: its owners, name, label and `confirm`, which reads the
-// comparable confirmed value. A submission adds `discard` to it, which drops the draft again.
+// comparable confirmed value.
 export function valueDraft(confirmed, fieldCommit, publish, store = refusedDrafts()) {
   const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { view: { publish, clear: fieldCommit.clear } });
   let sourceField = open(confirmed);
@@ -565,14 +565,13 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     const requested = source.draft;
     if (!requested) return;
     source.info = info;
-    if (info) info.discard = () => store.discard(source);
     store.hold(source);
     return fieldCommit.run(async () => {
       // Target validation can fail before the edit reads the draft.
       let submitted = requested;
-      const result = await editValue((values, id) => {
+      const result = await editValue((values, id, part) => {
         submitted = source.draft;
-        if (info?.confirm) source.seen = info.confirm(Array.isArray(id) ? id.map((id, index) => ({ id, values: values[index] })) : [{ id, values }]);
+        if (info?.confirm) source.seen = info.confirm(Array.isArray(id) ? id.map((id, index) => ({ id, values: values[index], part: part?.[index] })) : [{ id, values, part }]);
         return submitted ? operations(submitted.text, values, id, submitted.value) : [];
       }, document => { source.applied = document; });
       if (submitted && source.draft === submitted) {

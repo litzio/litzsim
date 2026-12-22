@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { button, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "거절된 값을 버린 뒤의 저장과 실행";
-export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장·실행·스윕·탭 닫기가 바로 되고, 거절된 값이 남아 있으면 막힌다";
+export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장·실행·스윕·탭 닫기가 바로 되고, 거절된 값과 목록 선택이 남아 있으면 소자를 바꿔도 막힌다";
 export const files = [
   "plugin/editor.jsx", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx", "plugin/rules.js",
 ];
@@ -28,6 +28,7 @@ export async function run(page, work, log, expect, evidence) {
   });
   // Every case is reported, so one run shows all the ways a dropped value still blocks.
   const failures = [];
+  let redraw = ["L1", "ZOH_V"];
   async function check(name, action) {
     try {
       await action();
@@ -37,8 +38,7 @@ export async function run(page, work, log, expect, evidence) {
       log("FAILED " + failures.at(-1));
       await page.screenshot({ path: join(evidence, `failed-${failures.length}.png`) });
       // A field drawn again has no outcome of its own.
-      await part("L1").click();
-      await part("ZOH_V").click();
+      for (const id of redraw) await part(id).click();
     }
   }
   async function save() {
@@ -246,6 +246,97 @@ export async function run(page, work, log, expect, evidence) {
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await button(page, "buck-dual-loop.litzsim 닫기").click();
     await expect(circuit, "확인 없이 닫힌 탭").toHaveCount(0);
+  });
+
+  // A choice in a list is a refused value like the others. This circuit starts as a copy of its own.
+  await button(page, "LitzSim").click();
+  await button(page, "예제").click();
+  await button(page, "단상 SOGI-PLL의 위상 추적 사본 만들기").click();
+  await button(page.getByRole("dialog"), "만들기").click();
+  const pll = page.getByRole("tabpanel", { name: /^sogi-pll\.litzsim(?:,|$)/ });
+  const drawing = pll.getByRole("application", { name: "회로도 편집 영역" });
+  redraw = ["W0"];
+  const symbol = id => drawing.locator(`[data-part="${id}"]`);
+  const settings = pll.getByRole("complementary", { name: "속성" });
+  const mode = settings.getByRole("combobox", { name: "한계 동작" });
+  const max = settings.locator('[data-parameter="max"]');
+  const stop = settings.locator('[data-parameter="stopTime_s"]');
+  const alert = settings.getByRole("alert");
+  const reason = pll.locator("[data-run-blocked]");
+  const refusedMode = "TH 한계 동작: 입력 오류";
+  const undoPll = button(pll, "되돌리기");
+  const pllFile = () => JSON.parse(readFileSync(join(work, "sogi-pll.litzsim"), "utf8"));
+  async function refuseMode() {
+    await symbol("TH").click();
+    await mode.selectOption("wrap");
+    await expect(alert).toHaveText(/상한을 먼저 숫자로 바꾸세요/);
+    await expect(mode).toHaveValue("clamp");
+  }
+  async function stopped(action, text) {
+    const before = [saves.length, starts.length];
+    await button(pll, action).click();
+    await expect(reason).toHaveText(`${action} 안 함 · ${text}`);
+    expect([saves.length, starts.length], "막힌 저장과 실행").toEqual(before);
+  }
+  async function savePll() {
+    const before = saves.length;
+    await button(pll, "저장").click();
+    await expect.poll(() => saves.length, { message: "저장 요청" }).toBe(before + 1);
+    await expect(reason).toHaveCount(0);
+  }
+  await symbol("TH").click();
+  const turn = await max.inputValue();
+  await mode.selectOption("clamp");
+  await expect(mode).toHaveValue("clamp");
+  await submit(max, "inf");
+  await expect(max).not.toHaveAttribute("data-circuit-draft");
+  await check("설정과 목록이 함께 거절 → 되돌리기 한 번에 하나씩", async () => {
+    await pll.getByRole("button", { name: "전체 보기", exact: true }).click();
+    await drawing.click({ position: { x: 20, y: 20 } });
+    const original = await stop.inputValue();
+    await stop.fill("");
+    await stop.press("Tab");
+    await expect(alert).toBeVisible();
+    await refuseMode();
+    await undoPll.click();
+    await expect(alert, "먼저 버린 목록 선택").toHaveCount(0);
+    await stopped("저장", "종료 시각: 비어 있음");
+    await undoPll.click();
+    await expect(stop).toHaveValue(original);
+    await savePll();
+    expect(pllFile().parts.TH.parameters.max, "적용된 상한").toBe("inf");
+  });
+  await check("목록만 거절 → 다른 소자 선택 → 저장", async () => {
+    await refuseMode();
+    await symbol("W0").click();
+    await expect(mode).toHaveCount(0);
+    await stopped("저장", refusedMode);
+    await expect(mode, "막은 목록").toBeFocused();
+    await expect(alert).toHaveText(/상한을 먼저 숫자로 바꾸세요/);
+    await page.screenshot({ path: join(evidence, "blocked-list.png") });
+    await symbol("W0").click();
+    await stopped("실행", refusedMode);
+    await symbol("W0").click();
+    await button(page, "sogi-pll.litzsim 닫기").click();
+    const question = page.getByRole("dialog");
+    await button(question, "취소").click();
+    await expect(question).toBeHidden();
+    // Undo works from another part too.
+    await undoPll.click();
+    await expect(mode).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    await savePll();
+  });
+  await check("거절된 목록에서 허용되는 값 고르기", async () => {
+    await refuseMode();
+    await submit(max, turn);
+    await expect(max).not.toHaveAttribute("data-circuit-draft");
+    await stopped("저장", refusedMode);
+    await mode.selectOption("wrap");
+    await expect(mode).toHaveValue("wrap");
+    await expect(alert).toHaveCount(0);
+    await savePll();
+    expect(pllFile().parts.TH.parameters.limitMode).toBe("wrap");
   });
   expect(failures, "실패한 순서").toEqual([]);
 }

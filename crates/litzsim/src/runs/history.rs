@@ -142,9 +142,11 @@ fn case(path: &Path) -> Option<Value> {
             return None;
         }
         operations.retain(|item| !matches!(item.operation, Operation::Other));
-        for item in &mut operations {
-            if item.scope.is_none() {
-                item.scope.clone_from(&record.scope);
+        if kind == "stepResponse" {
+            for item in &mut operations {
+                if item.scope.is_none() {
+                    item.scope.clone_from(&record.scope);
+                }
             }
         }
         case["operations"] = json!(operations);

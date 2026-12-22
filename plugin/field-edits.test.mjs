@@ -247,7 +247,7 @@ test("a refused draft outlives its field and ends when undone, corrected or over
   assert.equal(store.first(), undefined);
   assert.equal(open("R1").initial.draft, null);
   // Dropping a draft its own field still shows leaves nothing that blocks a command.
-  for (const drop of [source => store.discard(source), source => source.info.discard(), () => store.clear(),
+  for (const drop of [source => store.discard(source), () => store.clear(),
     () => store.prune({ parts: { ...document.parts, R1: { parameters: { r: 5 } } } }, [])]) {
     await refuse("R1");
     assert.equal(await commits.accepted(), false);
@@ -255,6 +255,20 @@ test("a refused draft outlives its field and ends when undone, corrected or over
     drop(store.first());
     assert.deepEqual([store.first(), commits.refused(), await commits.accepted()], [undefined, undefined, true]);
   }
+  // A block's clock input is not among its values: `confirm` reads the part itself.
+  const block = pwm => ({ parts: { X1: { parameters: {}, clockInputs: { sync: pwm } } } });
+  const followed = valueDraft({ owner: "X1", value: "PWM1", restoreVersion: 0,
+    info: { owners: ["X1"], name: "clock input sync", label: "따르는 PWM", confirm: ([{ part }]) => part.clockInputs.sync } },
+  { run: (commit, info) => commits.run("X1", commit, info), clear: () => commits.clear("X1") }, () => {}, store);
+  followed.change("PWM2");
+  await followed.submit((operations, _applied, { parts: { X1 } } = block("PWM1")) => {
+    operations(X1.parameters, "X1", X1);
+    return { problem: Error("refused") };
+  }, () => []);
+  store.prune(block("PWM1"), []);
+  assert.equal(store.first().info.name, "clock input sync");
+  store.prune(block("PWM3"), []);
+  assert.deepEqual([store.first(), await commits.accepted()], [undefined, true]);
   assert.equal(refusedText("저장", [], { label: "종료 시각", blank: false }), "저장 안 함 · 종료 시각: 입력 오류");
   assert.equal(refusedText("실행", ["R1", "R2", "R3", "R4"], { label: "저항", blank: true }), "실행 안 함 · R1, R2, R3 외 1개 저항: 비어 있음");
 });

@@ -51,7 +51,7 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
 /** `owners` are the parts the value belongs to, none for a circuit setting. `label` names it when a run stops here. */
-function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch, keepRefused = true }) {
+function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, batch }) {
   const fieldCommit = useFieldCommit();
   const refused = React.useContext(RefusedDrafts);
   const info = { owners, name, label, confirm };
@@ -59,7 +59,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
     (draft, feedback) => {
       setDraft(draft);
       setFeedback(feedback);
-    }, keepRefused ? refused : undefined));
+    }, refused));
   const [draft, setDraft] = React.useState(field.initial.draft);
   const [feedback, setFeedback] = React.useState(field.initial.feedback);
   const { change, hasDraft } = field;
@@ -195,10 +195,10 @@ function DefaultButton({ ui, submission: { blank, draft, change, submit }, input
 }
 
 /** `intercept` returns true for an entry that opens something instead of being a value. */
-function ValueSelect({ ui, label, value, scope, read, operations, intercept, ...props }) {
+function ValueSelect({ ui, name, label, value, scope, read, confirm = ([{ values }]) => JSON.stringify(read(values)), operations, intercept, ...props }) {
   const compact = React.useContext(CompactValues);
   const input = React.useRef(null);
-  const submission = useValueDraft({ ...scope, shown: value, label, keepRefused: false,
+  const submission = useValueDraft({ ...scope, shown: value, name, label, confirm,
     operations: (next, current, id) => next === read(current) ? [] : operations(next, current, id) });
   usePartValueDraft(input, submission);
   const { draft, problem, change, submit } = submission;
@@ -211,7 +211,7 @@ function ValueSelect({ ui, label, value, scope, read, operations, intercept, ...
   const error = problem && <FormulaProblem message={problem} />;
   // In the value popover Esc restores every value instead.
   if (!compact) return <>
-    <div style={{ display: "contents" }} onKeyDown={event => { if (event.key === "Escape") change(null); }}>{control}</div>
+    <div style={{ display: "contents" }} data-parameter-choice={name} onKeyDown={event => { if (event.key === "Escape") change(null); }}>{control}</div>
     {error}
   </>;
   return <div style={rowStyles.row}>
@@ -262,7 +262,7 @@ function ParameterField({ ui, field, scope, disabled, context, resolved, interce
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
     confirm, toParameter, invalidMessage } = field;
   const placeholder = mixed ? "여러 값" : field.placeholder;
-  if (options) return <ValueSelect ui={ui} scope={{ ...scope, confirmedValue }} label={label}
+  if (options) return <ValueSelect ui={ui} name={name} scope={{ ...scope, confirmedValue }} label={label} confirm={confirm}
     value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     intercept={intercept} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
@@ -319,7 +319,7 @@ function BlockClocks({ ui, fields, scope, disabled }) {
   return <FieldGroup>
     {several && !compact && <h4 style={{ margin: 0 }}>따르는 PWM</h4>}
     {fields.map(({ name, consumers, value, options, problem, operations }) => <React.Fragment key={name}>
-      <ValueSelect ui={ui} label={!several ? "따르는 PWM" : compact ? `따르는 PWM ${name}` : name}
+      <ValueSelect ui={ui} name={`clock input ${name}`} confirm={([{ part }]) => part?.clockInputs?.[name]} label={!several ? "따르는 PWM" : compact ? `따르는 PWM ${name}` : name}
         scope={{ ...scope, confirmedValue: value }} value={value} options={options} placeholder="PWM 고르기" disabled={disabled}
         read={() => undefined} operations={(pwm, _values, id) => operations(pwm, id)} />
       {several && <span style={{ ...formulaMuted, ...(compact && rowStyles.below) }}>쓰는 소자 {consumers.join(", ")}</span>}

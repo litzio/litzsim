@@ -8273,6 +8273,10 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
         fs::write(second.join("case.json"), record.to_string()).unwrap();
         assert_eq!(list()[0]["case"]["operations"], json!([wanted, clock]));
     }
+    // Other records name it on each operation.
+    let record = json!({"in":"Loop","operations":[gain]});
+    fs::write(second.join("case.json"), record.to_string()).unwrap();
+    assert_eq!(list()[0]["case"]["operations"], json!([gain]));
     fs::remove_file(second.join("case.json")).unwrap();
 
     for label in [
