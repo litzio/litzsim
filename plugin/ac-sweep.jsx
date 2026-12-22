@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { postSignal, sameFile } from "./rules.js";
 import { observeRun, RUN_POLL_MS } from "./run-progress.js";
-import { acMessage, drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
+import { acMessage, drawingChannels, drawingTarget, heldValue, signalName, siteName, pairOf, responseNames, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState, samePreview } from "./ac-sweep.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 const row = { display: "flex", alignItems: "center", gap: "var(--space-2)" };
@@ -55,10 +55,17 @@ export function useAcSweep(adapter, file) {
   }, [file]);
 
   const { result, progress, point } = data.file === file ? data : {};
-  async function start(sheet, { settings, revision, comparison }) {
+  /** `preview` is what the button showed, given when values accepted since then may still match it. */
+  async function start(sheet, { settings, revision, comparison, preview }) {
     const screen = session.current;
     setError(null);
     try {
+      if (preview && revision !== sheet.revision) {
+        const next = await adapter.call("acSweepPreview", { document: sheet.rootDocument, settings }).catch(() => null);
+        if (session.current !== screen) return;
+        if (!next || !samePreview(preview, next)) throw Object.assign(Error("The previewed sweep changed."), { code: "revisionConflict" });
+        revision = sheet.revision;
+      }
       await adapter.call("acSweepStart", { document: sheet.rootDocument, expectedRevision: revision,
         file, settings, snapshot: form, comparison });
       if (session.current === screen) await screen.read();
@@ -281,7 +288,7 @@ export function AcPanel({ ui, adapter, sheet, file, ac, drawing, disabled, start
       {!!plan.aboveRecommendedBand?.length && <span style={{ color: "var(--id-color-warning)" }}>
         △ 권장 대역 초과 {plan.aboveRecommendedBand.length}점 · 측정 불가 {plan.frequencyOutOfRange.length}점</span>}
       {!active && <ui.Button variant="default" disabled={disabled || !plan.count || !!plan.error || !plan.selection}
-        onClick={() => start({ settings, revision: plan.revision })}>AC 스윕 실행{plan.count ? " · " + plan.count + "점" : ""}</ui.Button>}
+        onClick={() => start({ settings, revision: plan.revision, preview: plan })}>AC 스윕 실행{plan.count ? " · " + plan.count + "점" : ""}</ui.Button>}
     </>}
     {viewing && <ui.Button onClick={() => drawing.begin(matches ? result.target : undefined)}>새 스윕 설정</ui.Button>}
     {failed?.reason === "injectionBetween" ? <PairError {...{ ui, choose }} error={failed} pair={form.pair} />

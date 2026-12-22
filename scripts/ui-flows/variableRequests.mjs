@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, holdOperation, start, waitForRun } from "../ui-actions.mjs";
+import { button, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "편집 요청이 응답을 기다리는 동안의 실행과 닫기";
 export const expected = "변수의 추가·값·이름·삭제·붙여넣기나 속성 칸의 값을 요청한 직후에도 미저장으로 보이고, 저장·실행·스윕·계단 응답·서브회로 이동·닫기가 결과를 기다리며, 거절되면 멈추고 단추 옆에 이유를 적고 그 칸으로 돌아가며, 거절된 속성 값이 남은 탭은 확인을 받고 닫는다";
@@ -297,6 +297,76 @@ export async function run(page, work, log, expect) {
     await expect(ac.getByRole("alert"), "회로 변경 안내").toHaveCount(0);
     expect(variables.late, "AC 스윕에 보낸 새 변수").toBe("3*Kp");
     await expect(button(circuit, "실행")).toBeEnabled();
+  });
+
+  // The carrier decides where the sweep ends, so Kp changes the previewed points or makes them impossible.
+  const acCircuit = async () => {
+    if (!await tab.count()) await reopen();
+    await canvas.locator('[data-part="CAR1"]').click();
+    await submit(circuit.locator('[data-panel="properties"] [data-parameter="frequency_Hz"]'), "Kp*5000000");
+    await show("변수");
+    await pick("Kp");
+    await submit(value("Kp"), "0.02");
+    // The wire menu belongs to the circuit it was opened on.
+    await expect(panel.locator('[data-variable-row="Kp"]')).toContainText("20 m");
+    await prepareAc();
+    await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "10000");
+    await show("변수");
+    await pick("Kp");
+    sent.length = 0;
+  };
+  for (const [kp, label] of [["0.01", "주파수가 바뀌는"], ["0.0001", "미리보기가 거절되는"]]) await check(`${label} 값 수락 전 AC 스윕`, async () => {
+    await acCircuit();
+    await value("Kp").fill(kp);
+    const applying = await holdOperation(page, "apply", expect);
+    await value("Kp").press("Enter");
+    await applying(async () => {
+      await show("AC 스윕");
+      await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "10000");
+      await button(ac, "AC 스윕 실행 · 3점").click();
+    });
+    await expect(ac.getByText("회로가 바뀌었습니다. 미리보기를 확인하고 다시 실행하세요.")).toBeVisible();
+    expect(sent, "다른 조건의 실행").toEqual([]);
+    if (kp !== "0.01") return;
+    await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "5000");
+    const starting = await holdOperation(page, "acSweepStart", expect);
+    await button(ac, "AC 스윕 실행 · 3점").click();
+    let confirmed;
+    await starting(input => {
+      confirmed = input.document.variables.Kp;
+      // Only the request matters here, so the core refuses it instead of running.
+      input.expectedRevision = "0".repeat(input.expectedRevision.length);
+    });
+    expect(confirmed, "새 미리보기를 보고 다시 누른 실행").toBe(0.01);
+  });
+
+  await check("미리보기가 늦은 AC 스윕", async () => {
+    await acCircuit();
+    await button(circuit, "저장").click();
+    await expect(unsaved).toHaveCount(0);
+    await button(panel, "새 변수").click();
+    await newName.fill("later");
+    await newValue.fill("4*Kp");
+    const applying = await holdOperation(page, "apply", expect);
+    await newValue.press("Enter");
+    const late = [];
+    const hold = route => route.request().postDataJSON()?.operation?.endsWith(".acSweepPreview")
+      && route.request().postDataJSON().input.document.variables.later ? void late.push(route) : route.fallback();
+    await applying(async () => {
+      await show("AC 스윕");
+      await expect(button(ac, "AC 스윕 실행 · 3점")).toBeEnabled();
+      await page.route("**/api/plugins*", hold);
+      await button(ac, "AC 스윕 실행 · 3점").click();
+    });
+    await expect.poll(() => late.length, "새 미리보기 요청").toBeGreaterThan(1);
+    expect(sent.filter(operation => operation !== "save"), "미리보기 전 실행").toEqual([]);
+    await button(page, "buck-s-variables.litzsim 닫기").click();
+    await button(dialog, "저장 안 함").click();
+    await expect(tab).toHaveCount(0);
+    await page.unroute("**/api/plugins*", hold);
+    await Promise.all(late.map(route => route.continue().catch(() => {})));
+    await reopen();
+    expect(sent.filter(operation => operation !== "save"), "닫은 뒤 실행").toEqual([]);
   });
 
   await check("추가 수락 전 실행", async () => {

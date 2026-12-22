@@ -1697,11 +1697,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   function startAcSweep(plan) {
     const previewed = plan.revision === latest.current.sheet.revision;
     withCommittedInputs(async () => {
-      // Values on their way at the click belong to this sweep. A change on disk still needs a new preview.
-      const revision = previewed ? latest.current.sheet.revision : plan.revision;
+      // Values on their way at the click can leave the preview as it was. A change on disk needs a new one.
+      const { revision } = latest.current.sheet;
       if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
       const { sheet, storage } = latest.current;
-      if (sameFile(file, storage.file) && await ac.start(sheet, { ...plan, revision })) updateRun(null);
+      const preview = previewed && sheet.revision === revision ? plan.preview : undefined;
+      if (sameFile(file, storage.file) && await ac.start(sheet, { ...plan, preview })) updateRun(null);
     }, "실행");
   }
 
