@@ -2,6 +2,7 @@
 use litzsim_core::circuit::{Document, Error, Operation, apply, apply_in};
 use litzsim_core::{solver, waves::Waveform};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn fixture(name: &str) -> Value {
     let path = format!("{}/tests/subcircuits/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -1095,6 +1096,100 @@ fn folding_a_label_boundary_captures_direct_variable_values() {
     let flat = nested.flat_json().unwrap();
     assert_eq!(flat["parts"]["X1/X1/G"]["parameters"]["gain"], 2.0);
     assert_eq!(flat["parts"]["X2/X1/G"]["parameters"]["gain"], 3.0);
+}
+
+/// Every channel of `folded`, named without its block path, holds the same
+/// bits as the channel of that name in `flat`.
+fn assert_same_channels(folded: &Document, flat: &Document) {
+    let (folded, flat) = (run(folded), run(flat));
+    let local = |wave: &Waveform| -> BTreeMap<String, Vec<u64>> {
+        wave.channels()
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let name = channel.name.rsplit('/').next().unwrap().to_owned();
+                (name, wave.rows().map(|row| row[index].to_bits()).collect())
+            })
+            .collect()
+    };
+    let (folded, flat) = (local(&folded), local(&flat));
+    assert_eq!(folded.len(), flat.len());
+    for (name, bits) in &flat {
+        assert!(folded[name] == *bits, "{name}");
+    }
+}
+
+#[test]
+fn folding_s_variables_moves_their_text_and_links_numeric_inputs() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-s-variables.litzsim")).unwrap();
+    source["simulation"]["stopTime_s"] = json!(0.0005);
+    // The text moves as written, and Gol reaches Gc and Gf only through itself.
+    source["variables"]["Gc"] = json!("Kp +\n  Ki / s");
+    source["variables"]["Gol"] = json!("Gc*Gf");
+    source["parts"]["TF1"]["parameters"]["expression"] = json!("Gol");
+    let original = document(&source);
+    let moved = json!({
+        "Gc": "Kp +\n  Ki / s",
+        "Gf": "wc/(s + wc)",
+        "Gol": "Gc*Gf",
+        "Ki": 50,
+        "Kp": 0.02,
+        "wc": 62831.853071795864
+    });
+    let links = json!({"Ki":"Ki","Kp":"Kp","wc":"wc"});
+    let kp = json!([{"op":"setVariable","name":"Kp","value":0.05}]);
+    for ids in [&["ERR", "TF1"][..], &["CMD", "ERR", "TF1", "CAR1", "CMP1"]] {
+        let folded = fold(&source, 0.0005, ids, "Ctl");
+        let stored = json!(folded);
+        assert_eq!(stored["subcircuits"]["Ctl"]["variables"], moved, "{ids:?}");
+        assert_eq!(stored["parts"]["X1"]["parameters"], links);
+        // Outer variables stay, used or not, as numeric ones already do.
+        assert_eq!(stored["variables"], source["variables"]);
+        assert_same_channels(&folded, &original);
+        // Kp outside still sets the transfer function inside.
+        let changed = edit(&folded, None, kp.clone()).unwrap();
+        assert_same_channels(&changed, &edit(&original, None, kp.clone()).unwrap());
+        // Expanding writes the block's coefficients and runs the same.
+        let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}])).unwrap();
+        assert_same_run(&folded, &expanded);
+    }
+
+    // A selected block brings only the numeric values it links. The new
+    // definition and the nested one each keep their own Kp.
+    let inner = fold(&source, 0.0005, &["ERR", "TF1"], "Ctl");
+    let outer = edit(
+        &inner,
+        None,
+        json!([{"op":"createSubcircuit","ids":["CMD","X1","CAR1","CMP1"],"name":"Mod"}]),
+    )
+    .unwrap();
+    let stored = json!(outer);
+    assert_eq!(
+        stored["subcircuits"]["Mod"]["variables"],
+        json!({"Ki":50,"Kp":0.02,"wc":62831.853071795864})
+    );
+    assert_eq!(stored["parts"]["X2"]["parameters"], links);
+    assert_same_channels(&outer, &original);
+    let changed = edit(&outer, None, kp.clone()).unwrap();
+    assert_same_channels(&changed, &edit(&original, None, kp.clone()).unwrap());
+
+    // Inside a definition, the fold reads that definition's variables.
+    let nested = edit(
+        &inner,
+        Some("Ctl"),
+        json!([{"op":"createSubcircuit","ids":["TF1"],"name":"Comp"}]),
+    )
+    .unwrap();
+    let stored = json!(nested);
+    assert_eq!(stored["subcircuits"]["Comp"]["variables"], moved);
+    assert_eq!(
+        stored["subcircuits"]["Ctl"]["parts"]["X1"]["parameters"],
+        links
+    );
+    assert_same_channels(&nested, &original);
+    let changed = edit(&nested, None, kp.clone()).unwrap();
+    assert_same_channels(&changed, &edit(&original, None, kp).unwrap());
 }
 
 #[test]
