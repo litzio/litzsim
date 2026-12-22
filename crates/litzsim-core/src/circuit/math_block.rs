@@ -107,14 +107,11 @@ pub(super) fn compile(
                     .filter(|&number| number <= count)
                     .map(|number| ScalarSlot::Input(number - 1))
                     .ok_or_else(|| {
-                        Problem::new(
-                            "undefined",
-                            if name == "T" {
-                                "Undefined name: T. Use lowercase t for simulation time.".into()
-                            } else {
-                                format!("Undefined name: {name}")
-                            },
-                        )
+                        let mut problem = Problem::undefined("name", name);
+                        if name == "T" {
+                            problem.message += ". Use lowercase t for simulation time.";
+                        }
+                        problem
                     }),
             }
         })

@@ -1,4 +1,5 @@
 use super::connections::{label_name, read_text};
+use super::library::unlimited;
 use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
@@ -1560,7 +1561,7 @@ impl Circuit {
                         definition.defaults.iter().any(|(name, _)| name == key)
                     })
                 {
-                    value.clone()
+                    unlimited(part.kind(), key, value).map_or_else(|| value.clone(), Value::from)
                 } else {
                     numeric_parameter(id, key, value)?.into()
                 };

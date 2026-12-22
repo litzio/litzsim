@@ -28,7 +28,8 @@ port, inputPort and outputPort exist only inside a subcircuit definition and bec
         "List the functions and constants expressions accept, in the JSON functions and constants arrays.
 Each entry has name, contexts and description; functions add aliases, signature, minArguments and
 maxArguments (null when unlimited). contexts holds numeric (numeric parameters and variables, math
-function blocks) and sExpression (variables and transfer function expressions). Function names ignore
+function blocks), sExpression (variables and transfer function expressions) or limit (inf alone as max
+or -inf alone as min of a pi, a limiter or a clamping integrator). Function names ignore
 case. In an s-expression, function arguments cannot contain s.
 Expression errors carry expression: {reason, start, end}, a UTF-16 range in the text at path.",
     ),
@@ -92,7 +93,7 @@ Use setVariable, renameVariable (name, newName) and removeVariable for circuit v
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to an s-expression (such as Gc*Gf with Gc=Kp+Ki/s and Gf=wc/(s+wc) in variables), or set numerator and denominator together to coefficient arrays in descending powers of s. Use tf([Kp,Ki],[1,0]) for coefficient expressions. The denominator order must be 1 to 8. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
-Circuit files are saved as version 25. Versions 17, 18, 19, 20, 21, 22, 23 and 24 are also readable. Use setShowName with id and show to change a block name caption; network labels keep their text. Use setShowValue with id and show to hide or restore a part value caption; parts without a value label reject it. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Circuit files are saved as version 26. Versions 17, 18, 19, 20, 21, 22, 23, 24 and 25 are also readable. New pi and integrator parts have no limits: min is \"-inf\" and max is \"inf\". Set either limit of a pi, integrator or limiter to a number, or to -inf (min) or inf (max) alone for no limit. inf is not a value in expressions, and limitMode wrap needs finite limits. Use setShowName with id and show to change a block name caption; network labels keep their text. Use setShowValue with id and show to hide or restore a part value caption; parts without a value label reject it. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Use setState with id and state (disabled, bypassed or null to restore). See litzsim parts TYPE for bypass support. --in NAME sets state in a shared definition.
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
