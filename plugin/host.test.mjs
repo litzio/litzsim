@@ -143,7 +143,7 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   assert.equal(children.length, 1);
 });
 
-test("pickers start in the open or last circuit's folder with a free name", async t => {
+test("pickers start in the open or last circuit's folder with a free name, and same-name recents show parents", async t => {
   trackCore(t);
   const root = mkdtempSync(path.join(tmpdir(), "litzsim-places-"));
   const folders = [path.join(root, "a", "x", "work"), path.join(root, "b", "y", "work"), path.join(root, "c")];
@@ -158,8 +158,10 @@ test("pickers start in the open or last circuit's folder with a free name", asyn
     await host.dispose();
     rmSync(root, { recursive: true, force: true });
   });
-  const { rememberRecentCircuit: remember, pickLocation: place } = host.operations;
+  const { rememberRecentCircuit: remember, listRecentCircuits: list, pickLocation: place } = host.operations;
   for (const file of files) await remember({ file });
+  const labels = Object.fromEntries((await list()).entries.map(entry => [entry.file, entry.folder]));
+  assert.deepEqual(labels, { [files[0]]: path.join("x", "work"), [files[1]]: path.join("y", "work"), [files[2]]: "c" });
 
   assert.deepEqual(await place({ file: files[0] }), { ok: true, directory: folders[0] });
   writeFileSync(path.join(folders[2], "circuit.litzsim"), "{}");

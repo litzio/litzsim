@@ -55,6 +55,31 @@ async function freeName(directory, name) {
   return name;
 }
 
+// Show only as many parent folders as two entries with the same circuit name need to differ.
+function folderLabels(entries) {
+  const parts = entries.map(entry => entry.directory.split(/[\\/]+/).filter(Boolean));
+  const depth = entries.map(() => 1);
+  const label = i => depth[i] >= parts[i].length ? entries[i].directory : parts[i].slice(-depth[i]).join(path.sep);
+  for (let changed = true; changed;) {
+    changed = false;
+    const groups = new Map();
+    entries.forEach((entry, i) => {
+      const key = keyOf(path.basename(entry.file)) + "\0" + keyOf(label(i));
+      groups.set(key, [...groups.get(key) ?? [], i]);
+    });
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      for (const i of group) {
+        if (depth[i] < parts[i].length) {
+          depth[i]++;
+          changed = true;
+        }
+      }
+    }
+  }
+  return entries.map((entry, i) => label(i));
+}
+
 export function recentCircuits(storage) {
   let queue = Promise.resolve();
   let version = 0;
@@ -126,11 +151,12 @@ export function recentCircuits(storage) {
         const stamp = await folders.get(key);
         return {
           file, fileKey: keyOf(file), directory, directoryKey: key,
-          folder: path.basename(directory) || directory, ...info,
+          ...info,
           runsStamp: `${stamp ?? ""}:${changes.get(key) ?? 0}`,
         };
       }));
       const entries = checked.filter(Boolean);
+      folderLabels(entries).forEach((folder, i) => { entries[i].folder = folder; });
       if (entries.length !== saved.length) await storage?.set(KEY, entries.map(entry => entry.file));
       return { ok: true, entries };
     }),
