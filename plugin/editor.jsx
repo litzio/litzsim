@@ -23,6 +23,7 @@ import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
+import { VariableListEditor, VariableSheet, panelMode } from "./variable-panel-spike.jsx";
 import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
@@ -2546,13 +2547,20 @@ export function Editor({ ui, adapter, fileOpen }) {
               jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover}
               configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
-          {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
-            style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
-            <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+          {leftView === "variables" && panelMode() !== "da" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
+            style={panelMode() === "ga" ? { ...leftPanelStyle, width: 260, minWidth: 240, overflow: "hidden" }
+              : panelMode() === "na" ? { ...leftPanelStyle, overflow: "hidden" }
+              : variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
+            {/* SPIKE #959: whole variable view mockups. */}
+            {panelMode() === "ga" ? <VariableListEditor key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter}
+              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+            : panelMode() === "na" ? <VariableSheet key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} file={file}
+              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+            : <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               panels={panels} updatePanels={updatePanels}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
-              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />}
           </section>}
           {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
             style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>
@@ -2568,10 +2576,11 @@ export function Editor({ ui, adapter, fileOpen }) {
               disabled={running || ac.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
               start={startSweep} apply={applySweep} open={showWaveform} runId={run?.runId} />
           </section>}
-          {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
+          {leftView && !variablesCoverCanvas && !(leftView === "variables" && panelMode() === "da") && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
             panelRef={leftPanelRef} frameRef={frameRef} stageRef={stageRef} previewWidth={setWidthPreview}
             saveWidth={width => updatePanels(() => ({ [widthKey]: width }))} />}
-          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, flexDirection: "column" } : styles.stage}>
+          <div style={variablesCoverCanvas ? { display: "none" } : { flex: 1, minWidth: sidebarWidth, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, minHeight: 0, flexDirection: "column" } : { ...styles.stage, minHeight: 0 }}>
           {sheet.scope && <CircuitPath ui={ui} trail={sheet.trail} onNavigate={navigate} />}
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
@@ -2642,6 +2651,15 @@ export function Editor({ ui, adapter, fileOpen }) {
               <ui.Button size="sm" variant="ghost" aria-label="확대" title="확대 (+)" onClick={() => zoomCenter(ZOOM.step)}>+</ui.Button>
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
+          </div>
+          {/* SPIKE #959 다: the variable table docked under the drawing, as wide as the editor. */}
+          {leftView === "variables" && panelMode() === "da" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
+            style={{ flex: "none", height: 320, overflow: "auto", borderTop: border, padding: "var(--space-2) var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+            <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide grid
+              drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
+              panels={panels} updatePanels={updatePanels}
+              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+          </section>}
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties"
             style={sweepPanel && sweepWide ? { display: "none" } : styles.panel}>

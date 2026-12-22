@@ -124,10 +124,12 @@ function currentWord(text, caret) {
  * With the list open: arrows choose, Tab inserts, Enter inserts only after an arrow, Esc closes the list.
  */
 export function FormulaEditor({ ui, value, caret, openList, label, candidates, problem, maxLines = 6, minLines = 2,
-  onChange, onApply, onCancel, onTab, onLeave, editorRef, listOpenRef, hint = true }) {
+  onChange, onApply, onCancel, onTab, onLeave, editorRef, listOpenRef, hint = true,
+  enterBreaks = false, noWrap = false, gutter, onCaret, autoFocus = true, hintText, lineHeight = 20 }) {
   const area = React.useRef(null);
   const back = React.useRef(null);
   const wrap = React.useRef(null);
+  const side = React.useRef(null);
   const listId = React.useId();
   const [list, setList] = React.useState(null);
   const pendingCaret = React.useRef(caret ?? value.length);
@@ -137,17 +139,19 @@ export function FormulaEditor({ ui, value, caret, openList, label, candidates, p
   React.useLayoutEffect(() => {
     const node = area.current;
     node.style.height = "auto";
-    const lines = Math.max(minLines, Math.min(maxLines, Math.round((node.scrollHeight - 10) / 20)));
-    node.style.height = lines * 20 + 10 + "px";
+    const lines = Math.max(minLines, Math.min(maxLines, Math.round((node.scrollHeight - 10) / lineHeight)));
+    node.style.height = lines * lineHeight + 10 + "px";
     if (pendingCaret.current !== null) {
       node.setSelectionRange(pendingCaret.current, pendingCaret.current);
       pendingCaret.current = null;
     }
-    if (back.current) back.current.scrollTop = node.scrollTop;
+    if (back.current) { back.current.scrollTop = node.scrollTop; back.current.scrollLeft = node.scrollLeft; }
+    if (side.current) side.current.scrollTop = node.scrollTop;
   });
   // Keep the editor and an opened list inside the scrolled view.
-  React.useLayoutEffect(() => { wrap.current.scrollIntoView({ block: "nearest" }); }, [!!list]);
+  React.useLayoutEffect(() => { if (autoFocus || list) wrap.current.scrollIntoView({ block: "nearest" }); }, [!!list]);
   React.useLayoutEffect(() => {
+    if (!autoFocus) return;
     area.current.focus({ preventScroll: false });
     if (openList) refreshList(value, caret ?? value.length, true);
   }, []);
@@ -210,7 +214,7 @@ export function FormulaEditor({ ui, value, caret, openList, label, candidates, p
       return refreshList(value, area.current.selectionStart, true);
     }
     if (event.key === "Enter") {
-      if (event.shiftKey) return; // The textarea inserts the line break.
+      if (event.shiftKey || enterBreaks) return; // The textarea inserts the line break.
       event.preventDefault();
       setList(null);
       return onApply?.();
@@ -226,13 +230,16 @@ export function FormulaEditor({ ui, value, caret, openList, label, candidates, p
   // Litzio SDK 0.58.0 adds ui.Textarea. LitzSim still declares 0.56.0, so fall back to the native element.
   const Textarea = ui?.Textarea ?? "textarea";
   const active = list?.items[list.active];
+  const flow = noWrap ? { whiteSpace: "pre", overflowWrap: "normal" } : null;
+  const caretMoved = event => onCaret?.(event.target.selectionStart, event.target.value);
   return <div data-formula-editor="" ref={wrap} style={{ display: "grid", gap: "var(--space-1)", minWidth: 0 }}
     onBlur={event => {
       if (!wrap.current.contains(event.relatedTarget)) { setList(null); onLeave?.(event); }
     }}>
-    <div style={{ position: "relative", borderRadius: "var(--id-radius-sm)", background: "var(--id-color-surface)",
+    <div style={{ display: "flex", minWidth: 0, borderRadius: "var(--id-radius-sm)", background: "var(--id-color-surface)",
       boxShadow: `0 0 0 var(--border-width) ${problem ? "var(--id-color-danger)" : "var(--id-color-border-focus)"}` }}>
-      {marked && <div ref={back} aria-hidden style={{ ...shared, position: "absolute", inset: 0, overflow: "hidden", color: "transparent", pointerEvents: "none" }}>
+    <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+      {marked && <div ref={back} aria-hidden style={{ ...shared, ...flow, lineHeight: lineHeight + "px", position: "absolute", inset: 0, overflow: "hidden", color: "transparent", pointerEvents: "none" }}>
         {value.slice(0, problem.start)}
         <mark style={{ color: "transparent", background: "color-mix(in srgb, var(--id-color-danger) 25%, transparent)",
           textDecoration: "underline wavy var(--id-color-danger)", textDecorationThickness: "2px", textUnderlineOffset: "3px", borderRadius: 2 }}>{value.slice(problem.start, problem.end) || " "}</mark>
@@ -241,15 +248,23 @@ export function FormulaEditor({ ui, value, caret, openList, label, candidates, p
       <Textarea ref={area} aria-label={label} value={value} spellCheck={false} autoComplete="off" rows={minLines}
         role="combobox" aria-expanded={!!list} aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={active ? listId + "-" + list.active : undefined} aria-invalid={!!problem}
-        style={{ ...shared, position: "relative", display: "block", resize: "none", outline: "none", background: "transparent",
-          color: "var(--id-color-text)", overflowY: "auto" }}
-        onScroll={event => { if (back.current) back.current.scrollTop = event.target.scrollTop; }}
+        style={{ ...shared, ...flow, lineHeight: lineHeight + "px", position: "relative", display: "block", resize: "none", outline: "none", background: "transparent",
+          color: "var(--id-color-text)", overflow: "auto" }}
+        onScroll={event => {
+          if (back.current) { back.current.scrollTop = event.target.scrollTop; back.current.scrollLeft = event.target.scrollLeft; }
+          if (side.current) side.current.scrollTop = event.target.scrollTop;
+        }}
+        onSelect={caretMoved} onKeyUp={caretMoved} onClick={caretMoved} onFocus={caretMoved}
         onChange={event => {
           onChange(event.target.value);
           if (!event.nativeEvent.isComposing) refreshList(event.target.value, event.target.selectionStart);
         }}
         onCompositionEnd={event => refreshList(event.target.value, event.target.selectionStart)}
         onKeyDown={keyDown} />
+    </div>
+    {gutter && <div ref={side} aria-label="줄별 계산 결과" style={{ ...shared, lineHeight: lineHeight + "px", whiteSpace: "pre", overflow: "hidden",
+      width: "auto", flex: "none", maxWidth: "40%", borderInlineStart: "var(--border-width) solid var(--id-color-border-subtle)",
+      fontFamily: "var(--font-family-sans)", fontSize: "var(--font-size-xs)", textAlign: "end" }}>{gutter}</div>}
     </div>
     {list && <ul id={listId} role="listbox" aria-label="이름 자동 완성" style={{ margin: 0, padding: "var(--space-1) 0", listStyle: "none",
       border: "var(--border-width) solid var(--id-color-border)", borderRadius: "var(--id-radius-sm)", background: "var(--id-color-surface)",
@@ -273,6 +288,6 @@ export function FormulaEditor({ ui, value, caret, openList, label, candidates, p
       onClick={() => { if (problem.start !== undefined) { area.current.setSelectionRange(problem.start, problem.end); area.current.focus(); } }}
       style={{ ...muted, color: "var(--id-color-danger)", textAlign: "start", background: "none", border: "none", padding: 0, font: "inherit", fontSize: "var(--font-size-xs)", cursor: problem.start !== undefined ? "pointer" : "default" }}>
       {problemText(problem)}</button>}
-    {hint && !list && <span style={muted}>Enter 적용 · Shift+Enter 줄바꿈 · Ctrl+Space 이름 목록 · Esc 취소</span>}
+    {hint && !list && <span style={muted}>{hintText ?? "Enter 적용 · Shift+Enter 줄바꿈 · Ctrl+Space 이름 목록 · Esc 취소"}</span>}
   </div>;
 }

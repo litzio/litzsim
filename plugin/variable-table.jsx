@@ -449,6 +449,24 @@ function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, 
   </tr>}</>;
 }
 
+// SPIKE #959 다: spreadsheet movement between the table's one-line inputs.
+function gridKeys(event, table) {
+  const input = event.target;
+  if (input.tagName !== "INPUT" || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const rows = [...table.querySelectorAll("tbody tr")].map(row => [...row.querySelectorAll("input")]).filter(inputs => inputs.length);
+  const row = rows.findIndex(inputs => inputs.includes(input));
+  const column = rows[row]?.indexOf(input);
+  let next;
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    for (let index = row + (event.key === "ArrowUp" ? -1 : 1); rows[index] && !next; index += event.key === "ArrowUp" ? -1 : 1) next = rows[index][column];
+  } else if (event.key === "ArrowLeft" && input.selectionStart === 0 && input.selectionEnd === 0) next = rows[row][column - 1];
+  else if (event.key === "ArrowRight" && input.selectionStart === input.value.length) next = rows[row][column + 1];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+  next.select();
+}
+
 // SPIKE #959 C: one fixed formula bar under the table edits the focused row's value.
 function formulaBarStore() {
   let entry = null;
@@ -474,7 +492,7 @@ function FormulaBar({ store }) {
   </section>;
 }
 
-export function VariableTable({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
+export function VariableTable({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft, grid }) {
   const variables = sheet.layout.variables;
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
@@ -516,11 +534,12 @@ export function VariableTable({ ui, panels, updatePanels, sheet, history, adapte
   return <>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
       <h3 style={{ margin: 0 }}>변수</h3>
-      <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
-        onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
+      {grid ? <span style={muted}>↑↓←→ 칸 이동 · Enter 적용</span> : <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
+        onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>}
     </div>
     <style>{katexCss}</style>
-    <table ref={table} aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+    <table ref={table} aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}
+      onKeyDown={grid ? event => gridKeys(event, table.current) : undefined}>
       <colgroup>
         <col style={{ width: compact ? wide ? "15%" : "18%" : nameWidth }} />
         <col />
