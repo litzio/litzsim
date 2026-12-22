@@ -1,6 +1,7 @@
 //! Subcircuit definitions stored in the circuit file, their blocks, and the
 //! flat circuit the solver runs.
 
+use super::clock_ref::{self, ClockInputInfo, InputIndex};
 use super::variables::{VariableValue, VariableValues, parameter_path, variable_values};
 use super::{Circuit, Document, Error, FILE_VERSION, PORT_SIDES, Part, PinKind, Placement, Point};
 use crate::circuit::PartKind;
@@ -316,7 +317,8 @@ impl Circuit {
     }
 
     /// Check every definition body and the definitions' nesting.
-    pub(super) fn validate_definitions(&self) -> Result<(), Error> {
+    /// Drafts can leave clock references across a boundary to a later step.
+    pub(super) fn validate_definitions(&self, pending_clocks: bool) -> Result<(), Error> {
         if self.scope.is_some() {
             return Ok(());
         }
@@ -335,9 +337,12 @@ impl Circuit {
                 .resolve()
                 .map_err(|error| in_definition(error, name))?
                 .map_or(body, |(numeric, _)| numeric);
-            numeric
-                .validate()
-                .map_err(|error| in_definition(error, name))?;
+            if pending_clocks {
+                numeric.validate_sheet(false, true)
+            } else {
+                numeric.validate()
+            }
+            .map_err(|error| in_definition(error, name))?;
         }
         // The defaults can have a different order from a particular instance.
         // Check after cycle detection, without requiring fully connected nets.
@@ -682,6 +687,7 @@ impl Document {
 
     fn flatten_with_open_ports(&self, allow_open_ports: bool) -> Result<Cow<'_, Self>, Error> {
         let numeric = self.numeric();
+        let scoped = numeric.0.scope.is_some();
         if !numeric.0.parts.values().any(|part| {
             part.kind.known() == Some(PartKind::Subcircuit)
                 || !allow_open_ports && part.state.is_some()
@@ -697,6 +703,15 @@ impl Document {
         let mut open_inputs = expand(&mut circuit, &definitions, "", allow_open_ports)?;
         if !allow_open_ports {
             super::part_state::apply(&mut circuit, &mut open_inputs)?;
+            // A block's values can differ from its definition's defaults, so
+            // check the PWM each consumer really follows. A definition body on
+            // its own leaves its clock inputs open.
+            for (id, part) in &circuit.parts {
+                let open = scoped && part.clock_references().any(|r| r.starts_with('@'));
+                if !open {
+                    circuit.validate_part_clock(id, part)?;
+                }
+            }
         }
         if !open_inputs.is_empty() {
             check_open_signal_inputs(&circuit, open_inputs)?;
@@ -717,6 +732,7 @@ impl Document {
     /// Ports, variables, uses and source of each definition.
     pub fn subcircuit_info(&self) -> BTreeMap<&str, SubcircuitInfo<'_>> {
         let instances = self.instance_info();
+        let mut inputs = InputIndex::new(&self.0.subcircuits);
         self.0
             .subcircuits
             .iter()
@@ -750,6 +766,11 @@ impl Document {
                     .collect();
                 let info = SubcircuitInfo {
                     ports,
+                    clock_inputs: inputs
+                        .of(name)
+                        .iter()
+                        .map(|(input, need)| (input.clone(), need.clone().into_info()))
+                        .collect(),
                     variables,
                     used_by: instances
                         .iter()
@@ -782,6 +803,7 @@ impl Document {
             &self.0.parts,
             self.0.definitions(),
             &values,
+            &BTreeMap::new(),
             "",
             &mut instances,
         );
@@ -793,6 +815,7 @@ fn collect_instances<'a>(
     parts: &'a BTreeMap<String, Part>,
     definitions: &'a BTreeMap<String, Subcircuit>,
     scope: &BTreeMap<&str, f64>,
+    clocks: &BTreeMap<String, String>,
     prefix: &str,
     instances: &mut BTreeMap<String, InstanceInfo<'a>>,
 ) {
@@ -839,6 +862,18 @@ fn collect_instances<'a>(
             }
             Err(error) => Some(in_instance(error, &path)),
         };
+        // An input of the enclosing block already names its PWM from the top.
+        let clock_inputs: BTreeMap<_, _> = part
+            .clock_inputs
+            .iter()
+            .map(|(input, reference)| {
+                let pwm = match clock_ref::input_name(reference) {
+                    Some(outer) => clocks.get(outer).unwrap_or(reference).clone(),
+                    None => format!("{prefix}{reference}"),
+                };
+                (input.clone(), pwm)
+            })
+            .collect();
         let inner: BTreeMap<&str, f64> = variables
             .iter()
             .map(|(name, value)| (name.as_str(), *value))
@@ -848,6 +883,7 @@ fn collect_instances<'a>(
                 &definition.parts,
                 definitions,
                 &inner,
+                &clock_inputs,
                 &format!("{path}/"),
                 instances,
             );
@@ -856,6 +892,7 @@ fn collect_instances<'a>(
             path,
             InstanceInfo {
                 definition: name,
+                clock_inputs,
                 variables,
                 transfer_variables,
                 error,
@@ -869,6 +906,9 @@ fn collect_instances<'a>(
 pub struct SubcircuitInfo<'a> {
     /// Each port is a terminal of the block, named by the port's part ID.
     pub ports: Vec<PortInfo<'a>>,
+    /// PWMs every block of this definition has to name in `clockInputs`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub clock_inputs: BTreeMap<String, ClockInputInfo>,
     /// Variable sources and their default values.
     pub variables: BTreeMap<&'a str, VariableInfo<'a>>,
     /// Path IDs of the blocks that use this definition.
@@ -899,6 +939,9 @@ pub struct VariableInfo<'a> {
 #[derive(Debug, Serialize)]
 pub struct InstanceInfo<'a> {
     pub definition: &'a str,
+    /// The PWM each clock input follows, by path ID from the top level.
+    #[serde(rename = "clockInputs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub clock_inputs: BTreeMap<String, String>,
     #[serde(rename = "transferVariables")]
     pub transfer_variables: VariableValues,
     /// Numeric variables of the definition for this block.
@@ -963,6 +1006,7 @@ fn expand(
             &InlineNames::Solver {
                 prefix: format!("{id}/"),
                 path: &path,
+                clocks: &part.clock_inputs,
             },
             body,
             &mut open_inputs,
@@ -997,10 +1041,12 @@ pub(super) enum InlineNames<'a> {
     Solver {
         prefix: String,
         path: &'a str,
+        clocks: &'a BTreeMap<String, String>,
     },
     Edit {
         parts: &'a BTreeMap<String, String>,
         nets: &'a BTreeMap<String, String>,
+        clocks: &'a BTreeMap<String, String>,
     },
 }
 
@@ -1016,6 +1062,18 @@ impl InlineNames<'_> {
         match self {
             Self::Solver { prefix, .. } => format!("{prefix}{id}"),
             Self::Edit { nets, .. } => nets[id].clone(),
+        }
+    }
+
+    /// A clock reference of the body, as the sheet around the block sees it.
+    fn clock(&self, reference: &str) -> String {
+        let (Self::Solver { clocks, .. } | Self::Edit { clocks, .. }) = self;
+        match clock_ref::head(reference) {
+            Some(id) => clock_ref::with_head(reference, &self.part(id)),
+            None => clock_ref::input_name(reference)
+                .and_then(|input| clocks.get(input))
+                .map_or(reference, String::as_str)
+                .to_owned(),
         }
     }
 
@@ -1128,16 +1186,7 @@ fn inline(
                 }
             }
         }
-        for key in ["soc", "sampleClock"] {
-            if let Some(pwm) = part
-                .parameters
-                .get_mut(key)
-                .and_then(|clock| clock.get_mut("pwm"))
-                && let Some(name) = pwm.as_str()
-            {
-                *pwm = names.part(name).into();
-            }
-        }
+        part.change_clock_references(|reference| Some(names.clock(reference)));
         circuit.parts.insert(names.part(&part_id), part);
     }
     for (part_id, program) in body.math_programs {

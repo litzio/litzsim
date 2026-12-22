@@ -297,16 +297,15 @@ impl<'a> Network<'a> {
             }
         }
         let soc = if digital {
-            let (scope, local) = split_id(pwm);
-            if split_id(id).0 != scope || self.numeric.0.parts[pwm].parameters["socEvent"] != "zero"
-            {
+            let clock = self.origins.clock_reference(split_id(id).0, pwm);
+            if clock.is_none() || self.numeric.0.parts[pwm].parameters["socEvent"] != "zero" {
                 return Err(refusal(
                     id,
                     "digitalSoc",
-                    "Digital reference requires local ZERO SOC",
+                    "Digital reference requires a ZERO SOC its own sheet can follow",
                 ));
             }
-            Some(local.to_owned())
+            clock
         } else {
             None
         };

@@ -39,12 +39,19 @@ pub(super) fn apply(
         .unwrap_or_default();
     for (id, part) in &circuit.parts {
         let Some(state) = part.state else {
+            // The PWM can also sit inside a disabled block, which stays closed.
             if let Some(timing) = part.sample_timing(id)?
-                && let Some(pwm) = timing.pwm()
-                && circuit
-                    .parts
-                    .get(pwm)
-                    .is_some_and(|part| part.state == Some(PartState::Disabled))
+                && let Some(pwm) = timing.pwm().and_then(|pwm| {
+                    pwm.match_indices('/')
+                        .map(|(end, _)| &pwm[..end])
+                        .chain([pwm])
+                        .find(|id| {
+                            circuit
+                                .parts
+                                .get(*id)
+                                .is_some_and(|part| part.state == Some(PartState::Disabled))
+                        })
+                })
             {
                 let mut error = Error::invalid(
                     pwm,

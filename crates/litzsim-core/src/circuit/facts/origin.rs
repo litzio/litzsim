@@ -43,6 +43,22 @@ impl<'a> OriginIndex<'a> {
             .is_some()
     }
 
+    /// How the sheet of block `scope` names the PWM with path ID `pwm`: from
+    /// this sheet down, or by a clock input that already follows it.
+    pub fn clock_reference(&self, scope: &str, pwm: &str) -> Option<String> {
+        if scope.is_empty() {
+            return Some(pwm.to_owned());
+        }
+        if let Some(below) = pwm.strip_prefix(scope).and_then(|p| p.strip_prefix('/')) {
+            return Some(below.to_owned());
+        }
+        self.instances[scope]
+            .clock_inputs
+            .iter()
+            .find(|(_, followed)| *followed == pwm)
+            .map(|(input, _)| format!("@{input}"))
+    }
+
     pub fn part(&self, origin: &Origin<'_>) -> &'a Part {
         let parts = match origin.instance {
             Some(i) => &self.source.0.definitions()[i.definition].parts,

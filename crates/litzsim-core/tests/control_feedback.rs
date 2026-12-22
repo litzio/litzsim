@@ -234,7 +234,7 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
 fn wrapping_integrator_handles_both_edges_and_clocked_steps() {
     let clock = json!({"mode":"fixed","frequency_Hz":4,"phase_deg":0});
     let mut file = json!({
-        "version":26, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.5},
+        "version":27, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.5},
         "parts":{
             "X":{"type":"constant","parameters":{"value":18}},
             "I":{"type":"integrator","parameters":{"initialValue":-5.5,"min":-1,"max":1,"limitMode":"wrap"},"record":{"output":true}}

@@ -780,13 +780,17 @@ fn edits_add_set_rename_copy_and_delete_keep_pwm_references() {
     // a copied PWM and sampler pair points at the new PWM.
     for (ids, pwm) in [(vec!["ZOH"], "DPWM1"), (vec!["ZOH", "DPWM1"], "DPWM3")] {
         let ids: Vec<String> = ids.into_iter().map(Into::into).collect();
-        let fragment = Fragment::from_text(&copy(&added, &ids).unwrap().to_text()).unwrap();
+        let copied = copy(&added, &ids).unwrap();
+        let copied = copied.from_document(Some("leg".into()));
+        let fragment = Fragment::from_text(&copied.to_text()).unwrap();
         let pasted = apply(
             &added,
             &added.revision(),
             &[Operation::Paste {
                 fragment,
                 grid: None,
+                clocks: Default::default(),
+                document_id: Some("leg".into()),
             }],
         )
         .unwrap();

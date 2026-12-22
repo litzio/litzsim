@@ -354,7 +354,7 @@ impl SampleTiming {
             Self::Fixed { frequency_hz, .. } => Ok(*frequency_hz),
             _ => {
                 let pwm = self.pwm().unwrap();
-                pwm_frequency(pwm, &doc.circuit().parts[pwm])
+                pwm_frequency(pwm, clock_part(doc, pwm)?)
             }
         }
     }
@@ -478,6 +478,19 @@ impl TickClock {
     }
 }
 
+/// The PWM of a flat circuit. A definition on its own does not say which PWM
+/// its clock inputs follow, so its timing cannot be computed.
+fn clock_part<'a>(document: &'a Document, pwm: &str) -> Result<&'a Part, Error> {
+    document.circuit().parts.get(pwm).ok_or_else(|| {
+        let mut error = Error::invalid(
+            pwm,
+            format!("{pwm} has no PWM here; open the block that sets this clock input"),
+        );
+        error.reason = Some("clockInputUnresolved");
+        error
+    })
+}
+
 fn pwm_frequency(id: &str, part: &Part) -> Result<f64, Error> {
     let frequency = fixed_frequency(part);
     if frequency <= 0.0 || !(1.0 / frequency).is_finite() {
@@ -502,7 +515,7 @@ pub(crate) fn periodic_clock(
             TickClock::pwm(timing.frequency(document)?, *position)
         }
         SampleTiming::PwmSoc { pwm } | SampleTiming::PwmIsr { pwm } => TickClock::digital(
-            DigitalSettings::read(pwm, &document.circuit().parts[pwm])?,
+            DigitalSettings::read(pwm, clock_part(document, pwm)?)?,
             matches!(timing, SampleTiming::PwmIsr { .. }),
         ),
         _ => unreachable!("center timing uses the current duty"),
@@ -520,7 +533,7 @@ pub(crate) fn schedule(document: &Document, timing: &SampleTiming) -> Result<Sch
         SampleTiming::OffCenter { pwm } => (pwm, false),
         _ => return periodic_clock(document, timing).map(Schedule::Periodic),
     };
-    let part = &document.circuit().parts[pwm];
+    let part = clock_part(document, pwm)?;
     let frequency = pwm_frequency(pwm, part)?;
     if part.kind() == PartKind::DutyPwm {
         Ok(Schedule::PwmCenter {

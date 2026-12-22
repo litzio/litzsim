@@ -105,7 +105,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -225,7 +225,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 26"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 27"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -715,14 +715,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 27] {
-        let bytes = rc.replacen(r#""version": 26"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 28] {
+        let bytes = rc.replacen(r#""version": 27"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v26)")
+            format!("unsupported circuit version: {version} (supported: v17–v27)")
         );
     }
     for (old, new, id, reason) in [
@@ -764,6 +764,7 @@ fn new_parts_take_short_designators_and_skip_used_numbers() {
     let rc = Document::from_bytes(RC).unwrap();
     let add = |kind: &str| Operation::Add {
         definition: None,
+        clock_inputs: BTreeMap::new(),
         kind: kind.into(),
         grid: None,
     };
@@ -830,6 +831,7 @@ fn builds_archived_buck_topology_using_only_apply() {
         names.insert(old_id.as_str(), new_id.clone());
         ops.push(Operation::Add {
             definition: None,
+            clock_inputs: BTreeMap::new(),
             kind: part.kind.to_string(),
             grid: Some([pos.x, pos.y]),
         });
@@ -1301,6 +1303,8 @@ fn copies_one_part_with_its_pose_parameters_and_recording() {
         &[Operation::Paste {
             fragment,
             grid: None,
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap();
@@ -1341,6 +1345,8 @@ fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
         &[Operation::Paste {
             fragment: fragment.clone(),
             grid: Some([4, 1]),
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap();
@@ -1384,6 +1390,8 @@ fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
         &[Operation::Paste {
             fragment,
             grid: None,
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap();
@@ -1410,6 +1418,8 @@ fn paste_remaps_selected_pwm_references_and_rejects_missing_or_external_pins() {
         &[Operation::Paste {
             fragment,
             grid: None,
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap();
@@ -1425,6 +1435,8 @@ fn paste_remaps_selected_pwm_references_and_rejects_missing_or_external_pins() {
         &[Operation::Paste {
             fragment: without_pwm,
             grid: None,
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap_err();
@@ -1443,6 +1455,8 @@ fn paste_remaps_selected_pwm_references_and_rejects_missing_or_external_pins() {
         &[Operation::Paste {
             fragment,
             grid: None,
+            clocks: BTreeMap::new(),
+            document_id: None,
         }],
     )
     .unwrap_err();
@@ -1475,6 +1489,7 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
         &[
             Operation::Add {
                 definition: None,
+                clock_inputs: BTreeMap::new(),
                 kind: "voltageProbe".into(),
                 grid: Some([11, 2]),
             },
@@ -2032,6 +2047,7 @@ fn receipt_reports_voltage_sources_newly_shorted_by_the_edit() {
         &rc.revision(),
         &[Operation::Add {
             definition: None,
+            clock_inputs: BTreeMap::new(),
             kind: "pwm".into(),
             grid: None,
         }],
@@ -2135,6 +2151,7 @@ fn receipt_distinguishes_new_parts_from_surviving_parts_with_reused_ids() {
     let revision = buck.revision();
     let add_resistor = || Operation::Add {
         definition: None,
+        clock_inputs: BTreeMap::new(),
         kind: "resistor".into(),
         grid: None,
     };
@@ -2231,6 +2248,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
         &blank.revision(),
         &[Operation::Add {
             definition: None,
+            clock_inputs: BTreeMap::new(),
             kind: "transferFunction".into(),
             grid: Some([0, 0]),
         }],
@@ -2369,7 +2387,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2432,7 +2450,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2573,7 +2591,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -2816,7 +2834,7 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     }
     file["subcircuits"] = json!({"Stage":body});
     let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap());
-    for version in 17..=24 {
+    for version in 17..=26 {
         file["version"] = json!(version);
         let doc = read(&file).unwrap();
         let saved: Value = serde_json::from_slice(&doc.to_bytes()).unwrap();

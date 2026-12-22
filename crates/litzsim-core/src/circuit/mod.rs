@@ -1,4 +1,5 @@
 pub mod ac_sweep;
+mod clock_ref;
 mod connections;
 mod edit;
 mod expression;
@@ -17,6 +18,7 @@ mod tests;
 mod transfer;
 mod variables;
 
+pub use clock_ref::{BlockClockInput, ClockInputInfo};
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
@@ -86,7 +88,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 26;
+const FILE_VERSION: i32 = 27;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +138,9 @@ enum Candidates {
     },
     TerminalParts {
         valid_part_ids: Vec<String>,
+    },
+    ClockTargets {
+        valid_clock_targets: Vec<String>,
     },
     Recording {
         recordable: &'static [RecordQuantity],
@@ -193,6 +198,11 @@ impl Error {
 
     fn related_path(mut self, path: String) -> Self {
         self.related_paths.push(path);
+        self
+    }
+
+    fn related<'a>(mut self, ids: impl IntoIterator<Item = &'a str>) -> Self {
+        self.related_ids.extend(ids.into_iter().map(str::to_owned));
         self
     }
 
@@ -332,6 +342,14 @@ pub(crate) struct Part {
     /// Numbers or expressions. A block's keys are its definition's variables.
     #[serde(deserialize_with = "unique_map")]
     pub(crate) parameters: BTreeMap<String, Value>,
+    /// The PWM a block gives each clock input of its definition.
+    #[serde(
+        rename = "clockInputs",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "unique_map"
+    )]
+    pub(crate) clock_inputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Record::is_off")]
     pub(crate) record: Record,
     #[serde(
@@ -880,19 +898,20 @@ fn clock_mode_problem(kind: &library::PartType, mode: &str) -> Option<&'static s
 
 /// A part's clock parameter and what the sheet currently lets it be set to.
 #[derive(Debug, Serialize)]
-pub struct ClockChoices<'a> {
+pub struct ClockChoices {
     pub key: &'static str,
     /// Whether the part must always have this parameter.
     pub required: bool,
-    pub modes: Vec<ClockMode<'a>>,
+    pub modes: Vec<ClockMode>,
 }
 
-/// A selectable clock mode. `references` lists the parts a referring mode may name.
+/// A selectable clock mode. `references` lists the PWMs a referring mode may
+/// name: on this sheet, inside a block (`X2/PWM`), or a clock input (`@sync`).
 #[derive(Debug, Serialize)]
-pub struct ClockMode<'a> {
+pub struct ClockMode {
     pub mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub references: Option<Vec<&'a str>>,
+    pub references: Option<Vec<String>>,
 }
 
 fn optional_choice(key: &str) -> bool {
@@ -1063,7 +1082,7 @@ impl Document {
         ) {
             variables::normalize_variable_source(source);
         }
-        if upgraded_from.is_some() {
+        if upgraded_from.is_some_and(|version| version < 26) {
             circuit.rename_infinity_variables()?;
         }
         circuit.refresh_blocks();
@@ -1384,12 +1403,29 @@ impl Circuit {
 
     fn validate(&self) -> Result<(), Error> {
         self.validate_batch_state(false)?;
-        self.validate_definitions()
+        self.validate_clock_inputs()?;
+        self.validate_definitions(false)
     }
 
     /// Paste needs valid parts and wiring for later operations in the batch.
     /// Formula, transfer mode and numeric domain checks run on the final batch.
-    fn validate_batch_state(&self, pending_expressions: bool) -> Result<(), Error> {
+    fn validate_batch_state(&self, pending: bool) -> Result<(), Error> {
+        self.validate_sheet(pending, pending)
+    }
+
+    /// `pending_clocks` leaves clock references that cross a subcircuit
+    /// boundary to the final batch.
+    fn validate_sheet(&self, pending_expressions: bool, pending_clocks: bool) -> Result<(), Error> {
+        let validate_part_clock = |id: &str, part: &Part| {
+            if pending_clocks
+                && part
+                    .clock_references()
+                    .any(|reference| reference.contains(['@', '/']))
+            {
+                return part.sample_timing(id).map(|_| ());
+            }
+            self.validate_part_clock(id, part)
+        };
         if self.version != FILE_VERSION {
             return Err(Error::invalid(
                 "version",
@@ -1419,6 +1455,12 @@ impl Circuit {
                 return Err(Error::invalid(
                     id,
                     "definition is only for subcircuit parts",
+                ));
+            }
+            if !part.clock_inputs.is_empty() {
+                return Err(Error::invalid(
+                    id,
+                    "clockInputs is only for subcircuit parts",
                 ));
             }
             if definition.is_port() && self.scope.is_none() {
@@ -1452,7 +1494,7 @@ impl Circuit {
                             "Sampler requires a single soc parameter",
                         ));
                     }
-                    self.validate_part_clock(id, part)?;
+                    validate_part_clock(id, part)?;
                     continue;
                 }
                 PartKind::Sum => {
@@ -1525,7 +1567,7 @@ impl Circuit {
             }
             for (key, value) in &part.parameters {
                 if key == "sampleClock" && part.supports_sample_clock() {
-                    self.validate_part_clock(id, part)?;
+                    validate_part_clock(id, part)?;
                     continue;
                 }
                 if choice_parameter(id, &part.kind, key, value)?.is_some() {
@@ -1583,82 +1625,6 @@ impl Circuit {
             }
         }
         self.connections().validate(self)
-    }
-
-    fn validate_part_clock(&self, id: &str, part: &Part) -> Result<(), Error> {
-        if let Some(clock) = part.sample_timing(id)?
-            && let Some(pwm) = clock.pwm()
-        {
-            self.validate_pwm(id, pwm, clock.digital())?;
-        }
-        Ok(())
-    }
-
-    /// The clock modes `id` accepts, and for each referring mode the parts
-    /// that pass the reference check. A mode without a candidate is left out.
-    pub(crate) fn clock_choices(&self, id: &str) -> Option<ClockChoices<'_>> {
-        let part = self.parts.get(id)?;
-        let key = part.clock_key()?;
-        let modes = SampleTiming::MODES
-            .into_iter()
-            .filter(|(mode, _)| clock_mode_problem(&part.kind, mode).is_none())
-            .filter_map(|(mode, digital)| {
-                let references = digital.map(|digital| {
-                    self.parts
-                        .keys()
-                        .map(String::as_str)
-                        .filter(|pwm| self.validate_pwm(id, pwm, digital).is_ok())
-                        .collect::<Vec<_>>()
-                });
-                references
-                    .as_ref()
-                    .is_none_or(|parts| !parts.is_empty())
-                    .then_some(ClockMode { mode, references })
-            })
-            .collect();
-        Some(ClockChoices {
-            key,
-            required: part.kind.known() == Some(PartKind::Sampler),
-            modes,
-        })
-    }
-
-    fn validate_pwm(&self, target: &str, pwm: &str, digital: bool) -> Result<(), Error> {
-        let part = self
-            .parts
-            .get(pwm)
-            .filter(|part| {
-                if digital {
-                    part.kind.known() == Some(PartKind::DigitalPwm)
-                } else {
-                    matches!(part.kind.known(), Some(PartKind::Pwm | PartKind::DutyPwm))
-                }
-            })
-            .ok_or_else(|| {
-                Error::invalid(
-                    target,
-                    if digital {
-                        format!("{pwm} must identify a digital PWM")
-                    } else {
-                        format!("{pwm} must identify a PWM")
-                    },
-                )
-            })?;
-        let frequency = part.parameters.get("frequency_Hz");
-        // Editing can reference an unresolved PWM. Final validation checks its
-        // frequency on the numeric projection of the whole circuit.
-        if frequency.is_some_and(Value::is_string) {
-            return Ok(());
-        }
-        let frequency = frequency.and_then(Value::as_f64).unwrap_or(0.0);
-        if frequency <= 0.0 || !(1.0 / frequency).is_finite() || 1.0 / frequency == 0.0 {
-            return Err(Error::invalid(
-                pwm,
-                format!("{pwm} must have a positive, finite PWM frequency and period"),
-            )
-            .at("domain", variables::parameter_path(pwm, "frequency_Hz")));
-        }
-        Ok(())
     }
 
     fn require_part(&self, id: &str) -> Result<&Part, Error> {

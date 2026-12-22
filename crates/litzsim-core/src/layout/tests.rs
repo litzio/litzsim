@@ -344,6 +344,7 @@ fn every_library_symbol_keeps_the_design_rules() {
     for kind in electrical.into_iter().chain(control).chain(switches) {
         let add = Operation::Add {
             definition: None,
+            clock_inputs: Default::default(),
             kind: kind.into(),
             grid: Some([0, 0]),
         };
@@ -599,6 +600,7 @@ fn symbols_list_the_clock_modes_and_references_validation_accepts() {
     // Without a PWM on the sheet no mode that needs one is offered.
     let add = Operation::Add {
         definition: None,
+        clock_inputs: Default::default(),
         kind: "sampler".into(),
         grid: Some([0, 0]),
     };
