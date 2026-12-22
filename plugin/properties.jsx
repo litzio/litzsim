@@ -482,6 +482,11 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
         <input type="checkbox" checked={part.showName !== false} disabled={busy}
           onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
       </label>}
+      {symbol?.valueLabel && <label style={styles.fact}>
+        <span>값 표시</span>
+        <input type="checkbox" checked={part.showValue !== false} disabled={busy}
+          onChange={event => edit([{ op: "setShowValue", id: selectedId, show: event.target.checked }])} />
+      </label>}
     </div>
     {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
       history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} />}

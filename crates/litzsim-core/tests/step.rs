@@ -458,6 +458,33 @@ fn step_reference_uses_resolved_levels_and_only_the_experiment_edge() {
     );
     assert_eq!(source, read(&v));
 
+    // Hidden values are display only. The load becomes a variable resistor
+    // and the reference a fresh step in the run copy, with the same result.
+    let mut hidden = v.clone();
+    hidden["parts"]["R1"]["showValue"] = json!(false);
+    hidden["parts"]["REF"]["showValue"] = json!(false);
+    let shown = read(&hidden);
+    for kind in [Kind::Resistance, Kind::Reference] {
+        let plain = prepare(&source, &request(kind), None).unwrap();
+        let plan = prepare(&shown, &request(kind), None).unwrap();
+        assert_eq!(
+            plan.original.simulation_revision(),
+            plain.original.simulation_revision()
+        );
+        if kind == Kind::Resistance {
+            let flat = plan.original.flat_json().unwrap();
+            assert_eq!(flat["parts"]["R1"]["type"], "variableResistor");
+            assert!(flat["parts"]["R1"].get("showValue").is_none());
+            let run = |doc| solver::simulate(doc, || false).unwrap();
+            assert!(run(&plan.original).rows().eq(run(&plain.original).rows()));
+        }
+    }
+    assert_eq!(shown, read(&hidden));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&shown.to_bytes()).unwrap()["parts"]["R1"]["showValue"],
+        false
+    );
+
     v["variables"]["hi"] = json!(2.5);
     let equal = read(&v);
     let mut req = request(Kind::Reference);

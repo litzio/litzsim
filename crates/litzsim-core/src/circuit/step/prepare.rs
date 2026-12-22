@@ -343,11 +343,12 @@ fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Reques
         definition: None,
         state: None,
         show_name: None,
+        show_value: None,
         block: None,
     };
     let pin = match &stimulus.change {
         Change::Replace { soc: None, .. } => {
-            part.kind = step.kind;
+            part.change_kind(PartKind::Step);
             part.parameters.retain(|key, _| key == "sampleClock");
             part.parameters.extend(step.parameters);
             return;
@@ -355,12 +356,12 @@ fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Reques
         Change::Replace { soc: Some(pwm), .. } => {
             // An ISR cannot read a step directly. Keep the command on the
             // same ZERO event as the original feedback's ADC sample.
-            part.kind = PartKind::Sampler.into();
+            part.change_kind(PartKind::Sampler);
             part.parameters = [("soc".into(), json!({"mode":"pwmSoc","pwm":pwm}))].into();
             "in"
         }
         Change::Resistor => {
-            part.kind = PartKind::VariableResistor.into();
+            part.change_kind(PartKind::VariableResistor);
             part.parameters.clear();
             "r"
         }

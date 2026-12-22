@@ -2,7 +2,7 @@ use super::connections::{label_name, read_text};
 use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
-    Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
+    Caption, Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
     RecordQuantity, Sum, choice_parameter, numeric_parameter, part_definition, transfer,
 };
 use crate::circuit::PartKind;
@@ -157,6 +157,11 @@ pub enum Operation {
     },
     /// Show or hide a block's ID caption. Network labels keep their text.
     SetShowName {
+        id: String,
+        show: bool,
+    },
+    /// Show or hide a part's value caption. Only parts listed with a value label accept it.
+    SetShowValue {
         id: String,
         show: bool,
     },
@@ -1420,6 +1425,7 @@ impl Circuit {
                         parameters,
                         record: Default::default(),
                         show_name: None,
+                        show_value: None,
                         state: None,
                         block,
                     },
@@ -1599,13 +1605,8 @@ impl Circuit {
                 super::part_catalog::validate_state(id, part.kind(), *state)?;
                 self.parts.get_mut(id).unwrap().state = *state;
             }
-            Operation::SetShowName { id, show } => {
-                let part = self.require_part(id)?;
-                if part.kind.known() == Some(PartKind::Label) {
-                    return Err(Error::invalid(id, "Network labels do not support showName"));
-                }
-                self.parts.get_mut(id).unwrap().show_name = (!show).then_some(false);
-            }
+            Operation::SetShowName { id, show } => self.set_caption(id, Caption::Name, *show)?,
+            Operation::SetShowValue { id, show } => self.set_caption(id, Caption::Value, *show)?,
             Operation::SetSimulation { key, value } => {
                 let simulation = &mut self.simulation;
                 let seconds = || {
@@ -2190,6 +2191,7 @@ fn insert_in_branch(
             definition: None,
             record: Default::default(),
             show_name: None,
+            show_value: None,
             state: None,
             block: None,
             parameters: definition
