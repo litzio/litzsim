@@ -1,0 +1,1822 @@
+{
+  "version": 26,
+  "variables": {
+    "Kii": 12,
+    "Kpi": 0.008,
+    "Lphase": "400uH",
+    "Vref": 400,
+    "fsw": "62.5kHz"
+  },
+  "subcircuits": {
+    "CurrentLoop": {
+      "variables": {
+        "Kii": 12,
+        "Kpi": 0.008
+      },
+      "parts": {
+        "CS1": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "CS2": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "Error1": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "|+-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Error2": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "|+-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "PI1": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "PI1_inner": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": "Kii",
+            "kp": "Kpi",
+            "max": 0.1,
+            "min": -0.1
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "PI2": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "PI2_inner": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": "Kii",
+            "kp": "Kpi",
+            "max": 0.1,
+            "min": -0.1
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Tag_i_l1_2": {
+          "type": "label",
+          "parameters": {
+            "text": "i_l1"
+          }
+        },
+        "Tag_i_l2_2": {
+          "type": "label",
+          "parameters": {
+            "text": "i_l2"
+          }
+        },
+        "Tag_iref_2": {
+          "type": "label",
+          "parameters": {
+            "text": "iref"
+          }
+        },
+        "Tag_iref_3": {
+          "type": "label",
+          "parameters": {
+            "text": "iref"
+          }
+        },
+        "reference": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        }
+      },
+      "nets": {
+        "CS1_2": [
+          "Error1.in2",
+          "Tag_i_l1_2.p",
+          "CS1.p"
+        ],
+        "CS2_2": [
+          "Error2.in2",
+          "Tag_i_l2_2.p",
+          "CS2.p"
+        ],
+        "Error1": [
+          "Error1.out",
+          "PI1_inner.in"
+        ],
+        "Error2": [
+          "Error2.out",
+          "PI2_inner.in"
+        ],
+        "PI1": [
+          "PI1_inner.out",
+          "PI1.p"
+        ],
+        "PI2": [
+          "PI2_inner.out",
+          "PI2.p"
+        ],
+        "reference_2": [
+          "Error1.in1",
+          "Tag_iref_2.p",
+          "reference.p"
+        ],
+        "reference_3": [
+          "Error2.in1",
+          "Tag_iref_3.p"
+        ]
+      },
+      "layout": {
+        "CS1": {
+          "x": 0,
+          "y": 38
+        },
+        "CS2": {
+          "x": 0,
+          "y": 47
+        },
+        "Error1": {
+          "x": 7,
+          "y": 35
+        },
+        "Error2": {
+          "x": 7,
+          "y": 44
+        },
+        "PI1": {
+          "x": 19,
+          "y": 35
+        },
+        "PI1_inner": {
+          "x": 15,
+          "y": 35
+        },
+        "PI2": {
+          "x": 19,
+          "y": 44
+        },
+        "PI2_inner": {
+          "x": 15,
+          "y": 44
+        },
+        "Tag_i_l1_2": {
+          "x": 4,
+          "y": 36,
+          "mirror": "horizontal"
+        },
+        "Tag_i_l2_2": {
+          "x": 4,
+          "y": 45,
+          "mirror": "horizontal"
+        },
+        "Tag_iref_2": {
+          "x": 4,
+          "y": 34,
+          "mirror": "horizontal"
+        },
+        "Tag_iref_3": {
+          "x": 4,
+          "y": 43,
+          "mirror": "horizontal"
+        },
+        "reference": {
+          "x": 0,
+          "y": 36
+        }
+      }
+    }
+  },
+  "parts": {
+    "CS1": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CS2": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Car1": {
+      "type": "carrier",
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": "fsw",
+        "offset": 0.5,
+        "phase_deg": 0.0,
+        "waveform": 1.0
+      }
+    },
+    "Car2": {
+      "type": "carrier",
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": "fsw",
+        "offset": 0.5,
+        "phase_deg": 180.0,
+        "waveform": 1.0
+      }
+    },
+    "Cdc": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00204,
+        "initialVoltage_V": 400.0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "Cmp1H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cmp1L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cmp2H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cmp2L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cmp3H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cmp3L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Duty1": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "++-"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Duty2": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "++-"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Feed": {
+      "type": "gain",
+      "parameters": {
+        "gain": "1/Vref"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "G": {
+      "type": "pi",
+      "parameters": {
+        "initialIntegral": 0.05,
+        "ki": 0.04,
+        "kp": 0.00055,
+        "max": 0.06,
+        "min": 0.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "Iref": {
+      "type": "multiply",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": "Lphase",
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "L2": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": "Lphase",
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Load": {
+      "type": "variableResistor",
+      "parameters": {}
+    },
+    "Q1H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Q1L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Q2H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Q2L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Q3H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Q3L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Rstep": {
+      "type": "step",
+      "parameters": {
+        "after": 13.88888888888889,
+        "before": 27.77777777777778,
+        "stepTime_s": 0.04
+      }
+    },
+    "Tag_ff_1": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_ff_2": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_ff_3": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_g1h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g1h"
+      }
+    },
+    "Tag_g1h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g1h"
+      }
+    },
+    "Tag_g1l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g1l"
+      }
+    },
+    "Tag_g1l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g1l"
+      }
+    },
+    "Tag_g2h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g2h"
+      }
+    },
+    "Tag_g2h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g2h"
+      }
+    },
+    "Tag_g2l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g2l"
+      }
+    },
+    "Tag_g2l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g2l"
+      }
+    },
+    "Tag_g3h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_3": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_4": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g3l"
+      }
+    },
+    "Tag_g3l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g3l"
+      }
+    },
+    "Tag_vac_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_3": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_4": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vdc_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vdc"
+      }
+    },
+    "Tag_vdc_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vdc"
+      }
+    },
+    "Vac": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 339.4112549695428,
+        "frequency_Hz": 50.0
+      }
+    },
+    "Verror": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "|+-"
+      }
+    },
+    "Vlink": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "Vs": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Vset": {
+      "type": "constant",
+      "parameters": {
+        "value": "Vref"
+      }
+    },
+    "X1": {
+      "type": "subcircuit",
+      "definition": "CurrentLoop",
+      "parameters": {
+        "Kii": "Kii",
+        "Kpi": "Kpi"
+      }
+    },
+    "Zero": {
+      "type": "constant",
+      "parameters": {
+        "value": 0.0
+      }
+    }
+  },
+  "nets": {
+    "CS1": [
+      "CS1.out",
+      "X1.CS1"
+    ],
+    "CS1branch": [
+      "CS1.n",
+      "L1.p"
+    ],
+    "CS2": [
+      "CS2.out",
+      "X1.CS2"
+    ],
+    "CS2branch": [
+      "CS2.n",
+      "L2.p"
+    ],
+    "Cmp1H": [
+      "Q1H.g",
+      "Tag_g1h_2.p"
+    ],
+    "Cmp1H_2": [
+      "Cmp1H.out",
+      "Tag_g1h_1.p"
+    ],
+    "Cmp1L": [
+      "Q1L.g",
+      "Tag_g1l_2.p"
+    ],
+    "Cmp1L_2": [
+      "Cmp1L.out",
+      "Tag_g1l_1.p"
+    ],
+    "Cmp2H": [
+      "Q2H.g",
+      "Tag_g2h_2.p"
+    ],
+    "Cmp2H_2": [
+      "Cmp2H.out",
+      "Tag_g2h_1.p"
+    ],
+    "Cmp2L": [
+      "Q2L.g",
+      "Tag_g2l_2.p"
+    ],
+    "Cmp2L_2": [
+      "Cmp2L.out",
+      "Tag_g2l_1.p"
+    ],
+    "Cmp3H": [
+      "Q3H.g",
+      "Tag_g3h_2.p"
+    ],
+    "Cmp3H_2": [
+      "Cmp3H.out",
+      "Tag_g3h_1.p"
+    ],
+    "Cmp3H_3": [
+      "Duty1.in2",
+      "Tag_g3h_3.p"
+    ],
+    "Cmp3H_4": [
+      "Duty2.in2",
+      "Tag_g3h_4.p"
+    ],
+    "Cmp3L": [
+      "Q3L.g",
+      "Tag_g3l_2.p"
+    ],
+    "Cmp3L_2": [
+      "Cmp3L.out",
+      "Tag_g3l_1.p"
+    ],
+    "Duty1": [
+      "Duty1.out",
+      "Cmp1H.plus",
+      "Cmp1L.minus"
+    ],
+    "Duty2": [
+      "Duty2.out",
+      "Cmp2H.plus",
+      "Cmp2L.minus"
+    ],
+    "PI1": [
+      "Duty1.in3",
+      "X1.PI1"
+    ],
+    "PI2": [
+      "Duty2.in3",
+      "X1.PI2"
+    ],
+    "ac": [
+      "Vac.p",
+      "Vs.p",
+      "CS1.p",
+      "CS2.p"
+    ],
+    "car1": [
+      "Car1.out",
+      "Cmp1H.minus",
+      "Cmp1L.plus"
+    ],
+    "car2": [
+      "Car2.out",
+      "Cmp2H.minus",
+      "Cmp2L.plus"
+    ],
+    "conductance": [
+      "G.out",
+      "Iref.b"
+    ],
+    "dc": [
+      "Cdc.p",
+      "Load.p",
+      "Q1H.d",
+      "Q2H.d",
+      "Q3H.d",
+      "Vlink.p"
+    ],
+    "feedforward": [
+      "Feed.out",
+      "Tag_ff_1.p"
+    ],
+    "feedforward_2": [
+      "Duty1.in1",
+      "Tag_ff_2.p"
+    ],
+    "feedforward_3": [
+      "Duty2.in1",
+      "Tag_ff_3.p"
+    ],
+    "neutral": [
+      "Vac.n",
+      "Vs.n",
+      "Q3H.s",
+      "Q3L.d"
+    ],
+    "pol": [
+      "Vs.out",
+      "Tag_vac_1.p"
+    ],
+    "pol_2": [
+      "Iref.a",
+      "Tag_vac_2.p"
+    ],
+    "pol_3": [
+      "Feed.in",
+      "Tag_vac_3.p"
+    ],
+    "pol_4": [
+      "Cmp3H.minus",
+      "Cmp3L.plus",
+      "Tag_vac_4.p"
+    ],
+    "reference": [
+      "Iref.out",
+      "X1.reference"
+    ],
+    "resistance": [
+      "Rstep.out",
+      "Load.r"
+    ],
+    "ret": [
+      "Cdc.n",
+      "Load.n",
+      "GND.ref",
+      "Q1L.s",
+      "Q2L.s",
+      "Q3L.s",
+      "Vlink.n"
+    ],
+    "sw1": [
+      "L1.n",
+      "Q1H.s",
+      "Q1L.d"
+    ],
+    "sw2": [
+      "L2.n",
+      "Q2H.s",
+      "Q2L.d"
+    ],
+    "verror": [
+      "Verror.out",
+      "G.in"
+    ],
+    "vlink": [
+      "Vlink.out",
+      "Tag_vdc_1.p"
+    ],
+    "vlink_2": [
+      "Verror.in2",
+      "Tag_vdc_2.p"
+    ],
+    "vset": [
+      "Vset.out",
+      "Verror.in1"
+    ],
+    "zero": [
+      "Zero.out",
+      "Cmp3H.plus",
+      "Cmp3L.minus"
+    ]
+  },
+  "layout": {
+    "CS1": {
+      "x": 12,
+      "y": 5
+    },
+    "CS2": {
+      "x": 12,
+      "y": 9,
+      "mirror": "vertical"
+    },
+    "Car1": {
+      "x": 38,
+      "y": 33
+    },
+    "Car2": {
+      "x": 38,
+      "y": 42
+    },
+    "Cdc": {
+      "x": 38,
+      "y": 9
+    },
+    "Cmp1H": {
+      "x": 43,
+      "y": 31
+    },
+    "Cmp1L": {
+      "x": 43,
+      "y": 35
+    },
+    "Cmp2H": {
+      "x": 43,
+      "y": 40
+    },
+    "Cmp2L": {
+      "x": 43,
+      "y": 44
+    },
+    "Cmp3H": {
+      "x": 43,
+      "y": 22,
+      "mirror": "vertical"
+    },
+    "Cmp3L": {
+      "x": 43,
+      "y": 26,
+      "mirror": "vertical"
+    },
+    "Duty1": {
+      "x": 25,
+      "y": 33
+    },
+    "Duty2": {
+      "x": 25,
+      "y": 42
+    },
+    "Feed": {
+      "x": 27,
+      "y": 22
+    },
+    "G": {
+      "x": 12,
+      "y": 24
+    },
+    "GND": {
+      "x": 38,
+      "y": 19
+    },
+    "Iref": {
+      "x": 17,
+      "y": 23
+    },
+    "L1": {
+      "x": 16,
+      "y": 5
+    },
+    "L2": {
+      "x": 16,
+      "y": 9
+    },
+    "Load": {
+      "x": 42,
+      "y": 9,
+      "rotation": 90
+    },
+    "Q1H": {
+      "x": 20,
+      "y": 3
+    },
+    "Q1L": {
+      "x": 20,
+      "y": 15
+    },
+    "Q2H": {
+      "x": 27,
+      "y": 3
+    },
+    "Q2L": {
+      "x": 27,
+      "y": 15
+    },
+    "Q3H": {
+      "x": 34,
+      "y": 3
+    },
+    "Q3L": {
+      "x": 34,
+      "y": 15
+    },
+    "Rstep": {
+      "x": 46,
+      "y": 9,
+      "rotation": 180
+    },
+    "Tag_ff_1": {
+      "x": 30,
+      "y": 21
+    },
+    "Tag_ff_2": {
+      "x": 23,
+      "y": 29,
+      "mirror": "horizontal"
+    },
+    "Tag_ff_3": {
+      "x": 23,
+      "y": 38,
+      "mirror": "horizontal"
+    },
+    "Tag_g1h_1": {
+      "x": 46,
+      "y": 30
+    },
+    "Tag_g1h_2": {
+      "x": 18,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g1l_1": {
+      "x": 46,
+      "y": 34
+    },
+    "Tag_g1l_2": {
+      "x": 18,
+      "y": 14,
+      "mirror": "horizontal"
+    },
+    "Tag_g2h_1": {
+      "x": 46,
+      "y": 39
+    },
+    "Tag_g2h_2": {
+      "x": 25,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g2l_1": {
+      "x": 46,
+      "y": 43
+    },
+    "Tag_g2l_2": {
+      "x": 25,
+      "y": 14,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_1": {
+      "x": 46,
+      "y": 21
+    },
+    "Tag_g3h_2": {
+      "x": 32,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_3": {
+      "x": 23,
+      "y": 32,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_4": {
+      "x": 23,
+      "y": 41,
+      "mirror": "horizontal"
+    },
+    "Tag_g3l_1": {
+      "x": 46,
+      "y": 25
+    },
+    "Tag_g3l_2": {
+      "x": 32,
+      "y": 14,
+      "mirror": "horizontal"
+    },
+    "Tag_vac_1": {
+      "x": 8,
+      "y": 8
+    },
+    "Tag_vac_2": {
+      "x": 14,
+      "y": 21,
+      "mirror": "horizontal"
+    },
+    "Tag_vac_3": {
+      "x": 25,
+      "y": 21,
+      "mirror": "horizontal"
+    },
+    "Tag_vac_4": {
+      "x": 32,
+      "y": 23,
+      "mirror": "horizontal"
+    },
+    "Tag_vdc_1": {
+      "x": 53,
+      "y": 8
+    },
+    "Tag_vdc_2": {
+      "x": 4,
+      "y": 25,
+      "mirror": "horizontal"
+    },
+    "Vac": {
+      "x": 0,
+      "y": 9
+    },
+    "Verror": {
+      "x": 7,
+      "y": 24
+    },
+    "Vlink": {
+      "x": 50,
+      "y": 9
+    },
+    "Vs": {
+      "x": 5,
+      "y": 9
+    },
+    "Vset": {
+      "x": 2,
+      "y": 24
+    },
+    "X1": {
+      "x": 9,
+      "y": 39
+    },
+    "Zero": {
+      "x": 38,
+      "y": 24
+    }
+  },
+  "routes": {
+    "Duty1": {
+      "points": [
+        [
+          34,
+          30
+        ],
+        [
+          42,
+          30
+        ],
+        [
+          26,
+          33
+        ],
+        [
+          34,
+          33
+        ],
+        [
+          34,
+          36
+        ],
+        [
+          42,
+          36
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Cmp1H.plus": 1,
+        "Cmp1L.minus": 5,
+        "Duty1.out": 2
+      }
+    },
+    "Duty2": {
+      "points": [
+        [
+          34,
+          39
+        ],
+        [
+          42,
+          39
+        ],
+        [
+          26,
+          42
+        ],
+        [
+          34,
+          42
+        ],
+        [
+          34,
+          45
+        ],
+        [
+          42,
+          45
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Cmp2H.plus": 1,
+        "Cmp2L.minus": 5,
+        "Duty2.out": 2
+      }
+    },
+    "ac": {
+      "points": [
+        [
+          0,
+          5
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          11,
+          5
+        ],
+        [
+          0,
+          8
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          11,
+          9
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          5
+        ]
+      ],
+      "pins": {
+        "CS1.p": 2,
+        "CS2.p": 5,
+        "Vac.p": 3,
+        "Vs.p": 4
+      }
+    },
+    "car1": {
+      "points": [
+        [
+          41,
+          32
+        ],
+        [
+          42,
+          32
+        ],
+        [
+          39,
+          33
+        ],
+        [
+          41,
+          33
+        ],
+        [
+          41,
+          34
+        ],
+        [
+          42,
+          34
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Car1.out": 2,
+        "Cmp1H.minus": 1,
+        "Cmp1L.plus": 5
+      }
+    },
+    "car2": {
+      "points": [
+        [
+          41,
+          41
+        ],
+        [
+          42,
+          41
+        ],
+        [
+          39,
+          42
+        ],
+        [
+          41,
+          42
+        ],
+        [
+          41,
+          43
+        ],
+        [
+          42,
+          43
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Car2.out": 2,
+        "Cmp2H.minus": 1,
+        "Cmp2L.plus": 5
+      }
+    },
+    "dc": {
+      "points": [
+        [
+          20,
+          0
+        ],
+        [
+          27,
+          0
+        ],
+        [
+          34,
+          0
+        ],
+        [
+          38,
+          0
+        ],
+        [
+          42,
+          0
+        ],
+        [
+          50,
+          0
+        ],
+        [
+          20,
+          2
+        ],
+        [
+          27,
+          2
+        ],
+        [
+          34,
+          2
+        ],
+        [
+          38,
+          8
+        ],
+        [
+          42,
+          8
+        ],
+        [
+          50,
+          8
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          7
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          10
+        ],
+        [
+          5,
+          11
+        ]
+      ],
+      "pins": {
+        "Cdc.p": 9,
+        "Load.p": 10,
+        "Q1H.d": 6,
+        "Q2H.d": 7,
+        "Q3H.d": 8,
+        "Vlink.p": 11
+      }
+    },
+    "neutral": {
+      "points": [
+        [
+          34,
+          4
+        ],
+        [
+          0,
+          10
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          0,
+          13
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          34,
+          13
+        ],
+        [
+          34,
+          14
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          5
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          5,
+          6
+        ]
+      ],
+      "pins": {
+        "Q3H.s": 0,
+        "Q3L.d": 6,
+        "Vac.n": 1,
+        "Vs.n": 2
+      }
+    },
+    "pol_4": {
+      "points": [
+        [
+          34,
+          21
+        ],
+        [
+          42,
+          21
+        ],
+        [
+          32,
+          24
+        ],
+        [
+          34,
+          24
+        ],
+        [
+          34,
+          27
+        ],
+        [
+          42,
+          27
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Cmp3H.minus": 1,
+        "Cmp3L.plus": 5,
+        "Tag_vac_4.p": 2
+      }
+    },
+    "ret": {
+      "points": [
+        [
+          38,
+          10
+        ],
+        [
+          42,
+          10
+        ],
+        [
+          50,
+          10
+        ],
+        [
+          20,
+          16
+        ],
+        [
+          27,
+          16
+        ],
+        [
+          34,
+          16
+        ],
+        [
+          20,
+          18
+        ],
+        [
+          27,
+          18
+        ],
+        [
+          34,
+          18
+        ],
+        [
+          38,
+          18
+        ],
+        [
+          42,
+          18
+        ],
+        [
+          50,
+          18
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          9
+        ],
+        [
+          1,
+          10
+        ],
+        [
+          2,
+          11
+        ],
+        [
+          3,
+          6
+        ],
+        [
+          4,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          10,
+          11
+        ]
+      ],
+      "pins": {
+        "Cdc.n": 0,
+        "GND.ref": 9,
+        "Load.n": 1,
+        "Q1L.s": 3,
+        "Q2L.s": 4,
+        "Q3L.s": 5,
+        "Vlink.n": 2
+      }
+    },
+    "sw1": {
+      "points": [
+        [
+          20,
+          4
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          20,
+          5
+        ],
+        [
+          20,
+          14
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "pins": {
+        "L1.n": 1,
+        "Q1H.s": 0,
+        "Q1L.d": 3
+      }
+    },
+    "sw2": {
+      "points": [
+        [
+          27,
+          4
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          27,
+          9
+        ],
+        [
+          27,
+          14
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "pins": {
+        "L2.n": 1,
+        "Q2H.s": 0,
+        "Q2L.d": 3
+      }
+    },
+    "zero": {
+      "points": [
+        [
+          41,
+          23
+        ],
+        [
+          42,
+          23
+        ],
+        [
+          39,
+          24
+        ],
+        [
+          41,
+          24
+        ],
+        [
+          41,
+          25
+        ],
+        [
+          42,
+          25
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "Cmp3H.plus": 1,
+        "Cmp3L.minus": 5,
+        "Zero.out": 2
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 5e-7,
+    "stopTime_s": 0.06,
+    "outputStep_s": 1e-6,
+    "integrationMethod": "trapezoidal"
+  }
+}

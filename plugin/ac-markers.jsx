@@ -9,7 +9,7 @@ const labels = { site: "+∿ 교란", output: "출력", reference: "기준", hel
 const between = (x, a, b) => x >= Math.min(a, b) && x <= Math.max(a, b);
 
 // Keep badge size in screen pixels, even on a large sheet fitted into a split tab.
-function badge(at, width, z, obstacles, bounds, solid) {
+export function badge(at, width, z, obstacles, bounds, solid) {
   const w = width / z, h = 24 / z;
   let best, score = Infinity;
   for (let r = 30; r <= 160; r += 10) {

@@ -1,4 +1,5 @@
 import React from "react";
+import { LimitBadges } from "./limit-report.jsx";
 import { AcMarkers } from "./ac-markers.jsx";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
@@ -146,7 +147,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, acMarkers,
+  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, acMarkers, limitBadges,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -373,6 +374,7 @@ export function Schematic({
       {joined?.junctions.map(([x, y], index) => <circle key={index} cx={x} cy={y} r={5} fill={ACCENT} stroke="none" data-joined-junction="" />)}
       {!cross && (verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
     </g>}
+    {limitBadges && <LimitBadges {...limitBadges} layout={layout} zoom={zoom} />}
     {marquee && <rect {...boxProps(marquee)} data-marquee="" fill={ACCENT} fillOpacity={0.08}
       stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />}
   </svg>;

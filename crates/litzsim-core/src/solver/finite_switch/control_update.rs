@@ -10,6 +10,7 @@ pub(super) struct ControlState<'a> {
     pub control_time: f64,
     pub unchecked_divisions: Vec<usize>,
     pub division_warnings: Vec<Warning>,
+    pub limits: Vec<super::super::LimitTracker>,
 }
 
 pub(super) struct ControlRun<'a, 'run, 'trace> {
@@ -203,6 +204,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             )?;
         }
         let mut latched = time == 0.;
+        let mut latched_pwm = Vec::new();
         if time > 0. {
             for &(id, index, output) in &self.sampled {
                 let clock = &mut clocks[index];
@@ -211,6 +213,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                     c.latch_pwm(id, cycle, clock.pulse.frequency, duty);
                     observe_duty(self.command.as_deref_mut(), id, time, duty);
                     latched = true;
+                    latched_pwm.push(output);
                 }
             }
         }
@@ -263,6 +266,13 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             });
         }
 
+        for tracker in &mut state.limits {
+            // A duty input matters only when a PWM cycle latches it.
+            if tracker.sampled && !latched_pwm.contains(&tracker.index) && time > 0. {
+                continue;
+            }
+            tracker.set(time, c.limited(tracker.index));
+        }
         state.control_time = time;
         Ok(Some(changes))
     }

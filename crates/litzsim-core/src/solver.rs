@@ -88,6 +88,106 @@ pub struct IntegrationStep {
     pub limiting_frequency_hz: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// #992 spike: rides here only to reach status.json without new plumbing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<LimitReport>,
+}
+
+/// How long one block's value was cut at a limit. Size does not grow with the run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitReport {
+    pub part_id: String,
+    pub count: u64,
+    #[serde(rename = "first_s")]
+    pub first_s: f64,
+    #[serde(rename = "last_s")]
+    pub last_s: f64,
+    #[serde(rename = "upper_s")]
+    pub upper_s: f64,
+    #[serde(rename = "lower_s")]
+    pub lower_s: f64,
+    #[serde(rename = "longest_s")]
+    pub longest_s: f64,
+    pub at_end: bool,
+    /// Limited share of each equal slice of the run, 0 to 1.
+    pub bins: Vec<f32>,
+}
+
+const LIMIT_BINS: usize = 48;
+
+#[derive(Clone)]
+pub(crate) struct LimitTracker {
+    index: usize,
+    /// The block reads its input only at a latch.
+    sampled: bool,
+    side: i8,
+    since: f64,
+    stop: f64,
+    report: LimitReport,
+}
+
+impl LimitTracker {
+    fn new(index: usize, id: &str, sampled: bool, stop: f64) -> Self {
+        Self {
+            index,
+            sampled,
+            side: 0,
+            since: 0.,
+            stop,
+            report: LimitReport {
+                part_id: id.into(),
+                count: 0,
+                first_s: 0.,
+                last_s: 0.,
+                upper_s: 0.,
+                lower_s: 0.,
+                longest_s: 0.,
+                at_end: false,
+                bins: vec![0.; LIMIT_BINS],
+            },
+        }
+    }
+
+    fn set(&mut self, time: f64, side: i8) {
+        if side == self.side {
+            return;
+        }
+        let r = &mut self.report;
+        if self.side != 0 && time > self.since {
+            let length = time - self.since;
+            if r.count == 0 {
+                r.first_s = self.since;
+            }
+            r.count += 1;
+            r.last_s = time;
+            r.longest_s = r.longest_s.max(length);
+            let width = self.stop / LIMIT_BINS as f64;
+            let first = (self.since / width) as usize;
+            for bin in first..LIMIT_BINS {
+                let start = bin as f64 * width;
+                if start >= time {
+                    break;
+                }
+                let covered = time.min(start + width) - self.since.max(start);
+                r.bins[bin] += (covered / width).max(0.) as f32;
+            }
+            *(if self.side > 0 {
+                &mut r.upper_s
+            } else {
+                &mut r.lower_s
+            }) += length;
+        }
+        self.side = side;
+        self.since = time;
+    }
+
+    fn finish(mut self) -> Option<LimitReport> {
+        let stop = self.stop;
+        self.report.at_end = self.side != 0 && stop > self.since;
+        self.set(stop, 0);
+        (self.report.count > 0).then_some(self.report)
+    }
 }
 
 impl IntegrationStep {
@@ -105,6 +205,7 @@ impl IntegrationStep {
                 reason: limit.map(|_| {
                     "NMOS comparator carrier requires at least 10 steps per period".into()
                 }),
+                limits: Vec::new(),
             },
             divisions,
         )

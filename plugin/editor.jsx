@@ -28,6 +28,7 @@ import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
+import { LimitLine, LimitPopover, LIMIT_PLAN } from "./limit-report.jsx";
 import { StartScreen } from "./start-screen.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
@@ -376,6 +377,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelection] = useState(EMPTY_SELECTION);
   const [diagnosticParts, setDiagnosticParts] = useState(null);
+  const [limitSpot, setLimitSpot] = useState(null);
   const selectionVersion = useRef(0);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
@@ -2391,6 +2393,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
   const runReason = running || sweep.active || ac.active ? null : runBlockReason(hasParts);
   const appliedStep = integrationStepText(run?.integrationStep);
+  const limits = run?.state === "completed" && run.integrationStep?.limits?.length ? run.integrationStep.limits : null;
+  const limitContext = limits && { limits, stop: run.stopTime, rootDocument: sheet.rootDocument, reveal: revealTarget };
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
@@ -2640,7 +2644,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic acMarkers={tuning?.site && tuning.revision === sheet.revision && !acDrawing.setup && !acDrawing.pick
+                <Schematic limitBadges={LIMIT_PLAN() === "b" && limits && run.simulationRevision === sheet.layout.simulationRevision && !preview && !wiring
+                  ? { limits, stop: run.stopTime, trail: sheet.trail, open: setLimitSpot } : null} acMarkers={tuning?.site && tuning.revision === sheet.revision && !acDrawing.setup && !acDrawing.pick
                   ? { trail: sheet.trail, selection: { site: tuning.site, signals: {}, selected: {} } }
                   : acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
@@ -2657,6 +2662,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} onEditLabel={openNameEdit} />
+                {limitSpot && limitContext && <LimitPopover ui={ui} {...limitContext} limits={limitSpot.limits} anchor={limitSpot.anchor} close={() => setLimitSpot(null)} />}
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={acceptSuggestion}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -2724,6 +2730,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {locatedPart(sheet.rootDocument, errorPart) &&
               <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
           </span>
+          {LIMIT_PLAN() === "a" && limitContext && <LimitLine ui={ui} {...limitContext} />}
           <RunTime run={shownRun} display={display} />
         </footer>
     </section>

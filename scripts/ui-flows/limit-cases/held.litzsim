@@ -1,0 +1,567 @@
+{
+  "version": 26,
+  "parts": {
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00022,
+        "esr_ohm": 0,
+        "initialVoltage_V": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "CS": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1
+      }
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "ERR_I": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "|+-"
+      }
+    },
+    "ERR_V": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "|+-"
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "I_REF": {
+      "type": "limiter",
+      "parameters": {
+        "max": "Imax",
+        "min": "Imin"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "LOAD": {
+      "type": "step",
+      "parameters": {
+        "after": 1.6666666666666667,
+        "before": 2.5,
+        "sampleClock": {
+          "mode": "pwm",
+          "position": 0,
+          "pwm": "PWM"
+        },
+        "stepTime_s": 0.006
+      }
+    },
+    "PI_I": {
+      "type": "pi",
+      "parameters": {
+        "initialIntegral": 0,
+        "ki": 823,
+        "kp": 0.262,
+        "max": "inf",
+        "min": "-inf",
+        "sampleClock": {
+          "mode": "pwm",
+          "position": 0,
+          "pwm": "PWM"
+        }
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PI_V": {
+      "type": "pi",
+      "parameters": {
+        "initialIntegral": 0,
+        "ki": 8338,
+        "kp": 2.212,
+        "max": "inf",
+        "min": "-inf"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PWM": {
+      "type": "dutyPwm",
+      "parameters": {
+        "frequency_Hz": 100000
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "REF": {
+      "type": "ramp",
+      "parameters": {
+        "finalValue": 5,
+        "sampleClock": {
+          "mode": "pwm",
+          "position": 0,
+          "pwm": "PWM"
+        },
+        "slope_per_s": 2500,
+        "startTime_s": 0
+      }
+    },
+    "Tag_gate_1": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "Tag_gate_2": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "Tag_iL_1": {
+      "type": "label",
+      "parameters": {
+        "text": "iL"
+      }
+    },
+    "Tag_iL_2": {
+      "type": "label",
+      "parameters": {
+        "text": "iL"
+      }
+    },
+    "Tag_vout_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "Tag_vout_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 4.5
+      }
+    },
+    "VR1": {
+      "type": "variableResistor",
+      "parameters": {}
+    },
+    "VS": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      }
+    },
+    "ZOH_I": {
+      "type": "sampler",
+      "parameters": {
+        "soc": {
+          "mode": "onCenter",
+          "pwm": "PWM"
+        }
+      }
+    },
+    "ZOH_V": {
+      "type": "sampler",
+      "parameters": {
+        "soc": {
+          "mode": "pwm",
+          "position": 0,
+          "pwm": "PWM"
+        }
+      }
+    }
+  },
+  "nets": {
+    "current_command": [
+      "PI_V.out",
+      "I_REF.in"
+    ],
+    "current_error": [
+      "ERR_I.out",
+      "PI_I.in"
+    ],
+    "current_feedback": [
+      "ZOH_I.out",
+      "ERR_I.in2"
+    ],
+    "current_reference": [
+      "I_REF.out",
+      "ERR_I.in1"
+    ],
+    "current_sample": [
+      "CS.out",
+      "Tag_iL_1.p"
+    ],
+    "current_sample_2": [
+      "ZOH_I.in",
+      "Tag_iL_2.p"
+    ],
+    "duty": [
+      "PI_I.out",
+      "PWM.duty"
+    ],
+    "gate": [
+      "PWM.out",
+      "Tag_gate_1.p"
+    ],
+    "gate_2": [
+      "Q1.g",
+      "Tag_gate_2.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "VR1.n",
+      "VS.n"
+    ],
+    "inductor_sense": [
+      "L1.n",
+      "CS.p"
+    ],
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "load_command": [
+      "LOAD.out",
+      "VR1.r"
+    ],
+    "output": [
+      "CS.n",
+      "C1.p",
+      "VR1.p",
+      "VS.p"
+    ],
+    "ramp": [
+      "REF.out",
+      "ERR_V.in1"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "voltage_error": [
+      "ERR_V.out",
+      "PI_V.in"
+    ],
+    "voltage_feedback": [
+      "ZOH_V.out",
+      "ERR_V.in2"
+    ],
+    "voltage_sample": [
+      "VS.out",
+      "Tag_vout_1.p"
+    ],
+    "voltage_sample_2": [
+      "ZOH_V.in",
+      "Tag_vout_2.p"
+    ]
+  },
+  "layout": {
+    "C1": {
+      "x": 21,
+      "y": 5
+    },
+    "CS": {
+      "x": 17,
+      "y": 2,
+      "mirror": "vertical"
+    },
+    "D1": {
+      "x": 9,
+      "y": 5
+    },
+    "ERR_I": {
+      "x": 20,
+      "y": 13
+    },
+    "ERR_V": {
+      "x": 8,
+      "y": 13
+    },
+    "GND": {
+      "x": 9,
+      "y": 9
+    },
+    "I_REF": {
+      "x": 16,
+      "y": 13
+    },
+    "L1": {
+      "x": 13,
+      "y": 2
+    },
+    "LOAD": {
+      "x": 25,
+      "y": 5
+    },
+    "PI_I": {
+      "x": 24,
+      "y": 13
+    },
+    "PI_V": {
+      "x": 12,
+      "y": 13
+    },
+    "PWM": {
+      "x": 28,
+      "y": 13
+    },
+    "Q1": {
+      "x": 5,
+      "y": 2,
+      "rotation": 270
+    },
+    "REF": {
+      "x": 4,
+      "y": 13
+    },
+    "Tag_gate_1": {
+      "x": 31,
+      "y": 12
+    },
+    "Tag_gate_2": {
+      "x": 6,
+      "y": 4
+    },
+    "Tag_iL_1": {
+      "x": 18,
+      "y": 4
+    },
+    "Tag_iL_2": {
+      "x": 27,
+      "y": 15
+    },
+    "Tag_vout_1": {
+      "x": 36,
+      "y": 4
+    },
+    "Tag_vout_2": {
+      "x": 15,
+      "y": 15
+    },
+    "V1": {
+      "x": 0,
+      "y": 5
+    },
+    "VR1": {
+      "x": 29,
+      "y": 5,
+      "rotation": 90,
+      "mirror": "horizontal"
+    },
+    "VS": {
+      "x": 33,
+      "y": 5
+    },
+    "ZOH_I": {
+      "x": 24,
+      "y": 16,
+      "rotation": 180
+    },
+    "ZOH_V": {
+      "x": 12,
+      "y": 16,
+      "rotation": 180
+    }
+  },
+  "routes": {
+    "ground": {
+      "points": [
+        [
+          0,
+          6
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          21,
+          6
+        ],
+        [
+          29,
+          6
+        ],
+        [
+          33,
+          6
+        ],
+        [
+          0,
+          8
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          21,
+          8
+        ],
+        [
+          29,
+          8
+        ],
+        [
+          33,
+          8
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          5
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          8
+        ],
+        [
+          4,
+          9
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "pins": {
+        "C1.n": 2,
+        "D1.a": 1,
+        "GND.ref": 6,
+        "V1.n": 0,
+        "VR1.n": 3,
+        "VS.n": 4
+      }
+    },
+    "output": {
+      "points": [
+        [
+          18,
+          2
+        ],
+        [
+          21,
+          2
+        ],
+        [
+          29,
+          2
+        ],
+        [
+          33,
+          2
+        ],
+        [
+          21,
+          4
+        ],
+        [
+          29,
+          4
+        ],
+        [
+          33,
+          4
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          3,
+          6
+        ]
+      ],
+      "pins": {
+        "C1.p": 4,
+        "CS.n": 0,
+        "VR1.p": 5,
+        "VS.p": 6
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-07,
+    "stopTime_s": 0.012,
+    "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "Imin": 0.25,
+    "Imax": 4
+  }
+}

@@ -142,6 +142,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "start-screen.jsx",
         "start-screen.css",
         "run-progress.js",
+        "limit-report.jsx",
         "run-progress.jsx",
         "properties.jsx",
         "field-commit.jsx",

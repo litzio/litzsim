@@ -895,10 +895,17 @@ struct Block<'a> {
     reusable: bool,
     /// Evaluated for the left limit of a sampler input.
     sample_input: bool,
+    /// #992 spike: +1 above the upper limit, -1 below the lower one.
+    limited: i8,
+}
+
+fn side(raw: f64, min: f64, max: f64) -> i8 {
+    i8::from(raw > max) - i8::from(raw < min)
 }
 
 impl Block<'_> {
     fn take_evaluated_state(&mut self, evaluated: &Self) {
+        self.limited = evaluated.limited;
         match (&mut self.equation, &evaluated.equation) {
             (Equation::Pi { state, .. }, Equation::Pi { state: value, .. })
             | (Equation::Integrator { state, .. }, Equation::Integrator { state: value, .. }) => {
@@ -1240,6 +1247,7 @@ impl<'a> Control<'a> {
                 trial_input: false,
                 reusable: false,
                 sample_input: false,
+                limited: 0,
             });
         }
         for &(owner, name) in &extras {
@@ -1269,6 +1277,7 @@ impl<'a> Control<'a> {
                 trial_input: false,
                 reusable: false,
                 sample_input: false,
+                limited: 0,
             });
         }
         let mut probes = Vec::new();
@@ -2579,8 +2588,10 @@ impl<'a> Control<'a> {
                         .iter()
                         .all(|&i| self.values[i].to_bits() == trial.values[i].to_bits())
             });
+            let mut limited = block.limited;
             let value = if let Some(trial) = reusable {
                 block.take_evaluated_state(&trial.blocks[index]);
+                limited = block.limited;
                 trial.values[index]
             } else {
                 match &mut block.equation {
@@ -2607,8 +2618,9 @@ impl<'a> Control<'a> {
                         wrap,
                     } => {
                         if interval > 0.0 {
-                            *state =
-                                integral_limit(*state + input(0) * interval, *min, *max, *wrap);
+                            let raw = *state + input(0) * interval;
+                            limited = if *wrap { 0 } else { side(raw, *min, *max) };
+                            *state = integral_limit(raw, *min, *max, *wrap);
                         }
                         *state
                     }
@@ -2625,6 +2637,7 @@ impl<'a> Control<'a> {
                         } else {
                             (*ki * error) * interval
                         };
+                        limited = side(*kp * error + *state + increment, *min, *max);
                         pi_output(state, *kp * error, increment, *min, *max)
                     }
                     Equation::TransferFunction(space) => space.advance(input(0), interval),
@@ -2632,6 +2645,8 @@ impl<'a> Control<'a> {
                     Equation::Pwm => pwm_level(None),
                     Equation::DutyPwm { duty } => {
                         *duty = input(0).clamp(0.0, 1.0);
+                        limited = side(input(0), 0.0, 1.0);
+                        block.limited = limited;
                         if clocks.is_empty() {
                             continue;
                         }
@@ -2640,6 +2655,7 @@ impl<'a> Control<'a> {
                     Equation::DigitalPwm { shadow, .. } => {
                         // Every ISR input block rejects a non-finite output.
                         *shadow = input(0).clamp(0.0, 1.0);
+                        limited = side(input(0), 0.0, 1.0);
                         *shadow
                     }
                     Equation::Sampler
@@ -2664,6 +2680,7 @@ impl<'a> Control<'a> {
                     format!("Non-finite control output at {time} s"),
                 ));
             }
+            block.limited = limited;
             // Sine phase is written at the row timestamp even on held-output rows.
             if value != self.values[index]
                 && (include_unrecorded_changes || block.observed)
@@ -2820,6 +2837,28 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    pub(super) fn limit_candidates(&self, stop: f64) -> Vec<super::LimitTracker> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| {
+                let sampled = matches!(block.equation, Equation::DutyPwm { .. });
+                (sampled
+                    || matches!(
+                        block.equation,
+                        Equation::Pi { .. }
+                            | Equation::DigitalPwm { .. }
+                            | Equation::Integrator { wrap: false, .. }
+                    ))
+                .then(|| super::LimitTracker::new(i, block.id, sampled, stop))
+            })
+            .collect()
+    }
+
+    pub(super) fn limited(&self, index: usize) -> i8 {
+        self.blocks[index].limited
+    }
+
     pub(super) fn division_candidates(&self) -> Vec<usize> {
         self.blocks
             .iter()
@@ -2956,6 +2995,7 @@ fn feedback_value(
 ) -> Result<f64, Error> {
     let input = |pin: usize| values[block.inputs[pin]];
     let u = input(0);
+    let mut limited = block.limited;
     let value = match &mut block.equation {
         Equation::Integrator {
             state,
@@ -2970,7 +3010,9 @@ fn feedback_value(
                 } else {
                     (interval / 2.0) * (previous + u)
                 };
-                next = integral_limit(next + increment, *min, *max, *wrap);
+                let raw = next + increment;
+                limited = if *wrap { 0 } else { side(raw, *min, *max) };
+                next = integral_limit(raw, *min, *max, *wrap);
             }
             if !predict {
                 *state = next;
@@ -2991,6 +3033,7 @@ fn feedback_value(
             } else {
                 0.0
             };
+            limited = side(*kp * u + next + increment, *min, *max);
             let value = pi_output(&mut next, *kp * u, increment, *min, *max);
             if !predict {
                 *state = next;
@@ -3004,6 +3047,9 @@ fn feedback_value(
             block.id,
             format!("Non-finite control output at {time} s"),
         ));
+    }
+    if !predict {
+        block.limited = limited;
     }
     Ok(value)
 }

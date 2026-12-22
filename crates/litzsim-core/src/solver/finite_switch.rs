@@ -1403,7 +1403,7 @@ impl<'a> BranchPoint<'a> {
 fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
     let State {
         electrical,
-        integration,
+        mut integration,
         coarse_step,
         controls,
         ..
@@ -1412,6 +1412,11 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
     warnings.extend(electrical.source_warning);
     warnings.extend(coarse_step);
     warnings.extend(controls.division_warnings);
+    integration.limits = controls
+        .limits
+        .into_iter()
+        .filter_map(super::LimitTracker::finish)
+        .collect();
     (wave, warnings, integration)
 }
 
@@ -1478,6 +1483,10 @@ fn initial<'a>(
             (id, output, phase_shift_pwm::PhaseShiftPwm::new(part))
         })
         .collect::<Vec<_>>();
+    let limits = control
+        .as_ref()
+        .map(|c| c.limit_candidates(settings.stop_time_s))
+        .unwrap_or_default();
     let unchecked_divisions = control
         .as_ref()
         .map(Control::division_candidates)
@@ -1500,6 +1509,7 @@ fn initial<'a>(
             control_time: 0.,
             unchecked_divisions,
             division_warnings: vec![],
+            limits,
         },
         integration,
         divisions,
