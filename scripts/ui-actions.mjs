@@ -22,6 +22,18 @@ export async function checkRunRefresh(page, work, expect, open, missing) {
   await expect(open, "초점 복귀 후 파형 열기 복원").toBeEnabled();
 }
 
+// Click an item that closes its own window. The window can be gone before Playwright finishes
+// the click, which it reports as an error. Accept only that error, and only once the click was
+// under way. The close event is required either way.
+export async function clickToClose(item) {
+  const closed = item.page().waitForEvent("close");
+  closed.catch(() => {}); // A failed click is reported first. The wait is checked below.
+  await item.click().catch(error => {
+    if (!/has been closed[\s\S]*performing click action/.test(error.message)) throw error;
+  });
+  await closed;
+}
+
 export async function start(page, work, action) {
   await button(page.getByRole("navigation", { name: "앱" }), "폴더 열기…").click();
   const dialog = page.getByRole("dialog");
