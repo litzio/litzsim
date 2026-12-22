@@ -793,6 +793,7 @@ export async function activate({ storage } = {}) {
       saveCircuitResult: ({ result }) => respond(viewFile(result?.file).then(() => states.saveResult(result)).then(stored => ({ ok: true, stored }))),
       ping: () => respond(invoke("ping")),
       parts: () => respond(interactive.invoke("parts")),
+      functions: () => respond(interactive.invoke("functions")),
       create: payload => respond(interactive.invoke("create", payload)),
       exampleDrawings: ({ files }) => respond(exampleDrawings(background.invoke, examples, files)),
       createExample: ({ file, example }) => respond(interactive.invoke("createExample", { directory: examples, file, example })),

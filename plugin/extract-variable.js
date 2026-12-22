@@ -3,7 +3,7 @@ import { parameterFields } from "./value-fields.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Recognize a single core literal. The resolved value always comes from layout.
-const literal = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[pnumkKMG]?(?:Ohm|ohm|Hz|[HFVAW])?\s*$/;
+export const literalValue = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[pnumkKMG]?(?:Ohm|ohm|Hz|[HFVAW])?\s*$/;
 
 export const extractionChanged = "회로가 바뀌었습니다. 값을 확인하고 다시 값을 변수로 만들기를 여세요.";
 
@@ -23,7 +23,7 @@ export function extractionTargets(sheet, selected, common) {
       const { name, label, unit } = field;
       const sources = ids.map(id => ownEntry(sheet.document.parts[id].parameters, name));
       const numbers = ids.map(id => ownEntry(ownEntry(sheet.layout.resolvedParameters, id), name));
-      const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literal.test(source)))];
+      const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literalValue.test(source)))];
       const [value] = numbers;
       const different = numbers.some(number => number !== value);
       const problem = [different && "값이 서로 다름", expressions.length && expressions.join(", ")].filter(Boolean).join(" · ")

@@ -1,4 +1,8 @@
-import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft, variableEdit } from "./rules.js";
+import {
+  duplicateVariableName, editsVariable, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft, variableEdit,
+} from "./rules.js";
+import { formulaNames, formulaProblem, refusedName, variableNameProblem } from "./formula.js";
+import { scalarInput } from "./parts.js";
 import { ownEntry } from "./subcircuits.js";
 
 /** Resolve queued field edits through accepted edits to the same working copy. */
@@ -72,7 +76,7 @@ function moveVariableDraft(drafts, { name, newName }) {
   const { base, draft, attempted, pending } = drafts.get(name);
   updated.delete(name);
   // Re-preview the value at its new path instead of carrying an error for the old name.
-  if (draft !== undefined) updated.set(newName, { base, draft, attempted, pending });
+  if (draft !== undefined || pending) updated.set(newName, { base, draft, attempted, pending });
   return updated;
 }
 
@@ -87,7 +91,9 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, vari
     if (variableRename && Object.is(draft.base.value, current.value)) {
       // A rewritten reference is still the same value. Preview the untouched draft against the new names.
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous, failure: null, previewFailure: null }));
-    } else if (Object.is(draft.base.source, current.source)) {
+    } else if (draft.pending || Object.is(draft.base.source, current.source)) {
+      // An edit of this variable was accepted while its draft waits or has moved on. The text stays
+      // until `variableSubmissions` sees that edit's outcome, now against the new value.
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
     } else if (draft.rename !== undefined && draft.rename !== name) {
       // The value's blur can finish after typing has already begun in the name field.
@@ -96,6 +102,190 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, vari
   }
   return pruneVariableDrafts(rebased, variables);
 }
+
+/**
+ * Sends every variable edit: a value, a name, an addition, a removal or a paste. `pending` in a
+ * draft holds its edits still waiting for the core. They count as unsaved work, toolbar commands
+ * wait for them, and a refusal reaches the draft after a rename, a view change or more typing.
+ * `store` is the circuit's drafts, `snapshot` what the edit was typed against, `apply` resolves to
+ * `{ variables }` or `{ problem }`, and `track` makes toolbar commands wait for the outcome.
+ */
+export function variableSubmissions({ store, snapshot, apply, track }) {
+  const lastText = (name, draft, field) => draft.pending?.findLast(edit => edit.field === field)?.text
+    ?? (field === "name" ? name : String(draft.base.source));
+  const textOf = (name, draft, field) => field === "name" ? draft.rename ?? name : draft.draft ?? lastText(name, draft, field);
+  const currentVariables = () => snapshot().sheet.layout.variables;
+  const change = (name, update) => store.update(drafts => updateVariableDraft(drafts, name,
+    drafts.get(name)?.base ?? ownEntry(currentVariables(), name), update));
+
+  // What the outcome leaves in the draft. `explained` marks a refusal whose reason the draft shows.
+  const settled = {
+    name(edit, problem, draft) {
+      if (draft.rename !== edit.text) return draft;
+      if (!problem) return { ...draft, rename: undefined, renameError: undefined };
+      edit.explained = true;
+      return { ...draft, renameError: variableNameProblem(problem) };
+    },
+    value(edit, problem, draft) {
+      if (draft.draft !== edit.text) return draft;
+      if (problem) {
+        edit.explained = true;
+        return { ...draft, failure: { problem, action: "edit" } };
+      }
+      const { rename, renameError } = draft;
+      return rename !== undefined ? { rename, renameError } : {};
+    },
+    // The fields emptied for the next variable. A refused one returns only if they still are.
+    add(edit, problem, draft) {
+      if (!problem) return draft;
+      edit.explained = true;
+      const { newName, text, op } = edit;
+      if (draft.newName || draft.draft) {
+        const notice = `${newName} = ${text}을(를) 추가하지 못했습니다. ${formulaProblem(problem, text, op.name).message}`;
+        return { ...draft, notice: [draft.notice, notice].filter(Boolean).join(" ") };
+      }
+      edit.returned = true;
+      // The current variables already supply the duplicate error.
+      return { ...draft, newName, draft: text, attempted: true,
+        failure: problem.reason === "duplicateVariable" ? null : { problem, action: "edit" } };
+    },
+    remove(edit, problem, draft) {
+      if (!problem) return draft;
+      edit.explained = true;
+      return { ...draft, failure: { problem, action: "delete" } };
+    },
+    // The review checks the rows again, against the circuit that refused them.
+    paste(edit, problem, draft) {
+      const { pasted } = draft;
+      if (!problem) return pasted === edit.rows ? { ...draft, pasted: undefined } : draft;
+      return pasted && pasted !== edit.rows ? draft : { ...draft, pasted: [...edit.rows] };
+    },
+  };
+
+  function settle(edit, problem) {
+    const found = [...store.get()].find(([, draft]) => draft.pending?.includes(edit));
+    if (!found) return;
+    [edit.at] = found;
+    change(edit.at, ({ pending, ...draft }) => {
+      const rest = pending.filter(other => other !== edit);
+      // A newer edit of the same name or value owns what the field shows.
+      const superseded = ["name", "value"].includes(edit.field) && rest.some(({ field }) => field === edit.field);
+      const next = superseded ? draft : settled[edit.field](edit, problem, draft);
+      return rest.length ? { ...next, pending: rest } : next;
+    });
+  }
+
+  // Values submitted together become one edit, so they can refer to each other.
+  function send(edits, ops = edits.map(({ op }) => op)) {
+    for (const edit of edits) change(edit.name, draft => ({
+      ...edit.field === "add" ? { pasted: draft.pasted } : draft,
+      ...edit.field === "value" && { attempted: true },
+      pending: [...draft.pending ?? [], edit],
+    }));
+    const outcome = apply(ops, snapshot()).then(result => {
+      const { problem } = result;
+      const at = problem && /\/variables\/([^/]+)$/.exec(problem.path ?? "")?.[1];
+      const refused = problem && (edits.find(({ field, op }) => problem.reason === "duplicateVariable"
+        ? field === "add" : op?.name === at) ?? edits[0]);
+      for (const edit of edits) {
+        // An addition that another edit held back also has to return to its fields.
+        if (!problem || edit === refused || edit.field === "add") settle(edit, problem);
+        else change(edit.name, ({ pending, ...draft }) => {
+          const rest = pending.filter(other => other !== edit);
+          return rest.length ? { ...draft, pending: rest } : draft;
+        });
+      }
+      return refused ? { ...result, refused } : result;
+    });
+    for (const edit of edits) edit.outcome = outcome;
+    track(outcome);
+    return outcome;
+  }
+
+  const valueEdit = (name, text) => ({ name, field: "value", text, op: { op: "setVariable", name, value: scalarInput(text) } });
+  /** The complete new variable as an edit, or undefined after marking what is wrong with it. */
+  function addition() {
+    const { newName = "", draft: text = "" } = store.get().get(undefined) ?? {};
+    const { op } = variableEdit(currentVariables(), undefined, newName, text);
+    if (op) return { field: "add", newName, text, op };
+    return void change(undefined, previous => ({ ...previous, attempted: true }));
+  }
+
+  // Each of these resolves to the outcome, or is undefined when there is nothing to send.
+  function submit(name, field) {
+    const draft = store.get().get(name);
+    if (!draft) return undefined;
+    const text = textOf(name, draft, field);
+    if (text === lastText(name, draft, field)) return undefined;
+    if (field === "name") return send([{ name, field, text, op: { op: "renameVariable", name, newName: text } }]);
+    if (!text.trim()) return void change(name, previous => ({ ...previous, attempted: true }));
+    return send([valueEdit(name, text)]);
+  }
+
+  function add() {
+    const edit = addition();
+    return edit && send([edit]);
+  }
+
+  // Pressing the button or Enter again while the edit waits sends nothing.
+  function remove(name) {
+    if (store.get().get(name)?.pending?.some(({ field }) => field === "remove")) return undefined;
+    return send([{ name, field: "remove", op: { op: "removeVariable", name } }]);
+  }
+
+  function paste(rows, ops) {
+    if (store.get().get(undefined)?.pending?.some(edit => edit.rows === rows)) return undefined;
+    return send([{ field: "paste", rows }], ops);
+  }
+
+  /**
+   * Submits every draft as it reads now, wherever it was left, and waits for the edits already on
+   * their way. A new variable counts once it has a name and a value. Resolves to null once all are
+   * accepted. Otherwise `name` is the variable to return to: undefined for the new one or a paste,
+   * null when no draft is left. `explained` tells whether the reason shows there.
+   */
+  async function submitAll() {
+    const outcomes = [];
+    const values = [];
+    const renames = [];
+    const blocked = [];
+    for (const [name, draft] of store.get()) {
+      const { pending = [] } = draft;
+      outcomes.push(...pending.filter(({ field }) => !["name", "value"].includes(field)).map(({ outcome }) => outcome));
+      if (name === undefined) {
+        if (!editsVariable(name, draft)) continue;
+        const edit = addition();
+        if (edit) values.push(edit);
+        else blocked.push(name);
+        continue;
+      }
+      if (pending.some(({ field }) => field === "remove")) continue;
+      const text = textOf(name, draft, "value");
+      if (text !== lastText(name, draft, "value")) {
+        if (text.trim()) values.push(valueEdit(name, text));
+        else {
+          blocked.push(name);
+          submit(name, "value");
+        }
+      } else outcomes.push(pending.findLast(({ field }) => field === "value")?.outcome);
+      if (textOf(name, draft, "name") !== lastText(name, draft, "name")) renames.push(name);
+      else outcomes.push(pending.findLast(({ field }) => field === "name")?.outcome);
+    }
+    if (values.length) outcomes.push(send(values));
+    const renamed = new Map(renames.map(name => [name, textOf(name, store.get().get(name), "name")]));
+    for (const name of renames) outcomes.push(submit(name, "name"));
+    const result = (await Promise.all(outcomes)).find(result => result?.problem);
+    if (!result) return blocked.length ? { name: blocked[0], explained: true } : null;
+    const { problem, refused } = result;
+    if (!("at" in refused)) return { name: null, problem };
+    // The refused value can belong to a variable that was renamed after it.
+    const name = refused.at === undefined || ownEntry(currentVariables(), refused.at) ? refused.at : renamed.get(refused.at) ?? null;
+    return { name, explained: !!refused.explained && name !== null, problem };
+  }
+
+  return { submit, add, remove, paste, submitAll };
+}
+
 // Edits made during a merge lookup invalidate the submitted label draft.
 export function labelDraftSubmission() {
   let version = 0;
@@ -166,9 +356,9 @@ export function fieldKeys(submit, cancel) {
   };
 }
 
-// Tab in the new variable row's value field adds a filled row. An empty row keeps the usual
-// Tab order. Shift+Tab returns to the name, and a key that ends a composition only ends it.
-export function addRowKeys(submit, cancel, filled) {
+// Tab in the value field of a new variable adds it once something is typed. An empty one keeps the
+// usual Tab order. Shift+Tab returns to the name, and a key that ends a composition only ends it.
+export function addVariableKeys(submit, cancel, filled) {
   const keys = fieldKeys(submit, cancel);
   return event => {
     if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -182,38 +372,82 @@ export function addRowKeys(submit, cancel, filled) {
   };
 }
 
-/** Tab-separated name and value rows copied from a spreadsheet. A single row pastes as text. */
-export function pastedVariableRows(text) {
-  const rows = [];
-  text.split(/\r\n|\n|\r/).forEach((row, index) => {
-    if (!row.trim()) return;
-    const cells = row.split("\t").map(cell => cell.trim());
-    while (cells.length > 2 && !cells.at(-1)) cells.pop();
-    rows.push({ line: index + 1, name: cells[0], value: cells[1] ?? "", extra: cells.length > 2 });
+/**
+ * `name = formula` lines, or null when the text is an ordinary paste. Text after # and blank
+ * lines are ignored. With `cells`, name and value columns copied from a spreadsheet count too.
+ */
+export function pastedVariableRows(text, cells = false) {
+  const lines = text.split(/\r\n|\n|\r/).map((source, index) => ({ line: index + 1, source: source.replace(/#.*/, "") }))
+    .filter(({ source }) => source.trim());
+  if (!lines.some(({ source }) => /^\s*[^\s=][^=]*=/.test(source)) && !(cells && lines.length > 1)) return null;
+  return lines.map(({ line, source }) => {
+    const equals = source.indexOf("=");
+    if (equals >= 0) return { line, name: source.slice(0, equals).trim(), value: source.slice(equals + 1).trim() };
+    const columns = source.split("\t").map(cell => cell.trim());
+    while (columns.length > 2 && !columns.at(-1)) columns.pop();
+    if (columns.length === 2) return { line, name: columns[0], value: columns[1] };
+    return { line, name: columns.length > 2 ? columns[0] : "", value: "", problem: columns.length > 2
+      ? "이름과 수식/값 두 칸만 붙여넣으세요." : "‘이름 = 수식’으로 쓰세요." };
   });
-  return rows.length > 1 ? rows : null;
 }
 
-/** Check every pasted row against the table and the rows above it before anything is added. */
+/** Compare every pasted row with the current variables before anything is applied. */
 export function pastedVariableEdits(variables, rows) {
-  const names = { ...variables };
-  const problems = [];
-  const ops = [];
-  for (const { line, name, value, extra } of rows) {
-    const { op, nameError, valueError } = variableEdit(names, undefined, name, value);
-    const message = extra ? "이름과 수식/값 두 칸만 붙여넣으세요." : nameError || valueError;
-    if (message || !op) problems.push({ line, name, message: message || "변수 이름을 입력하세요." });
-    else {
-      names[op.name] = {};
-      ops.push(op);
+  const lines = new Map();
+  const checked = rows.map(row => {
+    const { line, name, value } = row;
+    const current = ownEntry(variables, name);
+    const first = lines.get(name);
+    if (name && !first) lines.set(name, line);
+    const problem = row.problem ?? (!name ? "변수 이름을 입력하세요." : first ? `${first}번째 줄에 같은 이름이 있습니다.`
+      : !value ? "수식 또는 값을 입력하세요." : undefined);
+    const op = { op: "setVariable", name, value: scalarInput(value) };
+    const change = !current ? "added" : String(current.source) === String(op.value) ? "same" : "changed";
+    return { ...row, op, change, problem, previous: current && String(current.source) };
+  });
+  return { rows: checked, variables, ops: checked.filter(({ problem, change }) => !problem && change !== "same").map(({ op }) => op) };
+}
+
+const STAND_IN = 1.2345;
+
+/**
+ * Ask the core about the whole paste, since rows can refer to later rows. It names one problem
+ * at a time: a refused row gets a stand-in value so that the next refused row can be found.
+ * A formula that reads a refused row can fail only because of the stand-in, so it is not blamed.
+ * `preview` resolves to the core's problem, or nothing.
+ */
+export async function checkPastedEdits({ rows, ops, variables = {} }, preview) {
+  const problems = new Map(rows.filter(row => row.problem).map(({ line, problem }) => [line, { message: problem }]));
+  // References to a row that never reached `ops` would look undefined.
+  let trial = [...ops, ...rows.filter(({ line, name, change }) => problems.has(line) && change === "added"
+    && /^[A-Za-z_]\w*$/.test(name) && !ops.some(op => op.name === name)).map(({ op }) => ({ ...op, value: STAND_IN }))];
+  const replaced = new Set(trial.filter(({ value }) => value === STAND_IN).map(({ name }) => name));
+  // Rows whose real value is not known yet: the wrong ones and those that read them.
+  const unknown = new Set(rows.filter(({ line }) => problems.has(line)).map(({ name }) => name));
+  const sourceOf = name => String(trial.find(op => op.name === name)?.value ?? ownEntry(variables, name)?.source ?? "");
+  const readsUnknown = (name, seen = new Set()) => formulaNames(sourceOf(name)).some(read => unknown.has(read)
+    || (!seen.has(read) && readsUnknown(read, seen.add(read))));
+  while (trial.length) {
+    const problem = await preview(trial);
+    if (!problem) break;
+    const name = /\/variables\/(.*)$/.exec(problem.path ?? "")?.[1];
+    const row = rows.find(row => row.name === name && row.change !== "same" && !problems.has(row.line));
+    const { start, end } = problem.expression ?? {};
+    const caused = name && !replaced.has(name) && readsUnknown(name)
+      && (start === undefined || unknown.has(sourceOf(name).slice(start, end)));
+    if (!caused && !row) return { problems, other: problems.size ? undefined : problem };
+    unknown.add(name);
+    if (!caused) {
+      problems.set(row.line, refusedName(problem) ? { message: variableNameProblem(problem) }
+        : formulaProblem(problem, String(row.op.value), name));
+    }
+    trial = trial.filter(op => op.name !== name);
+    if (caused || !refusedName(problem)) {
+      replaced.add(name);
+      trial.push({ op: "setVariable", name, value: STAND_IN });
     }
   }
-  return { ops, problems };
-}
-
-export function pastedRowsText(problems) {
-  return ["붙여넣은 변수를 추가하지 않았습니다.",
-    ...problems.map(({ line, name, message }) => `${line}번째 줄${name ? ` (${name})` : ""}: ${message}`)].join("\n");
+  return { problems };
 }
 
 // A field may change owner while its submission is still queued. Only the current
