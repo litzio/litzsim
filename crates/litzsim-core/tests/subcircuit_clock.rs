@@ -395,6 +395,32 @@ fn subcircuit_uses_of_one_definition_follow_their_own_pwm() {
 }
 
 #[test]
+fn subcircuit_blocks_that_follow_a_pwm_inside_themselves_can_be_expanded() {
+    let flat = document(&pair_of_loops());
+    let expected = sampled(&flat, "SA_out");
+    // The block takes its own PWM as the input, from its sheet or one below.
+    let held = fold(&flat, &["SA"], "Hold");
+    for (nested, own, after) in [(false, "X1/PA", "X1_PA"), (true, "X1/X1/PA", "X1_X1/PA")] {
+        let mut source = serde_json::to_value(&held).unwrap();
+        let clock = source["parts"].as_object_mut().unwrap().remove("PA");
+        source["layout"].as_object_mut().unwrap().remove("PA");
+        if nested {
+            source["subcircuits"]["Clock"] = json!({"parts":{"PA":clock}, "nets":{}, "layout":{}});
+            source["subcircuits"]["Hold"]["parts"]["X1"] =
+                json!({"type":"subcircuit","definition":"Clock","parameters":{}});
+        } else {
+            source["subcircuits"]["Hold"]["parts"]["PA"] = clock.into();
+        }
+        source["parts"]["X1"]["clockInputs"] = json!({"sync":own});
+        let folded = document(&source);
+        assert_eq!(followed(&folded)["X1/SA"], own);
+        let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}]));
+        assert_eq!(followed(&expanded)["X1_SA"], after);
+        assert_eq!(sampled(&expanded, "X1_SA_out"), expected);
+    }
+}
+
+#[test]
 fn subcircuit_renames_keep_every_clock_reference() {
     let shared = edit(
         &shared_hold(),
@@ -563,6 +589,24 @@ fn subcircuit_clock_targets_are_checked_before_an_edit_is_kept() {
         pairs(&[("X2/SA", "PB")])
     );
 
+    // The target is the ID the deletion used, also after a rename or a fold
+    // earlier in the batch.
+    for (first, deleted) in [
+        (json!({"op":"rename","id":"PA","newId":"P2"}), "P2"),
+        (
+            json!({"op":"createSubcircuit","ids":["PA"],"name":"Inner"}),
+            "X1",
+        ),
+    ] {
+        let ops = json!([first, {"op":"delete","id":deleted}]);
+        let error = refused(&shared, Some("Clock"), ops, "clockInUse");
+        assert_eq!(error.target_id.as_deref(), Some(deleted));
+        assert_eq!(
+            (error.operation, error.uses),
+            (Some(2), vec!["/parts/X1".into()])
+        );
+    }
+
     // One input cannot be both kinds of PWM.
     let mixed = json!([
         {"op":"add","type":"sampler","grid":[30,30]},
@@ -578,6 +622,30 @@ fn subcircuit_clock_targets_are_checked_before_an_edit_is_kept() {
     assert_eq!(error.reason, Some("clockTargetMissing"));
     assert_eq!(error.target_id.as_deref(), Some("X1"));
     assert_eq!(error.path.as_deref(), Some("/parts/X1/clockInputs/sync"));
+
+    // A malformed input name is reported as such, not as an input to supply.
+    let outer = edit(
+        &shared,
+        None,
+        json!([{"op":"createSubcircuit","ids":["X1"],"name":"Outer"}]),
+    );
+    let mut source = serde_json::to_value(&outer).unwrap();
+    for name in ["@", "@sync/x", "@1bad"] {
+        source["subcircuits"]["Outer"]["parts"]["X1"]["clockInputs"] = json!({"sync":name});
+        let error = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+        assert_eq!(error.reason, Some("clockInputName"), "{error:?}");
+        assert_eq!(error.target_id.as_deref(), Some("X1"));
+        assert_eq!(error.related_ids, [name]);
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/subcircuits/Outer/parts/X1/clockInputs/sync")
+        );
+    }
+    source["subcircuits"]["Outer"]["parts"]["X1"]["clockInputs"] = json!({"sync":"@sync"});
+    source["subcircuits"]["Hold"]["parts"]["SA"]["parameters"]["soc"]["pwm"] = json!("@");
+    let error = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert_eq!(error.reason, Some("clockInputName"), "{error:?}");
+    assert_eq!(error.target_id.as_deref(), Some("SA"));
 
     // A disabled block takes its PWM away from active followers only.
     let disabled = edit(

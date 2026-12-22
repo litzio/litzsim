@@ -2015,6 +2015,9 @@ fn ground_referenced_probe_requires_the_islands_reference() {
 #[test]
 fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
+    // v26 wrote "inf" for a missing limit. The other limit stops at zero.
+    let no_limit = include_str!("../../../tests/fixtures/v26/integrator-no-limit.litzsim");
+    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 27", 1);
     for (version, old, current) in [
         (
             17,
@@ -2066,6 +2069,12 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v25/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
+        (
+            26,
+            include_bytes!("../../../tests/fixtures/v26/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
+        (26, no_limit.as_bytes(), no_limit_now.as_bytes()),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
