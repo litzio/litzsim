@@ -4,7 +4,7 @@
 
 [디지털 PWM의 단자와 파라미터 규격](file-format.md#제어-소자)을 참고합니다.
 
-`digitalPwm`은 고정 주파수 대칭 PWM 한 레그입니다. 주기 `T = 1/frequency_Hz`의 n번째 ZERO는 `nT`, PRD는 `(n+1/2)T`입니다. 주기마다 `socEvent`에서 SOC 한 번, `isrDelay_s` 뒤에 ISR 한 번이 일어납니다. 한 경계에서는 SOC, ISR 완료, 섀도 로드, 게이트 순서로 처리합니다.
+`digitalPwm`은 고정 주파수 대칭 PWM 한 레그입니다. 주기 `T = 1/frequency_Hz`의 n번째 ZERO는 `nT`, PRD는 `(n+1/2)T`입니다. 주기마다 `socEvent`에서 SOC 한 번, `isrDelay_s` 뒤에 ISR 한 번이 일어납니다. 한 경계에서는 SOC, ISR 완료, 섀도 로드, 게이트 순서로 처리합니다. 제어기를 [별도 서브회로](file-format.md#서브회로-경계를-넘는-샘플링)로 묶어도 SOC와 ISR은 같은 `digitalPwm`을 따릅니다.
 
 - **SOC** · `soc`가 `pwmSoc`인 샘플러가 표본을 잡습니다. 같은 시각 비교기 전환 등 다른 신호는 경계 전 값을 읽습니다.
 - **ISR** · `sampleClock`이 `pwmIsr`인 PI와 `duty` 입력 경로를 의존 순서로 한 번 계산해 섀도 듀티를 씁니다. PI 적분 간격은 첫 ISR부터 `T`입니다. 유한 듀티는 `[0, 1]`로 제한합니다. `duty` 입력은 같은 PWM의 SOC 샘플러, 상수, 같은 PWM의 `pwmIsr` PI와 합산·곱셈·이득·리미터만 쓸 수 있습니다.

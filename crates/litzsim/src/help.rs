@@ -13,7 +13,9 @@ Projected replies keep ok, revision, simulationRevision and diskRevision when av
 file still returns {"ok":true,"unchanged":true}.
 For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does.
 Request {"op":"subcircuitBundle","file":"stage.litzsim","name":"Stage"} to get a definition
-and its dependencies. Pass the bundle to apply importSubcircuit with its source and replace flag."#,
+and its dependencies. Pass the bundle to apply importSubcircuit with its source and replace flag.
+Give copy and paste the same "documentId" (any label for the file) to paste a sampler or PI beside the PWM
+it follows. On another sheet, copy the PWM too or name one: "clocks":{"PWM1":"PWM2"}."#,
     ),
     (
         "parts",
@@ -52,8 +54,9 @@ upgradedFromVersion appears when an older circuit was read and upgraded in memor
 Subcircuits: document.subcircuits holds each definition (parts, nets, layout, variables, source).
 A part {\"type\":\"subcircuit\",\"definition\":NAME,\"parameters\":{...}} is a block of that definition.
 subcircuits lists each definition's ports (block terminals: name, type, side), variables
-(source and default value), usedBy (block path IDs) and source.
-instances lists each block by path ID (X1, X1/CTRL1) with its definition, numeric variables and transferVariables.
+(source and default value), usedBy (block path IDs), source and clockInputs (type, consumers).
+instances lists each block by path ID (X1, X1/CTRL1) with its definition, numeric variables, transferVariables
+and clockInputs (the PWM each input follows, by path ID).
 flat, only with --only flat, gives the parts and nets the solver runs: X1's parts become
 X1/L1, inner nets X1/net, and nets joined through a port keep the outer net ID.
 flat applies part states, including disabled blocks and bypassed connections.
@@ -93,7 +96,7 @@ Use setVariable, renameVariable (name, newName) and removeVariable for circuit v
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to an s-expression (such as Gc*Gf with Gc=Kp+Ki/s and Gf=wc/(s+wc) in variables), or set numerator and denominator together to coefficient arrays in descending powers of s. Use tf([Kp,Ki],[1,0]) for coefficient expressions. The denominator order must be 1 to 8. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
-Circuit files are saved as version 26. Versions 17, 18, 19, 20, 21, 22, 23, 24 and 25 are also readable. New pi and integrator parts have no limits: min is \"-inf\" and max is \"inf\". Set either limit of a pi, integrator or limiter to a number, or to -inf (min) or inf (max) alone for no limit. inf is not a value in expressions, and limitMode wrap needs finite limits. Use setShowName with id and show to change a block name caption; network labels keep their text. Use setShowValue with id and show to hide or restore a part value caption; parts without a value label reject it. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Circuit files are saved as version 27. Versions 17, 18, 19, 20, 21, 22, 23, 24, 25 and 26 are also readable. New pi and integrator parts have no limits: min is \"-inf\" and max is \"inf\". Set either limit of a pi, integrator or limiter to a number, or to -inf (min) or inf (max) alone for no limit. inf is not a value in expressions, and limitMode wrap needs finite limits. Use setShowName with id and show to change a block name caption; network labels keep their text. Use setShowValue with id and show to hide or restore a part value caption; parts without a value label reject it. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Use setState with id and state (disabled, bypassed or null to restore). See litzsim parts TYPE for bypass support. --in NAME sets state in a shared definition.
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
@@ -101,7 +104,13 @@ Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
 Use createSubcircuit with ids and name to replace a selection with one block.
 Electrical nets across the boundary become ports, and signal ports follow the driver.
-Clock references must stay on one side of the boundary.
+A soc or sampleClock can follow a PWM across the boundary. Its pwm is NAME on the same sheet, X2/DPWM1 for a PWM
+inside block X2, or @sync for a clock input, only inside a definition. createSubcircuit sets these for you.
+Each block names a PWM for every clock input: clockInputs {\"sync\":\"DPWM1\"} on add, or
+{\"op\":\"setClockInput\",\"id\":\"X1\",\"input\":\"sync\",\"pwm\":\"X2/DPWM1\"} later. inspect lists clockInputs per definition and block.
+To add an input inside a definition, set pwm to @NAME and name the PWM of all its blocks in the same --in batch:
+{\"op\":\"assignClockInput\",\"input\":\"NAME\",\"blocks\":{\"/parts/X1\":\"PWM1\"}}. Rename an input with renameClockInput (name, newName) and --in.
+A refused edit gives reason (such as missingClockInput or clockInUse), uses and validClockTargets.
 Numeric variables the selection uses become definition defaults linked from the block. s-expression variables move into the definition as written, with the variables they use.
 Use detachSubcircuit with id and name to copy a block's definition without its import source.
 Use expandSubcircuit with id to inline one level of a top-level block.
@@ -126,7 +135,7 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
         "FILE --expect REV [--from SOURCE] --name NAME [--replace]",
         "Import NAME and all its dependencies into FILE. Get REV from inspect.
 Equal definitions are shared. Conflicting definitions require --replace.
-Replacing preserves block overrides and refuses to remove a connected port.
+Replacing preserves block overrides and refuses to remove a connected port, a clock input or a PWM that a block here follows.
 With --replace and no --from, read the recorded source. Give --from to update the path.
 The destination keeps its simulation settings.",
     ),

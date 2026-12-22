@@ -77,25 +77,11 @@ test("subcircuit actions present current block and port state and use paths retu
 test("subcircuit creation refusals tell the user how to correct each name or selection", async () => {
   const buck = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
   const system = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
-  // Keep one reference in the fixture to exercise the direction-specific guidance.
-  const single = await apply(buck, [
-    ...["LOAD", "REF"].map(id => ({ op: "setParameter", id, key: "sampleClock", value: null })),
-    ...["ZOH_I", "ZOH_V"].map(id => ({ op: "setParameter", id, key: "soc",
-      value: { mode: "fixed", frequency_Hz: 100000, phase_deg: 0 } })),
-  ]);
   const cases = [
     [buck, ["PI_I"], "1Loop", undefined,
       "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다."],
     [system, ["bus"], "Stage", "CLLC",
       "bus 포트는 현재 정의의 연결에 쓰이므로 옮길 수 없습니다. 이 포트를 선택에서 빼고 다시 시도하세요."],
-    [single, ["PI_I"], "Loop", undefined,
-      "PI_I가 바깥의 PWM에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. PWM도 함께 선택하거나 PI_I의 샘플 시계를 고정 주파수로 바꾸세요."],
-    [single, ["PWM"], "Loop", undefined,
-      "바깥의 PI_I가 선택한 PWM에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. PI_I도 함께 선택하거나 PI_I의 샘플 시계를 고정 주파수로 바꾸세요."],
-    [buck, ["PI_I", "REF"], "Loop", undefined,
-      "PWM 샘플 시계 참조가 서브회로 경계를 넘습니다. 관련 소자 PI_I, PWM, LOAD, REF, ZOH_I, ZOH_V를 모두 함께 선택하거나, 경계를 넘겨 참조하는 소자들의 샘플 시계를 고정 주파수로 바꾸세요."],
-    [buck, ["PWM"], "Loop", undefined,
-      "PWM 샘플 시계 참조가 서브회로 경계를 넘습니다. 관련 소자 LOAD, PWM, PI_I, REF, ZOH_I, ZOH_V를 모두 함께 선택하거나, 경계를 넘겨 참조하는 소자들의 샘플 시계를 고정 주파수로 바꾸세요."],
   ];
   for (const [opened, ids, name, scope, message] of cases) {
     const response = await send("apply", {
@@ -105,6 +91,40 @@ test("subcircuit creation refusals tell the user how to correct each name or sel
     assert.equal(response.ok, false);
     assert.equal(subcircuitFailureText(response.error), message);
   }
+});
+
+test("sampling that crosses a subcircuit boundary stays selected in the clock fields and names what is missing", async () => {
+  let opened = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
+  opened = await apply(opened, [
+    { op: "createSubcircuit", ids: ["PI_I", "ZOH_I"], name: "Loop" },
+    { op: "createSubcircuit", ids: ["PWM"], name: "Clock" },
+  ]);
+  const { document } = opened;
+  // The field lists the current PWM, so showing or changing another field keeps it.
+  for (const [scope, id, pwm] of [[undefined, "ZOH_V", "X2/PWM"], ["Loop", "PI_I", "@sync"], ["Loop", "ZOH_I", "@sync"]]) {
+    const layout = await call("layout", { document, in: scope });
+    const parts = scope ? document.subcircuits[scope].parts : document.parts;
+    const property = clockProperty(parts[id], layout.symbols.find(symbol => symbol.id === id));
+    assert.equal(property.clock.pwm, pwm);
+    for (const { mode, references } of property.modes.filter(({ references }) => references)) {
+      assert.equal(initialClock(mode, property.clock, references).pwm, pwm, `${id} ${mode}`);
+    }
+  }
+  const { symbols } = await call("layout", { document });
+  assert.deepEqual(symbols.find(({ id }) => id === "X1").clockInputs, [
+    { name: "sync", type: "pwm", consumers: ["PI_I", "ZOH_I"], reference: "X2/PWM", references: ["X2/PWM"] },
+  ]);
+
+  const input = { document, expectedRevision: opened.revision };
+  const refused = async (command, more) => failureText((await send(command, { ...input, ...more })).error);
+  assert.equal(await refused("apply", { ops: [{ op: "delete", id: "X2" }] }),
+    "X2에 샘플링을 맞춘 소자가 있어 지울 수 없습니다. 먼저 이 소자들의 샘플링 기준을 바꾸세요: LOAD, REF, X1, ZOH_V");
+  assert.equal(await refused("apply", { ops: [{ op: "add", type: "subcircuit", definition: "Loop", grid: [0, 0] }] }),
+    "X3 블록에 샘플링 기준 PWM을 지정해야 합니다. 블록 안에서 쓰는 소자: PI_I, ZOH_I");
+  const { text } = await call("copy", { document, partIds: ["ZOH_V"], documentId: "here" });
+  assert.equal((await call("paste", { ...input, text, documentId: "here" })).document.parts.ZOH1.parameters.soc.pwm, "X2/PWM");
+  assert.equal(await refused("paste", { text, documentId: "there" }),
+    "ZOH_V의 샘플링 기준이 복사한 도면에만 있습니다. 다음 PWM도 함께 복사하세요: X2/PWM");
 });
 
 test("definition and variable names that match JavaScript keys use only explicit file scope and own values", async () => {

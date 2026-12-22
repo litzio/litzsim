@@ -1,3 +1,4 @@
+use super::clock_ref;
 use super::connections::{label_name, read_text};
 use super::library::unlimited;
 use super::subcircuit::{in_definition, is_port};
@@ -51,12 +52,63 @@ pub enum Operation {
         /// The definition of a `subcircuit` block, from `subcircuits`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         definition: Option<String>,
+        /// The PWM for each clock input the block's definition needs.
+        #[serde(
+            rename = "clockInputs",
+            default,
+            skip_serializing_if = "BTreeMap::is_empty",
+            deserialize_with = "super::unique_map"
+        )]
+        clock_inputs: BTreeMap<String, String>,
         #[serde(default)]
         grid: Option<[i32; 2]>,
     },
     Paste {
         fragment: Fragment,
         grid: Option<[i32; 2]>,
+        /// A new PWM for each one the fragment follows but does not contain,
+        /// by the reference it had where it was copied. Required when the
+        /// fragment comes from another sheet or file.
+        #[serde(
+            default,
+            skip_serializing_if = "BTreeMap::is_empty",
+            deserialize_with = "super::unique_map"
+        )]
+        clocks: BTreeMap<String, String>,
+        /// The label the copy gave its file. A different one means another file.
+        #[serde(
+            rename = "documentId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        document_id: Option<String>,
+    },
+    /// Set the PWM a block on this sheet gives a clock input of its definition.
+    /// Use a PWM on the sheet, a path into a block such as X2/PWM1, or in a
+    /// definition one of its own clock inputs such as @sync. Null removes it.
+    SetClockInput {
+        id: String,
+        input: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[schemars(required)]
+        pwm: Option<String>,
+    },
+    /// Set one clock input on blocks anywhere in the file. Needed when an edit
+    /// inside a definition adds a clock input: give every block in the error's
+    /// `uses` a PWM, seen from the sheet that holds the block.
+    AssignClockInput {
+        input: String,
+        /// PWM by block path, such as /parts/X1 or /subcircuits/Outer/parts/X1.
+        #[serde(deserialize_with = "super::unique_map")]
+        #[schemars(length(min = 1))]
+        blocks: BTreeMap<String, String>,
+    },
+    /// Rename a clock input of the definition selected with --in, for its parts
+    /// and for every block that uses it.
+    RenameClockInput {
+        name: String,
+        #[serde(rename = "newName")]
+        new_name: String,
     },
     /// Move the selected parts into a new definition and put one block in their place.
     CreateSubcircuit {
@@ -114,6 +166,8 @@ pub enum Operation {
         /// Use soc on sampler with fixed, pwm, onCenter, offCenter or pwmSoc.
         /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
         /// Use sampleClock pwmIsr only on pi. pwmSoc and pwmIsr refer to a digitalPwm.
+        /// A pwm value names a PWM on the sheet, a PWM inside a block as X2/PWM1,
+        /// or inside a definition one of its clock inputs as @sync.
         /// digitalPwm socEvent is "zero" or "prd"; shadowLoad is "zero", "prd" or "both".
         /// transferFunction expression takes a ratio in s and replaces the coefficient arrays.
         /// numerator and denominator take numbers or scalar expressions in descending
@@ -284,6 +338,9 @@ pub enum Operation {
 pub struct Fragment {
     format: FragmentFormat,
     version: u32,
+    /// Where parts that follow a PWM outside the fragment were copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<FragmentOrigin>,
     #[serde(deserialize_with = "super::unique_map")]
     parts: BTreeMap<String, FragmentPart>,
     nets: Vec<Vec<String>>,
@@ -295,6 +352,21 @@ pub struct Fragment {
     routes: BTreeMap<String, crate::layout::RouteTree>,
     #[serde(default, rename = "partialNets", skip_serializing_if = "Vec::is_empty")]
     partial_nets: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FragmentOrigin {
+    /// A label for the file, chosen by the caller that copied it.
+    #[serde(
+        rename = "documentId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    document_id: Option<String>,
+    /// The definition that held the parts; absent at the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -311,7 +383,29 @@ struct FragmentPart {
 }
 
 impl Fragment {
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
+
+    /// Label the file the parts were copied from, so that pasting them in
+    /// another file cannot follow an unrelated PWM of the same name.
+    pub fn from_document(mut self, id: Option<String>) -> Self {
+        if let Some(origin) = &mut self.origin {
+            origin.document_id = id;
+        }
+        self
+    }
+
+    /// PWMs the fragment follows but does not contain, with their followers.
+    fn outside_clocks(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.parts.iter().flat_map(|(id, entry)| {
+            entry
+                .part
+                .clock_references()
+                .filter(|reference| {
+                    clock_ref::head(reference).is_none_or(|head| !self.parts.contains_key(head))
+                })
+                .map(move |reference| (id.as_str(), reference))
+        })
+    }
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
         serde_json::from_str(text)
@@ -367,18 +461,32 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
         }
         nets.push(selected);
     }
-    Ok(Fragment {
+    let mut fragment = Fragment {
         format: FragmentFormat::Circuit,
-        version: if routes.is_empty() && partial_nets.is_empty() {
+        version: if parts
+            .values()
+            .any(|entry: &FragmentPart| !entry.part.clock_inputs.is_empty())
+        {
+            Fragment::VERSION
+        } else if routes.is_empty() && partial_nets.is_empty() {
             1
         } else {
-            Fragment::VERSION
+            2
         },
+        origin: None,
         routes,
         partial_nets,
         parts,
         nets,
-    })
+    };
+    if fragment.outside_clocks().next().is_some() {
+        fragment.version = Fragment::VERSION;
+        fragment.origin = Some(FragmentOrigin {
+            document_id: None,
+            definition: circuit.scope.as_ref().map(|scope| scope.name.clone()),
+        });
+    }
+    Ok(fragment)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -542,16 +650,19 @@ pub fn operation_schema() -> Value {
             Operation::Add {
                 kind: "sin".into(),
                 definition: None,
+                clock_inputs: BTreeMap::new(),
                 grid: Some([3, 3]),
             },
             Operation::Add {
                 kind: "cos".into(),
                 definition: None,
+                clock_inputs: BTreeMap::new(),
                 grid: Some([3, 7]),
             },
             Operation::Add {
                 kind: "atan2".into(),
                 definition: None,
+                clock_inputs: BTreeMap::new(),
                 grid: Some([8, 5]),
             },
             Operation::Connect {
@@ -574,6 +685,7 @@ pub fn operation_schema() -> Value {
             Operation::Add {
                 kind: "not".into(),
                 definition: None,
+                clock_inputs: BTreeMap::new(),
                 grid: Some([13, 15]),
             },
             Operation::Disconnect { pin: "Q2.g".into() },
@@ -610,6 +722,18 @@ pub fn operation_schema() -> Value {
             {"op":"setSimulation", "key":"outputStart_s", "value":null},
         ],
         [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V","DPWM1"], "name":"Controller"}],
+        // Only the controller moves; X1 gets clock input sync and keeps following DPWM1.
+        [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V"], "name":"Regulator"}],
+        // A block of a definition with a clock input, then the same input on a PWM inside block X2.
+        [{"op":"add", "type":"subcircuit", "definition":"Regulator", "clockInputs":{"sync":"DPWM1"}, "grid":[20, 24]}],
+        [{"op":"setClockInput", "id":"X1", "input":"sync", "pwm":"X2/DPWM1"}],
+        [{"op":"setParameter", "id":"ZOH_V", "key":"soc", "value":{"mode":"pwmSoc", "pwm":"X2/DPWM1"}}],
+        // With --in Regulator: a new clock input for a part, and its PWM on every block.
+        [
+            {"op":"setParameter", "id":"ZOH_V", "key":"soc", "value":{"mode":"pwmSoc", "pwm":"@adc"}},
+            {"op":"assignClockInput", "input":"adc", "blocks":{"/parts/X1":"DPWM1", "/subcircuits/Outer/parts/X3":"@sync"}},
+        ],
+        [{"op":"renameClockInput", "name":"sync", "newName":"adc"}],
         [{"op":"detachSubcircuit", "id":"X1", "name":"CurrentLoopCopy"}],
         [{"op":"expandSubcircuit", "id":"X1"}],
         [{"op":"removeSubcircuit", "name":"CurrentLoop"}],
@@ -694,6 +818,23 @@ fn apply_batch(
     let mut nested = BTreeMap::new();
     let mut notices = Vec::new();
     let mut yielded = routes::Yielded::default();
+    if let Some(scope) = &document.0.scope {
+        edits.moved = document
+            .0
+            .parts
+            .keys()
+            .map(|id| (id.clone(), id.clone()))
+            .collect();
+        edits.inputs = document.0.needed_clock_inputs(&scope.name);
+    }
+    let deletions: BTreeMap<&str, usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, op)| match op {
+            Operation::Delete { id } => Some((id.as_str(), index)),
+            _ => None,
+        })
+        .collect();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
         // Resolve IDs against this step, including ports renamed twice in one batch.
@@ -786,15 +927,35 @@ fn apply_batch(
                 }
                 continue;
             }
-            Operation::Paste { fragment, grid } => next
+            Operation::Paste {
+                fragment,
+                grid,
+                clocks,
+                document_id,
+            } => next
                 .0
-                .paste(fragment, *grid, index, &mut notices)
+                .paste(
+                    fragment,
+                    *grid,
+                    clocks,
+                    document_id.as_deref(),
+                    index,
+                    &mut notices,
+                )
                 .map(|ids| {
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
                 next.create_subcircuit(ids, name).map(|folded| {
                     fold = folded;
+                    for place in edits.moved.values_mut() {
+                        let head = clock_ref::head(place).expect("part path");
+                        if ids.iter().any(|id| id == head) {
+                            let inner = fold.selected_names.get(head).map_or(head, String::as_str);
+                            let inner = clock_ref::with_head(place, inner);
+                            *place = format!("{}/{inner}", fold.block);
+                        }
+                    }
                     for id in ids {
                         origins.remove(id.as_str());
                         edits.parts.remove(id);
@@ -811,6 +972,9 @@ fn apply_batch(
                     .0
                     .import_subcircuit(bundle, source, *replace)
                     .map_err(|e| operation_failed(e, index))?;
+                if *replace {
+                    edits.imported = Some(index);
+                }
                 let previous = previous.expect("import has a routing view");
                 if !changed.is_empty()
                     && [&previous.0, &next.0].iter().any(|sheet| {
@@ -821,7 +985,7 @@ fn apply_batch(
                     // Validate even a raw bundle before indexing its terminals.
                     next.0
                         .validate_batch_state(true)
-                        .and_then(|()| next.0.validate_definitions())
+                        .and_then(|()| next.0.validate_definitions(true))
                         .map_err(|e| operation_failed(e, index))?;
                     let mut view = routing_view(&next, document, &origins);
                     routes::check_instances(
@@ -846,6 +1010,14 @@ fn apply_batch(
                 edits.pasted.remove(id);
             }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
+                for place in edits.moved.values_mut() {
+                    if clock_ref::head(place) == Some(id) {
+                        *place = clock_ref::with_head(place, new_id);
+                    }
+                }
+                if let Some(index) = edits.clocks.remove(id) {
+                    edits.clocks.insert(new_id.clone(), index);
+                }
                 if !rerouted.is_empty() {
                     rerouted = std::mem::take(&mut rerouted)
                         .into_iter()
@@ -868,7 +1040,60 @@ fn apply_batch(
             Operation::Disconnect { pin } => next.0.apply(op).map(|()| {
                 rerouted.remove(pin);
             }),
-            Operation::Delete { id } => next.0.apply(op).map(|()| {
+            Operation::Add {
+                definition: Some(_),
+                ..
+            } => {
+                let id = next_id("X", &next.0.parts);
+                next.0.apply(op).map(|()| {
+                    edits.clocks.insert(id, index);
+                })
+            }
+            Operation::SetClockInput { id, input, pwm } => {
+                next.0.set_clock_input(id, input, pwm.as_deref()).map(|()| {
+                    edits.clocks.insert(id.clone(), index);
+                })
+            }
+            // A definition cannot reach the blocks around it. Its caller
+            // assigns them once the edited body is back in the file.
+            Operation::AssignClockInput { input, blocks } => {
+                if next.0.scope.is_some() {
+                    edits.assignments.push(index);
+                    Ok(())
+                } else {
+                    next.0.assign_clock_input(input, blocks)
+                }
+            }
+            Operation::RenameClockInput { name, new_name } => {
+                next.0.rename_clock_input(name, new_name).map(|()| {
+                    // Follow the name the enclosing blocks still use.
+                    if edits.inputs.remove(name) {
+                        edits.inputs.insert(new_name.clone());
+                    }
+                })
+            }
+            Operation::Delete { id } => {
+                let users: Vec<_> = next
+                    .0
+                    .clock_users(id)
+                    .into_iter()
+                    .filter(|user| deletions.get(user).is_none_or(|&later| later < index))
+                    .collect();
+                if users.is_empty() {
+                    next.0.apply(op)
+                } else {
+                    Err(Circuit::clock_in_use(id, &users))
+                }
+            }
+            .map(|()| {
+                edits.moved.retain(|part, place| {
+                    let kept = clock_ref::head(place) != Some(id);
+                    if !kept {
+                        edits.deleted.insert(part.clone(), id.clone());
+                    }
+                    kept
+                });
+                edits.clocks.remove(id);
                 rerouted.retain(|p| !p.split_once('.').is_some_and(|(part, _)| part == id));
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
@@ -1055,17 +1280,39 @@ fn apply_definition(
             std::sync::Arc::unwrap_or_clone(std::sync::Arc::unwrap_or_clone(scope).definitions);
     }
     next.0.store_body(name, edited_body);
+    let deleted_by = |error: Error| {
+        let deletion = ops.iter().rposition(
+            |op| matches!(op, Operation::Delete { id } if error.target_id.as_ref() == Some(id)),
+        );
+        match deletion {
+            Some(index) => operation_failed(error, index),
+            None => error,
+        }
+    };
     next.0
         .update_ports(name, &deleted, &renamed)
-        .map_err(|error| {
-            let deletion = ops.iter().rposition(
-                |op| matches!(op, Operation::Delete { id } if error.target_id.as_ref() == Some(id)),
-            );
-            match deletion {
-                Some(index) => operation_failed(error, index),
-                None => error,
-            }
-        })?;
+        .map_err(deleted_by)?;
+    next.0
+        .follow_clock_paths(&document.0, name, &edits.moved, &edits.deleted)
+        .map_err(deleted_by)?;
+    for op in ops {
+        if let Operation::RenameClockInput {
+            name: old,
+            new_name,
+        } = op
+        {
+            next.0.rename_block_inputs(name, old, new_name);
+        }
+    }
+    next.0.drop_unused_inputs(name, &edits.inputs);
+    for &index in &edits.assignments {
+        let Operation::AssignClockInput { input, blocks } = &ops[index] else {
+            unreachable!("recorded assignment");
+        };
+        next.0
+            .assign_clock_input(input, blocks)
+            .map_err(|error| operation_failed(error, index))?;
+    }
     for (index, op) in ops.iter().enumerate() {
         if let Operation::RenameVariable {
             name: old,
@@ -1136,6 +1383,18 @@ struct EditPaths {
     parts: BTreeMap<String, BTreeMap<String, usize>>,
     variables: BTreeMap<String, usize>,
     pasted: BTreeMap<String, usize>,
+    /// Blocks whose clock inputs an operation set, or that it added.
+    clocks: BTreeMap<String, usize>,
+    /// The last import that could replace a definition.
+    imported: Option<usize>,
+    /// Edited definition only: each surviving original part to its path now,
+    /// each other one to the ID its deletion named, the clock inputs needed
+    /// before the edit under their new names, and the assignments to blocks
+    /// outside the definition.
+    moved: BTreeMap<String, String>,
+    deleted: BTreeMap<String, String>,
+    inputs: BTreeSet<String>,
+    assignments: Vec<usize>,
 }
 
 impl EditPaths {
@@ -1143,7 +1402,41 @@ impl EditPaths {
         self.attribute_in(error, references, "")
     }
 
+    /// The operation that left a clock reference without its PWM.
+    fn clock_operation(&self, error: &Error) -> Option<usize> {
+        if !matches!(
+            error.reason,
+            Some(
+                "missingClockInput"
+                    | "unknownClockInput"
+                    | "clockInputKind"
+                    | "clockTargetKind"
+                    | "clockTargetMissing"
+            )
+        ) {
+            return None;
+        }
+        error
+            .target_id
+            .iter()
+            .chain(&error.related_ids)
+            .flat_map(|id| {
+                let parameters = self.parts.get(id);
+                ["soc", "sampleClock"]
+                    .into_iter()
+                    .filter_map(move |key| parameters?.get(key))
+                    .chain(self.clocks.get(id))
+                    .chain(self.pasted.get(id))
+            })
+            .copied()
+            .max()
+            .or(self.imported)
+    }
+
     fn attribute_in(&self, error: Error, references: &References, prefix: &str) -> Error {
+        if let Some(index) = self.clock_operation(&error) {
+            return operation_failed(error, index);
+        }
         if error.reason == Some("cycle") {
             let operation = error
                 .chain
@@ -1398,6 +1691,7 @@ impl Circuit {
             Operation::Add {
                 kind,
                 definition: block_definition,
+                clock_inputs,
                 grid,
             } => {
                 let definition =
@@ -1456,7 +1750,7 @@ impl Circuit {
                     },
                 );
                 self.parts.insert(
-                    id,
+                    id.clone(),
                     Part {
                         kind: definition.kind.into(),
                         definition: block_definition.clone(),
@@ -1466,8 +1760,12 @@ impl Circuit {
                         show_value: None,
                         state: None,
                         block,
+                        clock_inputs: BTreeMap::new(),
                     },
                 );
+                for (input, pwm) in clock_inputs {
+                    self.set_clock_input(&id, input, Some(pwm))?;
+                }
             }
             Operation::Move { id, grid: [x, y] } => {
                 self.require_part(id)?;
@@ -1684,19 +1982,6 @@ impl Circuit {
             }
             Operation::Delete { id } => {
                 let part = self.require_part(id)?;
-                if let Some((consumer, _)) = self.parts.iter().find(|(_, part)| {
-                    ["soc", "sampleClock"].iter().any(|key| {
-                        part.parameters
-                            .get(*key)
-                            .and_then(|clock| clock["pwm"].as_str())
-                            == Some(id)
-                    })
-                }) {
-                    return Err(Error::invalid(
-                        id,
-                        format!("PWM is referenced by {consumer}"),
-                    ));
-                }
                 for (pin, _, _) in part.pins() {
                     let terminal = format!("{id}.{pin}");
                     self.disconnect(&terminal);
@@ -1718,6 +2003,9 @@ impl Circuit {
             | Operation::RemoveBranch { .. }
             | Operation::InsertInBranch { .. }
             | Operation::RenameVariable { .. }
+            | Operation::SetClockInput { .. }
+            | Operation::AssignClockInput { .. }
+            | Operation::RenameClockInput { .. }
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }
@@ -1766,14 +2054,21 @@ impl Circuit {
         &mut self,
         fragment: &Fragment,
         grid: Option<[i32; 2]>,
+        clocks: &BTreeMap<String, String>,
+        document_id: Option<&str>,
         index: usize,
         notices: &mut Vec<Notice>,
     ) -> Result<Vec<String>, Error> {
-        if fragment.version != Fragment::VERSION
-            && !(fragment.version == 1
-                && fragment.routes.is_empty()
-                && fragment.partial_nets.is_empty())
-        {
+        let supported = match fragment.version {
+            1 => {
+                fragment.routes.is_empty()
+                    && fragment.partial_nets.is_empty()
+                    && fragment.origin.is_none()
+            }
+            2 => fragment.origin.is_none(),
+            version => version == Fragment::VERSION,
+        };
+        if !supported {
             return Err(Error::invalid(
                 "fragment",
                 "unsupported circuit fragment version",
@@ -1791,14 +2086,7 @@ impl Circuit {
                 i64::from(y) - i64::from(top),
             ]
         });
-        for (id, entry) in &fragment.parts {
-            if let Some(timing) = entry.part.sample_timing(id)?
-                && let Some(pwm) = timing.pwm()
-                && !fragment.parts.contains_key(pwm)
-            {
-                self.validate_pwm(id, pwm, timing.digital())?;
-            }
-        }
+        self.check_pasted_clocks(fragment, clocks, document_id)?;
         for (old, entry) in &fragment.parts {
             if entry.part.kind.known() == Some(PartKind::Subcircuit) {
                 let name =
@@ -1832,16 +2120,12 @@ impl Circuit {
         }
         for id in ids.values() {
             let part = self.parts.get_mut(id).expect("pasted part");
-            for key in ["soc", "sampleClock"] {
-                if let Some(pwm) = part
-                    .parameters
-                    .get_mut(key)
-                    .and_then(|clock| clock.get_mut("pwm"))
-                    && let Some(new) = pwm.as_str().and_then(|old| ids.get(old))
-                {
-                    *pwm = new.clone().into();
+            part.change_clock_references(|reference| {
+                match clock_ref::head(reference).and_then(|head| ids.get(head)) {
+                    Some(new) => Some(clock_ref::with_head(reference, new)),
+                    None => clocks.get(reference).cloned(),
                 }
-            }
+            });
         }
         let terminal = |pin: &str| {
             let (id, pin) = pin
@@ -1914,6 +2198,50 @@ impl Circuit {
         Ok(ids.into_values().collect())
     }
 
+    /// A fragment keeps following the PWMs outside it only on the sheet it
+    /// was copied from. Elsewhere the same name can be an unrelated PWM.
+    fn check_pasted_clocks(
+        &self,
+        fragment: &Fragment,
+        clocks: &BTreeMap<String, String>,
+        document_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let origin = fragment.origin.clone().unwrap_or_default();
+        // A fragment that does not say where it came from may be from any file.
+        let same_sheet = document_id.is_some()
+            && origin.document_id.as_deref() == document_id
+            && origin.definition.as_deref() == self.scope.as_ref().map(|scope| scope.name.as_str());
+        if !same_sheet {
+            let missing: Vec<_> = fragment
+                .outside_clocks()
+                .filter(|(_, reference)| !clocks.contains_key(*reference))
+                .collect();
+            if let Some(&(id, _)) = missing.first() {
+                let pwms: BTreeSet<_> = missing.iter().map(|&(_, reference)| reference).collect();
+                let names = pwms.iter().copied().collect::<Vec<_>>().join(", ");
+                let mut error = Error::invalid(
+                    id,
+                    format!(
+                        "{id} follows {names} on the sheet it was copied from. Copy the PWM too, or name one here for it in clocks. Only a paste on that same sheet keeps the PWM, and it needs the same documentId on copy and paste"
+                    ),
+                )
+                .related(pwms);
+                error.reason = Some("clockPasteTarget");
+                return Err(self.with_clock_candidates(error));
+            }
+        }
+        for (id, entry) in &fragment.parts {
+            if let Some(timing) = entry.part.sample_timing(id)?
+                && let Some(pwm) = timing.pwm()
+                && clock_ref::head(pwm).is_none_or(|head| !fragment.parts.contains_key(head))
+            {
+                let pwm = clocks.get(pwm).map_or(pwm, String::as_str);
+                self.validate_pwm(id, pwm, timing.digital())?;
+            }
+        }
+        Ok(())
+    }
+
     fn rename(&mut self, id: &str, new_id: &str) -> Result<(), Error> {
         let part = self.require_part(id)?;
         let pins = part.pins();
@@ -1954,13 +2282,10 @@ impl Circuit {
         let part = self.parts.remove(id).expect("required part");
         self.parts.insert(new_id.into(), part);
         for part in self.parts.values_mut() {
-            for key in ["soc", "sampleClock"] {
-                if let Some(clock) = part.parameters.get_mut(key)
-                    && clock["pwm"].as_str() == Some(id)
-                {
-                    clock["pwm"] = new_id.into();
-                }
-            }
+            part.change_clock_references(|reference| {
+                (clock_ref::head(reference) == Some(id))
+                    .then(|| clock_ref::with_head(reference, new_id))
+            });
         }
         if let Some(placement) = self.layout.remove(id) {
             self.layout.insert(new_id.into(), placement);
@@ -2234,6 +2559,7 @@ fn insert_in_branch(
             show_value: None,
             state: None,
             block: None,
+            clock_inputs: BTreeMap::new(),
             parameters: definition
                 .defaults
                 .iter()

@@ -4,7 +4,8 @@ mod symbols;
 
 use crate::circuit::timing::{Update, inherited_clocks};
 use crate::circuit::{
-    ClockChoices, Document, Error, LabelWarning, PartKind, PartState, RecordQuantity,
+    BlockClockInput, ClockChoices, Document, Error, LabelWarning, PartKind, PartState,
+    RecordQuantity,
 };
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
@@ -129,7 +130,10 @@ pub struct Symbol<'a> {
     pub arrays: Vec<&'static str>,
     /// The clock parameter and the modes and references the sheet allows for it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub clock: Option<ClockChoices<'a>>,
+    pub clock: Option<ClockChoices>,
+    /// A block's clock inputs with the PWM each one follows and may follow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clock_inputs: Vec<BlockClockInput<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_arrow: Option<Arrow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -335,6 +339,8 @@ fn prepare<'a>(
         label_warnings: inspection.label_warnings,
     };
 
+    let circuit = document.numeric().circuit();
+    let clock_targets = circuit.clock_targets();
     let mut captions = Vec::new();
     for part in document.layout_parts() {
         let measurement = inspection
@@ -344,7 +350,8 @@ fn prepare<'a>(
         let id = part.id;
         let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
         let (mut symbol, labels) = symbols::geometry(part, measurement, connected);
-        symbol.clock = document.numeric().circuit().clock_choices(id);
+        symbol.clock = circuit.clock_choices(id, &clock_targets);
+        symbol.clock_inputs = circuit.block_clock_inputs(id, &clock_targets);
         for (pin, _, kind) in document.circuit().parts[symbol.id].pins() {
             let id = format!("{}.{pin}", symbol.id);
             let at = scene(inspection.pin_positions[&id]);

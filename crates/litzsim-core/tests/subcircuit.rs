@@ -526,34 +526,14 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     };
     assert_eq!(nets(&folded), nets(&reopened));
     let stored = serde_json::to_value(&reopened).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
     assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
-    for (id, reason) in [
-        ("PI_V", "subcircuitClockOutside"),
-        ("DPWM1", "subcircuitClockConsumerOutside"),
-    ] {
-        let error = edit(
-            &document(&original),
-            None,
-            json!([
-                {"op":"createSubcircuit","ids":[id],"name":"ClockCut"}
-            ]),
-        )
-        .unwrap_err();
-        assert_eq!(error.reason, Some(reason));
-        assert_eq!(error.target_id.as_deref(), Some("PI_V"));
-        assert_eq!(error.related_ids, ["DPWM1", "ZOH_V"]);
-        assert!(
-            error.message.contains("crosses the subcircuit boundary"),
-            "{error:?}"
-        );
-    }
 }
 
 #[test]
-fn clock_refusal_reports_all_affected_groups_and_selecting_them_succeeds() {
+fn folding_part_of_two_clock_groups_keeps_every_follower() {
     let mut source: Value =
         serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
     source.as_object_mut().unwrap().remove("routes");
@@ -561,35 +541,27 @@ fn clock_refusal_reports_all_affected_groups_and_selecting_them_succeeds() {
     source["parts"]["OtherPI"] = source["parts"]["PI_I"].clone();
     source["parts"]["OtherPI"]["parameters"]["sampleClock"]["pwm"] = json!("OtherPWM");
     let original = document(&source);
-    let ids = ["PI_I", "REF", "OtherPWM"];
-    let error = edit(
-        &original,
-        None,
-        json!([{"op":"createSubcircuit","ids":ids,"name":"Loop"}]),
-    )
-    .unwrap_err();
-    assert_eq!(error.reason, Some("subcircuitClockConsumerOutside"));
-    assert_eq!(error.target_id.as_deref(), Some("OtherPI"));
-    assert_eq!(
-        error.related_ids,
-        ["OtherPWM", "LOAD", "PI_I", "PWM", "REF", "ZOH_I", "ZOH_V"]
-    );
-    assert!(error.message.contains("OtherPI to OtherPWM"));
-    assert!(error.message.contains("PI_I to PWM"));
-    assert!(error.message.contains("REF to PWM"));
-    assert!(!error.message.contains("LOAD to PWM"));
+    let group = |ids: &[&str]| {
+        edit(
+            &original,
+            None,
+            json!([{"op":"createSubcircuit","ids":ids,"name":"Loop"}]),
+        )
+        .unwrap()
+    };
+    // One PWM stays outside and the other goes in while its follower stays.
+    let stored = json!(group(&["PI_I", "REF", "OtherPWM"]));
+    let inner = &stored["subcircuits"]["Loop"]["parts"];
+    assert_eq!(inner["PI_I"]["parameters"]["sampleClock"]["pwm"], "@sync");
+    assert_eq!(inner["REF"]["parameters"]["sampleClock"]["pwm"], "@sync");
+    assert_eq!(stored["parts"]["X1"]["clockInputs"], json!({"sync":"PWM"}));
+    let other = &stored["parts"]["OtherPI"]["parameters"]["sampleClock"];
+    assert_eq!(other["pwm"], "X1/OtherPWM");
+    assert_eq!(stored["parts"]["ZOH_I"]["parameters"]["soc"]["pwm"], "PWM");
 
-    let whole_groups: Vec<_> = error
-        .target_id
-        .into_iter()
-        .chain(error.related_ids)
-        .collect();
-    let folded = edit(
-        &original,
-        None,
-        json!([{"op":"createSubcircuit","ids":whole_groups,"name":"Loop"}]),
-    )
-    .unwrap();
+    let folded = group(&[
+        "OtherPI", "OtherPWM", "LOAD", "PI_I", "PWM", "REF", "ZOH_I", "ZOH_V",
+    ]);
     // Both outputs leave leftwards on one row, behind their own symbols.
     // Their ports share the right column on separate rows clear of those.
     let stored = json!(folded);
@@ -977,7 +949,7 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     assert!(detached.subcircuit_source("Amp").unwrap().is_some());
     let stored: Value = serde_json::from_slice(&detached.to_bytes()).unwrap();
     let original: Value = serde_json::from_slice(&before.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 26);
+    assert_eq!(stored["version"], 27);
     assert_eq!(stored["simulation"], original["simulation"]);
     let mut copied = original["subcircuits"]["Amp"].clone();
     copied.as_object_mut().unwrap().remove("source");

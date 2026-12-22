@@ -25,8 +25,22 @@ pub struct PreviewEvent {
 
 /// Evaluate a source on its own, so it can be previewed while wiring the circuit.
 /// Points give the programmed source voltage, control output or switch state.
+/// `id` can be a path such as `X1/REF`. The PWM of a clock can sit in another
+/// block, so a source that follows one is read from the expanded circuit.
 pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Error> {
-    let document = document.numeric();
+    let expanded;
+    let mut document = document.numeric();
+    let elsewhere = |part: &crate::circuit::Part| {
+        part.sample_timing(id).is_ok_and(|timing| {
+            timing
+                .and_then(|timing| Some(!document.circuit().parts.contains_key(timing.pwm()?)))
+                .unwrap_or(false)
+        })
+    };
+    if document.circuit().parts.get(id).is_none_or(elsewhere) {
+        expanded = document.flatten_for_layout()?;
+        document = expanded.numeric();
+    }
     let part = document
         .circuit()
         .parts
@@ -44,15 +58,25 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
     match part.kind() {
         Constant | Step | Ramp => {
             let equation = Equation::from_part(document, id, part, "out")?;
-            let clock = part.sample_timing(id)?.as_ref().map_or_else(
-                || {
-                    Ok(TickClock::fixed(
-                        document.circuit().simulation.time_step_s,
-                        0.0,
-                    ))
-                },
-                |timing| periodic_clock(document, timing),
-            )?;
+            let clock = part
+                .sample_timing(id)?
+                .as_ref()
+                .map_or_else(
+                    || {
+                        Ok(TickClock::fixed(
+                            document.circuit().simulation.time_step_s,
+                            0.0,
+                        ))
+                    },
+                    |timing| periodic_clock(document, timing),
+                )
+                .map_err(|mut error| {
+                    if error.reason == Some("clockInputUnresolved") {
+                        let input = error.target_id.replace(id.to_owned());
+                        error.related_ids.extend(input);
+                    }
+                    error
+                })?;
             preview.unit = "1";
             preview.hold_samples = true;
             match equation {

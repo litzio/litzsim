@@ -11,7 +11,7 @@ import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEnt
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
-  circuitFolder, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
+  circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
@@ -2349,10 +2349,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (at) place(active.part.type, gridOf(at), active.part.definition);
   }
 
+  // Tells the core whether a fragment is pasted where its sampling PWM is. The
+  // key goes to the system clipboard, so it does not spell out the path.
+  function clipboardFile() {
+    const { file } = latest.current.storage;
+    return file ? circuitStorageKey("circuit", file) : undefined;
+  }
+
   function copySelection(partIds, cut = false) {
     const clipboard = circuitClipboard.current;
     const pending = perform(async () => {
-      const { text } = await adapter.call("copy", { ...scopedRequest(latest.current.sheet), partIds });
+      const { text } = await adapter.call("copy", { ...scopedRequest(latest.current.sheet), partIds, documentId: clipboardFile() });
       clipboard.copied = text;
       try {
         await navigator.clipboard.writeText(text);
@@ -2377,7 +2384,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function pasteFragment(source, grid) {
-    return pasteClipboard(source, text => applyEdit("paste", { text, grid }, {
+    return pasteClipboard(source, text => applyEdit("paste", { text, grid, documentId: clipboardFile() }, {
       kind: "paste",
       review: response => {
         setError("");

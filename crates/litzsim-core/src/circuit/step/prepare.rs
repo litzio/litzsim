@@ -345,6 +345,7 @@ fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Reques
         show_name: None,
         show_value: None,
         block: None,
+        clock_inputs: Default::default(),
     };
     let pin = match &stimulus.change {
         Change::Replace { soc: None, .. } => {

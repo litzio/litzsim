@@ -243,6 +243,7 @@ impl<'a> Network<'a> {
                 show_name: None,
                 show_value: None,
                 block: None,
+                clock_inputs: Default::default(),
             };
             if let Some(v) = value {
                 part.parameters.insert("value".into(), v.into());

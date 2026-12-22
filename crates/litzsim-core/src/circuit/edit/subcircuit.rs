@@ -1,6 +1,7 @@
 use super::routes;
 use super::{Circuit, Document, Error, LayoutTransform, MirrorAxis, Placement, copy, next_id};
 use crate::circuit::PartKind;
+use crate::circuit::clock_ref;
 use crate::circuit::connections::label_name;
 use crate::circuit::subcircuit::{
     InlineNames, Subcircuit, definition_path, in_definition, inline_for_edit, instance_variables,
@@ -49,7 +50,6 @@ impl Document {
         let fragment = copy(self, ids)?;
         let selected = |id: &str| fragment.parts.contains_key(id);
         let inside = |pin: &str| selected(pin.split_once('.').expect("terminal").0);
-        let mut clocks = Vec::new();
         for (id, part) in &self.0.parts {
             if selected(id) && is_port(&part.kind) {
                 let mut error = Error::invalid(
@@ -59,46 +59,6 @@ impl Document {
                 error.reason = Some("enclosingSubcircuitPort");
                 return Err(error);
             }
-            if let Some(clock) = part.sample_timing(id)?
-                && let Some(pwm) = clock.pwm()
-            {
-                clocks.push((id.as_str(), pwm.to_owned()));
-            }
-        }
-        let mut crossings = clocks
-            .iter()
-            .filter(|(id, pwm)| selected(id) != selected(pwm));
-        if let Some((target, pwm)) = crossings.next() {
-            let mut message =
-                format!("Clock reference {target} to {pwm} crosses the subcircuit boundary");
-            let mut blocked_pwms = BTreeSet::from([pwm.as_str()]);
-            for (id, pwm) in crossings {
-                message.push_str(&format!(
-                    ". Clock reference {id} to {pwm} also crosses the subcircuit boundary"
-                ));
-                blocked_pwms.insert(pwm);
-            }
-            let mut error = Error::invalid(target, message);
-            error.reason = Some(if selected(target) {
-                "subcircuitClockOutside"
-            } else {
-                "subcircuitClockConsumerOutside"
-            });
-            // Include consumers on both sides so selecting the entire group
-            // does not introduce another crossing at one of these PWMs.
-            let mut related = blocked_pwms.clone();
-            related.extend(
-                clocks
-                    .iter()
-                    .filter(|(_, pwm)| blocked_pwms.contains(pwm.as_str()))
-                    .map(|(id, _)| *id),
-            );
-            related.remove(pwm.as_str());
-            related.remove(*target);
-            error.related_ids = std::iter::once(pwm.clone())
-                .chain(related.into_iter().map(str::to_owned))
-                .collect();
-            return Err(error);
         }
         // A batch may contain preceding edits. Check the drawn graph before
         // resolving its label groups.
@@ -115,6 +75,7 @@ impl Document {
             .iter()
             .map(|(id, entry)| (id.clone(), entry.placement))
             .collect();
+        let clock_inputs = clock_ref::take_outside(&mut inner.parts);
         let references = inner.references();
         let mut outer_variables = BTreeMap::new();
         let defaults = variables::variable_values(&self.0.variables)?;
@@ -366,6 +327,7 @@ impl Document {
                 show_value: None,
                 state: None,
                 block: None,
+                clock_inputs: BTreeMap::new(),
             };
             inner.layout.insert(
                 external.to_owned(),
@@ -410,6 +372,17 @@ impl Document {
             bends.retain(|pin, _| !inside(pin));
         }
         circuit.nets = outer_nets;
+        // Parts left outside follow a PWM that moved by its path in the block.
+        for part in circuit.parts.values_mut() {
+            part.change_clock_references(|reference| {
+                let head = clock_ref::head(reference).filter(|head| selected(head))?;
+                let inner = selected_names.get(head).map_or(head, String::as_str);
+                Some(format!(
+                    "{block}/{}",
+                    clock_ref::with_head(reference, inner)
+                ))
+            });
+        }
         circuit.layout.insert(block.clone(), center);
         circuit.parts.insert(
             block.clone(),
@@ -422,6 +395,7 @@ impl Document {
                 show_value: None,
                 state: None,
                 block: Some(geometry),
+                clock_inputs,
             },
         );
         let (home, spots) = clear_spots(circuit, &block);
@@ -1360,9 +1334,24 @@ impl Circuit {
                 .map(|(id, _)| id),
         );
         let net_names = expanded_ids(id, self.nets.keys(), body.nets.keys());
+        // Followers of a PWM inside the block follow its new ID on this sheet.
+        // A PWM in a nested block keeps the rest of its path.
+        let released = |reference: &str| {
+            let below = reference.strip_prefix(id)?.strip_prefix('/')?;
+            let head = clock_ref::head(below)?;
+            Some(clock_ref::with_head(below, &part_names[head]))
+        };
+        // The block itself can be one of them.
+        let mut clock_inputs = block.clock_inputs.clone();
+        for reference in clock_inputs.values_mut() {
+            if let Some(new) = released(reference) {
+                *reference = new;
+            }
+        }
         let names = InlineNames::Edit {
             parts: &part_names,
             nets: &net_names,
+            clocks: &clock_inputs,
         };
         prefix_labels(&mut body, id, &self.parts);
         let position = self.layout.get(id).copied().unwrap_or_default();
@@ -1379,6 +1368,9 @@ impl Circuit {
         self.parts.remove(id);
         self.layout.remove(id);
         self.layout.extend(layout);
+        for part in self.parts.values_mut() {
+            part.change_clock_references(released);
+        }
         if let Some(existing) = &mut self.bends {
             existing.retain(|pin, _| !pin.split_once('.').is_some_and(|(part, _)| part == id));
         }

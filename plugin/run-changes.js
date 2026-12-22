@@ -64,6 +64,7 @@ export function changeText(change) {
     variable: () => `${name} ${fromTo(change)}`,
     parameter: () => `${id} ${label(key)} ${fromTo(change, key)}`,
     blockVariable: () => `${id} ${name} ${fromTo(change)}`,
+    clockInput: () => `${id} 샘플링 기준 ${name} ${fromTo(change)}`,
     simulation: () => `${label(key)} ${fromTo(change, key)}`,
     state: () => `${id} ${PART_STATE_LABELS[from ?? "active"] ?? from} → ${PART_STATE_LABELS[to ?? "active"] ?? to}`,
     recording: () => `${id} 기록 변경`,

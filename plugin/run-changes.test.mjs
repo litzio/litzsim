@@ -17,6 +17,7 @@ test("a change reads like the circuit screen and never looks like no change", ()
       "ZOH 샘플링 시점 고정 주파수 · 10 kHz · 0 ° → PWM 켜짐 구간 중앙 · PWM1"],
     // A block's variable is named by its definition, not by a parameter of the catalog.
     [{ kind: "blockVariable", id: "X", name: "gain", from: 1, to: 2 }, "X gain 1 → 2"],
+    [{ kind: "clockInput", id: "X", name: "sync", from: "PWM1", to: "X2/PWM" }, "X 샘플링 기준 sync PWM1 → X2/PWM"],
     [{ kind: "variable", in: "Leg", name: "Ron", from: 0.001, to: 0.002 }, "Leg 정의의 Ron 1m → 2m"],
     [{ kind: "simulation", key: "outputStep_s", to: 1e-6 }, "저장 간격 모든 스텝 → 1 µs"],
     [{ kind: "state", id: "R1", to: "bypassed" }, "R1 활성 → 통과"],

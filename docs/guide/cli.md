@@ -89,9 +89,9 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 | `ops.json`의 `op` | 필드 |
 | --- | --- |
-| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
+| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 블록은 `definition`과 시계 입력별 PWM `clockInputs`를 함께 적습니다. 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
 | `move` | `id`, `grid: [x,y]` |
-| `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. |
+| `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. 조각 밖의 PWM을 따르는 소자를 붙일 때는 선택 `documentId`와 `clocks`를 [회로 조각](#회로-조각)에 설명한 대로 적습니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |
 | `rotateGroup` | `ids` (소자 ID 배열, 하나 이상). 소자의 위치와 자세를 묶음 중심에서 시계 방향으로 90° 돌립니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
@@ -217,7 +217,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 ### 서브회로 조회와 편집
 
-[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
+[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
 
 `inspect --json --only configuredRecordings`는 기록이 켜진 소자와 기록이 고정된 계측기를 경로별로 반환합니다. 값은 상태로 인한 제외가 없으면 `null`, 소자나 상위 블록이 비활성이면 `"disabled"`, 소자가 통과 상태면 `"bypassed"`입니다. 배선이 끝나기 전에도 조회할 수 있습니다. 이 필드는 명시적으로 요청할 때 응답에 추가됩니다.
 
@@ -236,10 +236,35 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `invalidSubcircuitName` | 이름 형식이 맞지 않거나 같은 정의 이름이 이미 있음 | 입력한 정의 이름 | 생략 |
 | `enclosingSubcircuitPort` | 현재 정의의 포트를 함께 선택함 | 포트 소자 ID | 생략 |
 | `subcircuitLabelSplit` | 고정선이 있는 라벨 그룹의 연결이 끊어짐. 메시지에 나온 같은 그룹의 라벨이나 소자를 함께 선택하세요. | 끊어질 파일 네트 ID | 포트에서 떨어질 단자 |
-| `subcircuitClockOutside` | 첫 경계 참조가 선택한 블록에서 선택 밖의 PWM으로 이어짐 | 첫 경계 참조의 블록 ID | 첫 참조의 PWM ID, 이어서 관련 PWM과 참조 소자 ID |
-| `subcircuitClockConsumerOutside` | 첫 경계 참조가 선택 밖의 블록에서 선택한 PWM으로 이어짐 | 첫 경계 참조의 블록 ID | 첫 참조의 PWM ID, 이어서 관련 PWM과 참조 소자 ID |
 
-시계 참조 거절의 `message`에는 경계를 넘는 참조를 모두 표시합니다. `relatedIds`에는 그 PWM을 사용하는 같은 쪽 소자도 포함합니다. `targetId`와 `relatedIds`는 중복 없이 함께 선택해야 할 소자를 나타냅니다.
+샘플러나 PI와 그 소자가 따르는 PWM 중 한쪽만 선택해도 만들 수 있습니다. PWM이 밖에 남으면 정의 안의 소자는 `@sync`를 쓰고 새 블록의 `clockInputs`가 그 PWM을 가리킵니다. PWM이 여럿이면 `sync2`부터 번호를 붙입니다. PWM이 안으로 들어가면 밖에 남은 소자의 참조가 `X1/PWM`으로 바뀝니다. 펼치기, 이름 변경, 복사, 링크 끊기도 이 관계를 유지합니다.
+
+#### 시계 입력 편집
+
+값의 형식은 [서브회로 경계를 넘는 샘플링](file-format.md#서브회로-경계를-넘는-샘플링)을 따릅니다.
+
+| 연산 | 요청 | 동작 |
+| --- | --- | --- |
+| 블록의 PWM 바꾸기 | `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}` | 블록 하나가 따를 PWM을 바꿉니다. `pwm: null`은 정의가 더는 쓰지 않는 입력을 지웁니다. |
+| 새 입력을 모든 블록에 지정 | `{"op":"assignClockInput","input":"fast","blocks":{"/parts/X1":"PWM1","/subcircuits/Outer/parts/X3":"@sync"}}` | 정의 안에서 새 `@fast`를 쓰기 시작할 때 같은 `--in` 배치에 넣습니다. 블록 위치는 `missingClockInput` 오류의 `uses`에 나옵니다. |
+| 입력 이름 바꾸기 | `{"op":"renameClockInput","name":"sync","newName":"adc"}` | `--in NAME`으로 실행합니다. 정의 안의 참조와 모든 블록의 키가 함께 바뀝니다. |
+
+정의 안에서 입력을 쓰던 마지막 소자가 없어지면 블록의 해당 `clockInputs` 키도 지웁니다. 거절된 편집은 파일을 바꾸지 않으며 다음 `reason`을 반환합니다.
+
+| `reason` | 원인 | `targetId` | `relatedIds` |
+| --- | --- | --- | --- |
+| `missingClockInput` | 블록에 정의가 요구하는 시계 입력의 PWM이 없음. 같은 입력이 빠진 블록을 `uses`에 모두 담음 | 첫 블록 ID | 정의 안에서 그 입력을 쓰는 소자 ID |
+| `unknownClockInput` | 정의에 없는 입력 이름 | 블록 ID 또는 입력 이름 | 입력 이름 |
+| `clockTargetMissing` | 가리킨 PWM이 없음 | 참조한 소자나 블록 ID | 적힌 값 |
+| `clockTargetKind` | 가리킨 소자가 요구한 종류의 PWM이 아님 | 참조한 소자나 블록 ID | 적힌 값 |
+| `clockInputKind` | 한 입력을 디지털 PWM과 일반 PWM을 따르는 소자가 함께 씀 | 뒤 소자 ID | 앞 소자 ID |
+| `clockInputName` | 입력 이름의 형식이 맞지 않거나 이미 쓰임 | 소자 ID 또는 현재 입력 이름 | 적힌 값 또는 생략 |
+| `clockInputOutsideDefinition` | 정의 밖에서 `@이름`을 쓰거나 입력 이름을 바꾸려 함 | 소자 ID 또는 입력 이름 | 적힌 값 또는 생략 |
+| `clockInUse` | 다른 소자가 따르는 PWM이나 그 PWM이 든 블록을 지움. 위치는 `uses`에 담음 | 지우려던 소자 ID | 따르는 소자나 블록 ID |
+| `clockPasteTarget` | 붙여넣을 도면에서 따를 PWM을 정할 수 없음 | 붙이려던 소자 ID | 원래 PWM |
+| `clockInputUnresolved` | 정의만 열어 실제 PWM을 정할 수 없는 조회 | 소자 ID | 적힌 값 |
+
+PWM을 다시 고르면 되는 오류에는 그 도면에서 쓸 수 있는 값이 `validClockTargets`에 담깁니다.
 
 아래 연산도 같은 `apply` 배치에 넣습니다. 파일 편집은 배치 전 사본과 양쪽 리비전을 사용해 `undo` 한 번으로 되돌립니다.
 
@@ -256,13 +281,13 @@ litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
 litzsim import system.litzsim --expect REV --name PFC --replace
 ```
 
-각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자가 사라지거나 블록 값이 참조하는 변수가 사라지면 갱신을 거절합니다. 링크를 끊거나 정의를 가져올 때는 정의 안의 고정선도 함께 복사합니다. 정의를 교체하거나 포트를 편집해 블록 단자 위치가 달라지면 모든 사용처의 고정선을 소자 이동 때처럼 조정합니다. 정의나 사용처에 고정선이 있으면 정의 안과 모든 사용처에서 새 고정선 충돌과 자동 배선 실패를 검사합니다. 포트 편집은 사용처별로 자동 전환을 시도하고, 고정선을 빼도 생기는 단선은 해당 도면의 진단으로 남깁니다. 정의 가져오기는 자동 전환 없이 한 곳이라도 새 문제가 생기면 취소합니다. 오류의 `path`는 문제가 생긴 도면을 가리킵니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
+각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자나 블록 값이 참조하는 변수, 이 파일에서 따르는 PWM이나 지정한 시계 입력이 사라지면 갱신을 거절합니다. 정의 안 PWM의 이름만 바뀌어도 거절합니다. 링크를 끊거나 정의를 가져올 때는 정의 안의 고정선도 함께 복사합니다. 정의를 교체하거나 포트를 편집해 블록 단자 위치가 달라지면 모든 사용처의 고정선을 소자 이동 때처럼 조정합니다. 정의나 사용처에 고정선이 있으면 정의 안과 모든 사용처에서 새 고정선 충돌과 자동 배선 실패를 검사합니다. 포트 편집은 사용처별로 자동 전환을 시도하고, 고정선을 빼도 생기는 단선은 해당 도면의 진단으로 남깁니다. 정의 가져오기는 자동 전환 없이 한 곳이라도 새 문제가 생기면 취소합니다. 오류의 `path`는 문제가 생긴 도면을 가리킵니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
 
 ### 회로 파일과 상주 모드
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v26 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v27 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
@@ -272,10 +297,10 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `parts` | 추가 필드 없음. CLI `litzsim parts`와 같은 부품 목록을 반환 |
 | `functions` | 추가 필드 없음. CLI `litzsim functions`와 같은 함수·상수 목록을 반환 |
 | `layout` | `file` 또는 `document` |
-| `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
+| `copy` | `document`, `partIds` 배열, 선택 `documentId`(파일을 구별하는 임의의 문자열). 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |
 | `prepareSubcircuitImport` | 대상 `file`과 현재 `document`, `sourceFile`, 정의 이름 `name`, 선택 `replace`. 기록된 출처를 다시 가져올 때는 `replace: true`와 함께 `sourceFile`을 생략합니다. 응답의 `operation`을 `apply`에 넘기면 대상을 갱신합니다. |
-| `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
+| `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`·`documentId`·`clocks`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |
 | `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서) |
@@ -303,7 +328,9 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 }
 ```
 
-붙여넣기는 `add`와 같은 번호 규칙으로 소자 ID를 만들고 조각 내부의 단자를 새 ID에 연결합니다. 네트 라벨의 `text`를 유지하므로 같은 이름으로 배선된 라벨과 해석 연결을 공유합니다. 샘플러가 참조하는 PWM을 함께 복사하면 새 PWM ID를 사용합니다. PWM을 선택에서 뺀 경우 붙여넣을 회로에 기존 참조 ID의 PWM이 있어야 합니다.
+붙여넣기는 `add`와 같은 번호 규칙으로 소자 ID를 만들고 조각 내부의 단자를 새 ID에 연결합니다. 네트 라벨의 `text`를 유지하므로 같은 이름으로 배선된 라벨과 해석 연결을 공유합니다. 샘플러나 PI가 따르는 PWM을 함께 복사하면 새 PWM ID를 사용합니다. PWM이 블록 안에 있으면 그 블록을 함께 복사했을 때 새 블록 ID를 사용합니다.
+
+PWM을 선택에서 뺀 조각은 v3이 되고, 복사한 자리를 `origin`(`documentId`, 정의 이름 `definition`)에 담습니다. 같은 도면에 붙이면 원래 PWM을 계속 따릅니다. 이때 `copy`와 `paste`에 같은 `documentId`를 보내야 같은 파일로 인정합니다. 다른 도면이나 다른 파일에 붙이거나 `documentId`를 모르면, 이름이 같은 PWM이 있어도 자동으로 잇지 않고 `reason: "clockPasteTarget"`으로 거절합니다. PWM도 함께 복사하거나 `"clocks":{"PWM1":"PWM2"}`처럼 이 도면에서 따를 PWM을 지정합니다.
 
 ## CLI로 회로 해석하기
 
@@ -671,4 +698,4 @@ litzsim plot demo.litzwave report.svg --panel VC_V --panel PWM_out --from 0 --to
 
 ### 출력 미리보기
 
-상주 CLI의 `sourcePreview` 요청에는 `partId`와 작업본 `document` 또는 회로 경로 `file`을 보냅니다. 응답의 `points`는 `[시각(초), 값]` 쌍이며, `events`는 표시할 사건의 `time`(초)과 `kind`를 담습니다. `unit`은 전압 `V`, 제어 출력 `1`, 스위치 상태 `state`(열림 0, 닫힘 1)입니다. `holdSamples`가 참이면 각 값을 다음 점까지 유지하고, `decimated`가 참이면 제어 샘플 일부가 생략되었습니다.
+상주 CLI의 `sourcePreview` 요청에는 `partId`와 작업본 `document` 또는 회로 경로 `file`을 보냅니다. `partId`에는 `X1/REF`처럼 블록 안 소자의 경로도 쓸 수 있습니다. 블록마다 다른 PWM을 따르는 소자는 정의만 열면 `reason: "clockInputUnresolved"`로 거절하므로 이 경로로 조회합니다. 응답의 `points`는 `[시각(초), 값]` 쌍이며, `events`는 표시할 사건의 `time`(초)과 `kind`를 담습니다. `unit`은 전압 `V`, 제어 출력 `1`, 스위치 상태 `state`(열림 0, 닫힘 1)입니다. `holdSamples`가 참이면 각 값을 다음 점까지 유지하고, `decimated`가 참이면 제어 샘플 일부가 생략되었습니다.

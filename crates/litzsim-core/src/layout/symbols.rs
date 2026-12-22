@@ -1266,6 +1266,7 @@ pub(super) fn geometry<'a>(
             .collect(),
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),
         clock: None,
+        clock_inputs: Vec::new(),
         current_arrow,
         meter_mark,
     };

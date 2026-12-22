@@ -726,10 +726,27 @@ export function sourcePreviewRequest(document, partId) {
 
 /** The text a card shows for a core or Host failure; never empty. */
 export function failureText(failure) {
+  const clock = failure && clockFailureText(failure);
+  if (clock) return clock;
   const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
   const code = failure?.code !== CORE_STOPPED && failure?.code;
   const diagnostic = [code, failure?.targetId, message].filter(Boolean).join(": ");
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
+}
+
+// An edit refused because a part would lose the PWM its sampling follows.
+function clockFailureText({ reason, targetId: id, relatedIds = [] }) {
+  const related = relatedIds.join(", ");
+  switch (reason) {
+    case "clockInUse":
+      return `${id}에 샘플링을 맞춘 소자가 있어 지울 수 없습니다. 먼저 이 소자들의 샘플링 기준을 바꾸세요: ${related}`;
+    case "clockPasteTarget":
+      return `${id}의 샘플링 기준이 복사한 도면에만 있습니다. 다음 PWM도 함께 복사하세요: ${related}`;
+    case "missingClockInput":
+      return `${id} 블록에 샘플링 기준 PWM을 지정해야 합니다. 블록 안에서 쓰는 소자: ${related}`;
+    default:
+      return null;
+  }
 }
 
 export function runFailureText(failure, fallback = failureText(failure)) {
@@ -757,21 +774,12 @@ export function runFailureText(failure, fallback = failureText(failure)) {
 }
 
 export function subcircuitFailureText(failure) {
-  const { reason, targetId: id, relatedIds = [] } = failure;
-  const [pwm] = relatedIds;
+  const { reason, targetId: id } = failure;
   switch (reason) {
     case "invalidSubcircuitName":
       return "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다.";
     case "enclosingSubcircuitPort":
       return `${id} 포트는 현재 정의의 연결에 쓰이므로 옮길 수 없습니다. 이 포트를 선택에서 빼고 다시 시도하세요.`;
-    case "subcircuitClockOutside":
-    case "subcircuitClockConsumerOutside":
-      if (relatedIds.length > 1) {
-        return `PWM 샘플 시계 참조가 서브회로 경계를 넘습니다. 관련 소자 ${[id, ...relatedIds].join(", ")}를 모두 함께 선택하거나, 경계를 넘겨 참조하는 소자들의 샘플 시계를 고정 주파수로 바꾸세요.`;
-      }
-      return reason === "subcircuitClockOutside"
-        ? `${id}가 바깥의 ${pwm}에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. ${pwm}도 함께 선택하거나 ${id}의 샘플 시계를 고정 주파수로 바꾸세요.`
-        : `바깥의 ${id}가 선택한 ${pwm}에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. ${id}도 함께 선택하거나 ${id}의 샘플 시계를 고정 주파수로 바꾸세요.`;
     default: {
       const detail = runFailureText(failure, failure.message ?? "");
       return `서브회로를 만들 수 없습니다. 회로 오류를 확인하고 다시 시도하세요.${detail ? ` (${detail})` : ""}`;
