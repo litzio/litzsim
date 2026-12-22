@@ -203,6 +203,9 @@ fn locates_expression_failures_in_source_text() {
         ("tf([1], [1, 1]", "unclosedParenthesis", 2, 3),
         ("tf([1, 1], [1", "unclosedBracket", 11, 12),
         ("sin(Gc)", "sExpressionNotAllowed", 4, 6),
+        ("inf", "infinityNotAllowed", 0, 3),
+        ("1 + 2*inf", "infinityNotAllowed", 6, 9),
+        ("tf([inf], [1, 1])", "infinityNotAllowed", 4, 7),
     ] {
         source["variables"]["Gc"] = json!(if reason == "cycle" { formula } else { "Ki/s" });
         source["variables"]["bad"] = json!(formula);
@@ -1016,4 +1019,247 @@ fn cycle_attributes_only_edits_to_variables_on_the_closed_chain() {
     assert_eq!(error.reason, Some("cycle"));
     assert_eq!(error.chain.as_deref().unwrap(), ["a", "b", "a"]);
     assert_eq!(error.operation, Some(1));
+}
+
+fn controller(kind: &str, min: Value, max: Value) -> Value {
+    let mut parameters = json!({"min":min, "max":max});
+    let own = match kind {
+        "pi" => json!({"kp":2, "ki":5, "initialIntegral":0}),
+        "integrator" => json!({"initialValue":0}),
+        _ => json!({}),
+    };
+    let own = own.as_object().unwrap().clone();
+    parameters.as_object_mut().unwrap().extend(own);
+    json!({"type":kind, "parameters":parameters})
+}
+
+#[test]
+fn unlimited_limits_stay_text_through_every_document_operation() {
+    let apply = |document: &Document, ops: Value| {
+        let ops = serde_json::from_value::<Vec<circuit::Operation>>(ops).unwrap();
+        circuit::apply(document, &document.revision(), &ops)
+            .unwrap()
+            .document
+    };
+    let limits = |parameters: &Value| [parameters["min"].clone(), parameters["max"].clone()];
+    let unlimited = [json!("-inf"), json!("inf")];
+    let added = apply(
+        &Document::new(),
+        json!([
+            {"op":"add", "type":"pi"}, {"op":"add", "type":"integrator"},
+            {"op":"add", "type":"limiter"}
+        ]),
+    );
+    let inspected = json!(added.inspect());
+    for source in ["document", "resolvedParameters"] {
+        let parameters = |id: &str| match source {
+            "document" => inspected["document"]["parts"][id]["parameters"].clone(),
+            _ => inspected[source][id].clone(),
+        };
+        assert_eq!(limits(&parameters("PI1")), unlimited, "{source}");
+        assert_eq!(limits(&parameters("INT1")), unlimited, "{source}");
+        assert_eq!(
+            limits(&parameters("LIM1")),
+            [json!(0.0), json!(1.0)],
+            "{source}"
+        );
+    }
+
+    // Spaces around the text do not reach the file.
+    let edited = apply(
+        &added,
+        json!([
+            {"op":"setParameter", "id":"LIM1", "key":"max", "value":" inf "},
+            {"op":"setParameter", "id":"PI1", "key":"min", "value":-2}
+        ]),
+    );
+    let stored: Value = serde_json::from_slice(&edited.to_bytes()).unwrap();
+    assert_eq!(
+        limits(&stored["parts"]["LIM1"]["parameters"]),
+        [json!(0.0), json!("inf")]
+    );
+    assert_eq!(
+        limits(&stored["parts"]["PI1"]["parameters"]),
+        [json!(-2.0), json!("inf")]
+    );
+    let reopened = read(&stored).unwrap();
+    assert_eq!(reopened, edited);
+    let undone = circuit::undo(&reopened, &reopened.revision(), &added.revision(), &added).unwrap();
+    assert_eq!(undone.document.to_bytes(), added.to_bytes());
+
+    let fragment = circuit::copy(&edited, &["LIM1".into(), "INT1".into()]).unwrap();
+    let pasted = apply(&edited, json!([{"op":"paste", "fragment":fragment}]));
+    let folded = apply(
+        &pasted,
+        json!([{"op":"createSubcircuit", "ids":["PI1", "LIM2"], "name":"Loop"}]),
+    );
+    let stored: Value = serde_json::from_slice(&folded.to_bytes()).unwrap();
+    assert_eq!(
+        limits(&stored["parts"]["INT2"]["parameters"]),
+        unlimited,
+        "{stored}"
+    );
+    let inner = &stored["subcircuits"]["Loop"]["parts"];
+    assert_eq!(
+        limits(&inner["PI1"]["parameters"]),
+        [json!(-2.0), json!("inf")]
+    );
+    assert_eq!(
+        limits(&inner["LIM2"]["parameters"]),
+        [json!(0.0), json!("inf")]
+    );
+    let block = stored["parts"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, part)| part["type"] == "subcircuit")
+        .unwrap()
+        .0;
+    let expanded = apply(
+        &read(&stored).unwrap(),
+        json!([{"op":"expandSubcircuit", "id":block}]),
+    );
+    let stored: Value = serde_json::from_slice(&expanded.to_bytes()).unwrap();
+    let unlimited_tops = stored["parts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|part| part["parameters"]["max"] == "inf")
+        .count();
+    assert_eq!(unlimited_tops, 5);
+}
+
+#[test]
+fn infinity_is_rejected_outside_a_limit_of_its_own_sign() {
+    let mut source = blank();
+    source["variables"] = json!({"top": 3});
+    for kind in ["pi", "limiter", "integrator"] {
+        for (min, max) in [
+            (json!("-inf"), json!("inf")),
+            (json!(-1), json!("inf")),
+            (json!("-inf"), json!("top")),
+        ] {
+            source["parts"] = json!({"P": controller(kind, min, max)});
+            read(&source).unwrap();
+        }
+        for (min, max, key, start) in [
+            (json!("inf"), json!("inf"), "min", 0),
+            (json!("-inf"), json!("-inf"), "max", 1),
+            (json!(0), json!("2*inf"), "max", 2),
+            (json!(0), json!("inf + top"), "max", 0),
+            (json!("-(inf)"), json!(1), "min", 2),
+        ] {
+            source["parts"] = json!({"P": controller(kind, min, max)});
+            let error = rejection(&source, "domain", &format!("/parts/P/parameters/{key}"));
+            let detail = error.expression.as_deref().unwrap();
+            assert_eq!(
+                (detail.reason, detail.start, detail.end),
+                ("infinityNotAllowed", start, start + 3)
+            );
+            assert_eq!(error.target_id.as_deref(), Some("P"));
+            assert!(
+                error
+                    .message
+                    .contains("inf alone as max or -inf alone as min")
+            );
+        }
+    }
+    for (part, key) in [
+        (
+            json!({"type":"resistor", "parameters":{"resistance_ohm":"inf"}}),
+            "resistance_ohm",
+        ),
+        (
+            json!({"type":"pi", "parameters":{"kp":1, "ki":"inf", "initialIntegral":0, "min":0, "max":1}}),
+            "ki",
+        ),
+        (
+            json!({"type":"mathFunction", "parameters":{"inputCount":1, "expression":"min(x1, inf)"}}),
+            "expression",
+        ),
+        (
+            json!({"type":"transferFunction", "parameters":{"expression":"inf/(s+1)"}}),
+            "expression",
+        ),
+    ] {
+        source["parts"] = json!({"P": part});
+        let error = rejection(&source, "domain", &format!("/parts/P/parameters/{key}"));
+        assert_eq!(
+            error.expression.unwrap().reason,
+            "infinityNotAllowed",
+            "{key}"
+        );
+    }
+
+    // A wrapping range is finite. The error names every limit to set first.
+    for (min, max, key, first) in [
+        (
+            json!("-inf"),
+            json!("inf"),
+            "min",
+            "set min and max to numbers first",
+        ),
+        (json!(0), json!("inf"), "max", "set max to a number first"),
+    ] {
+        source["parts"] = json!({"P": controller("integrator", min, max)});
+        let document = read(&source).unwrap();
+        let ops: Vec<circuit::Operation> = serde_json::from_value(json!([
+            {"op":"setParameter", "id":"P", "key":"initialValue", "value":0.5},
+            {"op":"setParameter", "id":"P", "key":"limitMode", "value":"wrap"}
+        ]))
+        .unwrap();
+        let error = circuit::apply(&document, &document.revision(), &ops).unwrap_err();
+        assert_eq!(error.operation, Some(2));
+        assert_eq!(error.path, Some(format!("/parts/P/parameters/{key}")));
+        assert!(error.message.ends_with(first), "{}", error.message);
+        assert_eq!(error.expression.unwrap().reason, "finiteLimitRequired");
+    }
+}
+
+/// v25 let a variable be called `inf`. Its value still drives every use after
+/// the name became the unlimited limit.
+#[test]
+fn upgrading_renames_a_variable_called_inf_in_each_scope() {
+    let mut old = blank();
+    old["version"] = json!(25);
+    old["variables"] = json!({"inf":4, "inf_1":7, "twice":"2*inf"});
+    old["parts"] = json!({
+        "P": controller("pi", json!("-inf"), json!("inf")),
+        "M": {"type":"mathFunction", "parameters":{"inputCount":1, "expression":"x1*inf"}},
+        "X": {"type":"subcircuit", "definition":"D", "parameters":{"inf":"inf + 1"}},
+        "Y": {"type":"subcircuit", "definition":"D", "parameters":{}}
+    });
+    old["subcircuits"] = json!({"D": {
+        "variables":{"inf":"3"},
+        "parts":{"L": controller("limiter", json!(0), json!("inf"))},
+        "nets":{}, "layout":{}
+    }});
+    let bytes = serde_json::to_vec(&old).unwrap();
+    let (document, upgraded_from) = Document::from_bytes_with_version(&bytes).unwrap();
+    assert_eq!(upgraded_from, Some(25));
+    let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
+    assert_eq!(
+        stored["variables"],
+        json!({"inf_1":7, "inf_2":4, "twice":"2*inf_2"})
+    );
+    assert_eq!(stored["parts"]["P"]["parameters"]["min"], "-inf_2");
+    assert_eq!(stored["parts"]["P"]["parameters"]["max"], "inf_2");
+    assert_eq!(stored["parts"]["M"]["parameters"]["expression"], "x1*inf_2");
+    assert_eq!(
+        stored["parts"]["X"]["parameters"],
+        json!({"inf_1":"inf_2 + 1"})
+    );
+    let definition = &stored["subcircuits"]["D"];
+    assert_eq!(definition["variables"], json!({"inf_1":"3"}));
+    assert_eq!(definition["parts"]["L"]["parameters"]["max"], "inf_1");
+    let flat = document.flat_json().unwrap();
+    assert_eq!(flat["parts"]["P"]["parameters"]["min"], -4.0);
+    assert_eq!(flat["parts"]["P"]["parameters"]["max"], 4.0);
+    assert_eq!(flat["parts"]["X/L"]["parameters"]["max"], 5.0);
+    assert_eq!(flat["parts"]["Y/L"]["parameters"]["max"], 3.0);
+    assert_eq!(read(&stored).unwrap(), document);
+
+    // From v26 on the name is taken.
+    old["version"] = json!(26);
+    rejection(&old, "syntax", "/variables/inf");
 }

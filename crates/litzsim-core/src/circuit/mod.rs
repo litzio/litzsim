@@ -57,7 +57,7 @@ use std::{fmt, sync::Arc};
 #[cfg(test)]
 use library::PORT_KINDS;
 use library::PORT_SIDES;
-pub(crate) use library::{PHASE_SHIFT_GATES, TRANSFORMER_PINS, TURNS_RATIO};
+pub(crate) use library::{PHASE_SHIFT_GATES, TRANSFORMER_PINS, TURNS_RATIO, slot_number};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -88,7 +88,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 25;
+const FILE_VERSION: i32 = 26;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -475,6 +475,13 @@ impl Part {
             self.parameters
                 .entry(key.into())
                 .or_insert_with(|| default.into());
+        }
+        for key in ["min", "max"] {
+            if let Some(value) = self.parameters.get_mut(key)
+                && let Some(text) = library::unlimited(definition.kind, key, value)
+            {
+                *value = text.into();
+            }
         }
         let numbers = self.parameters.values_mut().flat_map(|value| match value {
             Value::Array(items) => items.iter_mut().collect(),
@@ -1058,6 +1065,9 @@ impl Document {
         ) {
             variables::normalize_variable_source(source);
         }
+        if upgraded_from.is_some() {
+            circuit.rename_infinity_variables()?;
+        }
         circuit.refresh_blocks();
         // Validate the resulting types before normalizing part defaults.
         let mut projection = circuit.resolve()?;
@@ -1526,7 +1536,9 @@ impl Circuit {
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
-                if !(pending_expressions && value.is_string()) {
+                if !(pending_expressions && value.is_string())
+                    && library::unlimited(kind, key, value).is_none()
+                {
                     numeric_parameter(id, key, value)?;
                 }
             }
