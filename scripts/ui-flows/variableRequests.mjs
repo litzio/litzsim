@@ -1,0 +1,216 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { button, holdOperation, start, waitForRun } from "../ui-actions.mjs";
+
+export const feature = "편집 요청이 응답을 기다리는 동안의 실행과 닫기";
+export const expected = "변수의 추가·값·이름·삭제·붙여넣기나 속성 칸의 값을 요청한 직후에도 미저장으로 보이고, 저장·실행·스윕·계단 응답·서브회로 이동·닫기가 결과를 기다리며, 거절되면 멈추고 그 변수로 돌아간다";
+export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js"];
+
+export async function run(page, work, log, expect) {
+  const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");
+  const circuit = page.getByRole("tabpanel", { name: /^buck-s-variables\.litzsim/ });
+  const panel = circuit.locator("[data-left-view='variables']");
+  const tab = page.getByRole("tab", { name: /^buck-s-variables\.litzsim/ });
+  const unsaved = page.getByRole("tab", { name: "buck-s-variables.litzsim, 저장하지 않은 변경 사항", exact: true });
+  const dialog = page.getByRole("dialog");
+  const alert = panel.getByRole("alert");
+  const newName = panel.getByRole("textbox", { name: "새 변수 이름" });
+  const newValue = panel.getByRole("textbox", { name: "새 변수 수식 또는 값" });
+  const value = name => panel.getByRole("textbox", { name: name + " 수식 또는 값", exact: true });
+  const review = panel.getByRole("region", { name: "붙여넣은 변수 확인" });
+  const saved = () => JSON.parse(readFileSync(join(work, "buck-s-variables.litzsim"), "utf8")).variables;
+  const problems = [];
+  const check = async (label, action) => {
+    try { await action(); log("ok " + label); } catch (error) { problems.push(label); log(`NG ${label}: ${error.message.split("\n").slice(0, 4).join(" ")}`); }
+  };
+  const show = async view => {
+    const section = circuit.locator(`[data-left-view='${view === "변수" ? "variables" : "sweep"}']`);
+    if (!await section.count()) await button(circuit, view).click();
+  };
+  const pick = name => panel.locator(`[data-variable-row="${name}"]`).click();
+
+  // A failed expectation still lets the request go, so the next order starts clean.
+  const holdApply = async () => {
+    const held = await holdOperation(page, "apply", expect);
+    return async during => {
+      let failure;
+      await held(input => during(input).catch(error => { failure = error; }));
+      if (failure) throw failure;
+    };
+  };
+
+  // Each sends one edit. `wrong` makes the real core refuse it.
+  const send = {
+    async 추가(wrong) {
+      await button(panel, "새 변수").click();
+      await newName.fill("gain");
+      await newValue.fill(wrong ? "1+" : "2*Kp");
+      await newValue.press("Enter");
+    },
+    async 값(wrong) {
+      await pick("Kp");
+      await value("Kp").fill(wrong ? "1+" : "0.06");
+      await value("Kp").press("Enter");
+    },
+    async 이름(wrong) {
+      await pick("Ki");
+      const field = panel.getByRole("textbox", { name: "Ki 이름", exact: true });
+      await field.fill(wrong ? "Kp" : "Kint");
+      await field.press("Enter");
+    },
+    async 삭제(wrong) {
+      const name = wrong ? "Kp" : "gain";
+      await pick(name);
+      await button(panel, name + " 삭제").click();
+    },
+    async 붙여넣기() {
+      await button(panel, "새 변수").click();
+      await newName.evaluate(element => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "pa = 1\npb = 2");
+        element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      });
+      await button(review, "적용 (Enter)").click();
+    },
+  };
+  const refusal = {
+    추가: async () => { await expect(newName).toHaveValue("gain"); await expect(newValue).toHaveValue("1+"); await expect(alert.first()).toBeVisible(); },
+    값: async () => { await expect(value("Kp")).toHaveValue("1+"); await expect(alert.first()).toBeVisible(); },
+    이름: async () => { await expect(panel.getByRole("textbox", { name: "Ki 이름", exact: true })).toHaveValue("Kp"); await expect(alert.first()).toBeVisible(); },
+    삭제: () => expect(alert).toContainText("사용 중이라 삭제할 수 없습니다."),
+    붙여넣기: async () => { await expect(review).toBeVisible(); await expect(page.getByText(/revisionConflict/).first(), "거절 이유").toBeVisible(); },
+  };
+  const result = {
+    추가: () => expect(saved().gain).toBe("2*Kp"),
+    값: () => expect(saved().Kp).toBe(0.06),
+    이름: () => expect(Object.keys(saved())).toContain("Kint"),
+    삭제: () => expect(Object.keys(saved())).not.toContain("gain"),
+    붙여넣기: () => expect([saved().pa, saved().pb]).toEqual([1, 2]),
+  };
+
+  // A sweep and a subcircuit to start from.
+  await button(circuit, "전체 보기").click();
+  await canvas.locator('[data-part="R2"]').click();
+  await canvas.locator('[data-part="LOAD"]').click({ modifiers: ["Control"] });
+  await canvas.locator('[data-part="LOAD"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
+  const naming = page.getByRole("dialog", { name: "서브회로로 만들기" });
+  await naming.getByRole("textbox", { name: "정의 이름" }).fill("Step");
+  await naming.getByRole("textbox", { name: "정의 이름" }).press("Enter");
+  await naming.waitFor({ state: "hidden" });
+  await button(circuit, "저장").click();
+  await expect(unsaved).toHaveCount(0);
+  await show("스윕");
+  const sweep = circuit.getByRole("region", { name: "스윕", exact: true });
+  await button(sweep, "바꿀 값").click();
+  const target = page.getByRole("dialog", { name: "바꿀 값 찾기" });
+  await target.getByRole("textbox", { name: "소자나 변수 검색" }).fill("Ki");
+  await target.getByRole("button", { name: /^변수 · Ki/ }).first().click();
+  await sweep.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("40, 60");
+  await button(sweep, "측정 채널").click();
+  await page.getByRole("dialog", { name: "측정 채널 찾기" }).getByRole("button", { name: /_A|_V/ }).first().click();
+  await expect(button(sweep, "2개 실행")).toBeEnabled();
+
+  const sent = [];
+  page.on("request", request => {
+    const operation = request.url().includes("/api/plugins") ? request.postDataJSON()?.operation?.split(".").at(-1) : undefined;
+    if (["save", "start", "batchStart"].includes(operation)) sent.push(operation);
+  });
+  const actions = {
+    저장: () => button(circuit, "저장").click(),
+    실행: () => button(circuit, "실행").click(),
+    스윕: async () => { await show("스윕"); await button(sweep, "2개 실행").click(); },
+    "계단 응답": () => expect(button(circuit, "계단 응답"), "요청 중에는 잠김").toBeDisabled(),
+    "서브회로 이동": () => canvas.locator('[data-part^="X"]').dblclick(),
+    닫기: async () => {
+      await button(page, "buck-s-variables.litzsim 닫기").click();
+      await button(dialog, "저장").click();
+    },
+  };
+  // Every edit takes one road and every command another, so each is crossed with one of the other kind.
+  const crossed = [...Object.keys(send).map(path => [path, "실행"]), ...Object.keys(actions).filter(name => name !== "실행").map(name => ["추가", name])];
+  for (const [path, action] of crossed) await check(`${path} 거절 전 ${action}`, async () => {
+    await show("변수");
+    sent.length = 0;
+    const held = await holdApply();
+    await send[path](true);
+    await held(async input => {
+      // The rows were checked before they were sent. Only a stale revision is refused.
+      if (path === "붙여넣기") input.expectedRevision = "0".repeat(input.expectedRevision.length);
+      await expect(unsaved, "요청 중 미저장 표시").toBeVisible();
+      if (action === "실행") await button(circuit, "부품").click();
+      await actions[action]();
+    });
+    await refusal[path]();
+    await expect(button(circuit, "저장")).toBeEnabled();
+    expect(sent, "거절 뒤 보낸 요청").toEqual([]);
+    await expect(tab).toHaveCount(1);
+    await expect(dialog, "닫기 확인").toHaveCount(0);
+    await expect(page.getByRole("tab", { name: /^계단 응답/ })).toHaveCount(0);
+    await expect(circuit.getByRole("navigation", { name: "회로 경로" }).getByText(/\(Step\)$/)).toHaveCount(0);
+  }).finally(async () => {
+    // Leave the saved circuit without drafts for the next order.
+    if (await button(dialog, "취소").count()) await button(dialog, "취소").click();
+    if (!await tab.count()) await reopen();
+    await show("변수");
+    if (path === "붙여넣기" && await review.count()) await review.press("Escape");
+    else for (const field of [newValue, value("Kp"), panel.getByRole("textbox", { name: "Ki 이름", exact: true })]) if (await field.count()) await field.press("Escape");
+    await expect(unsaved).toHaveCount(0);
+  });
+
+  async function reopen() {
+    await expect(tab, "닫힌 탭").toHaveCount(0);
+    await button(page, "최근").click();
+    await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
+    await canvas.locator('[data-part="R1"]').waitFor();
+  }
+
+  // 삭제 removes what 추가 saved.
+  for (const path of Object.keys(send)) await check(`${path} 수락 전 닫기`, async () => {
+    if (!await tab.count()) await reopen();
+    await show("변수");
+    const held = await holdApply();
+    await send[path](false);
+    await held(async () => {
+      await expect(unsaved, "요청 중 미저장 표시").toBeVisible();
+      await actions.닫기();
+    });
+    // The tab is hidden from roles while the dialog waits for the save.
+    await expect(dialog).toHaveCount(0);
+    await expect(tab, "저장한 뒤 닫힘").toHaveCount(0);
+    await result[path]();
+  });
+
+  // A part's field waits in the same place as a variable.
+  for (const [choice, resistance] of [["저장 안 함", 2.5], ["저장", 47]]) await check(`속성 칸 적용 전 닫기 → ${choice}`, async () => {
+    if (!await tab.count()) await reopen();
+    await canvas.locator('[data-part="R1"]').click();
+    const field = circuit.locator('[data-panel="properties"]').getByRole("textbox", { name: /^저항/ });
+    await field.fill("47");
+    const held = await holdApply();
+    await field.press("Enter");
+    await held(async () => {
+      await expect(unsaved, "요청 중 미저장 표시").toBeVisible();
+      await button(page, "buck-s-variables.litzsim 닫기").click();
+      await button(dialog, choice).click();
+      if (choice === "저장 안 함") await expect(tab).toHaveCount(0);
+    });
+    await expect(dialog).toHaveCount(0);
+    await expect(tab).toHaveCount(0);
+    expect(JSON.parse(readFileSync(join(work, "buck-s-variables.litzsim"), "utf8")).parts.R1.parameters.resistance_ohm).toBe(resistance);
+  });
+
+  await check("추가 수락 전 실행", async () => {
+    if (!await tab.count()) await reopen();
+    await show("변수");
+    const applying = await holdOperation(page, "apply", expect);
+    await send.추가(false);
+    const starting = await holdOperation(page, "start", expect);
+    await applying(() => actions.실행());
+    let variables;
+    await starting(input => { ({ variables } = input.document); });
+    await waitForRun(circuit);
+    expect(variables.gain, "실행에 보낸 새 변수").toBe("2*Kp");
+  });
+  expect(problems, "실패한 순서").toEqual([]);
+}

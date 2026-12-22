@@ -427,10 +427,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     latest.current.variableDrafts = drafts;
     setShownVariableDrafts(drafts);
   }, []);
-  const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
+  const changeVariableDraft = React.useCallback((name, base, update) => {
     const current = ownEntry(latest.current.sheet?.layout.variables, name);
-    if (name !== undefined && !sameVariableValue(base, current)
-      && !(allowRecalculation && current && Object.is(base.source, current.source))) return;
+    if (name !== undefined && !sameVariableValue(base, current)) return;
     setVariableDrafts(drafts => updateVariableDraft(drafts, name, current, update));
   }, []);
   const [sweepWide, setSweepWide] = useState(false);
@@ -477,7 +476,14 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [movedNotice, setMovedNotice] = useState(null);
   const errorSeq = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [inputCommits] = useState(fieldCommits);
+  // Edits typed or drawn whose outcome is not known yet.
+  const editsOnTheirWay = useRef(0);
+  const [editWaiting, setEditWaiting] = useState(false);
+  const countEdit = React.useCallback(change => {
+    editsOnTheirWay.current += change;
+    setEditWaiting(editsOnTheirWay.current > 0);
+  }, []);
+  const [inputCommits] = useState(() => fieldCommits(countEdit));
   const command = useRef(false);
   const [commandPending, setCommandPending] = useState(false);
   const circuitSwitches = useRef(0);
@@ -1066,12 +1072,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const { sheet: before, history: undoable } = latest.current;
     const scope = fileLevel ? undefined : editScope ?? before.scope;
-    const response = await requestEdit(before, scope, input, trialResult, payload => adapter.call(operation, payload));
-    if (review && !(await review(response))) return undefined;
-    const next = await restoreSheet(response.document, before, response.layout, scope);
-    if (hasDraft?.()) return;
-    const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
-    return acceptEdit(before, next, response.receipt, undoable, { kind, scope, onApplied, variableRename });
+    countEdit(1);
+    try {
+      const response = await requestEdit(before, scope, input, trialResult, payload => adapter.call(operation, payload));
+      if (review && !(await review(response))) return undefined;
+      const next = await restoreSheet(response.document, before, response.layout, scope);
+      if (hasDraft?.()) return;
+      const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
+      return acceptEdit(before, next, response.receipt, undoable, { kind, scope, onApplied, variableRename });
+    } finally {
+      countEdit(-1);
+    }
   }
 
   function acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename }) {
@@ -1225,7 +1236,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
-  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, variableDrafts));
+  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, { waiting: editWaiting, variableDrafts }));
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
@@ -1295,7 +1306,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const report = {
         id, file: path,
         lastActiveAt: lastActiveAt.current,
-        dirty: path !== null && hasUnsavedWork(sheet.revision, storage, variableDrafts),
+        dirty: path !== null && hasUnsavedWork(sheet.revision, storage, { waiting: editsOnTheirWay.current > 0, variableDrafts }),
       };
       // The next state change or heartbeat restores the entry after a Host reload.
       adapter.call("reportOpenCircuit", report).catch(() => {}).finally(() => {
@@ -1418,7 +1429,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   async function discardChanges(title) {
     const { sheet, storage, variableDrafts } = latest.current;
-    return !sheet || !hasUnsavedWork(sheet.revision, storage, variableDrafts)
+    // This runs in the edit queue, so every earlier edit is already in the revision or back in a draft.
+    return !sheet || !hasUnsavedWork(sheet.revision, storage, { variableDrafts })
       || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
@@ -1467,8 +1479,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       const accepted = await inputCommits.accepted();
       const refused = await submitted;
       if (refused) {
-        if (refused.gone) setError(failureText(refused.problem));
-        else {
+        if (!refused.explained) setError(failureText(refused.problem));
+        if (refused.name !== null) {
           setVariableSelection(refused.name);
           updatePanels(() => ({ leftView: "variables" }));
         }
@@ -2128,7 +2140,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
     if (!anchor) return;
     const { sheet: before, history, redoHistory } = latest.current;
-    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits() };
+    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits(countEdit) };
     activePartEdit.current = session;
     clearWire();
     setQuickInsert(null);
@@ -2642,7 +2654,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               panels={panels} updatePanels={updatePanels} selection={variableSelection} setSelection={setVariableSelection}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
-              disabled={switchingCircuit} commit={editDraft} submit={variableEdits.submit} jumpToPart={jumpToPart} />
+              disabled={switchingCircuit} edits={variableEdits} jumpToPart={jumpToPart} />
           </section>}
           {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
             style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>

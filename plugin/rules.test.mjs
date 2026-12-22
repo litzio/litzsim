@@ -1251,9 +1251,10 @@ test("closing asks about a variable draft that would be lost, and only then", ()
   let drafts = new Map();
   const unsaved = (name, fields) => {
     drafts = updateVariableDraft(drafts, name, name && Kp, previous => ({ ...previous, ...fields }));
-    return hasUnsavedWork("saved", storage, drafts);
+    return hasUnsavedWork("saved", storage, { variableDrafts: drafts });
   };
-  assert.equal(hasUnsavedWork("edited", storage, drafts), true);
+  assert.equal(hasUnsavedWork("edited", storage, { variableDrafts: drafts }), true);
+  assert.equal(hasUnsavedWork("saved", storage, { waiting: true, variableDrafts: drafts }), true, "an edit on its way");
   assert.deepEqual([unsaved("Kp", { draft: "0.07" }), unsaved("Kp", { draft: "0.05" }), unsaved("Kp", { draft: "" })], [true, false, true]);
   assert.equal(unsaved("Kp", { draft: undefined, attempted: true }), false, "a left field without a change");
   assert.deepEqual([unsaved("Kp", { rename: "Kq" }), unsaved("Kp", { rename: "Kp" })], [true, false]);
@@ -2391,7 +2392,8 @@ test("a variable draft discarded by undo stays gone after redo brings back the s
 });
 
 test("the toolbar waits for the blur edit and only proceeds after acceptance", async () => {
-  const commits = fieldCommits();
+  let waiting = 0;
+  const commits = fieldCommits(change => { waiting += change; });
   const actions = [];
   let reply;
   const value = new Promise(resolve => { reply = resolve; });
@@ -2401,14 +2403,17 @@ test("the toolbar waits for the blur edit and only proceeds after acceptance", a
     return accepted;
   });
   assert.equal(commits.run("field", () => assert.fail("duplicate edit")), editing);
+  assert.equal(waiting, 1, "one edit is on its way");
   const saving = commits.accepted().then(accepted => { if (accepted) actions.push("saved"); });
   assert.deepEqual(actions, []);
   reply(true);
   await saving;
   assert.deepEqual(actions, ["edited", "saved"]);
+  assert.equal(waiting, 0);
 
   commits.run("field", async () => false);
   assert.equal(await commits.accepted(), false);
+  assert.equal(waiting, 0, "a refused edit is no longer on its way");
   commits.clear("field");
   assert.equal(await commits.accepted(), true);
 });

@@ -122,7 +122,7 @@ export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, ad
   });
   // A queued edit may have arrived while the core was writing the saved snapshot.
   const { sheet: current, storage, variableDrafts } = latest.current;
-  return Boolean(saved && waiting.current === 0 && !hasUnsavedWork(current.revision, storage, variableDrafts));
+  return Boolean(saved && waiting.current === 0 && !hasUnsavedWork(current.revision, storage, { variableDrafts }));
 }
 
 export async function runTuningCommand(message, {

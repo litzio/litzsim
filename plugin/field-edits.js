@@ -104,8 +104,9 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, vari
 }
 
 /**
- * Submits variable drafts. `pending` in a draft holds its edits still waiting for the core, so the
- * outcome reaches the draft after a rename, a view change or more typing in the same field.
+ * Sends every variable edit: a value, a name, an addition, a removal or a paste. `pending` in a
+ * draft holds its edits still waiting for the core. They count as unsaved work, toolbar commands
+ * wait for them, and a refusal reaches the draft after a rename, a view change or more typing.
  * `store` is the circuit's drafts, `snapshot` what the edit was typed against, `apply` resolves to
  * `{ variables }` or `{ problem }`, and `track` makes toolbar commands wait for the outcome.
  */
@@ -113,72 +114,135 @@ export function variableSubmissions({ store, snapshot, apply, track }) {
   const lastText = (name, draft, field) => draft.pending?.findLast(edit => edit.field === field)?.text
     ?? (field === "name" ? name : String(draft.base.source));
   const textOf = (name, draft, field) => field === "name" ? draft.rename ?? name : draft.draft ?? lastText(name, draft, field);
-  const change = (name, update) => store.update(drafts => drafts.has(name)
-    ? updateVariableDraft(drafts, name, drafts.get(name).base, update) : drafts);
+  const currentVariables = () => snapshot().sheet.layout.variables;
+  const change = (name, update) => store.update(drafts => updateVariableDraft(drafts, name,
+    drafts.get(name)?.base ?? ownEntry(currentVariables(), name), update));
+
+  // What the outcome leaves in the draft. `explained` marks a refusal whose reason the draft shows.
+  const settled = {
+    name(edit, problem, draft) {
+      if (draft.rename !== edit.text) return draft;
+      if (!problem) return { ...draft, rename: undefined, renameError: undefined };
+      edit.explained = true;
+      return { ...draft, renameError: variableNameProblem(problem) };
+    },
+    value(edit, problem, draft) {
+      if (draft.draft !== edit.text) return draft;
+      if (problem) {
+        edit.explained = true;
+        return { ...draft, failure: { problem, action: "edit" } };
+      }
+      const { rename, renameError } = draft;
+      return rename !== undefined ? { rename, renameError } : {};
+    },
+    // The fields emptied for the next variable. A refused one returns only if they still are.
+    add(edit, problem, draft) {
+      if (!problem) return draft;
+      edit.explained = true;
+      const { newName, text, op } = edit;
+      if (draft.newName || draft.draft) {
+        const notice = `${newName} = ${text}을(를) 추가하지 못했습니다. ${formulaProblem(problem, text, op.name).message}`;
+        return { ...draft, notice: [draft.notice, notice].filter(Boolean).join(" ") };
+      }
+      edit.returned = true;
+      // The current variables already supply the duplicate error.
+      return { ...draft, newName, draft: text, attempted: true,
+        failure: problem.reason === "duplicateVariable" ? null : { problem, action: "edit" } };
+    },
+    remove(edit, problem, draft) {
+      if (!problem) return draft;
+      edit.explained = true;
+      return { ...draft, failure: { problem, action: "delete" } };
+    },
+    // The review checks the rows again, against the circuit that refused them.
+    paste(edit, problem, draft) {
+      const { pasted } = draft;
+      if (!problem) return pasted === edit.rows ? { ...draft, pasted: undefined } : draft;
+      return pasted && pasted !== edit.rows ? draft : { ...draft, pasted: [...edit.rows] };
+    },
+  };
 
   function settle(edit, problem) {
     const found = [...store.get()].find(([, draft]) => draft.pending?.includes(edit));
     if (!found) return;
-    const [name] = found;
-    change(name, ({ pending, ...draft }) => {
+    [edit.at] = found;
+    change(edit.at, ({ pending, ...draft }) => {
       const rest = pending.filter(other => other !== edit);
-      const next = rest.length ? { ...draft, pending: rest } : draft;
-      // Newer text, or a newer edit of the same field, owns what the field shows.
-      if (rest.some(({ field }) => field === edit.field)) return next;
-      if (name === undefined) {
-        if (draft.newName.trim() !== edit.newName || draft.draft !== edit.text) return next;
-        // The current variables already supply the duplicate error.
-        return problem ? { ...next, failure: problem.reason === "duplicateVariable" ? null : { problem, action: "edit" } } : undefined;
-      }
-      if (edit.field === "name") {
-        if (draft.rename !== edit.text) return next;
-        return problem ? { ...next, renameError: variableNameProblem(problem) } : { ...next, rename: undefined, renameError: undefined };
-      }
-      if (draft.draft !== edit.text) return next;
-      if (problem) return { ...next, failure: { problem, action: "edit" } };
-      const { rename, renameError } = draft;
-      return { ...(rename !== undefined && { rename, renameError }), ...(next.pending && { pending: next.pending }) };
+      // A newer edit of the same name or value owns what the field shows.
+      const superseded = ["name", "value"].includes(edit.field) && rest.some(({ field }) => field === edit.field);
+      const next = superseded ? draft : settled[edit.field](edit, problem, draft);
+      return rest.length ? { ...next, pending: rest } : next;
     });
   }
 
   // Values submitted together become one edit, so they can refer to each other.
-  function send(edits, ops) {
-    for (const edit of edits) change(edit.name, draft => ({ ...draft, attempted: edit.field === "value" || draft.attempted,
-      pending: [...draft.pending ?? [], edit] }));
+  function send(edits, ops = edits.map(({ op }) => op)) {
+    for (const edit of edits) change(edit.name, draft => ({
+      ...edit.field === "add" ? { pasted: draft.pasted } : draft,
+      ...edit.field === "value" && { attempted: true },
+      pending: [...draft.pending ?? [], edit],
+    }));
     const outcome = apply(ops, snapshot()).then(result => {
       const { problem } = result;
       const at = problem && /\/variables\/([^/]+)$/.exec(problem.path ?? "")?.[1];
-      const refused = problem && (edits.find(({ name, newName = name }) => problem.reason === "duplicateVariable"
-        ? name === undefined : newName === at) ?? edits[0]);
+      const refused = problem && (edits.find(({ field, op }) => problem.reason === "duplicateVariable"
+        ? field === "add" : op?.name === at) ?? edits[0]);
       for (const edit of edits) {
-        if (!problem || edit === refused) settle(edit, problem);
+        // An addition that another edit held back also has to return to its fields.
+        if (!problem || edit === refused || edit.field === "add") settle(edit, problem);
         else change(edit.name, ({ pending, ...draft }) => {
           const rest = pending.filter(other => other !== edit);
           return rest.length ? { ...draft, pending: rest } : draft;
         });
       }
-      return result;
+      return refused ? { ...result, refused } : result;
     });
     for (const edit of edits) edit.outcome = outcome;
     track(outcome);
     return outcome;
   }
 
-  /** Submits one field. Resolves to the outcome, or undefined when there is nothing new to submit. */
+  const valueEdit = (name, text) => ({ name, field: "value", text, op: { op: "setVariable", name, value: scalarInput(text) } });
+  /** The complete new variable as an edit, or undefined after marking what is wrong with it. */
+  function addition() {
+    const { newName = "", draft: text = "" } = store.get().get(undefined) ?? {};
+    const { op } = variableEdit(currentVariables(), undefined, newName, text);
+    if (op) return { field: "add", newName, text, op };
+    return void change(undefined, previous => ({ ...previous, attempted: true }));
+  }
+
+  // Each of these resolves to the outcome, or is undefined when there is nothing to send.
   function submit(name, field) {
     const draft = store.get().get(name);
     if (!draft) return undefined;
     const text = textOf(name, draft, field);
     if (text === lastText(name, draft, field)) return undefined;
-    if (field === "name") return send([{ name, field, text }], [{ op: "renameVariable", name, newName: text }]);
+    if (field === "name") return send([{ name, field, text, op: { op: "renameVariable", name, newName: text } }]);
     if (!text.trim()) return void change(name, previous => ({ ...previous, attempted: true }));
-    return send([{ name, field, text }], [{ op: "setVariable", name, value: scalarInput(text) }]);
+    return send([valueEdit(name, text)]);
+  }
+
+  function add() {
+    const edit = addition();
+    return edit && send([edit]);
+  }
+
+  // Pressing the button or Enter again while the edit waits sends nothing.
+  function remove(name) {
+    if (store.get().get(name)?.pending?.some(({ field }) => field === "remove")) return undefined;
+    return send([{ name, field: "remove", op: { op: "removeVariable", name } }]);
+  }
+
+  function paste(rows, ops) {
+    if (store.get().get(undefined)?.pending?.some(edit => edit.rows === rows)) return undefined;
+    return send([{ field: "paste", rows }], ops);
   }
 
   /**
-   * Submits every draft as it reads now, wherever it was left. A new variable counts once it has a
-   * name and a value. Resolves to null once all are accepted, or to the variable to return to
-   * (undefined for the new one) and why. `gone` means that no draft is left to show the reason.
+   * Submits every draft as it reads now, wherever it was left, and waits for the edits already on
+   * their way. A new variable counts once it has a name and a value. Resolves to null once all are
+   * accepted. Otherwise `name` is the variable to return to: undefined for the new one or a paste,
+   * null when no draft is left. `explained` tells whether the reason shows there.
    */
   async function submitAll() {
     const outcomes = [];
@@ -186,37 +250,40 @@ export function variableSubmissions({ store, snapshot, apply, track }) {
     const renames = [];
     const blocked = [];
     for (const [name, draft] of store.get()) {
+      const { pending = [] } = draft;
+      outcomes.push(...pending.filter(({ field }) => !["name", "value"].includes(field)).map(({ outcome }) => outcome));
       if (name === undefined) {
         if (!editsVariable(name, draft)) continue;
-        const { op } = variableEdit(snapshot().sheet.layout.variables, name, draft.newName, draft.draft);
-        if (op) values.push({ name, newName: op.name, field: "value", text: draft.draft });
-        else {
-          blocked.push(name);
-          change(name, previous => ({ ...previous, attempted: true }));
-        }
+        const edit = addition();
+        if (edit) values.push(edit);
+        else blocked.push(name);
         continue;
       }
+      if (pending.some(({ field }) => field === "remove")) continue;
       const text = textOf(name, draft, "value");
       if (text !== lastText(name, draft, "value")) {
-        if (text.trim()) values.push({ name, field: "value", text });
+        if (text.trim()) values.push(valueEdit(name, text));
         else {
           blocked.push(name);
           submit(name, "value");
         }
-      } else if (draft.pending) outcomes.push(draft.pending.findLast(({ field }) => field === "value")?.outcome);
+      } else outcomes.push(pending.findLast(({ field }) => field === "value")?.outcome);
       if (textOf(name, draft, "name") !== lastText(name, draft, "name")) renames.push(name);
-      else if (draft.pending) outcomes.push(draft.pending.findLast(({ field }) => field === "name")?.outcome);
+      else outcomes.push(pending.findLast(({ field }) => field === "name")?.outcome);
     }
-    if (values.length) outcomes.push(send(values, values.map(({ name, newName = name, text }) => ({ op: "setVariable", name: newName, value: scalarInput(text) }))));
+    if (values.length) outcomes.push(send(values));
+    const renamed = new Map(renames.map(name => [name, textOf(name, store.get().get(name), "name")]));
     for (const name of renames) outcomes.push(submit(name, "name"));
-    const refused = (await Promise.all(outcomes)).find(result => result?.problem);
-    if (!refused && !blocked.length) return null;
-    if (refused?.problem.reason === "duplicateVariable") blocked.push(undefined);
-    const found = [...store.get()].find(([name, draft]) => draft.failure?.action === "edit" || draft.renameError || blocked.includes(name));
-    return { name: found?.[0], gone: !found, problem: refused?.problem };
+    const result = (await Promise.all(outcomes)).find(result => result?.problem);
+    if (!result) return blocked.length ? { name: blocked[0], explained: true } : null;
+    const { problem, refused } = result;
+    if (!("at" in refused)) return { name: null, problem };
+    // The refused value can belong to a variable that was renamed after it.
+    const name = refused.at === undefined || ownEntry(currentVariables(), refused.at) ? refused.at : renamed.get(refused.at) ?? null;
+    return { name, explained: !!refused.explained && name !== null, problem };
   }
 
-  return { submit, submitAll };
+  return { submit, add, remove, paste, submitAll };
 }
 
 // Edits made during a merge lookup invalidate the submitted label draft.

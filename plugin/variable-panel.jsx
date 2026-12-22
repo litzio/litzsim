@@ -92,14 +92,12 @@ function VariableUses({ ui, paths, jumpToPart, select }) {
 }
 
 /** Adds a variable, or edits the selected one. The panel and the wide table share it. */
-function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, commit, submit,
+function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, edits,
   drafts, changeDraft, jumpToPart, select, revealAdded, focusField, paste }) {
   const adding = name === undefined;
   const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
   const { newName = "", draft = source, attempted = false, failure, previewFailure, notice } = drafts.get(name) ?? {};
-  const latestAdd = React.useRef(null);
-  latestAdd.current = adding ? drafts.get(undefined) : null;
   const root = React.useRef(null);
   const editedSinceFocus = React.useRef(false);
   const nameErrorId = React.useId();
@@ -135,18 +133,12 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   function cancel() {
     editedSinceFocus.current = false;
     // An edit already on its way still has to find this draft.
-    changeDraft(name, variable, ({ rename, renameError, pending }) => !adding && (rename !== undefined || pending)
-      ? { rename, renameError, pending } : undefined);
+    changeDraft(name, variable, ({ rename, renameError, pending, pasted }) => ({ rename, renameError, pending, pasted }));
     if (adding) field("name").focus();
   }
 
-  async function remove() {
-    const result = await commit([{ op: "removeVariable", name }]);
-    if (result?.problem) changeDraft(name, variable, previous => ({ ...previous, failure: { problem: result.problem, action: "delete" } }), true);
-  }
-
   async function applyValue() {
-    const result = await submit(name, "value");
+    const result = await edits.submit(name, "value");
     if (!result || result.problem) return;
     const kind = ownEntry(result.variables, name)?.kind;
     if (kind && kind !== variable.kind) {
@@ -160,23 +152,14 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   // The fields empty as soon as they are submitted so the next name can be typed while the edit
   // waits. A refusal brings the draft back only if they are still empty.
   async function add(op) {
-    const submitted = { newName, draft };
     const nameField = field("name");
-    changeDraft(undefined, undefined, () => undefined);
+    const outcome = edits.add();
     nameField.focus();
-    const result = await commit([op]);
-    if (result && !result.problem) return revealAdded([op.name], result.variables);
-    // The current variables already supply the duplicate error.
-    const problem = result?.problem?.reason === "duplicateVariable" ? null : result?.problem;
-    const current = latestAdd.current;
-    if (current?.newName || current?.draft) {
-      if (problem) changeDraft(undefined, undefined, previous => ({ ...previous,
-        notice: `${submitted.newName} = ${submitted.draft}을(를) 추가하지 못했습니다. ${formulaProblem(problem, submitted.draft, op.name).message}` }));
-      return;
+    const { problem, refused, variables: result } = await outcome;
+    if (!problem) return revealAdded([op.name], result);
+    if (refused.returned && document.activeElement === nameField && problem.reason !== "duplicateVariable" && !refusedName(problem)) {
+      field("value").focus();
     }
-    changeDraft(undefined, undefined, () => ({ ...submitted, attempted: true,
-      failure: problem && { problem, action: "edit" } }));
-    if (document.activeElement === nameField && problem && !refusedName(problem)) field("value").focus();
   }
 
   function commitValue() {
@@ -201,7 +184,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     <div style={spread}>
       <span style={muted}>{wide ? "" : `사용처 ${uses.length}`}</span>
       <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 삭제"} disabled={disabled}
-        style={{ color: "var(--id-color-danger)" }} onClick={remove}>삭제</ui.Button>
+        style={{ color: "var(--id-color-danger)" }} onClick={() => edits.remove(name)}>삭제</ui.Button>
     </div>
     {deleteFailed && <span role="alert" style={errorStyle}>{deleteFailed.reason === "inUse"
       ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)}</span>}
@@ -217,7 +200,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
         value={newName} readOnly={disabled} spellCheck={false} autoComplete="off" data-circuit-draft={!!newName || undefined}
         onChange={event => updateInput("newName", event.target.value)}
         onKeyDown={addVariableKeys(() => focusField("value"), cancel)} />
-        : <VariableName {...{ ui, name, variable, disabled, submit, drafts, changeDraft }} />}
+        : <VariableName {...{ ui, name, variable, disabled, drafts, changeDraft }} submit={edits.submit} />}
       {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
     </div>
     <FormulaEditor ui={ui} value={draft} candidates={candidates} problem={valueProblem} listAbove={!wide} maxLines={wide ? 12 : 8}
@@ -352,7 +335,7 @@ function useLatest(run) {
   return React.useCallback((...args) => latest.current(...args), []);
 }
 
-export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, submit,
+export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, edits,
   jumpToPart, drafts, changeDraft, selection, setSelection }) {
   const variables = sheet.layout.variables;
   const name = ownEntry(variables, selection) ? selection : undefined;
@@ -362,7 +345,10 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const [catalog, setCatalog] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [added, setAdded] = React.useState([]);
-  const [pasted, setPasted] = React.useState(null);
+  // Rows waiting for review stay with the new variable's draft, so a refusal finds them after a view change.
+  const { pasted, newName, draft } = drafts.get(undefined) ?? {};
+  const setPasted = rows => changeDraft(undefined, undefined, previous => ({ ...previous, pasted: rows ?? undefined }));
+  const unfinished = !!name && !!(newName || draft);
   // What the next render shows and focuses, once its rows and fields exist.
   const [target, setTarget] = React.useState({ focus: name ? "value" : "name" });
   const related = React.useMemo(() => name ? relatedVariables(variables, name) : new Map(), [variables, name]);
@@ -426,9 +412,8 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   }
 
   async function applyPaste(ops) {
-    const result = await commit(ops);
-    // The review checks again against the current circuit and shows what changed.
-    if (!result || result.problem) return setPasted(rows => rows && [...rows]);
+    const result = await edits.paste(pasted, ops);
+    if (!result || result.problem) return;
     const names = ops.map(op => op.name);
     startAdding();
     revealAdded(names, result.variables);
@@ -457,7 +442,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const rowProps = row => ({ name: row, variable: variables[row], selected: row === name, tabbable: row === tabbable,
     relation: related.get(row), added: added.includes(row), state: row === name ? undefined : draftState(row) });
   const editor = <VariableEditor key={name === undefined ? "new" : "edit-" + (keys.get(name) ?? name)}
-    {...{ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, commit, submit, drafts, changeDraft,
+    {...{ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, edits, drafts, changeDraft,
       jumpToPart, select, revealAdded, paste }} focusField={focus => setTarget({ focus })} />;
   const review = pasted && <PasteReview {...{ ui, context, variables, disabled }} rows={pasted} apply={applyPaste}
     close={() => { setPasted(null); setTarget({ focus: name ? "value" : "name" }); }} />;
@@ -472,8 +457,8 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       <h3 style={{ margin: 0, whiteSpace: "nowrap" }}>변수 <span style={{ ...muted, fontWeight: "normal" }}>{Object.keys(variables).length}</span></h3>
       <div style={{ ...line, gap: 0 }}>
         <ui.Button type="button" size="sm" variant="ghost" aria-pressed={!name && !pasted} disabled={disabled}
-          title={name && drafts.has(undefined) ? "입력하던 새 변수로 돌아가기" : undefined} onClick={startAdding}>
-          새 변수{name && drafts.has(undefined) ? " •" : ""}</ui.Button>
+          title={unfinished ? "입력하던 새 변수로 돌아가기" : undefined} onClick={startAdding}>
+          새 변수{unfinished ? " •" : ""}</ui.Button>
         <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
           onClick={() => { togglePlacement(); setTarget({ row: name, focus: name ? "value" : "name" }); }}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
       </div>

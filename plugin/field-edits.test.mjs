@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
 import { addVariableKeys, canEditPartValues, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, variableSubmissions } from "./field-edits.js";
-import { arrayText, clockParameterOps, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
+import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
 import { commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
@@ -499,8 +499,8 @@ test("pasted lines become one checked edit, or none when any line is wrong", asy
 async function draftEditor(variables) {
   const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
   const initial = await apply(opened, Object.entries(variables).map(([name, value]) => ({ op: "setVariable", name, value })));
-  const editor = { sheet: initial, history: [], drafts: new Map(), hold: Promise.resolve() };
-  const commits = fieldCommits();
+  const editor = { sheet: initial, history: [], drafts: new Map(), hold: Promise.resolve(), waiting: 0 };
+  const commits = fieldCommits(change => { editor.waiting += change; });
   let queue = Promise.resolve();
   const edits = variableSubmissions({
     store: { get: () => editor.drafts, update: change => { editor.drafts = change(editor.drafts); } },
@@ -579,7 +579,7 @@ test("a command adds a new variable once it has a name and a value", async () =>
   for (const fields of [{ newName: "wrong", draft: "1+" }, { newName: "Kp", draft: "5" }]) {
     editor.type(undefined, fields);
     const refused = await editor.command();
-    assert.deepEqual([refused.name, refused.gone], [undefined, false]);
+    assert.deepEqual([refused.name, refused.explained], [undefined, true]);
     const { newName, draft } = editor.drafts.get(undefined);
     assert.deepEqual({ newName, draft }, fields);
   }
@@ -590,6 +590,80 @@ test("a command adds a new variable once it has a name and a value", async () =>
   editor.type(undefined, { newName: "later" });
   assert.equal(await command, null);
   assert.deepEqual([editor.source("late"), editor.drafts.get(undefined).newName], [1, "later"], "text typed while it was added stays");
+});
+
+test("every variable edit on its way counts as unsaved, and a command waits for it and stops if it is refused", async () => {
+  const rows = text => pastedVariableRows(text);
+  const paths = {
+    add: (editor, wrong) => {
+      editor.type(undefined, { newName: "gain", draft: wrong ? "1+" : "2*Kp" });
+      return editor.add();
+    },
+    value: (editor, wrong) => {
+      editor.type("Kp", { draft: wrong ? "1+" : "5" });
+      return editor.submit("Kp", "value");
+    },
+    name: (editor, wrong) => {
+      editor.type("Kp", { rename: wrong ? "Ki" : "Kq" });
+      return editor.submit("Kp", "name");
+    },
+    remove: (editor, wrong) => editor.remove(wrong ? "Kp" : "Ki"),
+    paste: (editor, wrong) => {
+      const pasted = rows("a = 1\nb = 2");
+      editor.type(undefined, { pasted });
+      return editor.paste(pasted, [{ op: "setVariable", name: "a", value: wrong ? "1+" : 1 }]);
+    },
+  };
+  const left = {
+    add: draft => [draft.newName, draft.draft, draft.failure.action], value: draft => [draft.draft, draft.failure.action],
+    name: draft => [draft.rename, /이미 정의된/.test(draft.renameError)], remove: draft => [draft.failure.action, draft.failure.problem.reason],
+    paste: draft => [draft.pasted.length],
+  };
+  const expected = { add: ["gain", "1+", "edit"], value: ["1+", "edit"], name: ["Ki", true], remove: ["delete", "inUse"], paste: [2] };
+  for (const [path, begin] of Object.entries(paths)) for (const wrong of [false, true]) {
+    const editor = await draftEditor({ Kp: 2, Ki: "Kp*3" });
+    const label = `${path} ${wrong ? "refused" : "accepted"}`;
+    const { revision } = editor.sheet;
+    const gate = Promise.withResolvers();
+    editor.hold = gate.promise;
+    begin(editor, wrong);
+    assert.equal(hasUnsavedWork(revision, { disk: { revision } }, { waiting: editor.waiting > 0, variableDrafts: editor.drafts }), true, label);
+    let settled = false;
+    const command = editor.command().finally(() => { settled = true; });
+    await new Promise(setImmediate);
+    assert.equal(settled, false, label + " is waited for");
+    gate.resolve();
+    const refused = await command;
+    assert.equal(editor.waiting, 0, label);
+    if (wrong) {
+      const at = path === "add" || path === "paste" ? undefined : "Kp";
+      assert.deepEqual([refused.name, refused.explained], [at, path !== "paste"], label);
+      assert.deepEqual(left[path](editor.drafts.get(at)), expected[path], label);
+      assert.equal(editor.sheet.revision, revision, label);
+    } else {
+      assert.equal(refused, null, label);
+      assert.equal(editor.drafts.size, 0, label);
+      assert.notEqual(editor.sheet.revision, revision, label);
+    }
+  }
+});
+
+test("queued additions that are refused all come back, and a refused value is found after its rename", async () => {
+  const editor = await draftEditor({ Kp: 2 });
+  for (const [newName, draft] of [["a", "1+"], ["b", "2+"], ["c", "3+"]]) {
+    editor.type(undefined, { newName, draft });
+    editor.add();
+  }
+  assert.equal((await editor.command()).name, undefined);
+  const { newName, draft, notice } = editor.drafts.get(undefined);
+  assert.deepEqual([newName, draft], ["a", "1+"]);
+  assert.match(notice, /b = 2\+.*c = 3\+/);
+  editor.drafts = new Map();
+
+  editor.type("Kp", { draft: "1+", rename: "Kq" });
+  const refused = await editor.command();
+  assert.equal(refused.name, "Kq");
+  assert.equal(editor.drafts.get("Kq").draft, "1+");
 });
 
 test("an earlier outcome keeps the text typed after it was submitted", async () => {

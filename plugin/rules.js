@@ -116,8 +116,9 @@ export function ownsEditingKeys(target) {
 }
 
 /** A blur can start an edit before the toolbar receives the click. Keep its outcome
- * until the toolbar has seen it or the user replaces or leaves the draft. */
-export function fieldCommits() {
+ * until the toolbar has seen it or the user replaces or leaves the draft. `count` hears +1 and -1
+ * as each edit starts and settles. */
+export function fieldCommits(count = () => {}) {
   const edits = new Map();
   const pending = new Set();
   return {
@@ -132,8 +133,10 @@ export function fieldCommits() {
       }).finally(() => {
         entry.pending = false;
         pending.delete(entry.result);
+        count(-1);
       });
       pending.add(entry.result);
+      count(1);
       return entry.result;
     },
     clear(field) { edits.delete(field); },
@@ -174,7 +177,7 @@ export function updateVariableDraft(drafts, name, base, update) {
   const edited = next && (name === undefined
     ? next.newName || next.draft
     : (next.rename ?? name) !== name || (next.draft !== undefined && next.draft !== String(base.source)));
-  if (next && (edited || next.failure || next.pending || next.attempted || next.notice)) {
+  if (next && (edited || next.failure || next.pending || next.attempted || next.notice || next.pasted)) {
     changed.set(name, name === undefined ? next : { ...next, base });
   } else changed.delete(name);
   return changed;
@@ -235,9 +238,12 @@ export function editsVariable(name, { base, rename = name, newName = "", draft }
     : rename !== name || (draft !== undefined && draft !== String(base.source));
 }
 
-/** What closing or replacing the circuit would lose: accepted edits and variable drafts. */
-export function hasUnsavedWork(revision, storage, variableDrafts) {
-  return isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
+/**
+ * What closing the circuit would lose: accepted edits, edits on their way and drafts left in fields.
+ * `waiting` tells whether an edit is on its way. Every kind of draft that outlives its field belongs here.
+ */
+export function hasUnsavedWork(revision, storage, { waiting, variableDrafts }) {
+  return waiting || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
 }
 
 export function diskChange(revision, storage, opened) {
