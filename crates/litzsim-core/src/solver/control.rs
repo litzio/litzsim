@@ -2855,7 +2855,9 @@ impl<'a> Control<'a> {
         &self,
         document: &Document,
     ) -> impl Iterator<Item = limits::Candidate<'a>> {
-        self.blocks.iter().enumerate().filter_map(|(index, block)| {
+        let periods = self.driven_periods(document);
+        let blocks = self.blocks.iter().enumerate();
+        blocks.filter_map(move |(index, block)| {
             let duty = [0.0, 1.0];
             let (quantity, bounds, latched) = match block.equation {
                 Equation::Pi { min, max, .. }
@@ -2875,14 +2877,61 @@ impl<'a> Control<'a> {
                 }
                 _ => return None,
             };
+            if bounds == [f64::NEG_INFINITY, f64::INFINITY] {
+                return None;
+            }
             Some(limits::Candidate {
                 index,
                 id: block.id,
                 quantity,
                 bounds,
                 latched,
+                period: periods[index],
             })
         })
+    }
+
+    /// For each block, the slowest period of the switching that its value
+    /// drives: its own for a PWM, otherwise that of the PWMs and carrier
+    /// comparators it reaches through signals. 0 when it reaches none.
+    fn driven_periods(&self, document: &Document) -> Vec<f64> {
+        let own = |index: usize| {
+            let block = &self.blocks[index];
+            let slowest = |key: &str| {
+                let part = &document.circuit().parts[block.id];
+                part.parameters[key].as_f64().map(f64::recip)
+            };
+            match block.equation {
+                Equation::DutyPwm { .. } | Equation::DigitalPwm { .. } => slowest("frequency_Hz"),
+                Equation::PhaseShiftPwm { .. } => slowest("minFrequency_Hz"),
+                Equation::Comparator => self
+                    .comparator_event_paths
+                    .get(&index)?
+                    .iter()
+                    .filter_map(|&source| match self.blocks[source].equation {
+                        Equation::Carrier { frequency, .. } => Some(frequency.recip()),
+                        _ => None,
+                    })
+                    .reduce(f64::max),
+                _ => None,
+            }
+        };
+        let own: Vec<_> = (0..self.blocks.len()).map(own).collect();
+        let mut periods: Vec<_> = own.iter().map(|period| period.unwrap_or(0.0)).collect();
+        // Signals can form loops, so repeat until no period grows.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (index, block) in self.blocks.iter().enumerate().rev() {
+                for &input in &block.inputs {
+                    if own[input].is_none() && periods[input] < periods[index] {
+                        periods[input] = periods[index];
+                        changed = true;
+                    }
+                }
+            }
+        }
+        periods
     }
 
     /// The side on which the block's committed value was cut.

@@ -63,7 +63,7 @@ fn only_values_that_were_cut_are_counted() {
         // One per step: 16 at step 16 equals the limit and step 17 is cut.
         ("I", constant(1024.0), "in", integrator(16.0, "clamp")),
         ("Wrap", constant(1024.0), "in", integrator(16.0, "wrap")),
-        // Falls again from step 25, more than two PWM periods before the end.
+        // Falls again from step 25, long before the end.
         (
             "Back",
             step(24.5 * H, 1024.0, -512.0),
@@ -143,7 +143,8 @@ fn an_unlimited_side_is_left_out_of_the_report() {
     assert_eq!((block.min, block.max), (None, Some(2.0)));
 }
 
-/// `PI` follows a pulse train of period 16 steps that ends at `until`.
+/// `PI` drives a PWM of period 16 steps and follows a pulse train of the same
+/// period that ends at `until`. The run lasts 64 periods.
 fn pulses(until: f64) -> BlockLimits {
     let mut circuit = sources(&[(
         "PI",
@@ -152,25 +153,77 @@ fn pulses(until: f64) -> BlockLimits {
         json!({"type": "pi", "parameters":
             {"kp": 1, "ki": 0, "initialIntegral": 0, "min": -1, "max": 1.5}}),
     )]);
+    circuit["simulation"]["stopTime_s"] = json!(1024.0 * H);
     circuit["parts"]["P"] =
         json!({"type": "pwm", "parameters": {"frequency_Hz": 64, "duty": 0.25}});
     circuit["parts"]["E"] = step(until, 1.0, 0.0);
+    circuit["parts"]["Q"] = json!({"type": "dutyPwm", "parameters": {"frequency_Hz": 64}});
     circuit["nets"]["pulse"] = json!(["P.out", "SPI.in1"]);
     circuit["nets"]["enable"] = json!(["E.out", "SPI.in2"]);
+    circuit["nets"]["duty"] = json!(["PI.out", "Q.duty"]);
     block(&simulate(&circuit).1, "PI").clone()
 }
 
 #[test]
 fn cuts_repeated_each_period_last_to_the_end_unless_they_stop_two_periods_earlier() {
     // Cut for 4 of every 16 steps. The run stops 12 steps after a release.
-    let block = pulses(1.0);
-    assert_eq!(steps(&block), (4, [0.0, 52.0, 16.0, 0.0]));
+    let block = pulses(2.0);
+    assert_eq!(steps(&block), (64, [0.0, 1012.0, 256.0, 0.0]));
     let run = block.until_end.unwrap();
-    assert_eq!((run.from_s, run.count), (0.0, 4));
-    // The last release at step 20 leaves 44 steps, more than two periods.
-    let block = pulses(24.0 * H);
-    assert_eq!(steps(&block), (2, [0.0, 20.0, 8.0, 0.0]));
+    assert_eq!((run.from_s, run.count), (0.0, 64));
+    // The last release at step 980 leaves 44 steps, more than two periods.
+    let block = pulses(984.0 * H);
+    assert_eq!(steps(&block), (62, [0.0, 980.0, 248.0, 0.0]));
     assert!(block.until_end.is_none());
+}
+
+/// A block is judged by the switching it drives, not by the slowest PWM of
+/// the circuit, and slow switching does not stretch a short cut to the end.
+#[test]
+fn slow_switching_does_not_make_a_short_cut_last_to_the_end() {
+    let pwm =
+        |frequency: f64| json!({"type": "dutyPwm", "parameters": {"frequency_Hz": frequency}});
+    let pi = json!({"type": "pi", "parameters":
+        {"kp": 1, "ki": 0, "initialIntegral": 0, "min": 0, "max": 0.75}});
+    // The fast PWM has 16 steps per period and the slow one 256, a quarter of the run.
+    let mut circuit = sources(&[
+        ("Fast", step(968.0 * H, 1.0, 0.5), "in", pi.clone()),
+        ("Slow", step(968.0 * H, 1.0, 0.5), "in", pi),
+        // Read at step 512 and released at step 768, one period before the end.
+        ("SlowPwm", step(600.0 * H, 1.5, 0.5), "duty", pwm(4.0)),
+    ]);
+    circuit["simulation"]["stopTime_s"] = json!(1024.0 * H);
+    circuit["parts"]["FastLoad"] = pwm(64.0);
+    circuit["parts"]["SlowLoad"] = pwm(4.0);
+    circuit["nets"]["fast"] = json!(["Fast.out", "FastLoad.duty"]);
+    circuit["nets"]["slow"] = json!(["Slow.out", "SlowLoad.duty"]);
+    let (_, report) = simulate(&circuit);
+    // 56 steps before the end: over two fast periods and over 5% of the run.
+    for id in ["Fast", "Slow"] {
+        let block = block(&report, id);
+        assert_eq!(steps(block), (1, [0.0, 968.0, 968.0, 0.0]), "{id}");
+        assert!(block.until_end.is_none(), "{id}: {block:?}");
+    }
+    let slow = block(&report, "SlowPwm");
+    assert_eq!(steps(slow), (1, [0.0, 768.0, 768.0, 0.0]));
+    assert!(slow.until_end.is_none(), "{slow:?}");
+}
+
+/// The 200 Hz PWM of this example only switches the load.
+#[test]
+fn a_load_pwm_does_not_make_a_startup_cut_last_to_the_end() {
+    let mut circuit: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    assert_eq!(
+        circuit["parts"]["LOAD"]["parameters"]["frequency_Hz"],
+        200.0
+    );
+    circuit["parts"]["PI_V"]["parameters"]["max"] = json!(0.6);
+    let (_, report) = simulate(&circuit);
+    let block = block(&report, "PI_V");
+    assert_eq!(block.count, 1);
+    assert!(block.last_s < 1e-4 && report.end_s == 0.01, "{block:?}");
+    assert!(block.until_end.is_none(), "{block:?}");
 }
 
 #[test]
@@ -230,13 +283,24 @@ fn retried_steps_are_counted_once() {
     circuit["parts"]["PI"]["record"] = json!({"output": true});
     let (wave, report) = simulate(&circuit);
     let output = column(&wave, "PI_out");
+    let carrier = circuit["parts"]["CAR1"]["parameters"]["frequency_Hz"].as_f64();
+    let pause = 2.0 / carrier.unwrap();
     let (mut held, mut count, mut previous) = (0.0, 0, None::<(f64, bool)>);
+    let (mut run, mut released) = (0.0, 0.0);
     for row in wave.rows() {
         let cut = row[output] == 0.4166;
         if let Some((time, true)) = previous {
             held += row[0] - time;
         }
-        count += u64::from(cut && !previous.is_some_and(|(_, cut)| cut));
+        if cut && !previous.is_some_and(|(_, cut)| cut) {
+            count += 1;
+            if row[0] - released > pause {
+                run = row[0];
+            }
+        }
+        if !cut && previous.is_some_and(|(_, cut)| cut) {
+            released = row[0];
+        }
         previous = Some((row[0], cut));
     }
     let block = block(&report, "PI");
@@ -248,4 +312,6 @@ fn retried_steps_are_counted_once() {
         block.above_s
     );
     assert_eq!(block.below_s, 0.0);
+    // The PI drives a comparator, so two carrier periods bound a pause.
+    assert_eq!(block.until_end.unwrap().from_s, run);
 }

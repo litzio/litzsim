@@ -8405,7 +8405,14 @@ fn runs_keep_the_blocks_held_at_a_limit_until_completion_or_stop() {
     backwards["first_s"] = json!(1.0);
     damaged["blocks"] = json!([5, backwards, block, {"partId": "PI_V"}]);
     assert_eq!(with(damaged)["limits"], status["limits"]);
-    for unreadable in [json!(5), json!({"end_s": "x", "blocks": []}), Value::Null] {
+    // An empty list would say that no block was limited.
+    let unreadable_blocks = json!({"end_s": 0.004, "blocks": [{"partId": "PWM"}]});
+    for unreadable in [
+        json!(5),
+        json!({"end_s": "x", "blocks": []}),
+        unreadable_blocks,
+        Value::Null,
+    ] {
         let read = with(unreadable);
         assert_eq!(read["state"], "completed");
         assert!(read.get("limits").is_none(), "{read}");

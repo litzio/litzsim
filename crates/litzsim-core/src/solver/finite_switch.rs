@@ -1487,19 +1487,10 @@ fn initial<'a>(
         .map(Control::division_candidates)
         .unwrap_or_default();
     let limits = control.as_ref().map_or_else(Limits::default, |control| {
-        let periods = control.switching_sources(document).map(|(id, frequency)| {
-            let part = &document.circuit().parts[id];
-            // A phase-shift PWM can slow down to its minimum frequency.
-            let slowest = part.parameters.get("minFrequency_Hz");
-            slowest
-                .and_then(|value| value.as_f64())
-                .unwrap_or(frequency)
-                .recip()
-        });
         Limits::new(
             control.limit_candidates(document),
             settings.stop_time_s,
-            limits::longest_pause(periods, step),
+            step,
         )
     });
 

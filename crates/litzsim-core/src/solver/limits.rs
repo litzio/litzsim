@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 /// Slices of the run in `BlockLimits::timeline_percent`.
 const SLICES: usize = 48;
 
+/// Longest pause within one run of cuts, as a share of the run time. Two
+/// periods of slow switching can span a whole run, and a short cut at the
+/// start would then last to its end. A run of 40 periods keeps both periods.
+const LONGEST_PAUSE: f64 = 0.05;
+
 /// The side on which a value was cut: 1 above the maximum, -1 below the minimum.
 pub(super) type Side = i8;
 
@@ -78,18 +83,17 @@ pub struct UntilEnd {
 
 impl LimitReport {
     /// Drop entries that a reader cannot trust. Values come from a file.
+    /// Without any readable entry the report is absent, not empty: an empty
+    /// one says that nothing was cut.
     pub fn from_value(value: serde_json::Value) -> Option<Self> {
-        let blocks = value.get("blocks")?.as_array()?;
+        let saved = value.get("blocks")?.as_array()?;
         let end_s = value.get("end_s")?.as_f64()?;
-        Some(Self {
-            end_s,
-            blocks: blocks
-                .iter()
-                .filter_map(|block| serde_json::from_value(block.clone()).ok())
-                .filter(|block: &BlockLimits| block.is_consistent(end_s))
-                .collect(),
-        })
-        .filter(|report| report.end_s >= 0.0)
+        let blocks: Vec<_> = saved
+            .iter()
+            .filter_map(|block| serde_json::from_value(block.clone()).ok())
+            .filter(|block: &BlockLimits| block.is_consistent(end_s))
+            .collect();
+        (end_s >= 0.0 && blocks.is_empty() == saved.is_empty()).then_some(Self { end_s, blocks })
     }
 }
 
@@ -119,6 +123,8 @@ pub(super) struct Candidate<'a> {
     pub bounds: [f64; 2],
     /// Reads its command only when a cycle starts.
     pub latched: bool,
+    /// Slowest period of the switching that the value drives, 0 without any.
+    pub period: f64,
 }
 
 #[derive(Clone)]
@@ -127,6 +133,10 @@ struct Tracker<'a> {
     id: &'a str,
     quantity: LimitedQuantity,
     bounds: [f64; 2],
+    /// Longest pause that still counts as the same run of cuts. Ripple
+    /// releases a value within each period of the switching it drives, and a
+    /// PWM reads its command once per period.
+    gap: f64,
     side: Side,
     since: f64,
     count: u64,
@@ -146,12 +156,10 @@ pub(super) struct Limits<'a> {
     /// PWM commands, read only when a cycle latches them.
     latched: Vec<Tracker<'a>>,
     stop: f64,
-    gap: f64,
 }
 
 impl<'a> Limits<'a> {
-    /// `gap` is the longest pause that still counts as the same run of cuts.
-    pub fn new(candidates: impl Iterator<Item = Candidate<'a>>, stop: f64, gap: f64) -> Self {
+    pub fn new(candidates: impl Iterator<Item = Candidate<'a>>, stop: f64, step: f64) -> Self {
         let (mut held, mut latched) = (Vec::new(), Vec::new());
         for candidate in candidates {
             let group = if candidate.latched {
@@ -164,6 +172,7 @@ impl<'a> Limits<'a> {
                 id: candidate.id,
                 quantity: candidate.quantity,
                 bounds: candidate.bounds,
+                gap: (2.0 * candidate.period.max(step)).min(LONGEST_PAUSE * stop),
                 side: 0,
                 since: 0.0,
                 count: 0,
@@ -181,7 +190,6 @@ impl<'a> Limits<'a> {
             held,
             latched,
             stop,
-            gap,
         }
     }
 
@@ -190,7 +198,7 @@ impl<'a> Limits<'a> {
         for tracker in &mut self.held {
             let side = control.limited(tracker.index);
             if side != tracker.side {
-                tracker.set(time, side, self.stop, self.gap);
+                tracker.set(time, side, self.stop);
             }
         }
     }
@@ -199,7 +207,7 @@ impl<'a> Limits<'a> {
     pub fn latch(&mut self, index: usize, command: f64, time: f64) {
         if let Some(tracker) = self.latched.iter_mut().find(|t| t.index == index) {
             let [min, max] = tracker.bounds;
-            tracker.set(time, command_side(command, min, max), self.stop, self.gap);
+            tracker.set(time, command_side(command, min, max), self.stop);
         }
     }
 
@@ -211,14 +219,16 @@ impl<'a> Limits<'a> {
                 .held
                 .iter()
                 .chain(&self.latched)
-                .filter_map(|tracker| tracker.clone().report(end, self.stop, self.gap))
+                .filter_map(|tracker| tracker.clone().report(end, self.stop))
                 .collect(),
         }
     }
 }
 
 impl Tracker<'_> {
-    fn set(&mut self, time: f64, side: Side, stop: f64, gap: f64) {
+    /// Rare, so it stays out of the update loop that calls it.
+    #[cold]
+    fn set(&mut self, time: f64, side: Side, stop: f64) {
         if side == self.side {
             return;
         }
@@ -227,7 +237,7 @@ impl Tracker<'_> {
             if self.count == 0 {
                 self.first = start;
             }
-            if self.count == 0 || start - self.last > gap {
+            if self.count == 0 || start - self.last > self.gap {
                 self.run = UntilEnd {
                     from_s: start,
                     count: 0,
@@ -251,8 +261,10 @@ impl Tracker<'_> {
         self.since = time;
     }
 
-    fn report(mut self, end: f64, stop: f64, gap: f64) -> Option<BlockLimits> {
-        self.set(end, 0, stop, gap);
+    fn report(mut self, end: f64, stop: f64) -> Option<BlockLimits> {
+        self.set(end, 0, stop);
+        // A run stopped early is shorter than its configured time.
+        let gap = self.gap.min(LONGEST_PAUSE * end);
         let [min, max] = self.bounds.map(|limit| limit.is_finite().then_some(limit));
         (self.count > 0).then(|| BlockLimits {
             part_id: self.id.into(),
@@ -272,12 +284,4 @@ impl Tracker<'_> {
                 .collect(),
         })
     }
-}
-
-/// Longest pause between cuts that still counts as one run of cuts: two
-/// periods of the slowest switching block, or two steps without one. Ripple
-/// releases a value within each period, and a PWM reads its command once per
-/// period.
-pub(super) fn longest_pause(periods: impl Iterator<Item = f64>, step: f64) -> f64 {
-    2.0 * periods.fold(step, f64::max)
 }
