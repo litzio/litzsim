@@ -17,6 +17,7 @@ import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { runSummary } from "./run-changes.js";
 import { RunPicker } from "./run-table.jsx";
+import { LimitLine, useLimitList } from "./limit-report.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -971,6 +972,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const circuitTarget = circuitFile ?? file ?? waveLink?.file;
   const selected = runs?.find(item => item.runId === runId) ?? null;
   const { run, status: chosenStatus } = waveformRunSelection(selected, file, latestProgress);
+  const [limitsOpen, setLimitsOpen] = useLimitList(run);
   const attempt = !circuitFile || sameFile(latestProgress?.file, circuitFile) ? latestProgress : null;
   const [unreachable, setUnreachable] = useState(null);
   const progress = chosenStatus && chosenStatus === unreachable ? null
@@ -2150,6 +2152,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       {(streaming || run.state === "canceled") && <span>
         {`기록 ${formatValue(drawn?.key === runKey ? drawn.time : run.writtenTime, "s", 4)}까지`}
       </span>}
+      {circuitFile && <LimitLine ui={ui} run={run} open={limitsOpen} setOpen={setLimitsOpen} reveal={revealSignal} />}
+      {circuitFile && !streaming && !run.limits &&
+        <span title="블록이 한계에 걸린 기록이 없는 실행입니다. 다시 실행하면 기록됩니다.">한계에 걸렸는지 알 수 없음</span>}
     </footer>
   </>);
 }

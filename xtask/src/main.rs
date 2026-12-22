@@ -145,6 +145,8 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "run-progress.jsx",
         "run-changes.js",
         "run-table.jsx",
+        "limit-report.js",
+        "limit-report.jsx",
         "properties.jsx",
         "field-commit.jsx",
         "field-edits.js",

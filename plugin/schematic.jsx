@@ -10,6 +10,10 @@ const PAPER = "#fff";
 const ACCENT = "var(--id-color-accent)";
 const LABEL_PEER = "var(--id-color-highlight-pink-paper)";
 const WARNING = "var(--id-color-warning)";
+// A block that a run cut at its limit: a pale tint in the hue of the theme-independent paper token, apart from
+// the orange of warnings and the pink of a selection. Mixing the dark token with white alone turns khaki.
+const LIMITED = "oklch(from var(--id-color-highlight-amber-paper) 0.95 0.11 h)";
+const LIMITED_FALLBACK = `color-mix(in srgb, var(--id-color-highlight-amber-paper) 30%, ${PAPER})`;
 const LINE = 2;
 const INACTIVE_INK = "#707882";
 // Labels use the Litzio body face; the core sizes each label box (docs/layout.md).
@@ -146,7 +150,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, acMarkers,
+  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, limitedIds, acMarkers,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -284,6 +288,12 @@ export function Schematic({
     {layout.symbols.filter(symbol => recordingHover === symbol.id || recordingMarks.get(symbol.id)?.highlighted).map(symbol =>
       <rect key={symbol.id} data-recording-highlight={symbol.id} {...boxProps(symbol.bounds, 5)}
         rx={6} fill={ACCENT} fillOpacity={0.12} stroke={ACCENT} strokeOpacity={0.5} pointerEvents="none" />)}
+    {limitedIds?.size > 0 && layout.symbols.filter(symbol => limitedIds.has(symbol.id)).map(symbol => {
+      const outline = symbol.strokes.find(({ kind, points }) => kind === "polyline" && points.length > 3 && join([points[0]]) === join([points.at(-1)]));
+      return outline && <g key={symbol.id} data-limited-part={symbol.id} transform={symbolTransform(symbol)} pointerEvents="none">
+        <polygon points={join(outline.points)} fill={LIMITED_FALLBACK} style={{ fill: LIMITED }} />
+      </g>;
+    })}
     {ink}
 
     {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
