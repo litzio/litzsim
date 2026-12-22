@@ -11,7 +11,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `litzsim parts`는 전체 소자 종류를 `parts` 배열로 반환합니다. `litzsim parts sine`처럼 정확한 종류를 지정하면 한 항목을 `part`로 반환합니다. `idPrefix`는 새 소자의 ID 접두어입니다. `pins`는 이름과 종류, 조건부 단자의 활성화 조건을 담습니다. 새 소자의 `parameters`는 `defaultParameters`에서 시작할 수 있습니다. 조회 응답의 `parameters`는 각 파라미터의 단위, 기본값, 알려진 선택지를 설명합니다.
 - `parts`의 `recordable`은 기본 설정에서 `record`로 켤 수 있는 항목이며, `alwaysRecorded`는 설정 없이 기록되는 항목입니다. 사인 전압원은 `thetaOutput`을 켰을 때의 항목을 `recordableWithTheta`에 표시합니다. 사인 전압원·클라크 변환·`atan2`의 `outputRecording`은 `record.output`으로 기록하는 채널의 이름과 단위, 조건부 채널의 활성화 조건을 담습니다. `measurement`는 계기의 기준 단자를, `recordingPolarity`의 두 단자는 선택 기록의 양의 전압 기준과 전류 방향을 나타냅니다. `nmos`와 `diode`의 `kernelModels.finite`는 유한 저항 모델을 설명합니다.
 - `parts voltageProbe`의 `recordingCases`에서 연결별 기록을 확인합니다. 전기 넷의 채널은 `<ID>_V`(V)입니다. 신호 넷의 채널은 `<ID>`이고 단위는 기본 `1`, 직접 구동하는 출력이 `atan2.out` 또는 `sine.theta`이면 `rad`입니다. 실행에서 사용된 이름과 단위는 `run`의 `channels`에서 확인합니다.
-- `litzsim functions`는 수식에 쓸 수 있는 함수를 `functions`, 상수를 `constants` 배열로 반환합니다. 각 항목에는 이름 `name`, 쓸 수 있는 곳 `contexts`, 영문 설명 `description`이 있고, 함수에는 별칭 `aliases`, 표기 `signature`, 인자 수 `minArguments`·`maxArguments`(상한 없음은 `null`)가 더 있습니다. `contexts`의 `numeric`은 숫자식(숫자 파라미터·숫자 변수·수식 블록), `sExpression`은 s-수식(변수와 전달함수 식)입니다. `s`와 `tf`는 s-수식에서만 씁니다. s-수식 안에서도 함수의 인자에는 `s`를 쓸 수 없습니다. 목록은 계산기가 쓰는 표에서 만듭니다.
+- `litzsim functions`는 수식에 쓸 수 있는 함수를 `functions`, 상수를 `constants` 배열로 반환합니다. 각 항목에는 이름 `name`, 쓸 수 있는 곳 `contexts`, 영문 설명 `description`이 있고, 함수에는 별칭 `aliases`, 표기 `signature`, 인자 수 `minArguments`·`maxArguments`(상한 없음은 `null`)가 더 있습니다. `contexts`의 `numeric`은 숫자식(숫자 파라미터·숫자 변수·수식 블록), `sExpression`은 s-수식(변수와 전달함수 식), `limit`은 [PI·적분기·리미터의 한계](file-format.md#제한-없는-한계)에 단독으로 적는 `inf`입니다. `s`와 `tf`는 s-수식에서만 씁니다. s-수식 안에서도 함수의 인자에는 `s`를 쓸 수 없습니다. 목록은 계산기가 쓰는 표에서 만듭니다.
 - `parts transferFunction`의 새 소자는 `defaultParameters.expression`으로 시작합니다. `numerator`와 `denominator`의 조회 기본값은 `null`이며 `usedWhen`에 계수 쌍이 수식의 대체 입력임을 표시합니다.
 - `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
 - CLI와 상주 모드의 `inspect`는 이전 버전을 열어 변환했을 때만 `upgradedFromVersion`에 원본 버전 번호를 반환합니다. 조회는 파일을 그대로 두고, 저장하면 현재 규격으로 갱신합니다.
@@ -19,7 +19,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `pinNets`는 저장된 네트 ID를, `resolvedPinNets`는 라벨 병합을 적용한 대표 네트 ID를 단자별로 반환합니다. 양쪽 모두 미접속 단자는 `null`입니다. `examples/clllc-current-loop.litzsim`에서 `PWM.gateB`와 `QAh.g`의 저장 ID는 각각 `B`, `B_switch`이고, 두 단자의 대표 ID는 모두 `B`입니다. `transformerConventions`는 이상 변압기 ID별로 `parts idealTransformer`와 같은 권선 규약을 반환합니다. `turnsRatio`가 0.9이면 v₁ = 0.9·v₂이고 점 단자는 `p1`, `p2`입니다.
 - `litzsim inspect examples/clllc-current-loop.litzsim --json --only signalFlow`는 신호 출력 `from`, 그 출력을 받는 입력 배열 `to`, 라벨 병합 후 대표 넷 `net`을 반환합니다. 센서 출력, 스위치 게이트 입력과 신호 넷의 노드 전압계도 추적할 수 있습니다. 받는 입력이 없는 출력은 `to: []`, 미접속 출력의 `net`은 `null`입니다. 구동원이 없는 입력으로 들어오는 연결 항목은 없습니다. 블록의 종류는 `document.parts`에서 확인하고, `litzsim parts TYPE`의 단자와 파라미터 및 [제어 블록 설명](control.md)으로 블록의 동작을 확인합니다.
 - 오류의 `validTerminals`는 대상 소자에서 현재 쓸 수 있는 단자명입니다. 대상 소자를 찾지 못하면 `validPartIds`를, 알 수 없는 종류에는 `validPartTypes`를 반환합니다. 기록 설정이 허용되지 않는 경우 `recordable`과 `alwaysRecorded`를 확인합니다. 전압계의 경우 각각 빈 배열과 `"voltage"`입니다. 노드 전압계는 연결에서 확인한 기록 채널의 이름과 단위를 `alwaysRecordedChannel`에 반환합니다. `measure`에서 채널을 찾지 못하면 `channel`과 `availableChannels`를 반환합니다.
-- `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, 종류 `kind`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모·차수 `order`·직접 전달 여부 `directFeedthrough`)를 반환합니다. 사용처는 JSON Pointer입니다. `apply.layout`에서도 같은 결과를 받습니다.
+- `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, 종류 `kind`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열, 제한 없는 한계는 문자열 `"inf"`·`"-inf"`), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모·차수 `order`·직접 전달 여부 `directFeedthrough`)를 반환합니다. 사용처는 JSON Pointer입니다. `apply.layout`에서도 같은 결과를 받습니다.
 - 숫자 변수(`number`)에는 SI 계산값 `value`가 있습니다. s-수식 변수(`transfer`)에는 `value`가 없고 분모 최고차항을 1로 맞춘 내림차순 `numerator`·`denominator`, 분모 차수 `order`, `syntax`가 있습니다. [벅 예제](../../examples/buck-s-variables.litzsim)의 `Gc`는 `[0.02,50]`과 `[1,0]`으로 표시됩니다. `{"op":"setVariable","name":"Gc","value":"Kp + Ki/s"}`와 `{"op":"setParameter","id":"TF1","key":"expression","value":"Gc*Gf"}`처럼 원식을 전달합니다.
 - 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`와 `arguments` 배열의 원소는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`, 접미사와 단위 포함), `name`(`name`), `pi`, `s`, `negate`, `binary`(`operator`, `**`는 `^`로 표시), `call`(원본 함수명 `name`과 순서대로 나열한 `arguments`)입니다. `sqrt`도 `call`로 반환합니다. `tf` 노드의 `numerator`와 `denominator`는 각 계수의 노드 인덱스 배열입니다. 변수 참조는 `name`으로 남습니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때는 `{"op":"renameVariable","name":"f_c","newName":"corner"}`를 씁니다. 같은 범위에서 이 변수를 쓰는 소자 값, 다른 변수의 식, 전달함수의 식과 계수, 수식 블록에서 이름만 바뀝니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
@@ -44,6 +44,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `expression.reason` | 뜻 | 가리키는 범위 |
 | --- | --- | --- |
 | `undefinedVariable` | 정의되지 않은 변수 또는 수식 블록의 이름 | 그 이름 |
+| `infinityNotAllowed` | `inf`를 쓸 수 없는 자리. [PI·리미터·적분기의 한계](file-format.md#제한-없는-한계)에 단독으로만 씀 | `inf` |
+| `finiteLimitRequired` | 되감기 적분기의 한계가 무한대. 먼저 숫자로 정할 한계를 `message`에 모두 표시 | 한계 전체 |
 | `cycle` | 순환 참조 | 순환을 만드는 이름(`chain`도 함께 옴) |
 | `unknownFunction` | 모르는 함수 | 함수 이름 |
 | `argumentCount` | 함수 인자 수가 맞지 않음 | 함수 이름부터 닫는 괄호까지 |
@@ -93,7 +95,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `rotateGroup` | `ids` (소자 ID 배열, 하나 이상). 소자의 위치와 자세를 묶음 중심에서 시계 방향으로 90° 돌립니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
 | `mirrorGroup` | `ids` (소자 ID 배열, 하나 이상), `axis` (`horizontal` 좌우, `vertical` 상하). 소자의 위치와 자세를 묶음 중심을 지나는 축을 기준으로 뒤집습니다. |
-| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
+| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, [PI·적분기·리미터의 한계](file-format.md#제한-없는-한계)는 `"-inf"`·`"inf"`도 가능, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
 | `setVariable` | `name`, `value`(숫자 또는 수식 문자열) |
 | `renameLabelGroup` | 기준 라벨 `id`, 새 이름 `text`. 기준 라벨과 이름이 같은 라벨을 모두 바꿉니다. 이름 비교 시 양끝 공백을 제거하고 유니코드 소문자로 변환합니다. |
 | `renameVariable` | 현재 `name`, 새 `newName`. 새 이름은 영문자나 밑줄로 시작하고 영문자·숫자·밑줄만 씁니다. 현재 이름이 없거나 새 이름이 이미 쓰이거나 [예약어](file-format.md#변수와-수식)이면 거절합니다. 새 이름이 단위 또는 수식 블록의 지역 이름과 겹쳐 모호해지는 식은 오류의 `path`에서 확인합니다. |
@@ -259,7 +261,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v25 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v26 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 

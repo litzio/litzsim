@@ -756,6 +756,14 @@ export function subcircuitFailureText(failure) {
 }
 
 export function expressionProblem(failure) {
+  if (failure.expression?.reason === "infinityNotAllowed") {
+    return "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+  }
+  if (failure.expression?.reason === "finiteLimitRequired") {
+    const [limits] = /(?<=set ).+(?= to)/.exec(failure.message);
+    const names = { min: "하한", max: "상한", "min and max": "하한과 상한" }[limits];
+    return `되감기에는 유한한 하한과 상한이 필요합니다. ${names}을 먼저 숫자로 바꾸세요.`;
+  }
   const match = /^(.+) cannot use s-expression (\w+)$/.exec(failure.message);
   if (match) {
     const [, context, name] = match;
@@ -990,6 +998,7 @@ export function coreCall(invoke) {
       error.relatedIds = response?.error?.relatedIds;
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;
+      error.expression = response?.error?.expression;
       error.uses = response?.error?.uses;
       error.phaseMarginRange_deg = response?.error?.phaseMarginRange_deg;
       error.paths = response?.error?.paths;
