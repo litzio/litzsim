@@ -2,6 +2,7 @@ import { formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun, RUN_POLL_MS } from "./run-progress.js";
 import { ownEntry } from "./subcircuits.js";
+import { clockTargetName } from "./clock-inputs.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
@@ -614,6 +615,8 @@ export function clockProperty(part, symbol, inherited) {
     modes: choices.modes,
     clock: part.parameters[choices.key] ?? null,
     inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
+    // PWM timings a definition can offer through a new clock input when its sheet has no PWM.
+    newInputModes: choices.required ? ["pwm", "pwmSoc"] : part.type === "pi" ? ["pwm", "pwmIsr"] : ["pwm"],
   };
 }
 
@@ -630,6 +633,10 @@ const POSITION_LABELS = {
   offCenter: "PWM 꺼짐 구간 중앙",
 };
 const REFERENCE_LABELS = { pwmSoc: "기준 디지털 PWM", pwmIsr: "기준 디지털 PWM" };
+
+export function timingLabel(mode) {
+  return TIMING_LABELS[mode];
+}
 
 /** The timing list entry a clock mode belongs to. */
 export function clockTiming(mode) {
@@ -681,11 +688,11 @@ function unitValue(value, unit) {
 function clockDescription(clock) {
   switch (clock.mode) {
     case "fixed": return `고정 ${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase_deg}°`;
-    case "pwm": return `${clock.pwm} 위치 ${clock.position}`;
-    case "onCenter": return `${clock.pwm} 켜짐 구간 중앙`;
-    case "offCenter": return `${clock.pwm} 꺼짐 구간 중앙`;
-    case "pwmSoc": return `${clock.pwm} SOC`;
-    case "pwmIsr": return `${clock.pwm} ISR`;
+    case "pwm": return `${clockTargetName(clock.pwm)} 위치 ${clock.position}`;
+    case "onCenter": return `${clockTargetName(clock.pwm)} 켜짐 구간 중앙`;
+    case "offCenter": return `${clockTargetName(clock.pwm)} 꺼짐 구간 중앙`;
+    case "pwmSoc": return `${clockTargetName(clock.pwm)} SOC`;
+    case "pwmIsr": return `${clockTargetName(clock.pwm)} ISR`;
   }
 }
 
@@ -736,12 +743,18 @@ export function failureText(failure) {
 
 // An edit refused because a part would lose the PWM its sampling follows.
 function clockFailureText({ reason, targetId: id, relatedIds = [] }) {
-  const related = relatedIds.join(", ");
+  const related = relatedIds.map(clockTargetName).join(", ");
   switch (reason) {
+    case "clockTargetMissing":
+      return `${id}의 샘플링 기준 PWM을 찾을 수 없습니다: ${related}`;
+    case "clockTargetKind":
+      return `${id}의 샘플링 기준으로 쓸 수 없는 종류의 PWM입니다: ${related}`;
+    case "clockInputKind":
+      return `디지털 PWM과 일반 PWM은 같은 시계 입력을 함께 쓸 수 없습니다: ${id}, ${related}`;
     case "clockInUse":
       return `${id}에 샘플링을 맞춘 소자가 있어 지울 수 없습니다. 먼저 이 소자들의 샘플링 기준을 바꾸세요: ${related}`;
     case "clockPasteTarget":
-      return `${id}의 샘플링 기준이 복사한 도면에만 있습니다. 다음 PWM도 함께 복사하세요: ${related}`;
+      return `${id}의 샘플링 기준이 복사한 도면에만 있습니다. 이 도면에 대신 따를 PWM이 없으니 다음 PWM도 함께 복사하세요: ${related}`;
     case "missingClockInput":
       return `${id} 블록에 샘플링 기준 PWM을 지정해야 합니다. 블록 안에서 쓰는 소자: ${related}`;
     default:
@@ -788,6 +801,8 @@ export function subcircuitFailureText(failure) {
 }
 
 export function expressionProblem(failure) {
+  const clock = clockFailureText(failure);
+  if (clock) return clock;
   if (failure.expression?.reason === "infinityNotAllowed") {
     return "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
@@ -1047,6 +1062,7 @@ export function coreCall(invoke) {
       error.reason = response?.error?.reason;
       error.expected = response?.error?.expected;
       error.relatedIds = response?.error?.relatedIds;
+      error.validClockTargets = response?.error?.validClockTargets;
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;
       error.expression = response?.error?.expression;

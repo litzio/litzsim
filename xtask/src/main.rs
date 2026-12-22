@@ -165,6 +165,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "tuning-map.jsx",
         "tuning-map.js",
         "step-response.js",
+        "clock-inputs.js",
         "compensator.js",
         "compensator.jsx",
         "part-tile.jsx",
