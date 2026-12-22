@@ -592,12 +592,20 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
             let source = part.parameters["expression"].as_str()?.trim();
             return (source.len() <= 24).then(|| source.to_owned());
         }
-        Constant => {
-            let value = part.parameters["value"].as_f64().expect("validated value");
+        Constant | Gain => {
+            let key = if part.kind == Gain { "gain" } else { "value" };
+            let value = part.parameters[key].as_f64().expect("validated value");
             return Some(if value == 0.0 {
                 "0".into()
-            } else if (0.001..10000.0).contains(&value.abs()) {
-                format!("{value:.3}")
+            } else if (1000.0..10000.0).contains(&value.abs()) {
+                format!("{value:.0}")
+            } else if (0.001..1000.0).contains(&value.abs()) {
+                let decimals = [0.01, 0.1, 1.0, 10.0, 100.0]
+                    .iter()
+                    .filter(|&&threshold| value.abs() < threshold)
+                    .count()
+                    + 1;
+                format!("{value:.decimals$}")
                     .trim_end_matches('0')
                     .trim_end_matches('.')
                     .to_owned()
@@ -631,9 +639,9 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         SignalVoltage | SignalCurrent | VariableResistor | Ground | Diode | Nmos
         | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
         | VoltageSensor | CurrentSensor | Step | Ramp | Multiply | Divide | Atan2 | Sum
-        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-        | Limiter | Integrator | Pi | TransferFunction | AcInjection | Not | Sin | Cos | Port
-        | InputPort | OutputPort | Subcircuit => return None,
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Limiter
+        | Integrator | Pi | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => return None,
     };
     let value = part.parameters[key].as_f64().expect("validated parameter") * scale;
     let (number, prefix) = match value.abs() {

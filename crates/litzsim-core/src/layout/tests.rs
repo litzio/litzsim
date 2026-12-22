@@ -2070,6 +2070,15 @@ fn constant_value_labels_format_dimensionless_values() {
         (json!(1.0), "1"),
         (json!(-2.5), "-2.5"),
         (json!(0.005), "0.005"),
+        (json!(0.0025), "0.0025"),
+        (json!(0.001234), "0.001234"),
+        (json!(0.0123456), "0.01235"),
+        (json!(0.123456), "0.1235"),
+        (json!(12.3456), "12.35"),
+        (json!(123.456), "123.5"),
+        (json!(1234.5), "1234"),
+        (json!(1234.6), "1235"),
+        (json!(9999.9), "10000"),
         (json!(-0.001), "-0.001"),
         (json!(1200.0), "1200"),
         (json!(0.0005), "5e-4"),
@@ -2079,13 +2088,16 @@ fn constant_value_labels_format_dimensionless_values() {
         (json!("command / 2"), "2.5"),
     ] {
         fixture["parts"]["CONST1"]["parameters"]["value"] = value.clone();
+        fixture["parts"]["GAIN1"]["parameters"]["gain"] = value.clone();
         let doc = document(&fixture);
         let drawing = layout(&doc);
-        let label = drawing
-            .labels
-            .iter()
-            .find(|label| label.part_id == "CONST1" && matches!(label.kind, LabelKind::Value))
-            .expect("constant block has a value label");
-        assert_eq!(label.text, expected, "value {value}");
+        for id in ["CONST1", "GAIN1"] {
+            let label = drawing
+                .labels
+                .iter()
+                .find(|label| label.part_id == id && matches!(label.kind, LabelKind::Value))
+                .expect("block has a value label");
+            assert_eq!(label.text, expected, "{id} value {value}");
+        }
     }
 }
