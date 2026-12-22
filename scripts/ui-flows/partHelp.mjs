@@ -51,6 +51,13 @@ export async function run(page, work, log, expect, evidence) {
   await expect(help).toHaveCount(0);
   await expect(question, "Esc 뒤 초점").toBeFocused();
 
+  // A quick Esc arrives while the focus is still on the button, before the popover takes it.
+  await question.click();
+  await expect(help).toBeVisible();
+  await question.dispatchEvent("keydown", { key: "Escape" });
+  await expect(help, "?에 초점이 있을 때의 Esc").toHaveCount(0);
+  await expect(question, "Esc 뒤에도 남는 선택").toBeVisible();
+
   await question.click();
   await expect(help).toBeVisible();
   await part("GAIN1").click();

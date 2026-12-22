@@ -2574,6 +2574,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       togglePanel(panel);
       return;
     }
+    if (helpOpen && event.key === "Escape") {
+      // The help may not hold the focus yet. Esc closes it and keeps the selection.
+      setHelpOpen(null);
+      return;
+    }
     if (!sheet || activePartEdit.current || ownsEditingKeys(event.target)) return;
     if (event.key === " " && event.target.closest("button")) return;
     if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-panel-resize], [data-left-view='variables'], [data-left-view='measurements'], [data-left-view='sweep'], [data-left-view='ac']"))
