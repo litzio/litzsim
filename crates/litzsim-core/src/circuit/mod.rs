@@ -376,12 +376,15 @@ impl Caption {
 
     /// Network labels keep their text, and parts without a value label have
     /// no value to hide.
-    fn check(self, id: &str, kind: PartKind) -> Result<(), Error> {
-        let supported = match self {
+    fn supported(self, kind: PartKind) -> bool {
+        match self {
             Self::Name => kind != PartKind::Label,
             Self::Value => part_catalog::has_value_label(kind),
-        };
-        if supported {
+        }
+    }
+
+    fn check(self, id: &str, kind: PartKind) -> Result<(), Error> {
+        if self.supported(kind) {
             return Ok(());
         }
         let message = match self {
@@ -413,6 +416,17 @@ impl Part {
         caption.check(id, self.kind())?;
         *self.caption_mut(caption) = (!show).then_some(false);
         Ok(())
+    }
+
+    /// Change a run copy's part kind. Captions are display only, so drop
+    /// those the new kind cannot hold instead of failing validation.
+    pub(crate) fn change_kind(&mut self, kind: PartKind) {
+        self.kind = kind.into();
+        for caption in Caption::ALL {
+            if !caption.supported(kind) {
+                *self.caption_mut(caption) = None;
+            }
+        }
     }
 
     fn validate_captions(&self, id: &str, kind: PartKind) -> Result<(), Error> {
