@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { button, checkTrace, chooseFile, chooseRun, openRuns, runAgain, runPicker, start, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, chooseFile, chooseRun, clickToClose, openRuns, runAgain, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "파형 탭을 새 창으로 옮기고 주 창으로 돌려보내기";
 export const expected = "설정을 읽는 동안 눌러도, 저장 항목 128개가 찬 설치본에서도 새 창과 주 창에 그래프·커서·고른 이전 실행이 이어지고, 저장하지 못하면 한 번 알린다";
@@ -55,9 +55,7 @@ export async function run(page, work, log, expect) {
 
   async function moveBack(popup, name) {
     await popup.getByRole("tab", { name, exact: true }).click({ button: "right" });
-    const closed = popup.waitForEvent("close");
-    await popup.getByRole("menuitem", { name: "주 창으로 돌려보내기" }).click();
-    await closed;
+    await clickToClose(popup.getByRole("menuitem", { name: "주 창으로 돌려보내기" }));
     const wave = page.getByRole("tabpanel", { name });
     await expect(runPicker(wave)).toBeVisible();
     await page.waitForTimeout(1500);
