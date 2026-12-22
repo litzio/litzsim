@@ -2128,6 +2128,9 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   // Polling the same failed run gives the same IDs; a new run drops the old run's cards.
   assert.deepEqual(editorNotices(null, { ...failed }, warning).map(card => card.id), ["start:r1", "fail:r1"]);
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);
+  assert.deepEqual(editorNotices(null, { ...failed, state: "canceled", interrupted: "lost" }, null),
+    [{ id: "lost:r1", message: "lost", severity: "error" }]);
+  assert.equal(failureText({ code: "coreStopped", message: "계산 프로그램이 종료되었습니다." }), "계산 프로그램이 종료되었습니다.");
   assert.deepEqual(editorNotices(null, null, null), []);
   assert.ok(editorNotices(first, failed, warning).every(card => card.id && card.message));
 

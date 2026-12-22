@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { editorRequest } from "./compensator.jsx";
 import { fileName, postSignal, watchCircuitRevision } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
-import { RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
+import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
 import { stepTrace } from "./step-response.js";
 import { applicable, concise, goalLabel, hz, longerStep, mapReason, mapTrace, nearby, stageLabel } from "./tuning-map.js";
 
@@ -55,7 +55,7 @@ export function MapOrStep(props) {
         const result = await adapter.call("readMap", { file }, () => live);
         if (!live) return;
         setError(null);
-        setMap(result.map ?? null);
+        setMap(result.map ? { ...result.map, at: Date.now() } : null);
         if (result.map && !result.map.result.done) timer = setTimeout(read, RUN_POLL_MS);
       } catch (e) { if (live) setError(e); }
     }
@@ -102,7 +102,7 @@ function MapView({ map, adapter, ui, file, Charts, reload }) {
   const longer = longerStep(result);
   const locked = busy || !done || !revision.editor || !revision.value;
   const display = useRunDisplay({ runId: mapId, state: result.state,
-    timing: { revealAt: map.started + RUN_REVEAL_MS } }, busy);
+    timing: { revealAt: map.started + RUN_REVEAL_MS, at: map.at } }, busy);
   async function command(task) {
     if (busy) return;
     setBusy(true);
@@ -169,6 +169,7 @@ function MapView({ map, adapter, ui, file, Charts, reload }) {
       </div>
       <div style={{ ...line, paddingBlock: "var(--space-2)", color: muted }} role="status">
         <strong>{stageLabel(result)}</strong>
+        {display.late && <span>{lateText}</span>}
         {done && cells.total > 0 && <span>후보 {cells.completed}/{cells.total}{cells.unavailable > 0 && " · 계산 불가 " + cells.unavailable}</span>}
         {done && elapsedLabel(map.elapsed)}
         {result.measured && <span>실측 교차 {result.measured.gainCrossover_Hz == null ? "없음" : hz(result.measured.gainCrossover_Hz)} · 위상 여유 {margin(result.measured, true)} · 이득 여유 {margin(result.measured)}</span>}

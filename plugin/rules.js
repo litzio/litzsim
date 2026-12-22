@@ -715,7 +715,8 @@ export function sourcePreviewRequest(document, partId) {
 /** The text a card shows for a core or Host failure; never empty. */
 export function failureText(failure) {
   const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
-  const diagnostic = [failure?.code, failure?.targetId, message].filter(Boolean).join(": ");
+  const code = failure?.code !== CORE_STOPPED && failure?.code;
+  const diagnostic = [code, failure?.targetId, message].filter(Boolean).join(": ");
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
@@ -822,7 +823,8 @@ export function runInProgressText(failure, file) {
 
 /** Cards of the editor: its error, then the shown run's start warning and failure (one each per run). */
 export function editorNotices(error, run, start) {
-  const failed = run?.state === "failed" && run.error
+  const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
+    : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
   return [error, run && start?.id === `start:${run.runId}` ? start : null, failed].filter(Boolean);
 }
@@ -986,7 +988,12 @@ export const OPEN_CIRCUIT_ACTION = "open-circuit";
 
 const text = value => typeof value === "string" && value.length > 0;
 
-// Only repeat status reads. A lost reply to a command does not mean it was rejected.
+/** The core that ran a job, or was asked for one, is gone. The message says how and what was lost. */
+export const CORE_STOPPED = "coreStopped";
+
+// Only repeat status reads whose Host call itself broke, as when Litzio aborts the request.
+// A lost reply to a command does not mean it was rejected. A core that ended is an answer
+// (CORE_STOPPED), never repeated here.
 const statusReads = new Set(["status", "batchStatus", "readSweep", "readAcSweep", "readStep", "readMap"]);
 const STATUS_ATTEMPTS = 3;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));

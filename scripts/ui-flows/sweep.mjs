@@ -32,7 +32,7 @@ export async function run(page, work, log, expect) {
 
   const table = panel.getByRole("table", { name: "스윕 결과" });
   const cell = (row, column) => table.getByRole("row").nth(row).getByRole("cell").nth(column);
-  const finished = circuit.getByText(/^(스윕 완료|스윕 중지됨|스윕 확인 불가|\d+개 실패)$/);
+  const finished = circuit.getByText(/^(스윕 완료|스윕 중지됨|스윕 확인 불가|스윕 중단됨|\d+개 실패)$/);
   await finished.waitFor({ timeout: 60_000 });
   await expect(finished, "스윕 종료 상태").toHaveText("스윕 완료", { timeout: 0 });
   // Columns: value, average, ripple, state, waveform. 5 V drives 2.5 A through 2 Ω and 1.25 A through 4 Ω.

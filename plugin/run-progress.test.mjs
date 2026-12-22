@@ -18,6 +18,14 @@ test("starting a run preserves the execute label until the stop action is armed"
   assert.equal(runDisplay(reported, 1320, true).announcement, "중지하는 중");
 });
 
+test("a run says its status is late only while it has gone three seconds without one", () => {
+  const run = observeRun(null, sample(0.5), 2000);
+  assert.equal(runDisplay(run, 4999).late, false);
+  assert.equal(runDisplay(run, 5000).late, true);
+  assert.equal(runDisplay(observeRun(run, sample(0.5), 5000), 5001).late, false);
+  assert.equal(runDisplay(observeRun(run, sample(2, "completed"), 5000), 9000).late, false);
+});
+
 test("command, circuit switch and click burst gates prevent duplicate start or accidental stop", () => {
   const action = overrides => runAction({ run: null, now: 1000, lockedUntil: 0, ...overrides });
   assert.equal(action({}), "start");
