@@ -146,7 +146,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId, tuningId, acMarkers,
+  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, acMarkers,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -162,7 +162,7 @@ export function Schematic({
     let live = true;
     if (document.fonts?.status === "loading") document.fonts.ready.then(() => { if (live) fitLabels(group); });
     return () => { live = false; };
-  }, [labelKey, showNames, zoom]);
+  }, [labelKey, showNames, showValues, zoom]);
   const blocked = check && !check.ok;
   const area = check?.sceneArea;
   const cross = area && area.min.map((n, i) => (n + area.max[i]) / 2);
@@ -199,9 +199,11 @@ export function Schematic({
   const symbols = React.useMemo(() => layout.symbols.map(symbol => <g key={symbol.id} opacity={symbol.state ? 0.47 : undefined}>
     <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} />
   </g>), [symbolKey, styleKey]);
-  const texts = React.useMemo(() => layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
+  // The view switches hide part names and values. Net label text, terminal names and polarity stay.
+  const shown = label => label.kind === "id" ? showNames || tagInk.has(label.partId) : showValues || label.kind !== "value";
+  const texts = React.useMemo(() => layout.labels.filter(shown)
     .map(label => <Label key={label.id} label={label} tagInk={states.get(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />),
-    [labelKey, styleKey, showNames]);
+    [labelKey, styleKey, showNames, showValues]);
   // Selection, pointer feedback and confirmation can share the same core drawing.
   const ink = React.useMemo(() => <>
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
@@ -287,8 +289,8 @@ export function Schematic({
     {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
     {tuningId && layout.symbols.filter(s => s.id === tuningId).map(symbol => {
       const box = boxProps(symbol.bounds, 9);
-      if (showNames) for (const label of layout.labels) {
-        if (label.partId !== tuningId) continue;
+      for (const label of layout.labels) {
+        if (label.partId !== tuningId || !shown(label)) continue;
         const extra = Math.max(0, box.y - label.bounds.min[1] + 3);
         box.y -= extra;
         box.height += extra;

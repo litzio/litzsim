@@ -10,7 +10,7 @@ import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircui
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
-  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
+  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
@@ -385,6 +385,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
   const [showNames, setShowNames] = useState(true);
+  const [showValues, setShowValues] = useState(true);
   const [showRecording, setShowRecording] = useState(false);
   const [recordingHover, setRecordingHover] = useState(null);
   const recordings = useMemo(() => sheet && recordedParts(sheet), [sheet]);
@@ -2307,6 +2308,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     else if (event.ctrlKey && !event.metaKey && event.shiftKey && !event.altKey && event.code === "Semicolon") {
       if (!event.repeat) setShowNames(show => !show);
     }
+    else if (event.ctrlKey && !event.metaKey && event.shiftKey && !event.altKey && event.code === "Quote") {
+      if (!event.repeat) setShowValues(show => !show);
+    }
     else if (event.key === "Home" || (modifier && key === "0")) fitAll();
     else if (!modifier && (event.key === "+" || event.key === "=")) zoomCenter(ZOOM.step);
     else if (!modifier && event.key === "-") zoomCenter(1 / ZOOM.step);
@@ -2502,6 +2506,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, group: "delete", danger: true, visible: selectedCount > 0, disabled: busy, run: () => { setMenuWire(null); edit(deleteSelection(selected)); } },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
+    { id: "values", label: `값 표시 (${VALUE_VIEW_SHORTCUT})`, icon: <span aria-label={showValues ? "켜짐" : "꺼짐"}>{showValues ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowValues(show => !show) },
     { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
     // The run lookup can finish after the menu opens. Keep the editing actions in place.
     ...signalActions(sameFile(waveMenu?.file, file) ? waveMenu : null,
@@ -2647,7 +2652,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
-                  hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
+                  hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} showValues={showValues} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
                   yielding={pendingYield?.changes.filter(c => c.scope === (sheet.scope ?? null)).map(c => c.netId)}
                   preview={preview} ghost={ghost} suggestion={check ? null : suggestion}

@@ -48,6 +48,7 @@ export function partStateShortcut(event, actions) {
 
 export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
 export const NAME_VIEW_SHORTCUT = "Ctrl+Shift+;";
+export const VALUE_VIEW_SHORTCUT = "Ctrl+Shift+'";
 export const RECORDING_QUANTITIES = {
   voltage: { label: "전압", tag: "V" },
   current: { label: "전류", tag: "I" },

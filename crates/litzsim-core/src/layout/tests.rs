@@ -2101,3 +2101,97 @@ fn constant_value_labels_format_dimensionless_values() {
         }
     }
 }
+
+fn value_label<'a>(drawing: &'a Layout<'_>, id: &str) -> Option<&'a str> {
+    drawing
+        .labels
+        .iter()
+        .find(|label| label.part_id == id && matches!(label.kind, LabelKind::Value))
+        .map(|label| label.text.as_str())
+}
+
+#[test]
+fn unit_value_labels_use_si_prefixes_and_four_significant_digits() {
+    let mut fixture: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/boost-dcm.litzsim")).unwrap();
+    for (id, key, value, expected) in [
+        ("C1", "capacitance_F", json!(2.2e-9), "2.2 nF"),
+        ("C1", "capacitance_F", json!(4.7e-9), "4.7 nF"),
+        ("C1", "capacitance_F", json!(470e-12), "470 pF"),
+        ("C1", "capacitance_F", json!(22e-9), "22 nF"),
+        ("C1", "capacitance_F", json!(1e-15), "1e-15 F"),
+        ("R1", "resistance_ohm", json!(999.96e3), "1 MΩ"),
+        ("R1", "resistance_ohm", json!(12345.6), "12.35 kΩ"),
+        ("R1", "resistance_ohm", json!(1.5e12), "1.5e12 Ω"),
+        ("V1", "voltage_V", json!(-0.0022), "-2.2 mV"),
+        ("V1", "voltage_V", json!(-999.96), "-1 kV"),
+        ("V1", "voltage_V", json!(0.0), "0 V"),
+    ] {
+        let mut fixture = fixture.clone();
+        fixture["parts"][id]["parameters"][key] = value.clone();
+        let doc = document(&fixture);
+        assert_eq!(
+            value_label(&layout(&doc), id),
+            Some(expected),
+            "{id} {value}"
+        );
+    }
+    fixture["parts"]["Q1"]["parameters"]["onResistance_ohm"] = json!(0.01);
+    fixture["parts"]["D1"]["parameters"] =
+        json!({"forwardVoltage_V": 0.7, "onResistance_ohm": 0.05});
+    let doc = document(&fixture);
+    let drawing = layout(&doc);
+    assert_eq!(value_label(&drawing, "Q1"), Some("10 mΩ"));
+    assert_eq!(value_label(&drawing, "D1"), Some("700 mV 50 mΩ"));
+}
+
+#[test]
+fn control_value_labels_show_each_blocks_distinguishing_values() {
+    let fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ))
+    .unwrap();
+    let doc = document(&fixture);
+    let drawing = layout(&doc);
+    for (id, expected) in [
+        // Limits that use variables show the calculated values.
+        ("I_REF", Some("[0.25, 4]")),
+        ("PI_I", Some("0.262+823/s")),
+        ("LOAD", Some("2.5→1.667 @6 ms")),
+        ("REF", Some("2500/s")),
+        ("ZOH_V", Some("PWM @0")),
+        ("ZOH_I", Some("PWM on-center")),
+        // A unit gain and a signal-controlled resistor carry no value.
+        ("VS", None),
+        ("CS", None),
+        ("VR1", None),
+        ("D1", None),
+        ("Q1", None),
+    ] {
+        assert_eq!(value_label(&drawing, id), expected, "{id}");
+    }
+
+    let mut fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-transfer-function.litzsim"
+    ))
+    .unwrap();
+    let doc = document(&fixture);
+    // The stored first-order lead-lag needs more than one short line.
+    assert_eq!(value_label(&layout(&doc), "TF1"), None);
+    let parts = &mut fixture["parts"];
+    parts["TF1"]["parameters"] = json!({"expression": "1/(100u*s+1)"});
+    parts["VS"]["parameters"]["gain"] = json!(0.5);
+    parts["PI"]["parameters"]["ki"] = json!(-20);
+    parts["CAR"]["parameters"]["phase_deg"] = json!(180);
+    let doc = document(&fixture);
+    let drawing = layout(&doc);
+    for (id, expected) in [
+        ("TF1", "1/(1e-4·s+1)"),
+        ("VS", "0.5"),
+        ("PI", "1-20/s"),
+        ("CAR", "100 kHz 180°"),
+        ("LIM", "[0.1, 0.9]"),
+    ] {
+        assert_eq!(value_label(&drawing, id), Some(expected), "{id}");
+    }
+}
