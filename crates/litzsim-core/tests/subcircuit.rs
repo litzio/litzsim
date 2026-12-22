@@ -724,7 +724,8 @@ fn folding_pieces_of_a_label_group_joins_them_at_one_port() {
 
 #[test]
 fn folding_everything_on_a_label_but_the_labels_keeps_each_example_connected() {
-    let examples = [
+    let mut folds = 0;
+    for example in [
         "buck-analog-open-loop",
         "buck-analog-pi",
         "buck-dual-loop",
@@ -734,9 +735,7 @@ fn folding_everything_on_a_label_but_the_labels_keeps_each_example_connected() {
         "digital-pwm-buck",
         "interleaved-buck",
         "pfc",
-    ];
-    let fold_groups = |example: &str| {
-        let mut folds = 0;
+    ] {
         let path = format!(
             "{}/../../examples/{example}.litzsim",
             env!("CARGO_MANIFEST_DIR")
@@ -753,12 +752,7 @@ fn folding_everything_on_a_label_but_the_labels_keeps_each_example_connected() {
                 folds += 1;
             }
         }
-        folds
-    };
-    let folds: usize = std::thread::scope(|scope| {
-        let runs = examples.map(|example| scope.spawn(move || fold_groups(example)));
-        runs.into_iter().map(|run| run.join().unwrap()).sum()
-    });
+    }
     assert!(folds > 20, "{folds}");
 }
 
