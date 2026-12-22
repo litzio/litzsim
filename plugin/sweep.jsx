@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { failureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
+import { CORE_STOPPED, failureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
@@ -180,7 +180,7 @@ export function useSweep(adapter, file, setError) {
         if (job.current !== state) return;
         setError(failureText(error));
         job.current = null;
-        setResult(old => ({ ...old, active: false, progress: null, lost: true }));
+        setResult(old => ({ ...old, active: false, progress: null, lost: error.code === CORE_STOPPED ? "중단됨" : "확인 불가" }));
       }
     }
     poll();
@@ -199,7 +199,7 @@ export function useSweep(adapter, file, setError) {
   const failures = result?.rows.filter(r => r.status === "failed").length;
   const stopped = result?.rows.some(r => r.status === "skipped" || r.status === "canceled");
   const status = result?.active ? { label: "완료 " + result.completed + " / " + result.values.length + " · 실행 중 " + result.running.length }
-    : result?.lost ? { label: "스윕 확인 불가", tone: "error" }
+    : result?.lost ? { label: "스윕 " + result.lost, tone: "error" }
     : stopped ? { label: "스윕 중지됨" }
     : failures ? { label: failures + "개 실패", tone: "error" }
     : { label: "스윕 완료", tone: "ok" };
@@ -362,7 +362,7 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           const id = r?.runId;
           const pruned = r?.runDirectoryReason === "pruned" || id && available && !available.has(id);
           const running = active && inProgress.has(i);
-          const state = pruned ? "정리됨" : r ? states[r.status] : running ? "실행 중" : result.lost ? "확인 불가" : "대기";
+          const state = pruned ? "정리됨" : r ? states[r.status] : running ? "실행 중" : result.lost || "대기";
           const picked = selected === i || running;
           return <tr key={i} aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
             style={{ cursor: "pointer", ...(picked && selectedStyle) }}>

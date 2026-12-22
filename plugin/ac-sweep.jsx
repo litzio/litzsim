@@ -42,6 +42,7 @@ export function useAcSweep(adapter, file) {
           { ...point, state: result.state, runId }, Date.now());
         if (progress && revealAt) progress.timing.revealAt = revealAt;
         setData({ file, result, point, progress });
+        if (result.interrupted?.length) setError({ message: result.interrupted });
         if (!initial || !result.done) postSignal(latest.current.channel, { type: "acUpdated", file });
         if (!result.done) timer = setTimeout(read, RUN_POLL_MS);
         if (reply.open) latest.current.openBode(file, true);
