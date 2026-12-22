@@ -1149,6 +1149,8 @@ fn apply_batch(
             next.0
                 .layout
                 .insert(fold.block.clone(), view.0.layout[&fold.block]);
+            view.check_joined(name, fold)
+                .map_err(|e| operation_failed(e, index))?;
             next.0.subcircuits = view.0.subcircuits;
             next.0.scope = view.0.scope;
             next.0.refresh_blocks();
