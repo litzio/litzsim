@@ -13,6 +13,7 @@ import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointStat
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
+import { circuitStates } from "./circuit-state.js";
 import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, readWaveFrame, sweepInterval, waveViewSession } from "./rules.js";
 
@@ -159,7 +160,7 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   assert.deepEqual(await list(), { ok: true, entries: [] });
   await Promise.all(paths.map(file => remember({ file })));
   const expected = paths.slice(2).reverse();
-  assert.deepEqual(values.get("recentCircuitPaths"), expected);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, expected);
 
   const [recent, reopened] = expected;
   rmSync(recent);
@@ -167,9 +168,9 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   assert.deepEqual(result.entries.map(entry => entry.file), expected.slice(1));
   assert.equal(result.entries[0].folder, path.basename(folder));
   assert.ok(Number.isFinite(result.entries[0].modified));
-  assert.deepEqual(values.get("recentCircuitPaths"), [reopened, paths[0], ...expected.slice(2)]);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, [reopened, paths[0], ...expected.slice(2)]);
   await remember({ file: paths[1], from: reopened });
-  assert.deepEqual(values.get("recentCircuitPaths"), [paths[1], paths[0], ...expected.slice(2)]);
+  assert.deepEqual(values.get("recentCircuitPaths").paths, [paths[1], paths[0], ...expected.slice(2)]);
   if (process.platform === "win32") {
     const alias = paths[0].toUpperCase().replaceAll("\\", "/");
     const original = (await list()).entries.find(entry => entry.file === paths[0]);
@@ -225,16 +226,20 @@ test("a rename cannot overwrite a newer view from the open waveform", { timeout:
   const storage = {
     get: async key => kept.get(key),
     async set(key, value) {
-      if (block && value.file === to && label(value.view) === "saved A") {
+      const entry = value.circuits?.find(item => item.file === to);
+      if (block && entry && label(entry.view) === "saved A") {
         block.entered.resolve();
         await block.release.promise;
       }
-      kept.set(key, value);
+      kept.set(key, structuredClone(value));
     },
     delete: async key => kept.delete(key),
   };
   const host = await activate({ storage });
-  const move = (from, to) => host.operations.moveWaveView({ from, to });
+  const call = coreCall((operation, input) => host.operations[operation](input));
+  const move = (from, to) => call("moveWaveView", { from, to });
+  // What a restarted Host would read: the storage alone.
+  const stored = file => circuitStates(storage).readView(file);
   t.after(async () => {
     block?.release.resolve();
     await host.dispose();
@@ -243,26 +248,28 @@ test("a rename cannot overwrite a newer view from the open waveform", { timeout:
   for (const editorFirst of [true, false]) {
     block = null;
     kept.clear();
-    const live = waveViewSession(storage, from);
+    const live = waveViewSession(call, from);
     await live.save(view("saved A"));
-    await waveViewSession(storage, to).save(view("old B"));
+    await circuitStates(storage).saveView(to, view("old B"));
     block = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-    const first = editorFirst ? move(from, to) : live.relocate(to, move);
+    const first = editorFirst ? move(from, to) : live.relocate(to);
     await block.entered.promise;
 
-    const wave = editorFirst ? live.relocate(to, move) : first;
+    const wave = editorFirst ? live.relocate(to) : first;
     const saving = wave.save(view("live A"));
     const editor = editorFirst ? first : move(from, to);
     await Promise.resolve();
-    assert.equal(label(await waveViewSession(storage, to).restore()), "old B");
+    assert.equal(label(await stored(to)), "old B");
     block.release.resolve();
 
     await editor;
     assert.equal(await saving, true);
-    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
+    assert.equal(label(await stored(to)), "live A");
+    assert.equal(label((await waveViewSession(call, to).restore()).view), "live A");
     await move(from, to);
-    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
-    assert.equal(await waveViewSession(storage, from).restore(), null);
+    assert.equal(label(await stored(to)), "live A");
+    assert.equal(await stored(from), null);
+    assert.equal((await waveViewSession(call, from).restore()).view, null);
   }
 });
 

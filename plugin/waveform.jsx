@@ -10,7 +10,8 @@ import {
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
   matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
-  MAX_GRAPHS, newWaveGraph, removeWaveGraph, waveformRunSelection, waveTargets, waveTimeView, waveViewSession, waveViewSourceKey,
+  MAX_GRAPHS, circuitResult, newWaveGraph, removeWaveGraph, waveformRunSelection, waveTargets, waveTimeView, waveViewSession,
+  waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -41,6 +42,10 @@ const AXIS_NAME = { left: "왼쪽", right: "오른쪽" };
 // The single entry of the run list when the result is a waveform file.
 const FILE_RUN = "file";
 const SAVE_VIEW_MS = 300;
+const VIEW_NOTICES = {
+  save: "파형 설정을 저장하지 못했습니다. 탭을 다시 열면 그래프 구성이 이어지지 않을 수 있습니다.",
+  read: "저장된 파형 설정을 읽지 못했습니다. 저장된 설정을 지키도록 이 탭의 그래프 구성은 저장하지 않습니다.",
+};
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const subtle = "var(--border-width) solid var(--id-color-border-subtle)";
@@ -894,6 +899,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // storage has answered; what the circuit screens last said about their circuits and runs.
   const [published, setResult] = useState(null);
   const [restored, setRestored] = useState(false);
+  // The remembered view was read, or the screen stopped waiting for it (see `VIEW_READ_WAIT_MS`).
+  const [viewSettled, setViewSettled] = useState(false);
+  const [viewNotice, setViewNotice] = useState(null);
   const [revision, setRevision] = useState(null);
   const [waveCircuit, setWaveCircuit] = useState(null);
   const [latestProgress, setProgress] = useState(null);
@@ -941,12 +949,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const viewState = useRef(null);
   const viewPath = waveOpen?.path ?? circuitFile;
   const viewFile = useRef(viewPath);
-  viewState.current ??= waveViewSession(adapter.storage, viewPath);
+  viewState.current ??= waveViewSession(adapter.call, viewPath);
   // Live drawing state, read by native input handlers between React renders.
   const live = useRef({
     sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, drag: null, width: 0, closed: false,
-    stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
+    stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null, restoredRun: null, viewNoticed: new Set(),
     drawFrame: null,
     extremes: new Map(), extremesThrough: new Map(), growingRanges: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
@@ -979,7 +987,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
   Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, tableCollapsed,
-    pointerOnAllGraphs, showCursorValues, timeStep, showEachTimeAxis });
+    pointerOnAllGraphs, showCursorValues, timeStep, showEachTimeAxis, choice });
   const targetsReady = Boolean(circuitFile && runs && graphsReady);
   Object.assign(live, { streaming, writtenTime, targetsReady });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
@@ -1014,7 +1022,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       setResult(pointer);
       setOpens(count);
       setProgress(current => progressAfterResult(current, pointer));
-    }, circuitFile);
+    }, circuitFile, circuitResult(adapter.call));
     receiveResult.current = session.receive;
     function onSignal(message) {
       const signal = readSignal(message);
@@ -1078,19 +1086,26 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       live.sourceKey = waveViewSourceKey(sourceAt(viewPath));
     }
     viewState.current = viewFile.current && circuitFile
-      ? viewState.current.relocate(circuitFile, (from, to) => adapter.call("moveWaveView", { from, to }))
-      : waveViewSession(adapter.storage, viewPath);
+      ? viewState.current.relocate(circuitFile)
+      : waveViewSession(adapter.call, viewPath);
     viewFile.current = viewPath;
     saveView();
-  }, [adapter.storage, viewPath, circuitFile, Boolean(waveOpen)]);
+  }, [adapter.call, viewPath, circuitFile, Boolean(waveOpen)]);
 
-  // The remembered graphs, time range and cursors, unless the user already works in this window.
+  // The remembered graphs, time range, cursors and run. The run list waits for them, so no
+  // graph can change before they arrive; a reply later than `VIEW_READ_WAIT_MS` still
+  // replaces what was shown meanwhile. A view that could not be read is never replaced.
   useEffect(() => {
     let open = true;
-    viewState.current.restore().then(stored => {
-      live.viewReady = true;
+    viewState.current.restore(() => { if (open) setViewSettled(true); }).then(({ status, view: stored }) => {
       if (!open) return;
+      setViewSettled(true);
       setGraphsReady(true);
+      if (status === "failed") {
+        noteView("read");
+        return;
+      }
+      live.viewReady = true;
       if (!stored) {
         if (live.viewDirty) saveView();
         return;
@@ -1112,36 +1127,57 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       setTableCollapsed(stored.tableCollapsed);
       setPointerOnAllGraphs(stored.pointerOnAllGraphs);
       setShowCursorValues(stored.showCursorValues);
+      restoreRun(stored.run);
     });
-    const root = rootRef.current;
-    const touches = ["pointerdown", "keydown", "wheel"];
-    touches.forEach(type => root.addEventListener(type, touchView, { capture: true, passive: true }));
+    // A window that closes (returned to the main window) runs no cleanup: send the waiting change now.
+    const flush = () => {
+      if (live.saveTimer === null) return;
+      clearTimeout(live.saveTimer);
+      writeView();
+    };
+    window.addEventListener("pagehide", flush);
     return () => {
       open = false;
-      touches.forEach(type => root.removeEventListener(type, touchView, { capture: true }));
-      // A change still waiting for its save is written now; the Host finishes it after the tab closes.
-      if (live.saveTimer !== null) {
-        clearTimeout(live.saveTimer);
-        writeView();
-      }
+      window.removeEventListener("pagehide", flush);
+      // A change still waiting for its save is written now; the plugin host finishes it after the tab closes.
+      flush();
     };
   }, []);
 
-  function touchView() {
-    viewState.current.touch();
+  /** One notice for each cause in this window; a later successful save removes the save notice. */
+  function noteView(cause) {
+    if (live.closed || live.viewNoticed.has(cause)) return;
+    live.viewNoticed.add(cause);
+    setViewNotice({ id: "view:" + cause, message: VIEW_NOTICES[cause], severity: "error" });
+  }
+
+  /** The run shown before the move, unless a newer run started since or it was deleted (see `chooseWaveformRun`). */
+  function restoreRun(run) {
+    if (!circuitFile || !run) return;
+    if (!live.runs) {
+      live.restoredRun = run;
+      return;
+    }
+    setChoice(previous => chooseWaveformRun(live.runs, {
+      current: { ...previous, file: circuitFile, ...run }, preferred: live.preferredRun, circuitFile, attemptId: live.attemptId,
+    }));
   }
 
   function writeView() {
     live.saveTimer = null;
+    const shown = circuitFile && sameFile(live.choice?.file, circuitFile) ? live.choice : null;
     viewState.current.save({
       graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
       sourceKey: live.sourceKey, view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
       cursorsOn: live.cursorsOn, cursor: live.cursor, tableCollapsed: live.tableCollapsed,
-      pointerOnAllGraphs: live.pointerOnAllGraphs, showCursorValues: live.showCursorValues,
+      pointerOnAllGraphs: live.pointerOnAllGraphs, showCursorValues: live.showCursorValues, run: shown,
+    }).then(stored => {
+      if (!stored) noteView("save");
+      else if (!live.closed) setViewNotice(notice => (notice?.id === "view:save" ? null : notice));
     });
   }
 
-  /** Remember the view shortly after its last change; nothing is written before the stored view was read. */
+  /** Remember the view shortly after its last change; nothing is written before the stored view was read, or after it could not be. */
   function saveView() {
     if (!live.viewReady) {
       live.viewDirty = true;
@@ -1156,7 +1192,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     // The first render has nothing of the user's to save.
     if (viewSaved.current) saveView();
     viewSaved.current = true;
-  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn, tableCollapsed, pointerOnAllGraphs, showCursorValues]);
+  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn, tableCollapsed, pointerOnAllGraphs, showCursorValues, choice]);
 
   // When its circuit tab stops relaying, a known run can still be read from the core.
   useEffect(() => {
@@ -1218,11 +1254,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
   const attemptId = circuitFile ? (attempt ?? result)?.runId : null;
+  Object.assign(live, { attemptId, preferredRun: result?.runId ?? FILE_RUN });
   // Refresh on admission, state changes and the first record (to obtain channels).
   const attemptKey = circuitFile && attempt?.runId
     ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
   useEffect(() => {
-    if ((!waveOpen && !restored) || !result) return;
+    if ((!waveOpen && !restored) || !viewSettled || !result) return;
     const request = ++live.request;
     const reading = result.waveFile
       ? adapter.call("waveInfo", { waveFile: result.waveFile }).then(info => [{
@@ -1238,8 +1275,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const selection = requestedRun.current;
       const requested = sameFile(selection?.file, circuitFile) ? selection : null;
       const started = attempt?.attempt?.at ?? attempt?.timing?.startedAt ?? result.at ?? 0;
+      const restoredRun = live.restoredRun;
+      live.restoredRun = null;
       setChoice(previous => chooseWaveformRun(list, {
-        current: circuitFile && sameFile(previous?.file, circuitFile) ? previous : null,
+        current: circuitFile && sameFile(previous?.file, circuitFile) ? previous
+          : circuitFile && restoredRun ? { file: circuitFile, ...restoredRun } : null,
         requested: requested?.at >= started ? requested.runId : null,
         preferred: result.runId ?? FILE_RUN, circuitFile, attemptId,
       }));
@@ -1252,7 +1292,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       if (!live.closed && request === live.request) fail(failure);
     });
     return () => { live.request += 1; };
-  }, [restored, publication, attemptKey, adapter]);
+  }, [restored, viewSettled, publication, attemptKey, adapter]);
 
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
@@ -1889,8 +1929,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   };
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
-  const toolbar = <div onPointerDownCapture={touchView} onKeyDownCapture={touchView} onChangeCapture={touchView}
-    style={hasSelection && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
+  const toolbar = <div style={hasSelection && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
     <div style={{ ...styles.toolbar, flex: "none", width: hasSelection && compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
       {hasSelection && (selected.waveFile
@@ -1989,7 +2028,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-wave-legend-label:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       [data-graph] canvas:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
     `}</style>
-    <ui.Notifications items={error ? [error] : []} />
+    <ui.Notifications items={[error, viewNotice].filter(Boolean)} />
     <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>
       {content}
       {(!runs || !run) && display.active && display.visible && <footer style={{ ...styles.status, marginTop: "auto" }}>
@@ -1999,7 +2038,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </ui.ScreenLayout>;
 
   if (!runs || !run) {
-    return frame(!restored ? <ui.Progress label="마지막 결과 읽기" />
+    return frame(!restored || !viewSettled ? <ui.Progress label="마지막 결과 읽기" />
       : !result ? <ui.EmptyState title="표시할 결과가 없습니다"
         description="회로 화면에서 [실행]을 누르면 완료된 결과가 이 화면에 나타나고, 다시 실행하면 새 결과로 바뀝니다. 탐색기에서 .litzwave 파일을 열어도 됩니다." />
         : !runs ? (error ? <ui.EmptyState title="결과를 읽을 수 없습니다" description={error.message}

@@ -20,7 +20,7 @@ import {
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, exampleGroups, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
-import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
+import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
 
@@ -1951,8 +1951,8 @@ test("signal aliases belong to each graph and survive session restore and a new 
   const first = renamePlotSignal(original, "  출력 전압  ");
   const second = renamePlotSignal(toggleSignalAxis(original), "커패시터");
   const storage = memoryStorage();
-  await waveViewSession(storage).save({ graphs: [{ signals: [first] }, { signals: [second] }] });
-  const restored = await waveViewSession(storage).restore();
+  await waveViewSession(stateCall(storage)).save({ graphs: [{ signals: [first] }, { signals: [second] }] });
+  const { view: restored } = await waveViewSession(stateCall(storage)).restore();
   const kept = keepSignals(restored.graphs, [{ name: "VC_V", unit: "V" }]);
   assert.deepEqual(kept.map(graph => graph.signals[0]), [first, second]);
   assert.deepEqual(kept.map(graph => plotSignalLabel(graph.signals[0])), ["출력 전압", "커패시터"]);
@@ -2232,13 +2232,13 @@ test("the remembered view falls back field by field, and a storage failure leave
 
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
-  assert.equal(await store.load(), null);
+  assert.deepEqual(await store.read(), { status: "none", view: null });
   const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
     collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variablesWidth: 510 };
   assert.deepEqual(viewSettings({ collapsedVariables: ["other"], showVariableNames: "yes" }), DEFAULT_VIEW);
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
-  assert.deepEqual(await store.load(), view);
+  assert.deepEqual(await store.read(), { status: "found", view });
   assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), Object.keys(DEFAULT_VIEW).sort());
   assert.deepEqual(viewSettings({ ...view, leftWidth: "280" }), { ...view, leftWidth: null });
   assert.deepEqual(viewSettings({ ...view, variablesWidth: -1 }), { ...view, variablesWidth: null });
@@ -2254,12 +2254,12 @@ test("the remembered view falls back field by field, and a storage failure leave
   assert.deepEqual(writes, [true, false]);
 
   const failing = viewStore({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
-  assert.equal(await failing.load(), null);
+  assert.deepEqual(await failing.read(), { status: "failed", view: null });
   assert.equal(await failing.save(view), false);
   assert.equal(await failing.save(view), false);
   // A Host that gives the screen no storage behaves the same way.
   const missing = viewStore(undefined);
-  assert.equal(await missing.load(), null);
+  assert.deepEqual(await missing.read(), { status: "failed", view: null });
   assert.equal(await missing.save(view), false);
 });
 
@@ -2435,15 +2435,16 @@ test("variable table edits preserve the source, preview SI values, and surface c
   assert.equal(undo.layout.variables.filter_cap.source, "100u/2");
 });
 
-test("a storage reply that arrives after the user started working does not rearrange the editor", async () => {
+test("a storage reply that arrives after the user started working does not rearrange the editor, and is not lost", async () => {
   const remembered = { ...DEFAULT_VIEW, leftView: "measurements", propertiesOpen: false, collapsedGroups: ["meters"], leftWidth: 320 };
   /** Storage whose read stays pending until `reply()`, like a slow Host. */
-  function slowStorage() {
+  function slowStorage(read = () => remembered) {
     let reply;
-    const pending = new Promise(resolve => { reply = () => resolve(remembered); });
+    const pending = new Promise((resolve, reject) => { reply = () => { try { resolve(read()); } catch (error) { reject(error); } }; });
     const writes = [];
     return { storage: { get: () => pending, set: async (key, value) => { writes.push(value); } }, reply, writes };
   }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
   // Nothing touched yet: the late reply is the view to show.
   const idle = slowStorage();
@@ -2464,21 +2465,36 @@ test("a storage reply that arrives after the user started working does not rearr
   assert.equal(await late, null);
   assert.equal(session.view.propertiesOpen, true);
   assert.deepEqual(typing.writes, []);
-  // The next change starts from what the user sees and is what gets remembered.
+  // The next change starts from what the user sees. It is saved over the remembered view, which a
+  // press alone does not replace: the next editor opens with the remembered panels and this change.
   assert.deepEqual(session.change(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, "control") })),
     { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  assert.deepEqual(typing.writes, [{ ...DEFAULT_VIEW, collapsedGroups: ["control"] }]);
+  await settle();
+  assert.deepEqual(typing.writes, [{ ...remembered, collapsedGroups: ["control"] }]);
 
-  // A panel change made before the reply wins over it as well.
+  // A panel change made before the reply wins over it as well, and goes out with the reply.
   const toggling = slowStorage();
   const changed = viewSession(toggling.storage);
   const dropped = changed.restore();
   changed.change(view => ({ leftView: toggleLeftView(view.leftView, "library") }));
+  await settle();
+  assert.deepEqual(toggling.writes, []);
   toggling.reply();
   assert.equal(await dropped, null);
   assert.equal(changed.view.leftView, null);
   assert.equal(changed.view.propertiesOpen, true);
+  await settle();
+  assert.deepEqual(toggling.writes, [{ ...remembered, leftView: null }]);
+
+  // A view that could not be read is never replaced by the defaults and a change.
+  const failing = slowStorage(() => { throw new Error("offline"); });
+  const unread = viewSession(failing.storage);
+  const failed = unread.restore();
+  failing.reply();
+  assert.equal(await failed, null);
+  assert.equal(unread.change(view => ({ leftView: toggleLeftView(view.leftView, "variables") })).leftView, "variables");
+  await settle();
+  assert.deepEqual(failing.writes, []);
 });
 
 // The Litzio screen channel as its contract describes it: a message reaches the other
