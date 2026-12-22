@@ -13,7 +13,7 @@ export async function run(page, work, log, expect) {
   await start(page, work, "새 회로…");
   const dialog = page.getByRole("dialog");
   const name = dialog.getByRole("textbox", { name: "새 파일 이름" });
-  const place = dialog.getByRole("combobox", { name: "위치" });
+  const place = shownFolder(dialog);
   const tools = page.getByRole("tabpanel", { name: /^circuit\.litzsim(?:,|$)/ });
   await button(tools, "새 회로…").click();
   await expect(name, "같은 폴더의 두 번째 새 회로 이름").toHaveValue("circuit-2");

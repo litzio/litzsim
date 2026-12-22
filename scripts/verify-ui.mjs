@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { affectedFlows, flows } from "./ui-flows.mjs";
 
-const revision = "5467e728aaaf334b589bae3634ad2a1e8c4c9ce4";
+const revision = "646512ec919944ac3134dffbed77193c8edd03d3";
 const root = resolve(import.meta.dirname, "..");
 const tmp = join(root, "tmp");
 const source = join(tmp, "lz-" + revision.slice(0, 10));
