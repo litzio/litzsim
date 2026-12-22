@@ -176,6 +176,147 @@ fn diagnoses_expression_failures_at_source_paths() {
     );
 }
 
+/// Offsets are UTF-16 code units of the source text, the indices a JavaScript string uses.
+#[test]
+fn locates_expression_failures_in_source_text() {
+    let detail =
+        |reason: &'static str, start, end| circuit::ExpressionDetail { reason, start, end };
+    let mut source = blank();
+    source["variables"] = json!({"Ki": 50, "Gc": "Ki/s"});
+    for (formula, reason, start, end) in [
+        ("sqrtt(Ki)", "unknownFunction", 0, 5),
+        ("2*pi*(10k + Ki", "unclosedParenthesis", 5, 6),
+        ("max(1, [2", "expectedOperand", 7, 8),
+        ("(1+2))", "unmatchedParenthesis", 5, 6),
+        ("2*pi*10k\n  + 이득 * 3", "invalidCharacter", 13, 15),
+        ("😀+1", "invalidCharacter", 0, 2),
+        ("2*pi*10k\n  + fsw", "undefinedVariable", 13, 16),
+        ("1 +\n Gc + Gc", "cycle", 5, 7),
+        ("atan2(1)", "argumentCount", 0, 8),
+        ("hypot()", "argumentCount", 0, 7),
+        ("10kx", "invalidUnit", 2, 4),
+        ("1e+", "invalidNumber", 0, 3),
+        ("sin + 1", "expectedCall", 0, 3),
+        ("sin(s)", "sNotAllowed", 4, 5),
+        ("2 Ki", "expectedOperator", 2, 3),
+        ("1 +", "expectedOperand", 3, 3),
+        ("tf([1], [1, 1]", "unclosedParenthesis", 2, 3),
+        ("tf([1, 1], [1", "unclosedBracket", 11, 12),
+        ("sin(Gc)", "sExpressionNotAllowed", 4, 6),
+    ] {
+        source["variables"]["Gc"] = json!(if reason == "cycle" { formula } else { "Ki/s" });
+        source["variables"]["bad"] = json!(formula);
+        let name = if reason == "cycle" { "Gc" } else { "bad" };
+        let error = read(&source).unwrap_err();
+        assert_eq!(error.path, Some(format!("/variables/{name}")), "{formula}");
+        assert_eq!(
+            error.expression.as_deref(),
+            Some(&detail(reason, start, end)),
+            "{formula}: {error:?}"
+        );
+    }
+    source["variables"] = json!({"Gc": "1/s"});
+    for (formula, reason, start, end) in [
+        ("s*2", "sNotAllowed", 0, 1),
+        ("TF([1],[1,1])", "sNotAllowed", 0, 2),
+        ("1 + 2*Gc", "sExpressionNotAllowed", 6, 8),
+    ] {
+        source["parts"]["G"] = json!({"type":"gain", "parameters":{"gain":formula}});
+        let error = read(&source).unwrap_err();
+        assert_eq!(error.path.as_deref(), Some("/parts/G/parameters/gain"));
+        assert_eq!(
+            error.expression.as_deref(),
+            Some(&detail(reason, start, end)),
+            "{formula}"
+        );
+    }
+    // Existing messages, reasons and byte positions stay as they were.
+    source["parts"] = json!({});
+    source["variables"] = json!({"bad": "2*pi*(10k + 1"});
+    let error = read(&source).unwrap_err();
+    assert_eq!(
+        (error.reason, error.message.as_str()),
+        (Some("syntax"), "Expected ')' at byte 14")
+    );
+}
+
+#[test]
+fn function_catalog_matches_what_expressions_accept() {
+    let catalog = circuit::expression_catalog();
+    let mut source = blank();
+    for function in catalog["functions"].as_array().unwrap() {
+        let name = function["name"].as_str().unwrap();
+        let minimum = function["minArguments"].as_u64().unwrap() as usize;
+        let s_only = function["contexts"] == json!(["sExpression"]);
+        let call = |count: usize| {
+            let arguments = if name == "tf" {
+                vec!["[1]"; count]
+            } else {
+                vec!["0.5"; count]
+            };
+            format!("{name}({})", arguments.join(", "))
+        };
+        for alias in std::iter::once(name).chain(
+            function["aliases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|alias| alias.as_str().unwrap()),
+        ) {
+            source["variables"] = json!({(alias.to_uppercase()): 1});
+            if name != "tf" {
+                rejection(
+                    &source,
+                    "syntax",
+                    &format!("/variables/{}", alias.to_uppercase()),
+                );
+            }
+        }
+        let mut fits = |count: usize| {
+            source["variables"] = json!({"v": call(count).replace("[1]", "[1, 1]")});
+            read(&source).map_err(|error| error.expression.map(|detail| detail.reason))
+        };
+        assert!(fits(minimum).is_ok(), "{name}");
+        if minimum > 0 && name != "tf" {
+            assert_eq!(
+                fits(minimum - 1).unwrap_err(),
+                Some("argumentCount"),
+                "{name}"
+            );
+        }
+        if let Some(maximum) = function["maxArguments"].as_u64() {
+            let expected = if name == "tf" {
+                "expectedOperator"
+            } else {
+                "argumentCount"
+            };
+            assert_eq!(
+                fits(maximum as usize + 1).unwrap_err(),
+                Some(expected),
+                "{name}"
+            );
+        }
+        source["variables"] = json!({});
+        source["parts"]["G"] = json!({"type":"gain", "parameters":{"gain":call(minimum)}});
+        assert_eq!(read(&source).is_ok(), !s_only, "{name}");
+        source["parts"] = json!({});
+    }
+    let constants = catalog["constants"].as_array().unwrap();
+    for constant in constants {
+        let name = constant["name"].as_str().unwrap();
+        source["variables"] = json!({(name): 1});
+        rejection(&source, "syntax", &format!("/variables/{name}"));
+        source["variables"] = json!({});
+        source["parts"]["G"] = json!({"type":"gain", "parameters":{"gain":name}});
+        let numeric = constant["contexts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("numeric"));
+        assert_eq!(read(&source).is_ok(), numeric, "{name}");
+        source["parts"] = json!({});
+    }
+}
+
 #[test]
 fn units_conflict_only_with_exact_variable_names() {
     let mut source = blank();

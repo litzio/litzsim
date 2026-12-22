@@ -66,7 +66,9 @@ pub(super) fn validate_parameters<'a>(
 }
 
 fn expression_error(id: &str, problem: Problem) -> Error {
-    Error::invalid(id, problem.message).at(problem.reason, parameter_path(id, EXPRESSION))
+    Error::invalid(id, problem.message)
+        .at(problem.reason, parameter_path(id, EXPRESSION))
+        .with_expression(problem.detail)
 }
 
 pub(crate) fn runtime_error(id: &str, time: f64, mut problem: Problem) -> Error {
@@ -104,13 +106,15 @@ pub(super) fn compile(
                 _ => input_number(name)
                     .filter(|&number| number <= count)
                     .map(|number| ScalarSlot::Input(number - 1))
-                    .ok_or_else(|| Problem {
-                        reason: "undefined",
-                        message: if name == "T" {
-                            "Undefined name: T. Use lowercase t for simulation time.".into()
-                        } else {
-                            format!("Undefined name: {name}")
-                        },
+                    .ok_or_else(|| {
+                        Problem::new(
+                            "undefined",
+                            if name == "T" {
+                                "Undefined name: T. Use lowercase t for simulation time.".into()
+                            } else {
+                                format!("Undefined name: {name}")
+                            },
+                        )
                     }),
             }
         })

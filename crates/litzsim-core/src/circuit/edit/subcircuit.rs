@@ -806,6 +806,7 @@ impl Circuit {
                     .map_err(|problem| {
                         Error::invalid(id, problem.message)
                             .at(problem.reason, variables::parameter_path(id, key))
+                            .with_expression(problem.detail)
                     })
             })
             .collect::<Result<_, _>>()?;

@@ -236,9 +236,16 @@ fn parts_reply() -> Value {
     json!({ "ok": true, "parts": parts })
 }
 
+fn functions_reply() -> Value {
+    let mut reply = circuit::expression_catalog();
+    reply["ok"] = true.into();
+    reply
+}
+
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
         [cmd] if cmd == "parts" => return Ok(parts_reply()),
+        [cmd] if cmd == "functions" => return Ok(functions_reply()),
         [cmd, kind] if cmd == "parts" => {
             let kind = text_arg(kind)?;
             let part = circuit::part_info(kind)
@@ -1066,6 +1073,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
         "parts" => Ok(parts_reply()),
+        "functions" => Ok(functions_reply()),
         "new" => Ok(success(Document::new().inspect())),
         "listExamples" => Ok(json!({
             "ok": true,

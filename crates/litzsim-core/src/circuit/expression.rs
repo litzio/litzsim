@@ -13,21 +13,55 @@ pub(super) fn is_literal_unit(unit: &str) -> bool {
 pub(crate) struct Problem {
     pub reason: &'static str,
     pub message: String,
+    /// Boxed so that runtime evaluation results stay small.
+    pub detail: Option<Box<Detail>>,
+}
+
+/// Where in the expression text a problem is, for display. Offsets count UTF-16
+/// code units like JavaScript string indices; `end` is exclusive.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Detail {
+    pub reason: &'static str,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Problem {
-    pub fn syntax(message: impl Into<String>) -> Self {
+    pub fn new(reason: &'static str, message: impl Into<String>) -> Self {
         Self {
-            reason: "syntax",
+            reason,
             message: message.into(),
+            detail: None,
         }
     }
 
+    pub fn syntax(message: impl Into<String>) -> Self {
+        Self::new("syntax", message)
+    }
+
     pub fn domain(message: impl Into<String>) -> Self {
-        Self {
-            reason: "domain",
-            message: message.into(),
+        Self::new("domain", message)
+    }
+
+    /// `start..end` are byte offsets into `text`.
+    fn at(mut self, reason: &'static str, text: &str, start: usize, end: usize) -> Self {
+        let utf16 = |byte: usize| text[..byte].encode_utf16().count();
+        self.detail = Some(Box::new(Detail {
+            reason,
+            start: utf16(start),
+            end: utf16(end),
+        }));
+        self
+    }
+
+    /// Points at `token`, a slice of `text`, unless the problem is already located
+    /// or `token` lies elsewhere.
+    fn at_token(self, reason: &'static str, text: &str, token: &str) -> Self {
+        let start = token.as_ptr().addr().wrapping_sub(text.as_ptr().addr());
+        if self.detail.is_some() || start > text.len() || start + token.len() > text.len() {
+            return self;
         }
+        self.at(reason, text, start, start + token.len())
     }
 }
 
@@ -35,10 +69,10 @@ pub(super) fn finite(value: f64) -> Result<f64, Problem> {
     if value.is_finite() {
         Ok(value)
     } else {
-        Err(Problem {
-            reason: "nonFinite",
-            message: "Expression produced a non-finite value".into(),
-        })
+        Err(Problem::new(
+            "nonFinite",
+            "Expression produced a non-finite value",
+        ))
     }
 }
 
@@ -54,8 +88,36 @@ fn identifier_byte(byte: u8) -> bool {
 }
 
 pub(super) fn reserved(name: &str) -> bool {
-    matches!(name, "pi" | "s") || function(name).is_some()
+    CONSTANTS.iter().any(|constant| constant.name == name) || function(name).is_some()
 }
+
+/// Where a name may appear: numeric expressions (numeric parameters and variables,
+/// math function blocks) and s-expressions (variables and transfer functions).
+const EVERYWHERE: &[&str] = &["numeric", "sExpression"];
+const S_EXPRESSION: &[&str] = &["sExpression"];
+
+struct Constant {
+    name: &'static str,
+    contexts: &'static [&'static str],
+    description: &'static str,
+}
+
+const CONSTANTS: &[Constant] = &[
+    Constant {
+        name: "pi",
+        contexts: EVERYWHERE,
+        description: "Ratio of a circle's circumference to its diameter",
+    },
+    Constant {
+        name: "s",
+        contexts: S_EXPRESSION,
+        description: "Laplace variable",
+    },
+];
+
+const TF_SIGNATURE: &str = "tf([bn, ..., b0], [an, ..., a0])";
+const TF_DESCRIPTION: &str =
+    "Transfer function from numerator and denominator coefficients in descending powers of s";
 
 enum Math {
     Unary(fn(f64) -> f64),
@@ -65,55 +127,196 @@ enum Math {
 
 use Math::{Binary, Unary, Variadic};
 
-const FUNCTIONS: &[(&[&str], Math)] = &[
-    (&["sin"], Unary(f64::sin)),
-    (&["cos"], Unary(f64::cos)),
-    (&["tan"], Unary(f64::tan)),
-    (&["asin", "arcsin"], Unary(f64::asin)),
-    (&["acos", "arccos"], Unary(f64::acos)),
-    (&["atan", "arctan"], Unary(f64::atan)),
-    (&["atan2"], Binary(f64::atan2)),
-    (&["sinh"], Unary(f64::sinh)),
-    (&["cosh"], Unary(f64::cosh)),
-    (&["tanh"], Unary(f64::tanh)),
-    (&["pow"], Binary(f64::powf)),
-    (&["pwr"], Binary(|x, y| x.abs().powf(y))),
-    (&["sqr"], Unary(|x| x * x)),
-    (&["sqrt"], Unary(f64::sqrt)),
-    (
+struct Function {
+    names: &'static [&'static str],
+    math: Math,
+    signature: &'static str,
+    description: &'static str,
+}
+
+const fn f(
+    names: &'static [&'static str],
+    math: Math,
+    signature: &'static str,
+    description: &'static str,
+) -> Function {
+    Function {
+        names,
+        math,
+        signature,
+        description,
+    }
+}
+
+/// The functions both the parser and `functions` listing read.
+const FUNCTIONS: &[Function] = &[
+    f(&["sin"], Unary(f64::sin), "sin(x)", "Sine of x in radians"),
+    f(
+        &["cos"],
+        Unary(f64::cos),
+        "cos(x)",
+        "Cosine of x in radians",
+    ),
+    f(
+        &["tan"],
+        Unary(f64::tan),
+        "tan(x)",
+        "Tangent of x in radians",
+    ),
+    f(
+        &["asin", "arcsin"],
+        Unary(f64::asin),
+        "asin(x)",
+        "Inverse sine in radians",
+    ),
+    f(
+        &["acos", "arccos"],
+        Unary(f64::acos),
+        "acos(x)",
+        "Inverse cosine in radians",
+    ),
+    f(
+        &["atan", "arctan"],
+        Unary(f64::atan),
+        "atan(x)",
+        "Inverse tangent in radians",
+    ),
+    f(
+        &["atan2"],
+        Binary(f64::atan2),
+        "atan2(y, x)",
+        "Angle of the point (x, y) in radians",
+    ),
+    f(&["sinh"], Unary(f64::sinh), "sinh(x)", "Hyperbolic sine"),
+    f(&["cosh"], Unary(f64::cosh), "cosh(x)", "Hyperbolic cosine"),
+    f(&["tanh"], Unary(f64::tanh), "tanh(x)", "Hyperbolic tangent"),
+    f(
+        &["pow"],
+        Binary(f64::powf),
+        "pow(x, y)",
+        "x raised to the power y",
+    ),
+    f(
+        &["pwr"],
+        Binary(|x, y| x.abs().powf(y)),
+        "pwr(x, y)",
+        "Absolute value of x raised to the power y",
+    ),
+    f(&["sqr"], Unary(|x| x * x), "sqr(x)", "x squared"),
+    f(&["sqrt"], Unary(f64::sqrt), "sqrt(x)", "Square root"),
+    f(
         &["hypot"],
         Variadic(|args| args.iter().copied().fold(0.0, f64::hypot)),
+        "hypot(x1, x2, ...)",
+        "Square root of the sum of squares",
     ),
-    (&["exp"], Unary(f64::exp)),
-    (&["ln", "log"], Unary(f64::ln)),
-    (&["log10"], Unary(f64::log10)),
-    (&["abs"], Unary(f64::abs)),
-    (
+    f(
+        &["exp"],
+        Unary(f64::exp),
+        "exp(x)",
+        "e raised to the power x",
+    ),
+    f(&["ln", "log"], Unary(f64::ln), "ln(x)", "Natural logarithm"),
+    f(
+        &["log10"],
+        Unary(f64::log10),
+        "log10(x)",
+        "Base-10 logarithm",
+    ),
+    f(&["abs"], Unary(f64::abs), "abs(x)", "Absolute value"),
+    f(
         &["sign"],
         Unary(|x| if x == 0.0 { 0.0 } else { x.signum() }),
+        "sign(x)",
+        "-1, 0 or 1 by the sign of x",
     ),
-    (&["ceil"], Unary(f64::ceil)),
-    (&["floor"], Unary(f64::floor)),
-    (
+    f(
+        &["ceil"],
+        Unary(f64::ceil),
+        "ceil(x)",
+        "Smallest integer not less than x",
+    ),
+    f(
+        &["floor"],
+        Unary(f64::floor),
+        "floor(x)",
+        "Largest integer not greater than x",
+    ),
+    f(
         &["min"],
         Variadic(|args| args.iter().copied().fold(f64::INFINITY, f64::min)),
+        "min(x1, x2, ...)",
+        "Smallest argument",
     ),
-    (
+    f(
         &["max"],
         Variadic(|args| args.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+        "max(x1, x2, ...)",
+        "Largest argument",
     ),
 ];
 
-fn function(name: &str) -> Option<&'static Math> {
-    FUNCTIONS.iter().find_map(|(names, math)| {
-        names
+/// Functions and constants an expression may use, read from the parser's own tables.
+pub fn catalog() -> Value {
+    let functions = FUNCTIONS
+        .iter()
+        .map(|function| {
+            let (minimum, maximum) = function.math.arity();
+            json!({
+                "name": function.names[0],
+                "aliases": &function.names[1..],
+                "signature": function.signature,
+                "minArguments": minimum,
+                "maxArguments": maximum,
+                "contexts": EVERYWHERE,
+                "description": function.description,
+            })
+        })
+        .chain([json!({
+            "name": "tf",
+            "aliases": [],
+            "signature": TF_SIGNATURE,
+            "minArguments": 2,
+            "maxArguments": 2,
+            "contexts": S_EXPRESSION,
+            "description": TF_DESCRIPTION,
+        })])
+        .collect::<Vec<_>>();
+    let constants = CONSTANTS
+        .iter()
+        .map(|constant| {
+            json!({
+                "name": constant.name,
+                "contexts": constant.contexts,
+                "description": constant.description,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"functions": functions, "constants": constants})
+}
+
+fn function_index(name: &str) -> Option<usize> {
+    FUNCTIONS.iter().position(|function| {
+        function
+            .names
             .iter()
             .any(|alias| alias.eq_ignore_ascii_case(name))
-            .then_some(math)
     })
 }
 
+fn function(name: &str) -> Option<&'static Math> {
+    function_index(name).map(|index| &FUNCTIONS[index].math)
+}
+
 impl Math {
+    fn arity(&self) -> (usize, Option<usize>) {
+        match self {
+            Unary(_) => (1, Some(1)),
+            Binary(_) => (2, Some(2)),
+            Variadic(_) => (1, None),
+        }
+    }
+
     fn arity_error(&self, count: usize) -> Option<&'static str> {
         match self {
             Unary(_) if count != 1 => Some("expects one argument"),
@@ -163,7 +366,8 @@ pub(super) enum Syntax {
 }
 
 /// Children precede parents so that evaluation and disposal need no recursion.
-pub(super) struct Expression<'a>(Vec<Node<'a>>);
+/// The source text locates problems; node strings are slices of it.
+pub(super) struct Expression<'a>(Vec<Node<'a>>, &'a str);
 
 impl<'a> Expression<'a> {
     pub fn parse(text: &'a str, allow_s: bool) -> Result<Self, Problem> {
@@ -186,10 +390,15 @@ impl<'a> Expression<'a> {
             nodes: Vec::new(),
         };
         parser.expression(0, 0)?;
-        if parser.peek().is_some() {
-            return Err(parser.syntax("Expected an operator"));
+        if let Some(byte) = parser.peek() {
+            let reason = if matches!(byte, b')' | b']') {
+                "unmatchedParenthesis"
+            } else {
+                "expectedOperator"
+            };
+            return Err(parser.unexpected(reason, "Expected an operator"));
         }
-        Ok(Self(parser.nodes))
+        Ok(Self(parser.nodes, text))
     }
 
     /// Named factors multiplying the whole expression. Do not descend into
@@ -281,7 +490,8 @@ impl<'a> Expression<'a> {
                 let (number, name) = literal.split_at(start);
                 return Err(Problem::syntax(format!(
                     "Ambiguous unit in '{literal}': '{name}' is a defined variable. Write '{number}*{name}' for multiplication."
-                )));
+                ))
+                .at_token("ambiguousUnit", self.1, name));
             }
         }
         Ok(())
@@ -332,7 +542,32 @@ impl<'a> Expression<'a> {
         &self,
         values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
     ) -> Result<f64, Problem> {
-        self.value(values)?.number("Numeric parameter")
+        self.value(values)?
+            .number("Numeric parameter")
+            .map_err(|problem| self.at_s_expression(problem))
+    }
+
+    /// Points at the s-expression name a numeric context refused.
+    pub(super) fn at_s_expression(&self, problem: Problem) -> Problem {
+        match problem.message.rsplit_once(" cannot use s-expression ") {
+            Some((_, name)) => match self.names().find(|&token| token == name) {
+                Some(token) => problem.at_token("sExpressionNotAllowed", self.1, token),
+                None => problem,
+            },
+            None => problem,
+        }
+    }
+
+    /// Points at a name `resolve` refused, by the kind of refusal.
+    pub(super) fn at_name(&self, problem: Problem, name: &str) -> Problem {
+        let reason = match problem.reason {
+            "undefined" => "undefinedVariable",
+            "cycle" => "cycle",
+            "syntax" => "ambiguousName",
+            "domain" => return self.at_s_expression(problem),
+            _ => return problem,
+        };
+        problem.at_token(reason, self.1, name)
     }
 
     pub fn value<'v>(
@@ -356,19 +591,17 @@ impl<'a> Expression<'a> {
             let (mut instruction, arity) = match *node {
                 Node::Number { value, .. } => (Instruction::read(ScalarSlot::Constant(value)), 0),
                 Node::Pi => (Instruction::Constant(std::f64::consts::PI), 0),
-                Node::Name(variable) => (Instruction::read(name(variable)?), 0),
+                Node::Name(variable) => (
+                    Instruction::read(name(variable).map_err(|p| self.at_name(p, variable))?),
+                    0,
+                ),
                 Node::S | Node::Tf(..) => {
                     return Err(Problem::syntax("Expected a scalar expression"));
                 }
                 Node::Negate(_) => (Instruction::Negate, 1),
                 Node::Binary(op, _, _) => (Instruction::Binary(op), 2),
                 Node::Call(name, _, ref arguments) => {
-                    let function = FUNCTIONS
-                        .iter()
-                        .position(|(names, _)| {
-                            names.iter().any(|alias| alias.eq_ignore_ascii_case(name))
-                        })
-                        .expect("parsed function");
+                    let function = function_index(name).expect("parsed function");
                     (
                         Instruction::Call(function, arguments.len()),
                         arguments.len(),
@@ -444,10 +677,11 @@ impl<'a> Expression<'a> {
                 Node::Number { value, .. } => Term::Number(finite(value)?),
                 Node::Pi => Term::Number(std::f64::consts::PI),
                 Node::Name(name) => {
-                    let value = values.get(name).ok_or_else(|| Problem {
-                        reason: "undefined",
-                        message: format!("Undefined variable: {name}"),
-                    })?;
+                    let value =
+                        values.get(name).ok_or_else(|| {
+                            Problem::new("undefined", format!("Undefined variable: {name}"))
+                                .at_token("undefinedVariable", self.1, name)
+                        })?;
                     (*value).into().referenced(name)?
                 }
                 Node::S => Term::s(),
@@ -457,7 +691,11 @@ impl<'a> Expression<'a> {
                 Node::Call(name, math, ref indices) => {
                     arguments.clear();
                     for &index in indices {
-                        arguments.push(terms[index].number(name)?);
+                        arguments.push(
+                            terms[index]
+                                .number(name)
+                                .map_err(|problem| self.at_s_expression(problem))?,
+                        );
                     }
                     Term::Number(math.evaluate(name, &arguments)?)
                 }
@@ -514,8 +752,10 @@ impl Instruction {
             Self::Binary(b'/') if operands[1] == 0.0 => return Ok(None),
             Self::Binary(op) => scalar_binary(op, operands[0], operands[1])?,
             Self::Call(function, arity) => {
-                let (names, math) = &FUNCTIONS[function];
-                math.evaluate(names[0], &operands[..arity])?
+                let function = &FUNCTIONS[function];
+                function
+                    .math
+                    .evaluate(function.names[0], &operands[..arity])?
             }
         }))
     }
@@ -580,10 +820,7 @@ impl ScalarEvaluator {
 }
 
 fn division_by_zero() -> Problem {
-    Problem {
-        reason: "nonFinite",
-        message: "Division by zero".into(),
-    }
+    Problem::new("nonFinite", "Division by zero")
 }
 
 fn scalar_binary(op: u8, left: f64, right: f64) -> Result<f64, Problem> {
@@ -705,8 +942,42 @@ impl<'a> Parser<'a> {
         self.text.as_bytes().get(self.position).copied()
     }
 
-    fn syntax(&self, message: &str) -> Problem {
+    /// The message keeps the current byte position; the detail locates `start..end`.
+    fn fail(&self, message: &str, reason: &'static str, start: usize, end: usize) -> Problem {
         Problem::syntax(format!("{message} at byte {}", self.position + 1))
+            .at(reason, self.text, start, end)
+    }
+
+    /// Points at the character at the current position, or at the end of the text.
+    /// A character the syntax never uses is reported as such, a whole word at a time.
+    fn unexpected(&self, reason: &'static str, message: &str) -> Problem {
+        let rest = &self.text[self.position..];
+        let (reason, length) = match rest.chars().next() {
+            None => (reason, 0),
+            Some(c) if c.is_ascii_alphanumeric() || "_.+-*/^(),[]".contains(c) => {
+                (reason, c.len_utf8())
+            }
+            Some(c) if c.is_alphanumeric() => (
+                "invalidCharacter",
+                rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len()),
+            ),
+            Some(c) => ("invalidCharacter", c.len_utf8()),
+        };
+        self.fail(message, reason, self.position, self.position + length)
+    }
+
+    /// Call after `peek`. At the end of the text, points at the bracket opened at `open`.
+    fn unclosed(&self, open: usize, message: &str) -> Problem {
+        if self.position < self.text.len() {
+            return self.unexpected("expectedOperator", message);
+        }
+        let reason = if self.text.as_bytes()[open] == b'[' {
+            "unclosedBracket"
+        } else {
+            "unclosedParenthesis"
+        };
+        self.fail(message, reason, open, open + 1)
     }
 
     fn push(&mut self, node: Node<'a>) -> usize {
@@ -718,7 +989,13 @@ impl<'a> Parser<'a> {
     fn expression(&mut self, minimum: u8, depth: usize) -> Result<usize, Problem> {
         // Nesting grows the stack, but adjacent arguments and left-associative operators do not.
         if depth >= 128 {
-            return Err(self.syntax("Expression nesting is too deep"));
+            let position = self.position;
+            return Err(self.fail(
+                "Expression nesting is too deep",
+                "tooDeep",
+                position,
+                position,
+            ));
         }
         let mut lhs = match self.peek() {
             Some(b'(') => self.group(depth)?,
@@ -738,36 +1015,66 @@ impl<'a> Parser<'a> {
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
                 let start = self.position;
                 self.take_while(identifier_byte);
-                let node = match &self.text[start..self.position] {
+                let end = self.position;
+                let node = match &self.text[start..end] {
                     "pi" => Node::Pi,
                     "s" if self.syntax != Syntax::Scalar => {
                         if let Some(name) = self.in_function {
                             return Err(Problem::domain(format!(
                                 "{name} arguments cannot contain s"
-                            )));
+                            ))
+                            .at("sNotAllowed", self.text, start, end));
                         }
                         Node::S
                     }
-                    "s" => return Err(self.syntax("s is only allowed in a transfer expression")),
+                    "s" => {
+                        return Err(self.fail(
+                            "s is only allowed in a transfer expression",
+                            "sNotAllowed",
+                            start,
+                            end,
+                        ));
+                    }
                     name if self.syntax == Syntax::Rational
                         && name.eq_ignore_ascii_case("tf")
                         && self.peek() == Some(b'(') =>
                     {
+                        let open = self.position;
                         self.position += 1;
                         let numerator = self.coefficients(depth)?;
-                        self.expect(b',', "Expected ',' between coefficient arrays")?;
+                        self.expect(b',', "Expected ',' between coefficient arrays", open)?;
                         let denominator = self.coefficients(depth)?;
-                        self.expect(b')', "Expected ')'")?;
+                        self.expect(b')', "Expected ')'", open)?;
                         Node::Tf(numerator, denominator)
                     }
                     name => match function(name) {
-                        Some(math) => self.call(name, math, depth)?,
+                        Some(math) => self.call(name, start, math, depth)?,
+                        // A name cannot be followed by '(', so this was meant as a call.
+                        None if self.peek() == Some(b'(') => {
+                            let (reason, message) = if name.eq_ignore_ascii_case("tf") {
+                                (
+                                    "sNotAllowed",
+                                    format!("{name} is only allowed in a transfer expression"),
+                                )
+                            } else {
+                                ("unknownFunction", format!("Unknown function: {name}"))
+                            };
+                            return Err(Problem::syntax(format!(
+                                "{message} at byte {}",
+                                start + 1
+                            ))
+                            .at(reason, self.text, start, end));
+                        }
                         None => Node::Name(name),
                     },
                 };
                 self.push(node)
             }
-            _ => return Err(self.syntax("Expected a number, name or parenthesis")),
+            _ => {
+                return Err(
+                    self.unexpected("expectedOperand", "Expected a number, name or parenthesis")
+                );
+            }
         };
         loop {
             let (op, left, right, width) = match self.peek() {
@@ -789,33 +1096,40 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
 
-    fn expect(&mut self, byte: u8, message: &str) -> Result<(), Problem> {
+    /// Expects `byte` inside the bracket opened at `open`.
+    fn expect(&mut self, byte: u8, message: &str, open: usize) -> Result<(), Problem> {
         if self.peek() != Some(byte) {
-            return Err(self.syntax(message));
+            return Err(self.unclosed(open, message));
         }
         self.position += 1;
         Ok(())
     }
 
     fn coefficients(&mut self, depth: usize) -> Result<Box<[usize]>, Problem> {
-        self.expect(b'[', "Expected a coefficient array")?;
+        if self.peek() != Some(b'[') {
+            return Err(self.unexpected("expectedCoefficients", "Expected a coefficient array"));
+        }
+        let open = self.position;
+        self.position += 1;
         let mut indices = Vec::new();
         loop {
-            Polynomial::check_order(indices.len(), MAX_EXPRESSION_ORDER)?;
+            Polynomial::check_order(indices.len(), MAX_EXPRESSION_ORDER)
+                .map_err(|problem| problem.at("orderTooHigh", self.text, open, self.position))?;
             indices.push(self.expression(0, depth + 1)?);
             if self.peek() == Some(b']') {
                 self.position += 1;
                 return Ok(indices.into_boxed_slice());
             }
-            self.expect(b',', "Expected ',' or ']'")?;
+            self.expect(b',', "Expected ',' or ']'", open)?;
         }
     }
 
     fn group(&mut self, depth: usize) -> Result<usize, Problem> {
+        let open = self.position;
         self.position += 1;
         let term = self.expression(0, depth + 1)?;
         if self.peek() != Some(b')') {
-            return Err(self.syntax("Expected ')'"));
+            return Err(self.unclosed(open, "Expected ')'"));
         }
         self.position += 1;
         Ok(term)
@@ -824,12 +1138,15 @@ impl<'a> Parser<'a> {
     fn call(
         &mut self,
         name: &'a str,
+        start: usize,
         math: &'static Math,
         depth: usize,
     ) -> Result<Node<'a>, Problem> {
         if self.peek() != Some(b'(') {
-            return Err(self.syntax(&format!("Expected '(' after {name}")));
+            let message = format!("Expected '(' after {name}");
+            return Err(self.fail(&message, "expectedCall", start, start + name.len()));
         }
+        let open = self.position;
         self.position += 1;
         let previous = self.in_function.replace(name);
         let mut arguments = Vec::new();
@@ -839,13 +1156,15 @@ impl<'a> Parser<'a> {
                 match self.peek() {
                     Some(b',') => self.position += 1,
                     Some(b')') => break,
-                    _ => return Err(self.syntax("Expected ',' or ')'")),
+                    _ => return Err(self.unclosed(open, "Expected ',' or ')'")),
                 }
             }
         }
         self.in_function = previous;
         if let Some(error) = math.arity_error(arguments.len()) {
-            return Err(self.syntax(&format!("{name} {error}")));
+            // Through the closing parenthesis.
+            let end = self.position + 1;
+            return Err(self.fail(&format!("{name} {error}"), "argumentCount", start, end));
         }
         self.position += 1;
         Ok(Node::Call(name, math, arguments.into_boxed_slice()))
@@ -883,7 +1202,12 @@ impl<'a> Parser<'a> {
             let digits = self.position;
             self.take_while(|byte| byte.is_ascii_digit());
             if digits == self.position {
-                return Err(self.syntax("Expected exponent digits"));
+                return Err(self.fail(
+                    "Expected exponent digits",
+                    "invalidNumber",
+                    start,
+                    self.position,
+                ));
             }
             exponent = self.text[exponent_start..self.position]
                 .parse::<i64>()
@@ -907,7 +1231,7 @@ impl<'a> Parser<'a> {
         self.take_while(identifier_byte);
         let unit = &self.text[unit_start..self.position];
         if !unit.is_empty() && !is_literal_unit(unit) {
-            return Err(self.syntax("Invalid numeric suffix"));
+            return Err(self.fail("Invalid numeric suffix", "invalidUnit", end, self.position));
         }
         // Combining decimal exponents before conversion rounds once, just like JSON literals.
         let scaled;
@@ -921,7 +1245,9 @@ impl<'a> Parser<'a> {
             );
             &scaled
         };
-        let value = literal.parse().map_err(|_| self.syntax("Invalid number"))?;
+        let value = literal
+            .parse()
+            .map_err(|_| self.fail("Invalid number", "invalidNumber", start, self.position))?;
         Ok(Node::Number {
             value,
             literal: &self.text[start..self.position],

@@ -39,11 +39,15 @@ pub(super) fn variable_path(name: &str) -> String {
 }
 
 fn variable_error(name: &str, problem: Problem) -> Error {
-    Error::new("invalidCircuit", problem.message).at(problem.reason, variable_path(name))
+    Error::new("invalidCircuit", problem.message)
+        .at(problem.reason, variable_path(name))
+        .with_expression(problem.detail)
 }
 
 fn parameter_error(id: &str, path: String, problem: Problem) -> Error {
-    Error::invalid(id, problem.message).at(problem.reason, path)
+    Error::invalid(id, problem.message)
+        .at(problem.reason, path)
+        .with_expression(problem.detail)
 }
 
 enum Formula<'a> {
@@ -69,6 +73,27 @@ impl<'a> Formula<'a> {
         }
         .into_iter()
         .flatten()
+    }
+
+    fn at_name(&self, problem: Problem, name: &str) -> Problem {
+        match self {
+            Self::Number(_) => problem,
+            Self::Expression(expression) => expression.at_name(problem, name),
+        }
+    }
+
+    /// A number for `context`, pointing at the s-expression name it refuses.
+    fn number<'v>(
+        &self,
+        values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
+        context: &str,
+    ) -> Result<f64, Problem> {
+        self.evaluate(values)?
+            .number(context)
+            .map_err(|problem| match self {
+                Self::Number(_) => problem,
+                Self::Expression(expression) => expression.at_s_expression(problem),
+            })
     }
 
     fn evaluate<'v>(
@@ -121,6 +146,19 @@ fn project_variables(values: BTreeMap<&str, Term<'_>>) -> Result<VariableValues,
         .collect()
 }
 
+/// Points at `dependency` in the definition of `name`.
+fn at_name(
+    definitions: &BTreeMap<&str, Formula<'_>>,
+    name: &str,
+    problem: Problem,
+    dependency: &str,
+) -> Problem {
+    match definitions.get(name) {
+        Some(formula) => formula.at_name(problem, dependency),
+        None => problem,
+    }
+}
+
 pub(super) fn resolve_variables(
     source: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<&str, Term<'_>>, Error> {
@@ -159,22 +197,20 @@ pub(super) fn resolve_variables(
                     continue;
                 }
                 let Some(source) = definitions.get(dependency) else {
+                    let problem =
+                        Problem::new("undefined", format!("Undefined variable: {dependency}"));
                     return Err(variable_error(
                         name,
-                        Problem {
-                            reason: "undefined",
-                            message: format!("Undefined variable: {dependency}"),
-                        },
+                        at_name(&definitions, name, problem, dependency),
                     ));
                 };
                 if !visiting.insert(dependency) {
-                    let mut error = variable_error(
-                        name,
-                        Problem {
-                            reason: "cycle",
-                            message: format!("Circular reference to variable: {dependency}"),
-                        },
+                    let problem = Problem::new(
+                        "cycle",
+                        format!("Circular reference to variable: {dependency}"),
                     );
+                    let problem = at_name(&definitions, name, problem, dependency);
+                    let mut error = variable_error(name, problem);
                     error.chain = Some(
                         stack
                             .iter()
@@ -367,9 +403,7 @@ pub(super) fn evaluate<'v>(
     value: &Value,
     values: &BTreeMap<&str, impl Copy + Into<Term<'v>>>,
 ) -> Result<f64, Problem> {
-    Formula::read(value, Syntax::Scalar)?
-        .evaluate(values)?
-        .number("Numeric parameter")
+    Formula::read(value, Syntax::Scalar)?.number(values, "Numeric parameter")
 }
 
 fn resolve_transfer(
@@ -419,8 +453,7 @@ fn resolve_transfer(
                 for (index, value) in items.iter_mut().enumerate() {
                     if !value.is_number() {
                         *value = Formula::read(value, Syntax::Scalar)
-                            .and_then(|formula| formula.evaluate(values))
-                            .and_then(|term| term.number(key))
+                            .and_then(|formula| formula.number(values, key))
                             .map_err(|problem| {
                                 let path = format!("{}/{index}", parameter_path(id, key));
                                 parameter_error(id, path, problem)
@@ -649,8 +682,11 @@ impl Circuit {
             }
             // A new definition can also shadow a local or a unit in an unrelated expression.
             if let Err(problem) = expression.validate_units(|unit| unit == new_name) {
-                conflict =
-                    Some(Error::invalid(new_name, problem.message).at(problem.reason, slot.path()));
+                conflict = Some(
+                    Error::invalid(new_name, problem.message)
+                        .at(problem.reason, slot.path())
+                        .with_expression(problem.detail),
+                );
             } else if math
                 && math_block::local_name(new_name)
                 && expression

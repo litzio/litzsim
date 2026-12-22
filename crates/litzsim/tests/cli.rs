@@ -261,6 +261,29 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
             );
         }
     }
+    let functions = folder.run(&["functions"], true);
+    let (mut child, mut input, mut output) = folder.serve();
+    writeln!(input, "{}", json!({"op": "functions"})).unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), functions);
+    let entry = |name: &str| {
+        functions["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry("atan2")["signature"], "atan2(y, x)");
+    assert_eq!(entry("ln")["aliases"], json!(["log"]));
+    assert!(entry("max")["maxArguments"].is_null());
+    assert_eq!(entry("tf")["contexts"], json!(["sExpression"]));
+    assert_eq!(functions["constants"][1]["name"], "s");
+
     let transfer = folder.run(&["parts", "transferFunction"], true)["part"].clone();
     for key in ["numerator", "denominator"] {
         assert!(transfer["parameters"][key]["default"].is_null());
@@ -6602,6 +6625,26 @@ fn variable_batches_preview_and_restore_through_file_commands() {
     assert_eq!(cycle["error"]["path"], "/variables/twice");
     assert_eq!(cycle["error"]["chain"], json!(["f_c", "twice", "f_c"]));
     assert_unchanged();
+    // Offsets are UTF-16 code units, so a screen can select the range directly.
+    for (value, location) in [
+        (
+            "2*pi*10k\n  + 이득 * 3",
+            json!({"reason":"invalidCharacter", "start":13, "end":15}),
+        ),
+        (
+            "sqrtt(f_c)",
+            json!({"reason":"unknownFunction", "start":0, "end":5}),
+        ),
+    ] {
+        let failed = run_batch(
+            "preview",
+            json!([{"op":"setVariable", "name":"twice", "value":value}]),
+            false,
+        );
+        assert_eq!(failed["error"]["reason"], "syntax");
+        assert_eq!(failed["error"]["path"], "/variables/twice");
+        assert_eq!(failed["error"]["expression"], location, "{failed}");
+    }
 
     let in_use = run_batch(
         "apply",

@@ -11,6 +11,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `litzsim parts`는 전체 소자 종류를 `parts` 배열로 반환합니다. `litzsim parts sine`처럼 정확한 종류를 지정하면 한 항목을 `part`로 반환합니다. `idPrefix`는 새 소자의 ID 접두어입니다. `pins`는 이름과 종류, 조건부 단자의 활성화 조건을 담습니다. 새 소자의 `parameters`는 `defaultParameters`에서 시작할 수 있습니다. 조회 응답의 `parameters`는 각 파라미터의 단위, 기본값, 알려진 선택지를 설명합니다.
 - `parts`의 `recordable`은 기본 설정에서 `record`로 켤 수 있는 항목이며, `alwaysRecorded`는 설정 없이 기록되는 항목입니다. 사인 전압원은 `thetaOutput`을 켰을 때의 항목을 `recordableWithTheta`에 표시합니다. 사인 전압원·클라크 변환·`atan2`의 `outputRecording`은 `record.output`으로 기록하는 채널의 이름과 단위, 조건부 채널의 활성화 조건을 담습니다. `measurement`는 계기의 기준 단자를, `recordingPolarity`의 두 단자는 선택 기록의 양의 전압 기준과 전류 방향을 나타냅니다. `nmos`와 `diode`의 `kernelModels.finite`는 유한 저항 모델을 설명합니다.
 - `parts voltageProbe`의 `recordingCases`에서 연결별 기록을 확인합니다. 전기 넷의 채널은 `<ID>_V`(V)입니다. 신호 넷의 채널은 `<ID>`이고 단위는 기본 `1`, 직접 구동하는 출력이 `atan2.out` 또는 `sine.theta`이면 `rad`입니다. 실행에서 사용된 이름과 단위는 `run`의 `channels`에서 확인합니다.
+- `litzsim functions`는 수식에 쓸 수 있는 함수를 `functions`, 상수를 `constants` 배열로 반환합니다. 각 항목에는 이름 `name`, 쓸 수 있는 곳 `contexts`, 영문 설명 `description`이 있고, 함수에는 별칭 `aliases`, 표기 `signature`, 인자 수 `minArguments`·`maxArguments`(상한 없음은 `null`)가 더 있습니다. `contexts`의 `numeric`은 숫자식(숫자 파라미터·숫자 변수·수식 블록), `sExpression`은 s-수식(변수와 전달함수 식)입니다. `s`와 `tf`는 s-수식에서만 씁니다. s-수식 안에서도 함수의 인자에는 `s`를 쓸 수 없습니다. 목록은 계산기가 쓰는 표에서 만듭니다.
 - `parts transferFunction`의 새 소자는 `defaultParameters.expression`으로 시작합니다. `numerator`와 `denominator`의 조회 기본값은 `null`이며 `usedWhen`에 계수 쌍이 수식의 대체 입력임을 표시합니다.
 - `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
 - CLI와 상주 모드의 `inspect`는 이전 버전을 열어 변환했을 때만 `upgradedFromVersion`에 원본 버전 번호를 반환합니다. 조회는 파일을 그대로 두고, 저장하면 현재 규격으로 갱신합니다.
@@ -22,7 +23,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - 숫자 변수(`number`)에는 SI 계산값 `value`가 있습니다. s-수식 변수(`transfer`)에는 `value`가 없고 분모 최고차항을 1로 맞춘 내림차순 `numerator`·`denominator`, 분모 차수 `order`, `syntax`가 있습니다. [벅 예제](../../examples/buck-s-variables.litzsim)의 `Gc`는 `[0.02,50]`과 `[1,0]`으로 표시됩니다. `{"op":"setVariable","name":"Gc","value":"Kp + Ki/s"}`와 `{"op":"setParameter","id":"TF1","key":"expression","value":"Gc*Gf"}`처럼 원식을 전달합니다.
 - 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`와 `arguments` 배열의 원소는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`, 접미사와 단위 포함), `name`(`name`), `pi`, `s`, `negate`, `binary`(`operator`, `**`는 `^`로 표시), `call`(원본 함수명 `name`과 순서대로 나열한 `arguments`)입니다. `sqrt`도 `call`로 반환합니다. `tf` 노드의 `numerator`와 `denominator`는 각 계수의 노드 인덱스 배열입니다. 변수 참조는 `name`으로 남습니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때는 `{"op":"renameVariable","name":"f_c","newName":"corner"}`를 씁니다. 같은 범위에서 이 변수를 쓰는 소자 값, 다른 변수의 식, 전달함수의 식과 계수, 수식 블록에서 이름만 바뀝니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
-- `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`과 `simulationRevision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다.
+- `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`과 `simulationRevision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다. 위치를 알 수 있는 수식 오류에는 `expression`도 옵니다. [수식 오류 위치](#수식-오류-위치)를 참고하세요.
 - `apply`와 파일을 읽는 명령은 단일 물리 단위가 있는 소자 파라미터에 다른 단위를 붙인 숫자 하나를 거절합니다. 예를 들어 `capacitance_F`는 `47uF`를 받고 `47kHz`를 거절합니다. 오류는 소자 ID, 파라미터 키, 입력한 단위와 필요한 단위를 알려 줍니다. 자세한 입력 방식은 [변수와 수식](file-format.md#변수와-수식)을 참고하세요.
 - `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인·신호 입력 전압원) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
@@ -35,6 +36,34 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 `inspect`, `layout`, `apply` 끝에 `--only`와 쉼표로 구분한 최상위 필드 이름을 넘길 수 있습니다. 예를 들어 `litzsim layout FILE --json --only quality,issues`는 배치 진단을, `litzsim apply FILE --expect REV --ops ops.json --only receipt`는 편집 영수증을 가져옵니다. 선택 응답에는 `ok`, 문서의 `revision`과 [해석 입력의 `simulationRevision`](runs.md)(편집했다면 편집 후 값), 파일 읽기·저장 응답에 있는 `diskRevision`이 함께 나옵니다. `labelWarnings`처럼 조건부 필드도 선택할 수 있으며, 반환할 값이 없는 필드는 응답에서 생략됩니다. 알 수 없는 필드 이름은 가능한 이름을 담은 오류와 함께 거절하며, 이 경우 `apply`는 파일을 쓰지 않습니다.
 
 `litzsim layout FILE --json --only labelGroups`는 같은 시트에서 이름이 같은 네트 라벨이 둘 이상이면 묶음별로 소자 ID 배열을 반환합니다. 예를 들어 `control-signals-labels.litzsim`의 `labelGroups`는 `[["STEP_FROM","STEP_TO"]]`입니다. 해당 묶음이 없으면 이 필드는 생략됩니다.
+
+### 수식 오류 위치
+
+변수·숫자 파라미터·전달함수·수식 블록의 수식 오류에 위치를 알 수 있으면 `error.expression`이 `{"reason":"unknownFunction","start":0,"end":5}`처럼 옵니다. `start`와 `end`는 `path`가 가리키는 수식 문자열 안의 위치이며 UTF-16 코드 단위로 셉니다. JavaScript 문자열의 인덱스와 같으므로 `text.slice(start, end)`나 입력 칸의 `setSelectionRange(start, end)`에 그대로 넣습니다. `end`는 포함하지 않습니다. 한글은 한 글자가 1, 이모지는 2이고 줄바꿈도 한 글자로 셉니다. 수식이 끝나서 생긴 오류는 `start`와 `end`가 모두 문자열 길이입니다. 기존 `reason`(`syntax`, `undefined`, `domain`, `cycle` 등)과 영문 `message`는 그대로 옵니다. `message`의 `at byte N`은 예전처럼 UTF-8 바이트 위치입니다.
+
+| `expression.reason` | 뜻 | 가리키는 범위 |
+| --- | --- | --- |
+| `undefinedVariable` | 정의되지 않은 변수 또는 수식 블록의 이름 | 그 이름 |
+| `cycle` | 순환 참조 | 순환을 만드는 이름(`chain`도 함께 옴) |
+| `unknownFunction` | 모르는 함수 | 함수 이름 |
+| `argumentCount` | 함수 인자 수가 맞지 않음 | 함수 이름부터 닫는 괄호까지 |
+| `expectedCall` | 함수 이름 뒤에 `(`가 없음 | 함수 이름 |
+| `unclosedParenthesis`, `unclosedBracket` | 닫는 `)` 또는 `]` 없이 수식이 끝남 | 닫히지 않은 여는 괄호 |
+| `unmatchedParenthesis` | 짝이 없는 닫는 괄호 | 그 괄호 |
+| `invalidUnit` | 숫자 뒤의 잘못된 접두어·단위 | 숫자 뒤 글자 |
+| `ambiguousUnit` | 단위 글자가 변수 이름과 같음 | 단위 부분 |
+| `invalidNumber` | 지수 숫자가 없는 등 잘못된 숫자 | 그 숫자 |
+| `sNotAllowed` | `s`나 `tf`를 쓸 수 없는 자리(숫자식, 함수 인자) | `s` 또는 `tf` |
+| `sExpressionNotAllowed` | 숫자가 필요한 자리에 s-수식 변수 | 그 변수 이름 |
+| `ambiguousName` | 수식 블록의 `t`, `x`, `x1`… 이 회로 변수와 겹침 | 그 이름 |
+| `invalidCharacter` | 수식에 쓰지 않는 글자(한글, 따옴표, `#` 등) | 그 글자, 글자가 이어진 단어면 단어 전체 |
+| `expectedOperand` | 숫자·이름·여는 괄호가 필요한 자리 | 그 자리의 글자 |
+| `expectedOperator` | 연산자나 쉼표가 필요한 자리 | 그 자리의 글자 |
+| `expectedCoefficients` | `tf`에 계수 배열 `[...]`이 없음 | 그 자리의 글자 |
+| `orderTooHigh` | `tf` 계수 배열의 차수 초과 | 그 배열 |
+| `tooDeep` | 괄호·함수 중첩이 너무 깊음 | 그 자리 |
+
+0으로 나누기나 정의역 밖의 함수 값처럼 계산 중에 생기는 오류에는 `expression`이 없습니다. 화면은 `expression.reason`으로 한국어 안내를 고릅니다.
 
 ### 회로도를 SVG로 저장하기
 
@@ -237,6 +266,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | --- | --- |
 | `inspect` | `file` 또는 `document`. 파일 조회에서 `expectedDiskRevision`이 현재 파일과 같으면 `{"ok":true,"unchanged":true}` |
 | `parts` | 추가 필드 없음. CLI `litzsim parts`와 같은 부품 목록을 반환 |
+| `functions` | 추가 필드 없음. CLI `litzsim functions`와 같은 함수·상수 목록을 반환 |
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |

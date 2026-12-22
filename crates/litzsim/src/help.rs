@@ -23,6 +23,16 @@ bypass reports short, signalThrough or null (unsupported).
 port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit). Use apply createSubcircuit for a selection or import to bring a definition from another file.",
     ),
     (
+        "functions",
+        "",
+        "List the functions and constants expressions accept, in the JSON functions and constants arrays.
+Each entry has name, contexts and description; functions add aliases, signature, minArguments and
+maxArguments (null when unlimited). contexts holds numeric (numeric parameters and variables, math
+function blocks) and sExpression (variables and transfer function expressions). Function names ignore
+case. In an s-expression, function arguments cannot contain s.
+Expression errors carry expression: {reason, start, end}, a UTF-16 range in the text at path.",
+    ),
+    (
         "inspect",
         "FILE --json [--in NAME] [--only FIELD[,FIELD...]]",
         "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.
