@@ -12,7 +12,9 @@
 
 [회로 편집기](docs/guide/editor.md)에서 빈 격자를 클릭해 배선을 꺾고, 도선을 선택해 분기점과 선분을 끌어 옮길 수 있습니다. T자 배선의 가지를 옆으로 밀면 분기점도 기존 도선을 따라 움직입니다. 소자를 옮기면서 고정선을 지킬 수 없으면 자동 배선으로 바뀔 네트에 점선 띠가 나타납니다. 고정선을 풀어도 이을 수 없는 단자가 있으면 이동은 허용하고 [도면 진단](docs/layout.md)에 배선 실패를 남깁니다. 놓은 뒤 `Ctrl+Z` 한 번으로 위치와 선 모양을 함께 되돌립니다. 도선을 우클릭하면 해당 네트를 자동 배선으로 되돌릴 수 있습니다. 자동 배선은 비교기 입력 쌍이나 하프브리지의 두 스위치 사이에 [T자 분기](docs/layout.md#레일과-교차-줄이기)를 만들 수 있습니다.
 
-[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 표](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v23](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
+[단상 SOGI-PLL](examples/sogi-pll.litzsim)에서는 51 Hz 사인 전압에 동기화되는 과정과 [적분기 되감기](docs/guide/control.md#적분기-한계-동작)로 만든 위상을 확인할 수 있습니다.
+
+[s-수식 벅](examples/buck-s-variables.litzsim)에서는 PI와 필터를 변수로 정의하고 전달함수 블록에 `Gc*Gf`를 입력합니다. [변수 표](docs/guide/editor.md)에서 숫자와 s-수식을 따로 접고, 계산된 계수와 변수명을 번갈아 볼 수 있습니다. [파일 형식 v24](docs/guide/file-format.md#전달함수)은 블록당 8차까지 지원합니다.
 
 변수 표에서 이름을 고치면 그 변수를 쓰는 소자 값과 수식도 함께 바뀝니다. [CLI의 `renameVariable`](docs/guide/cli.md#편집-연산)로도 같은 편집을 할 수 있습니다.
 
@@ -140,7 +142,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 
 [나눗셈 예제](examples/divide.litzsim)에서는 50 µs에 분모가 0이 될 때의 출력과 [실행 경고](docs/guide/runs.md)를 확인할 수 있습니다.
 
-시작 화면의 [예제 33개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 PWM 듀티를 바꿔 12 V 입력과 5 V 출력의 관계를 살펴보세요. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
+시작 화면의 [예제 34개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 PWM 듀티를 바꿔 12 V 입력과 5 V 출력의 관계를 살펴보세요. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
 
 [벅 예제](examples/buck.litzsim)에서 D1을 선택하면 오른쪽 속성에서 [도통 저항과 순방향 전압](docs/guide/file-format.md#전원과-커패시터)을 설정할 수 있습니다. 순방향 전압의 기본값은 0 V입니다.
 

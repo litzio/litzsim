@@ -178,7 +178,7 @@ async function verifyFlow(id, work, expect) {
     });
     page.on("pageerror", error => appendFileSync(errors, error.stack + "\n"));
     await page.goto(origin);
-    const result = await flows.get(id).run(page, work, log, expect);
+    const result = await flows.get(id).run(page, work, log, expect, evidence);
     if (result) log(result);
     await page.screenshot({ path: join(evidence, "screen.png") });
     log("PASS " + id);

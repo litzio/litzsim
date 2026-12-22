@@ -532,13 +532,14 @@ impl PartKind {
                 ],
                 AbcToAlphaBeta | AlphaBetaToAbc => &[("zeroSequence", &["off", "on"])],
                 AlphaBetaToDq | DqToAlphaBeta => &[("alignment", &["cos", "sin"])],
+                Integrator => &[("limitMode", &["clamp", "wrap"])],
                 Sine => &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])],
                 Port | InputPort | OutputPort => &[("side", &PORT_SIDES)],
                 Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
                 | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
                 | DutyPwm | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-                | Multiply | Divide | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi
+                | Multiply | Divide | Atan2 | Sum | Sampler | Gain | Limiter | Pi
                 | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Subcircuit => {
                     &[]
                 }
@@ -647,6 +648,8 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 "Ramp slope must point toward finalValue".into(),
             ))
         }
+        Integrator if part.parameters.get("limitMode").is_some_and(|mode| mode == "wrap")
+            && number("min") >= number("max") => Some(("min", "Wrapping integrator requires min < max".into())),
         Limiter | Integrator | Pi if number("min") > number("max") => {
             let name = if kind == Limiter {
                 "Limiter"

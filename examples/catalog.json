@@ -144,6 +144,12 @@
     "description": "400 V 배터리의 평균 충전 전류를 6 A로 제어합니다. fmin과 fmax로 PI와 PWM의 주파수 범위를 함께 조정해 보세요."
   },
   {
+    "file": "sogi-pll.litzsim",
+    "title": "단상 SOGI-PLL의 위상 추적",
+    "category": "제어·변환",
+    "description": "50 Hz에서 시작해 51 Hz 사인 전압에 동기화합니다. Hz의 추정 주파수와 TH의 0 ~ 2π 되감기, PD의 위상 오차를 비교해 보세요."
+  },
+  {
     "file": "integrator-oscillator.litzsim",
     "title": "두 적분기로 만든 조화 진동자",
     "category": "제어·변환",
