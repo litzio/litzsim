@@ -505,7 +505,9 @@ export function refusedDrafts(changed = () => {}) {
   const discard = source => {
     source.draft = source.feedback = null;
     sources.delete(source.key);
-    source.publish?.(null, null);
+    source.view?.publish(null, null);
+    // The field on screen also keeps the refused outcome, which would still stop a command.
+    source.view?.clear();
     changed();
   };
   return {
@@ -534,9 +536,9 @@ export function refusedDrafts(changed = () => {}) {
 // A field may change owner while its submission is still queued. Only the current
 // owner can publish changes to the visible draft and its validation feedback.
 // `confirmed.info` describes the field: its owners, name, label and `confirm`, which reads the
-// comparable confirmed value.
+// comparable confirmed value. A submission adds `discard` to it, which drops the draft again.
 export function valueDraft(confirmed, fieldCommit, publish, store = refusedDrafts()) {
-  const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { publish });
+  const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { view: { publish, clear: fieldCommit.clear } });
   let sourceField = open(confirmed);
   function change(text, value) {
     sourceField.draft = text === null ? null : { text, value };
@@ -550,7 +552,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     confirmed = current;
     // A reused panel field gets a new owner. Work already queued retains its original draft record.
     if (previous.owner !== current.owner) {
-      sourceField.publish = null;
+      sourceField.view = null;
       sourceField = open(current);
       publish(sourceField.draft, sourceField.feedback);
       fieldCommit.clear();
@@ -563,6 +565,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     const requested = source.draft;
     if (!requested) return;
     source.info = info;
+    if (info) info.discard = () => store.discard(source);
     store.hold(source);
     return fieldCommit.run(async () => {
       // Target validation can fail before the edit reads the draft.
@@ -575,7 +578,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
       if (submitted && source.draft === submitted) {
         source.feedback = result;
         if (!result?.problem) source.draft = null;
-        source.publish?.(source.draft, result);
+        source.view?.publish(source.draft, result);
       }
       if (info) info.blank = Boolean(result?.problem?.blank);
       store.settle(source);

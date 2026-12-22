@@ -574,6 +574,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     return kept ? { info: kept.info, live: () => valueDrafts.refused(kept) } : refusedCommit(inputCommits);
   }
 
+  /** The refused input undo drops first. A choice in a list keeps its refusal only in its own field. */
+  function lastRefused() {
+    return valueDrafts.last()?.info ?? inputCommits.refused();
+  }
+
   function followDrafts() {
     latest.current.hasRefused = Boolean(refusedProperty() || refusedCommit(activePartEdit.current?.commits));
     setHasRefused(latest.current.hasRefused);
@@ -1357,10 +1362,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     perform(async () => {
       if (activePartEdit.current) return;
       // A refused draft is the latest change. Undo takes it back before any accepted edit.
-      const refused = operation === "undo" && valueDrafts.last();
+      const refused = operation === "undo" && lastRefused();
       if (refused) {
-        returnToField(refused.info);
-        valueDrafts.discard(refused);
+        returnToField(refused);
+        refused.discard();
         return;
       }
       const { sheet: current, history: undoable, redoHistory: redoable } = latest.current;
@@ -2802,7 +2807,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
-      <ui.Button disabled={busy || !(history.length || valueDrafts.last())} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
+      {/* Leaving a refused field submits it again. That must not disable the button under the click. */}
+      <ui.Button disabled={!lastRefused() && (busy || !history.length)} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <RunButton ui={ui} display={display}

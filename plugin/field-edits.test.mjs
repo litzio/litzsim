@@ -246,6 +246,15 @@ test("a refused draft outlives its field and ends when undone, corrected or over
   store.discard(store.last());
   assert.equal(store.first(), undefined);
   assert.equal(open("R1").initial.draft, null);
+  // Dropping a draft its own field still shows leaves nothing that blocks a command.
+  for (const drop of [source => store.discard(source), source => source.info.discard(), () => store.clear(),
+    () => store.prune({ parts: { ...document.parts, R1: { parameters: { r: 5 } } } }, [])]) {
+    await refuse("R1");
+    assert.equal(await commits.accepted(), false);
+    assert.equal(commits.refused(), store.first().info);
+    drop(store.first());
+    assert.deepEqual([store.first(), commits.refused(), await commits.accepted()], [undefined, undefined, true]);
+  }
   assert.equal(refusedText("저장", [], { label: "종료 시각", blank: false }), "저장 안 함 · 종료 시각: 입력 오류");
   assert.equal(refusedText("실행", ["R1", "R2", "R3", "R4"], { label: "저항", blank: true }), "실행 안 함 · R1, R2, R3 외 1개 저항: 비어 있음");
 });

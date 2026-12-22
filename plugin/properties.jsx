@@ -209,7 +209,11 @@ function ValueSelect({ ui, label, value, scope, read, operations, intercept, ...
       submit();
     }} />;
   const error = problem && <FormulaProblem message={problem} />;
-  if (!compact) return <>{control}{error}</>;
+  // In the value popover Esc restores every value instead.
+  if (!compact) return <>
+    <div style={{ display: "contents" }} onKeyDown={event => { if (event.key === "Escape") change(null); }}>{control}</div>
+    {error}
+  </>;
   return <div style={rowStyles.row}>
     <span style={rowStyles.name} aria-hidden="true">{label}</span>
     <span ref={input} data-value-invalid={problem ? "" : undefined}>{control}</span>

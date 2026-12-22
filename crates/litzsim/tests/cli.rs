@@ -8264,6 +8264,15 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
         list()[0]["case"],
         json!({"kind":"batch","caseId":null,"operations":[set, clock, numbers, method]})
     );
+    // A step response names the definition once for all of its operations.
+    let gain = json!({"op":"setParameter","id":"PI","key":"ki","value":62.5});
+    let mut scoped = gain.clone();
+    scoped["in"] = json!("Loop");
+    for (definition, wanted) in [(json!("Loop"), &scoped), (Value::Null, &gain)] {
+        let record = json!({"stimulus":{},"in":definition,"operations":[gain, clock]});
+        fs::write(second.join("case.json"), record.to_string()).unwrap();
+        assert_eq!(list()[0]["case"]["operations"], json!([wanted, clock]));
+    }
     fs::remove_file(second.join("case.json")).unwrap();
 
     for label in [
