@@ -91,6 +91,7 @@ A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator,
 Use createSubcircuit with ids and name to replace a selection with one block.
 Electrical nets across the boundary become ports, and signal ports follow the driver.
 Clock references must stay on one side of the boundary.
+Numeric variables the selection uses become definition defaults linked from the block. s-expression variables move into the definition as written, with the variables they use.
 Use detachSubcircuit with id and name to copy a block's definition without its import source.
 Use expandSubcircuit with id to inline one level of a top-level block.
 Use removeSubcircuit with name at the file level to delete an unused definition.
