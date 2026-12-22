@@ -17,6 +17,8 @@ pub enum ChangeKind {
     Parameter,
     /// A value a block gives to a variable of its definition.
     BlockVariable,
+    /// The PWM a block gives to a clock input of its definition.
+    ClockInput,
     Simulation,
     State,
     Recording,
@@ -44,7 +46,7 @@ pub struct Change {
     /// A part ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// The name of a variable or definition.
+    /// The name of a variable, definition or clock input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A parameter or simulation setting.
@@ -221,6 +223,19 @@ impl Found {
                     ..values(ChangeKind::Parameter, from, to)
                 }
             });
+        }
+        for input in keys(&old.clock_inputs, &new.clock_inputs) {
+            let [from, to] = [old, new].map(|part| part.clock_inputs.get(input));
+            if from != to {
+                found.push(Change {
+                    name: Some(input.clone()),
+                    ..values(
+                        ChangeKind::ClockInput,
+                        from.map(|pwm| json!(pwm)),
+                        to.map(|pwm| json!(pwm)),
+                    )
+                });
+            }
         }
         if old.state != new.state {
             found.push(values(

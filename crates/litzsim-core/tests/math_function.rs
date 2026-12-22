@@ -161,6 +161,7 @@ fn changing_the_input_count_preserves_connected_pins() {
         &blank.revision(),
         &[Operation::Add {
             definition: None,
+            clock_inputs: Default::default(),
             kind: "mathFunction".into(),
             grid: None,
         }],

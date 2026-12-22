@@ -23,7 +23,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=25 => {
+            17..=26 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -40,6 +40,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v24 -> v25 keeps every value caption visible.
                 // v25 -> v26 reserves inf. Document::read renames a variable
                 // called inf after parsing, because its uses are expressions.
+                // v26 -> v27 keeps every clock reference on its own sheet.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);

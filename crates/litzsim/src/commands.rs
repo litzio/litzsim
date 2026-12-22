@@ -9,6 +9,7 @@ use litzsim_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -393,7 +394,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return tuning::cli(cmd == "tuning-preview", Path::new(file), options);
         }
         [cmd, file, args @ ..] if cmd == "ac-response" => {
-            let mut options = std::collections::BTreeMap::new();
+            let mut options = BTreeMap::new();
             for option in args.chunks(2) {
                 let [key, value] = option else {
                     return Err(usage());
@@ -943,6 +944,10 @@ struct Request<'a> {
     types: Option<Vec<String>>,
     text: Option<String>,
     grid: Option<[i32; 2]>,
+    /// The caller's label for the file, to tell another file's fragment apart.
+    document_id: Option<String>,
+    /// PWMs for a pasted fragment by the reference each had where it was copied.
+    clocks: Option<BTreeMap<String, String>>,
     file: Option<PathBuf>,
     source_file: Option<PathBuf>,
     replace: Option<bool>,
@@ -1126,6 +1131,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 .map_err(core_error)?;
             let fragment =
                 circuit::copy(body.as_ref().unwrap_or(&document), &ids).map_err(core_error)?;
+            let fragment = fragment.from_document(request.document_id);
             Ok(json!({ "ok": true, "text": fragment.to_text() }))
         }
         "subcircuitBundle" => {
@@ -1165,6 +1171,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 &[Operation::Paste {
                     fragment,
                     grid: request.grid,
+                    clocks: request.clocks.unwrap_or_default(),
+                    document_id: request.document_id,
                 }],
                 scope,
             )
@@ -1237,6 +1245,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     &[Operation::Add {
                         kind: kind.clone(),
                         definition: None,
+                        clock_inputs: Default::default(),
                         grid: Some([0, 0]),
                     }],
                 )

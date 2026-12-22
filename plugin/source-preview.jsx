@@ -29,13 +29,19 @@ export function useEditPreview(context, operations) {
   return request && (result?.request === request ? result : { pending: true });
 }
 
+function previewFailureText(error) {
+  // Each block that uses this definition may name a different PWM.
+  return error.reason === "clockInputUnresolved"
+    ? "갱신 시점을 정하는 PWM이 블록마다 달라 정의에서는 미리 볼 수 없습니다." : error.message;
+}
+
 export function SourcePreview({ adapter, request }) {
   const [result, setResult] = React.useState(null);
   React.useEffect(() => {
     let active = true;
     adapter.call("sourcePreview", request).then(
       preview => { if (active) setResult({ preview }); },
-      error => { if (active) setResult({ error: error.message }); },
+      error => { if (active) setResult({ error: previewFailureText(error) }); },
     );
     return () => { active = false; };
   }, [adapter, request.document, request.in, request.partId]);
