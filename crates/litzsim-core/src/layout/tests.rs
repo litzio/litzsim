@@ -2105,6 +2105,40 @@ fn insert_in_branch_rejects_an_ammeter_that_would_overlap_a_symbol() {
 }
 
 #[test]
+fn gain_mark_follows_the_input_side_of_the_triangle() {
+    let mut fixture = json!({
+        "version": 27, "parts": {"K": {"type":"gain", "parameters":{"gain":-0.0025}}},
+        "nets": {}, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1}
+    });
+    for rotation in [0, 90, 180, 270] {
+        for mirror in [None, Some("horizontal"), Some("vertical")] {
+            let mut placement = json!({"x":2, "y":3, "rotation":rotation});
+            if let Some(axis) = mirror {
+                placement["mirror"] = json!(axis);
+            }
+            fixture["layout"] = json!({"K":placement});
+            let doc = document(&fixture);
+            let drawing = layout(&doc);
+            assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+            let symbol = &drawing.symbols[0];
+            let Stroke::Polyline { points } = &symbol.strokes[0] else {
+                panic!("expected gain triangle");
+            };
+            assert_eq!(
+                points.as_slice(),
+                &[[-22, -22], [22, 0], [-22, 22], [-22, -22]]
+            );
+            let mark = symbol.meter_mark.as_ref().unwrap();
+            assert_eq!(mark.text, "K");
+            let input = drawing.pins["K.in"].at;
+            for (axis, center) in symbol.center.into_iter().enumerate() {
+                assert_eq!(mark.at[axis], center + (input[axis] - center) / 4);
+            }
+        }
+    }
+}
+
+#[test]
 fn constant_value_labels_format_dimensionless_values() {
     let mut fixture: Value = serde_json::from_slice(include_bytes!(
         "../../../../examples/control-signals.litzsim"
