@@ -7983,19 +7983,29 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     };
     let resistance = |from: f64, to: f64| json!([{"kind":"parameter","id":"R1","key":"resistance_ohm","from":from,"to":to}]);
 
+    // Older releases wrote the snapshot they hashed for the status.
+    let as_written_by = |version: i32, path: &Path| {
+        let mut circuit = source.clone();
+        circuit["version"] = json!(version);
+        let snapshot = path.join("circuit.litzsim");
+        fs::write(&snapshot, circuit.to_string()).unwrap();
+        let opened = folder.run(&["inspect", snapshot.to_str().unwrap(), "--json"], true);
+        let mut status: Value =
+            serde_json::from_slice(&fs::read(path.join("status.json")).unwrap()).unwrap();
+        status["revision"] = opened["diskRevision"].clone();
+        fs::write(path.join("status.json"), status.to_string()).unwrap();
+    };
+
     let v24 = write(24, 1000.0);
     let (first, first_dir) = start();
     write(17, 1000.0);
     let (second, second_dir) = start();
     let (third, third_dir) = {
-        write(25, 2000.0);
+        write(26, 2000.0);
         start()
     };
-    // Snapshots of three format versions, as older releases wrote them.
-    fs::write(first_dir.join("circuit.litzsim"), v24.to_string()).unwrap();
-    let mut v17 = v24.clone();
-    v17["version"] = json!(17);
-    fs::write(second_dir.join("circuit.litzsim"), v17.to_string()).unwrap();
+    as_written_by(25, &first_dir);
+    as_written_by(17, &second_dir);
     let runs = list();
     assert_eq!(runs[2]["previous"], json!({"relation":"first"}));
     assert_eq!(
@@ -8008,7 +8018,7 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     );
 
     // The saved file, and a working copy that is not saved.
-    write(25, 3000.0);
+    write(26, 3000.0);
     let compared = folder.run(&["runs", "rc.litzsim", "--current"], true);
     assert_eq!(
         compared["runs"],
@@ -8109,4 +8119,133 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     let all = folder.run(&["runs", "."], true);
     assert!(all["runs"][0].get("previous").is_none());
     assert!(fourth_dir.is_dir());
+}
+
+#[test]
+fn run_list_leaves_out_only_the_damaged_side_record() {
+    use std::fs;
+    let folder = TestDirectory::new("history-damage");
+    let file = folder.0.join("rc.litzsim");
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../tests/fixtures/v25/rc.litzsim")).unwrap();
+    let mut start = |resistance: f64| {
+        circuit["version"] = json!(26);
+        circuit["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
+        fs::write(&file, circuit.to_string()).unwrap();
+        let started = folder.run(&["start", "rc.litzsim"], true);
+        let path = started["runDirectory"].as_str().unwrap();
+        terminal(&folder, path, "completed");
+        PathBuf::from(path)
+    };
+    let list = || folder.run(&["runs", "rc.litzsim"], true)["runs"].clone();
+    let edit = |path: PathBuf, change: &dyn Fn(&mut Value)| {
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut record);
+        fs::write(path, record.to_string()).unwrap();
+    };
+    start(500.0);
+    let second = start(1000.0);
+
+    let set = json!({"op":"setParameter","id":"R1","key":"resistance_ohm","value":1000});
+    let valid = json!({"caseId":"r","operations":[set]});
+    fs::write(second.join("case.json"), valid.to_string()).unwrap();
+    let expected = list();
+    assert_eq!(
+        expected[0]["case"],
+        json!({"kind":"batch","caseId":"r","operations":[set]})
+    );
+    for case in [
+        json!(null),
+        json!([]),
+        json!({"operations":null}),
+        json!({"caseId":"r"}),
+        json!({"operations":{"0":set}}),
+        json!({"operations":"setParameter"}),
+        json!({"operations":[null]}),
+        json!({"operations":[set, null]}),
+        json!({"operations":[{"op":"setParameter","id":"R1","value":1}]}),
+        json!({"operations":[{"op":"setParameter","id":"R1","key":"resistance_ohm"}]}),
+        json!({"operations":[{"op":"setVariable","name":7,"value":1}]}),
+        json!({"operations":[{"in":3,"op":"setVariable","name":"R","value":1}]}),
+        json!({"operations":[{"name":"R","value":1}]}),
+        json!({"injection":null}),
+        json!({"injection":{"frequency_Hz":"1k"}}),
+        json!({"stimulus":{}, "operations":[null]}),
+    ] {
+        fs::write(second.join("case.json"), case.to_string()).unwrap();
+        let mut wanted = expected.clone();
+        wanted[0].as_object_mut().unwrap().remove("case");
+        wanted[0]["sizeBytes"] = list()[0]["sizeBytes"].clone();
+        assert_eq!(list(), wanted, "{case}");
+    }
+    fs::remove_file(second.join("case.json")).unwrap();
+
+    for label in [
+        json!(null),
+        json!({"name":null}),
+        json!({"name":["a"]}),
+        json!({"name":""}),
+        json!({"name":"두\n줄"}),
+    ] {
+        fs::write(second.join("label.json"), label.to_string()).unwrap();
+        assert!(list()[0].get("name").is_none(), "{label}");
+    }
+    fs::remove_file(second.join("label.json")).unwrap();
+
+    // Without a usable record the run counts as one from before it was kept.
+    let recorded = list()[0]["previous"].clone();
+    assert_eq!(recorded["relation"], "immediate");
+    let own = second.file_name().unwrap().to_str().unwrap();
+    for previous in [
+        json!(null),
+        json!(5),
+        json!([null]),
+        json!({"runId":5}),
+        json!({"runId":"../rc"}),
+        json!({"runId":own}),
+    ] {
+        edit(second.join("status.json"), &|status| {
+            status["previous"] = previous.clone();
+        });
+        let mut wanted = recorded.clone();
+        wanted["relation"] = json!("remaining");
+        assert_eq!(list()[0]["previous"], wanted, "{previous}");
+    }
+}
+
+#[test]
+fn run_list_does_not_compare_a_snapshot_the_run_did_not_solve() {
+    use std::fs;
+    let folder = TestDirectory::new("history-foreign");
+    let file = folder.0.join("rc.litzsim");
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../tests/fixtures/v25/rc.litzsim")).unwrap();
+    circuit["version"] = json!(26);
+    let mut start = |resistance: f64| {
+        circuit["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
+        fs::write(&file, circuit.to_string()).unwrap();
+        let started = folder.run(&["start", "rc.litzsim"], true);
+        let path = started["runDirectory"].as_str().unwrap();
+        terminal(&folder, path, "completed");
+        PathBuf::from(path)
+    };
+    let first = start(500.0);
+    start(1000.0);
+    let current = || folder.run(&["runs", "rc.litzsim", "--current"], true)["runs"].clone();
+    let name = first.file_name().unwrap().to_str().unwrap();
+    assert_eq!(current()[name]["changes"][0]["from"], json!(500.0));
+    // The circuit of the other run, as written now and in the version before.
+    for version in [26, 25] {
+        let mut other: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        other["version"] = json!(version);
+        fs::write(first.join("circuit.litzsim"), other.to_string()).unwrap();
+        assert_eq!(
+            current()[name],
+            json!({"unavailable":"snapshot"}),
+            "v{version}"
+        );
+        let runs = folder.run(&["runs", "rc.litzsim"], true)["runs"].clone();
+        assert_eq!(runs[1]["previous"]["relation"], "first");
+        assert_eq!(runs[0]["previous"]["unavailable"], "previousSnapshot");
+    }
 }

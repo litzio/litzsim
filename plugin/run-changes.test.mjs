@@ -9,6 +9,8 @@ test("a change reads like the circuit screen and never looks like no change", ()
     [{ kind: "parameter", id: "L1", key: "inductance_H", from: 1e-4, to: "150u" }, "L1 인덕턴스 100 µH → 150 µH"],
     [{ kind: "parameter", id: "R1", key: "resistance_ohm", from: 1, to: 1.00000001 }, "R1 저항 1 Ω → 1.00000001 Ω"],
     [{ kind: "parameter", id: "R1", key: "resistance_ohm", from: 1000, to: "1k" }, 'R1 저항 1000 → "1k"'],
+    [{ kind: "parameter", id: "PI_V", key: "max", from: 1, to: "inf" }, "PI_V 상한 1 → inf"],
+    [{ kind: "parameter", id: "PI_V", key: "min", from: "-inf", to: 0 }, "PI_V 하한 -inf → 0"],
     [{ kind: "parameter", id: "RAMP", key: "slope_per_s", from: 1, to: 2 }, "RAMP 기울기 1 → 2"],
     [{ kind: "parameter", id: "INT", key: "limitMode", from: "clamp", to: "wrap" }, "INT 한계 동작 멈춤 → 되감기"],
     [{ kind: "parameter", id: "ZOH", key: "soc", from: { mode: "fixed", frequency_Hz: 1e4, phase_deg: 0 }, to: { mode: "onCenter", pwm: "PWM1" } },
@@ -53,5 +55,9 @@ test("a sweep run names what the sweep set once and keeps the other changes", ()
     sweep: "스윕 Imax = 6, L1 인덕턴스 = 100 µH", changes: ["Leg 정의의 Imax 1 → 2"], note: undefined, base: undefined,
   });
   assert.equal(runSummary(run), "스윕 Imax = 6, L1 인덕턴스 = 100 µH");
+  const sweep = value => runSummary({ case: { kind: "batch", operations: [{ op: "setParameter", id: "R1", key: "resistance_ohm", value }] } });
+  assert.deepEqual([500, 500.0001, 500.0002, 4 / 3].map(sweep), [
+    "스윕 R1 저항 = 500 Ω", "스윕 R1 저항 = 500.0001 Ω", "스윕 R1 저항 = 500.0002 Ω", "스윕 R1 저항 = 1.33333333333 Ω",
+  ]);
   assert.equal(runSummary({ case: { kind: "acSweep", frequency_Hz: 1000 } }), "AC 스윕 1 kHz");
 });

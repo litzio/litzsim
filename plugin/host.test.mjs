@@ -879,7 +879,16 @@ test("runs compare with the shared document of the asked revision or with the sa
   });
   const call = coreCall((op, input) => host.operations[op](input));
   const opened = await call("inspect", { file });
-  const { runId } = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+  // A finished run as saved. A real one would still be writing here when the test compares or cleans up.
+  const runId = "20261222-120000";
+  const runFolder = path.join(folder, "runs", runId);
+  mkdirSync(runFolder, { recursive: true });
+  writeFileSync(path.join(runFolder, "circuit.litzsim"), JSON.stringify(opened.document));
+  writeFileSync(path.join(runFolder, "status.lock"), "");
+  writeFileSync(path.join(runFolder, "status.json"), JSON.stringify({
+    runId, circuit: "rc.litzsim", startedAt: Date.parse("2026-12-22T12:00:00"), revision: opened.revision,
+    state: "completed", simulatedTime: source.simulation.stopTime_s, stopTime: source.simulation.stopTime_s,
+  }));
   const edited = await call("apply", { document: opened.document, expectedRevision: opened.revision,
     ops: [{ op: "setSimulation", key: "stopTime_s", value: 2 * source.simulation.stopTime_s }] });
   const revision = edited.layout.revision;

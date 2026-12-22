@@ -4483,4 +4483,26 @@ fn run_changes_name_values_and_structure_but_not_the_drawing() {
         },
         json!([{"kind":"netIds"}]),
     );
+    // The format before unlimited limits: only the limit itself differs.
+    let mut v25: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ))
+    .unwrap();
+    v25["version"] = json!(25);
+    v25["parts"]["PI_V"]["parameters"]["max"] = json!(1);
+    let mut v26 = v25.clone();
+    v26["version"] = json!(26);
+    assert_eq!(
+        json!(inputs(&v26).0.changes_since(&inputs(&v25).0)),
+        json!([])
+    );
+    v26["parts"]["PI_V"]["parameters"]["max"] = json!("inf");
+    v26["parts"]["PI_V"]["parameters"]["min"] = json!("-inf");
+    assert_eq!(
+        json!(inputs(&v26).0.changes_since(&inputs(&v25).0)),
+        json!([
+            {"kind":"parameter","id":"PI_V","key":"max","from":1.0,"to":"inf"},
+            {"kind":"parameter","id":"PI_V","key":"min","from":"Imin","to":"-inf"},
+        ])
+    );
 }

@@ -36,14 +36,14 @@ function clockText(clock, exact) {
     "position" in clock && valueText(clock.position, "position", exact)].filter(Boolean).join(" · ");
 }
 
-function valueText(value, key = "", exact = false) {
+function valueText(value, key = "", exact = false, digits = 6) {
   if (value === undefined || value === null) return ownEntry(ABSENT, key) ?? "없음";
   const option = ownEntry(ownEntry(OPTIONS, key), String(value));
   if (option) return option;
   const unit = unitOf(key);
   // A formula has no unit of its own; a typed number such as 150u does.
   const number = typeof value === "string" ? parseSI(value) : value;
-  if (Number.isFinite(number)) return exact ? `${number}${unit && ` ${unit}`}` : formatSI(number, { unit });
+  if (Number.isFinite(number)) return exact ? `${number}${unit && ` ${unit}`}` : formatSI(number, { unit, digits });
   if (Array.isArray(value)) return `[${value.map(item => valueText(item, "", exact)).join(", ")}]`;
   if (typeof value === "object") return typeof value.mode === "string" ? clockText(value, exact) : JSON.stringify(value);
   return String(value);
@@ -81,18 +81,22 @@ export function changeText(change) {
 
 const target = item => JSON.stringify([item.in ?? null, item.id ?? null, item.name ?? item.key]);
 
+// Neighbouring values of a fine sweep must read differently. Doubles from an even
+// division stay readable.
+const SWEEP_DIGITS = 12;
+
 function caseText({ kind, operations = [], frequency_Hz }) {
   const values = operations.filter(item => "value" in item).map(item =>
-    `${[item.in && `${item.in} 정의의`, item.id, item.name ?? label(item.key)].filter(Boolean).join(" ")} = ${valueText(item.value, item.key)}`);
+    `${[item.in && `${item.in} 정의의`, item.id, item.name ?? label(item.key)].filter(Boolean).join(" ")} = ${valueText(item.value, item.key, false, SWEEP_DIGITS)}`);
   const title = kind === "acSweep" ? "AC 스윕" : kind === "stepResponse" ? "계단 응답" : "스윕";
   return [title, Number.isFinite(frequency_Hz) && formatSI(frequency_Hz, { unit: "Hz" }), values.join(", ")].filter(Boolean).join(" ");
 }
 
 const PREVIOUS = {
   removed: "앞 실행 기록 없음 (정리 또는 삭제됨)",
-  previousSnapshot: "앞 실행의 회로 사본을 읽을 수 없음",
+  previousSnapshot: "앞 실행의 회로 사본이 없거나 실행 당시와 다름",
 };
-const NO_SNAPSHOT = "회로 사본을 읽을 수 없음";
+const NO_SNAPSHOT = "회로 사본이 없거나 실행 당시와 다름";
 
 /** The lines of a run against the run before it: `changes`, or a `note` saying why there are none. */
 export function changesFromPrevious(run, clock) {

@@ -80,7 +80,11 @@ struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<Value>,
     /// Absent when the runs folder was used before admissions recorded this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable_previous",
+        skip_serializing_if = "Option::is_none"
+    )]
     previous: Option<Previous>,
     state: State,
     simulated_time: f64,
@@ -107,6 +111,19 @@ struct Status {
 struct Previous {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_id: Option<String>,
+}
+
+/// A damaged entry must not take the rest of the status with it.
+fn readable_previous<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Previous>, D::Error> {
+    let entry = Value::deserialize(input)?;
+    if !entry.is_object() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(entry)
+        .ok()
+        .filter(|previous: &Previous| previous.run_id.as_deref().is_none_or(valid_run_id)))
 }
 
 impl Status {
@@ -879,7 +896,7 @@ pub fn pin(path: &Path, pinned: bool) -> Response {
 /// own, replaced in one step, so an interrupted write cannot damage the run.
 pub fn name(path: &Path, name: &str) -> Response {
     let name = name.trim();
-    if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+    if !valid_name(name) {
         return Err(error(
             "invalidRequest",
             format!("A run name is one line of at most {MAX_NAME} characters"),
@@ -901,6 +918,10 @@ pub fn name(path: &Path, name: &str) -> Response {
     Ok(ok(json!({ "runId": status.run_id, "name": name })))
 }
 
+fn valid_name(name: &str) -> bool {
+    name.chars().count() <= MAX_NAME && !name.contains(char::is_control)
+}
+
 /// The run's name. An unreadable label only loses the name.
 fn run_name(path: &Path) -> Option<String> {
     #[derive(Deserialize)]
@@ -910,6 +931,7 @@ fn run_name(path: &Path) -> Option<String> {
     read_json::<Label>(&path.join(LABEL))
         .ok()
         .map(|label| label.name)
+        .filter(|name| !name.trim().is_empty() && valid_name(name))
 }
 
 /// Deletes a finished run folder, pinned or not.

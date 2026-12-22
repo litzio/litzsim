@@ -112,6 +112,7 @@ export async function run(page, work, log, expect, evidence) {
   await save();
   const copy = JSON.parse(readFileSync(file, "utf8"));
   copy.parts.R2 = { type: "resistor", parameters: { resistance_ohm: 100 } };
+  copy.parts.PI_V.parameters.max = "inf";
   copy.nets.output.push("R2.p");
   copy.nets.ground.push("R2.n");
   copy.layout.R2 = { x: 40, y: 5 };
@@ -144,7 +145,7 @@ export async function run(page, work, log, expect, evidence) {
   // The two sweep runs can start in the same millisecond.
   const [sixth, seventh, wired] = await lines(table);
   expect([sixth, seventh].sort(), "스윕").toEqual([["스윕 Imax = 6"], ["스윕 Imax = 9"]]);
-  expect(wired, "소자와 배선").toEqual(["R2 추가", "배선 변경"]);
+  expect(wired, "한계·소자·배선").toEqual(["PI_V 상한 Imax → inf", "R2 추가", "배선 변경"]);
   await shot("wiring-sweep-1920");
   await page.setViewportSize({ width: 1366, height: 768 });
   await shot("previous-1366");
