@@ -1,7 +1,7 @@
 import React from "react";
 import { openCircuitWaveform } from "./rules.js";
 import { formatSI } from "./parts.js";
-import { activeRun, RUN_COMPLETE_MS, runDisplay, runListReader } from "./run-progress.js";
+import { activeRun, lateText, RUN_COMPLETE_MS, RUN_LATE_MS, runDisplay, runListReader } from "./run-progress.js";
 
 const size = "calc(4 * var(--size-control))";
 const accent = "var(--id-color-accent)";
@@ -43,7 +43,8 @@ export function useRunDisplay(run, stopPending) {
   }, [display.visible, run?.runId]);
   const end = run?.state === "completed" && run.runId === previous.current && run.timing
     ? run.timing.at + RUN_COMPLETE_MS : 0;
-  const deadline = display.active ? run.timing?.revealAt : end;
+  const { revealAt, at } = run?.timing ?? {};
+  const deadline = !display.active ? end : now >= revealAt && at ? at + RUN_LATE_MS : revealAt;
   React.useEffect(() => {
     if (!deadline) return undefined;
     const timer = setTimeout(() => tick(value => value + 1), Math.max(0, deadline - Date.now()));
@@ -117,7 +118,7 @@ export function RunTime({ run, display }) {
     {[
       stopTime > 0 && `${formatSI(simulatedTime, options)} / ${formatSI(stopTime, options)}`,
       `경과 ${Math.floor(elapsedMs / 1000)}초`,
-      display.remaining !== null && `남은 약 ${display.remaining}초`,
+      display.late ? lateText : display.remaining !== null && `남은 약 ${display.remaining}초`,
     ].filter(Boolean).join(" · ")}
   </span>;
 }

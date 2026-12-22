@@ -3510,6 +3510,7 @@ fn queued_single_prunes_on_stop_and_owner_eof_without_solver_permission() {
         assert!(supervisor.wait().unwrap().success());
         let canceled = folder.run(&["status", path], true);
         assert_eq!(canceled["state"], "canceled");
+        assert_eq!(canceled["ownerClosed"] == true, !stop, "{canceled}");
         assert!(canceled["solverPid"].is_null());
         let list = folder.run(&["runs", "."], true);
         let runs = list["runs"].as_array().unwrap();

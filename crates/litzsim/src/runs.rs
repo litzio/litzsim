@@ -102,6 +102,9 @@ struct Status {
     integration_step: Option<solver::IntegrationStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solver_thread_cycles: Option<u64>,
+    /// The owning core ended while the run was going, and that canceled it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    owner_closed: bool,
     #[serde(
         default,
         deserialize_with = "readable_error",
@@ -740,6 +743,7 @@ impl RunGroup {
             warnings: solver::warnings(numeric),
             integration_step: solver::integration_step(numeric).ok(),
             solver_thread_cycles: None,
+            owner_closed: false,
             error: None,
         };
         write_status(&path, &status).map_err(io_error)?;
@@ -1165,7 +1169,7 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
 
     let owner_closed = if owned {
         if io::stdin().read_exact(&mut [0]).is_err() {
-            stop_request(path)?;
+            stop_running(path, true)?;
             return finish_run(path, root, active, Ok(None), KEEP_BYTES);
         }
         watch_eof(io::stdin())
@@ -1235,7 +1239,7 @@ fn supervise_solver(
     background: bool,
 ) -> Result<Option<ExitStatus>, Value> {
     if owner_closed.load(Ordering::Acquire) {
-        stop_request(path)?;
+        stop_running(path, true)?;
         return Ok(None);
     }
     if read_status(path)?.state == State::Stopping {
@@ -1471,7 +1475,7 @@ fn monitor(
     loop {
         if stopping.is_none() {
             let state = if owner_closed.load(Ordering::Acquire) {
-                stop_request(path)?.state
+                stop_running(path, true)?.state
             } else {
                 read_status(path)?.state
             };
@@ -1964,10 +1968,15 @@ fn read_status(path: &Path) -> Result<Status, Value> {
 }
 
 fn stop_request(path: &Path) -> Result<Status, Value> {
+    stop_running(path, false)
+}
+
+fn stop_running(path: &Path, owner_closed: bool) -> Result<Status, Value> {
     let _control = control(path)?;
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     if status.state == State::Running {
         status.state = State::Stopping;
+        status.owner_closed = owner_closed;
         write_status(path, &status).map_err(io_error)?;
     }
     Ok(status)
