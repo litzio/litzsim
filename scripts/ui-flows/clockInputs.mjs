@@ -126,6 +126,13 @@ export async function run(page, work, log, expect) {
   await canvas.press("Delete");
   await expect(part("X3")).toHaveCount(0);
 
+  // With one PWM left there is nothing to ask.
+  await insert("Controller", { x: 300, y: 60 });
+  await part("X3").waitFor();
+  await expect(select("따르는 PWM"), "하나뿐인 PWM으로 배치한 블록").toHaveValue("X2/PWM");
+  await button(circuit, "되돌리기").click();
+  await expect(part("X3")).toHaveCount(0);
+
   await button(circuit, "저장").click();
   await expect.poll(() => saved().parts.X1?.clockInputs, { message: "저장한 블록의 PWM" }).toEqual({ sync: "X2/PWM" });
   await button(circuit, "실행").click();

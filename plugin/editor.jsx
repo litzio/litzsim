@@ -985,12 +985,17 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   /**
    * Opens the PWM choice for an edit that needs one. `send` tries the edit with one PWM per row
-   * key without keeping it, and `submit` applies it. Returns false when a row has no PWM to offer.
+   * key without keeping it, and `submit` applies it, at once if `direct` and no row has a second PWM.
+   * Returns false when a row has no PWM to offer.
    */
-  async function chooseClocks({ rows, send, submit, ...session }) {
+  async function chooseClocks({ rows, send, submit, direct, ...session }) {
     const before = latest.current.sheet;
     const choices = await clockTargetChoices(rows.map(({ key }) => key), send);
     if (!rows.every(({ key }) => choices.get(key)?.length)) return false;
+    if (direct && [...choices.values()].every(({ length }) => length === 1)) {
+      await submit(Object.fromEntries([...choices].map(([key, [only]]) => [key, only])));
+      return true;
+    }
     setClockChoice({
       ...session,
       rows: rows.map(row => ({ ...row, references: choices.get(row.key) })),
@@ -1054,6 +1059,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       mark: markAt(add.grid),
       title: `${add.definition} 블록이 따를 PWM`,
       action: "배치",
+      direct: true,
       rows: inputs.map(([key, { consumers }]) => ({ key, label: inputs.length > 1 ? key : "따르는 PWM", detail: `쓰는 소자 ${consumers.join(", ")}` })),
       send: clockInputs => tryEdit(before, withClocks(clockInputs)),
       submit: async clockInputs => {
