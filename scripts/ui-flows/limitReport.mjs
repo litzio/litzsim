@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { button, chooseFile, chooseRun, openRuns, runAgain, runPicker, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "한계에 걸린 블록 알림·목록·도면 강조";
-export const expected = "다섯 경우의 문구와 목록이 계산한 구간과 맞고, 끝까지 걸린 블록만 실행 뒤 칠해지며, 회로가 달라지거나 기록이 없을 때 지난 상태를 현재 상태로 보이지 않는다";
+export const expected = "여섯 경우의 문구와 목록이 계산한 구간과 맞고, 끝까지 걸린 블록만 실행 뒤 칠해지며, 회로가 달라지거나 기록이 없을 때 지난 상태를 현재 상태로 보이지 않는다";
 export const files = [
   "plugin/limit-report.js", "plugin/limit-report.jsx", "plugin/editor.jsx", "plugin/schematic.jsx", "plugin/waveform.jsx",
 ];
@@ -12,7 +12,7 @@ export const files = [
 const root = resolve(import.meta.dirname, "../..");
 const TITLE = "한계에 걸린 블록";
 
-/** Write the circuits of the five cases, made from the shipped examples, into `work`. */
+/** Write the circuits of the six cases, made from the shipped examples, into `work`. */
 export function writeCases(work) {
   const make = (name, example, change) => {
     const circuit = JSON.parse(readFileSync(join(root, "examples", example + ".litzsim"), "utf8"));
@@ -33,15 +33,23 @@ export function writeCases(work) {
     set("G", { max: 0.06 });
     for (const id of ["PI1", "PI2"]) set(id, { min: -0.1, max: 0.1 });
   });
+  make("clocked", "buck-dual-loop", (_, set) => { set("V1", { voltage_V: 4.5 }); set("PI_I", open); });
   const core = (...args) => JSON.parse(execFileSync(join(root, "target/plugin/litzsim/bin/litzsim.exe"), args, { encoding: "utf8" }));
-  const [file, ops] = [join(work, "several.litzsim"), join(work, "ops.json")];
-  writeFileSync(ops, JSON.stringify([
+  const apply = (name, operations) => {
+    const [file, ops] = [join(work, name + ".litzsim"), join(work, "ops.json")];
+    writeFileSync(ops, JSON.stringify(operations));
+    core("apply", file, "--expect", core("inspect", file, "--json", "--only", "revision").revision, "--ops", ops, "--only", "receipt");
+  };
+  apply("several", [
     { op: "createSubcircuit", name: "CurrentLoop",
       ids: ["Error1", "Error2", "PI1", "PI2", "Tag_i_l1_2", "Tag_i_l2_2", "Tag_iref_2", "Tag_iref_3"] },
     // Their counterparts are now inside the block.
     ...["Tag_i_l1_1", "Tag_i_l2_1", "Tag_iref_1"].map(id => ({ op: "delete", id })),
-  ]));
-  core("apply", file, "--expect", core("inspect", file, "--json", "--only", "revision").revision, "--ops", ops, "--only", "receipt");
+  ]);
+  // The controller block X2 samples at the PWM inside the block X1.
+  apply("clocked", [{ op: "createSubcircuit", name: "Modulator", ids: ["PWM"] }]);
+  apply("clocked", [{ op: "createSubcircuit", name: "Controller",
+    ids: ["REF", "ERR_V", "PI_V", "I_REF", "ERR_I", "PI_I", "ZOH_I", "ZOH_V", "Tag_iL_2", "Tag_vout_2"] }]);
 }
 
 /** Open a case in its own tab. */
@@ -132,6 +140,20 @@ export async function run(page, work, log, expect, evidence) {
   await shot("several-inside-1920");
   await button(list, "G").click();
   await marks(circuit, ["G"], "바깥 회로로 돌아온 강조");
+
+  // A PWM inside one block clocks a controller inside another.
+  await check("clocked", "한계에 걸림 · X1/PWM 1.8 ms부터 끝까지 · 외 1", ["X1", "X2"], [
+    ["X1/PWM", "듀티 1 초과", "1.8 ms부터 끝까지", "10.2 ms · 85%"],
+    ["X2/PI_V", "상한 4, 하한 250m", "6.65 ms부터 끝까지 2번, 그 전 3번", "9.81 ms · 82%"],
+  ], ["X1", "X2"]);
+  await button(list, "X1/PWM").click();
+  await expect(circuit.getByRole("textbox", { name: /^주파수/ }), "블록 안 PWM의 속성").toBeVisible();
+  await marks(circuit, ["PWM"], "블록 안 PWM의 강조");
+  await lineOf(circuit).click();
+  await button(list, "X2/PI_V").click();
+  await expect(circuit.getByRole("textbox", { name: /^초기 적분/ }), "다른 블록 안 PI의 속성").toBeVisible();
+  await marks(circuit, ["PI_V"], "다른 블록 안 PI의 강조");
+  await shot("clocked-inside-1920");
 
   // Keyboard only: the line, the list, a block, and Escape back to the line.
   await check("held", "한계에 걸림 · PWM 1.8 ms부터 끝까지", ["PWM"],
