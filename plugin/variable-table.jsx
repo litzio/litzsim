@@ -7,7 +7,7 @@ import { PARAMETER_LABELS, formatSI } from "./parts.js";
 import { duplicateVariableName, expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
-import { fieldKeys, variableRowKeys } from "./field-edits.js";
+import { addRowKeys, fieldKeys, pastedRowsText, pastedVariableEdits, pastedVariableRows, variableRowKeys } from "./field-edits.js";
 import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -171,15 +171,16 @@ function VariableName({ ui, compact, name, variable, disabled, commit, drafts, c
   </>;
 }
 
-function VariableRow({ ui, compact, names, reveal, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
+function VariableRow({ ui, compact, names, reveal, revealAdded, added, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
   const adding = name === undefined;
   const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
-  const { newName = "", draft = source, attempted = false, failure, previewFailure } = drafts.get(name) ?? {};
+  const { newName = "", draft = source, attempted = false, failure, previewFailure, notice } = drafts.get(name) ?? {};
+  const latestAdd = React.useRef(null);
+  latestAdd.current = adding ? drafts.get(undefined) : null;
   const { run: commitField, clear: clearCommit } = useFieldCommit();
   const valueInput = React.useRef(null);
   const editedSinceFocus = React.useRef(false);
-  const pending = React.useRef(false);
   const nameErrorId = React.useId();
   const valueErrorId = React.useId();
   const deleteErrorId = React.useId();
@@ -231,51 +232,91 @@ function VariableRow({ ui, compact, names, reveal, context, variables, name, dis
   }
 
   async function apply(op, action) {
-    if (adding && pending.current) return false;
-    if (adding) pending.current = true;
-    try {
-      const result = await commit([op]);
-      // The current variables already supply the name error, which clears if the rename is undone.
-      if (adding && result?.problem?.reason === "duplicateVariable") return false;
-      if (result?.problem) {
-        changeDraft(name, variable, previous => action === "edit" && !adding && previous.draft !== draft
-          ? previous : { ...previous, pending: false, failure: { problem: result.problem, action } }, true);
-        return false;
-      }
-      if (!result) return false;
-      changeDraft(name, variable, previous => {
-        if (action === "edit" && previous.draft !== draft) return previous;
-        if (!adding && previous.rename !== undefined) return { rename: previous.rename, renameError: previous.renameError };
-      });
-      if (action === "edit") {
-        const kind = ownEntry(result.variables, op.name)?.kind;
-        if (kind && (adding || kind !== variable.kind)) reveal(op.name, kind);
-      }
-      return true;
-    } finally {
-      pending.current = false;
+    const result = await commit([op]);
+    if (result?.problem) {
+      changeDraft(name, variable, previous => action === "edit" && previous.draft !== draft
+        ? previous : { ...previous, pending: false, failure: { problem: result.problem, action } }, true);
+      return false;
     }
+    if (!result) return false;
+    changeDraft(name, variable, previous => {
+      if (action === "edit" && previous.draft !== draft) return previous;
+      if (previous.rename !== undefined) return { rename: previous.rename, renameError: previous.renameError };
+    });
+    if (action === "edit") {
+      const kind = ownEntry(result.variables, op.name)?.kind;
+      if (kind && kind !== variable.kind) reveal(op.name, kind);
+    }
+    return true;
+  }
+
+  // The row empties as soon as it is submitted so the next name can be typed while the edit
+  // waits. A refusal brings the draft back only if the row is still empty.
+  async function add(op) {
+    const submitted = { newName, draft };
+    changeDraft(undefined, undefined, () => undefined);
+    addNameInput.current?.focus();
+    const result = await commit([op]);
+    if (result && !result.problem) return revealAdded([op.name], result.variables);
+    // The current variables already supply the duplicate error.
+    const problem = result?.problem?.reason === "duplicateVariable" ? null : result?.problem;
+    const current = latestAdd.current;
+    if (current?.newName || current?.draft) {
+      if (problem) changeDraft(undefined, undefined, previous => ({ ...previous,
+        notice: `${submitted.newName} = ${submitted.draft}을(를) 추가하지 못했습니다. ${expressionProblem(problem)}` }));
+      return;
+    }
+    changeDraft(undefined, undefined, () => ({ ...submitted, attempted: true,
+      failure: problem && { problem, action: "edit" } }));
+    if (document.activeElement === addNameInput.current
+      && !(problem?.message === "Invalid or reserved variable name" || !problem)) valueInput.current?.focus();
+  }
+
+  async function paste(event) {
+    const rows = pastedVariableRows(event.clipboardData.getData("text/plain"));
+    if (!rows) return;
+    event.preventDefault();
+    const { ops, problems } = pastedVariableEdits(variables, rows);
+    const report = list => changeDraft(undefined, undefined, previous => ({ ...previous, notice: pastedRowsText(list) }));
+    if (problems.length) return report(problems);
+    changeDraft(undefined, undefined, previous => previous?.newName || previous?.draft ? { ...previous, notice: null } : undefined);
+    const result = await commit(ops);
+    if (result && !result.problem) return revealAdded(ops.map(op => op.name), result.variables);
+    if (!result?.problem) return;
+    // Find the first row the core refuses by previewing the rows above it as well.
+    for (let index = 0; index < ops.length; index += 1) {
+      try {
+        await context.adapter.call("preview", { document: context.document, in: context.in,
+          expectedRevision: context.revision, ops: ops.slice(0, index + 1) });
+      } catch (problem) {
+        const { line, name } = rows.find(row => row.name === ops[index].name);
+        return report([{ line, name, message: expressionProblem(problem) }]);
+      }
+    }
+    report([{ line: rows[0].line, name: "", message: expressionProblem(result.problem) }]);
   }
 
   function commitValue() {
     if (!changed && !adding) return;
+    if (adding && !newName.trim() && !draft.trim()) return;
+    if (adding && intent.op) return add(intent.op);
     changeDraft(name, variable, previous => ({ ...previous, attempted: true, pending: !adding && !!intent.op }));
     if (!adding) return commitField(() => intent.op ? apply(intent.op, "edit") : false);
-    if (intent.op) apply(intent.op, "edit");
-    else if (intent.nameError) addNameInput.current?.focus();
+    if (intent.nameError) addNameInput.current?.focus();
   }
 
-  return <><tr onFocus={() => setFocused(true)}
+  return <><tr data-variable-added={added || undefined} onFocus={() => setFocused(true)}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
     style={changed ? { background: valueError ? "var(--id-color-surface-danger)" : selected.background } : undefined}>
-    <td style={style}>
+    <td style={added ? { ...style, boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" } : style}>
       <div style={field}>
         {adding ? <ui.Input compact={compact} ref={addNameInput} aria-label="새 변수 이름" placeholder={compact ? "새 이름" : "새 변수 이름"}
           aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
           value={newName} readOnly={disabled} spellCheck={false} autoComplete="off"
           data-circuit-draft={!!newName || undefined}
           onChange={event => updateInput("newName", event.target.value)}
-          onKeyDown={fieldKeys(() => valueInput.current?.focus(), cancel)} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
+          onPaste={disabled ? undefined : paste}
+          onKeyDown={addRowKeys(() => valueInput.current?.focus(), cancel)} /> : <VariableName {...{ ui, compact, name, variable, disabled, commit, drafts, changeDraft }} />}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
     </td>
@@ -294,7 +335,7 @@ function VariableRow({ ui, compact, names, reveal, context, variables, name, dis
           onBlur={adding ? undefined : event => {
             if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
           }}
-          onKeyDown={fieldKeys(commitValue, cancel)} />
+          onKeyDown={adding ? addRowKeys(commitValue, cancel, !!(newName.trim() || draft.trim())) : fieldKeys(commitValue, cancel)} />
       </div>
     </td>
     {resultCell}
@@ -305,7 +346,11 @@ function VariableRow({ ui, compact, names, reveal, context, variables, name, dis
     <td style={compact ? { ...actionCell, paddingBlock: "var(--space-1)" } : actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
       title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={disabled}
       onClick={() => apply({ op: "removeVariable", name }, "delete")}>×</ui.Button>}</td>
-  </tr>{detailRow}</>;
+  </tr>{detailRow}{notice && <tr style={{ background: "var(--id-color-surface-danger)" }}>
+    <td colSpan={5} style={compactCell}>
+      <span role="alert" style={{ ...errorStyle, whiteSpace: "pre-line" }}>{notice}</span>
+    </td>
+  </tr>}</>;
 }
 
 export function VariableTable({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
@@ -313,24 +358,37 @@ export function VariableTable({ ui, panels, updatePanels, sheet, history, adapte
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const table = React.useRef(null);
+  const addNameInput = React.useRef(null);
   const [target, setTarget] = React.useState(null);
+  const [added, setAdded] = React.useState([]);
   function reveal(name, kind) {
     updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
-    setTarget(name);
+    setTarget({ name });
+  }
+  // Show where the new rows went without taking focus from the next empty row.
+  function revealAdded(names, result) {
+    const kinds = names.map(name => ownEntry(result, name)?.kind).filter(Boolean);
+    updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => !kinds.includes(id)) }));
+    setAdded(names);
+    setTarget({ added: names });
   }
   React.useLayoutEffect(() => {
     if (!target) return;
-    const input = table.current.querySelector('input[data-variable-name="' + CSS.escape(target) + '"]');
-    input?.focus();
-    input?.scrollIntoView({ block: "nearest" });
+    if (target.added) {
+      table.current.querySelector("tr[data-variable-added]")?.scrollIntoView({ block: "nearest" });
+      addNameInput.current?.scrollIntoView({ block: "nearest" });
+    } else {
+      const input = table.current.querySelector('input[data-variable-name="' + CSS.escape(target.name) + '"]');
+      input?.focus();
+      input?.scrollIntoView({ block: "nearest" });
+    }
     setTarget(null);
   }, [target]);
   const groups = { number: [], transfer: [] };
   for (const name of Object.keys(variables).sort()) groups[variables[name].kind].push(name);
   const compact = groups.transfer.length > 0;
   const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft,
-    compact, names: panels.showVariableNames, reveal };
-  const addNameInput = React.useRef(null);
+    compact, names: panels.showVariableNames, reveal, revealAdded };
   React.useLayoutEffect(() => { addNameInput.current?.focus({ preventScroll: true }); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
   return <>
@@ -361,7 +419,7 @@ export function VariableTable({ ui, panels, updatePanels, sheet, history, adapte
         {Object.entries(groups).flatMap(([kind, rows]) => [
           compact && <VariableGroup key={"group-" + kind} {...{ ui, kind, panels, updatePanels }} count={rows.length} />,
           ...(!compact || !panels.collapsedVariables.includes(kind) ? rows.map(name =>
-            <VariableRow key={keys.get(name) ?? name} name={name} {...rowProps} />) : []),
+            <VariableRow key={keys.get(name) ?? name} name={name} added={added.includes(name)} {...rowProps} />) : []),
         ])}
         <VariableRow key="add-variable" {...rowProps} addNameInput={addNameInput} />
       </tbody>

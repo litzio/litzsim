@@ -173,7 +173,7 @@ export function updateVariableDraft(drafts, name, base, update) {
   const edited = next && (name === undefined
     ? next.newName || next.draft
     : (next.rename ?? name) !== name || (next.draft !== undefined && next.draft !== String(base.source)));
-  if (next && (edited || next.failure || next.pending || next.attempted)) {
+  if (next && (edited || next.failure || next.pending || next.attempted || next.notice)) {
     changed.set(name, name === undefined ? next : { ...next, base });
   } else changed.delete(name);
   return changed;
