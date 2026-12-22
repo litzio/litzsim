@@ -45,6 +45,13 @@ export async function run(page, work, log) {
     clicks.push("예제… 상자 열기", "목록에서 항목 고르기");
     await select.selectOption("clllc-current-loop.litzsim");
   } else {
+    if (process.env.PICKER_CLOSE_START) {
+      // The start tab may already be closed.
+      await page.getByRole("tab", { name: /^LitzSim/ }).hover();
+      await page.getByRole("button", { name: /LitzSim.*닫기|닫기.*LitzSim/ }).first().click();
+      await delay(500);
+      await shot("1b-start-closed");
+    }
     await button(circuit, "예제…").click();
     clicks.push("예제…");
     const card = page.getByRole("button", { name: "CLLLC 배터리 충전 전류 제어 사본 만들기" });
