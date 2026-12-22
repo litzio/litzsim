@@ -18,23 +18,22 @@ export async function run(page, work, log, expect, evidence) {
   await expect(mode).toHaveValue("wrap");
   const hint = page.getByText(/각도는 하한과 상한/);
   await expect(mode.locator("option")).toHaveText(["제한 (Clamp)", "순환 (Wrap)"]);
-  // The sawtooth is the one stroke that a wrapping integrator has beyond the plain block.
-  const strokes = () => canvas.locator('[data-part="TH"]').evaluate(part => {
+  // The sawtooth is the only thin line inside the block.
+  const teeth = () => canvas.locator('[data-part="TH"]').evaluate(part => {
     const box = part.getBoundingClientRect();
-    const mark = [...part.ownerSVGElement.querySelectorAll("text")].find(text => {
-      const { x, y } = text.getBoundingClientRect();
-      return text.textContent === "∫" && x > box.left && x < box.right && y > box.top && y < box.bottom;
-    });
-    return mark.parentElement.querySelectorAll("polyline").length;
+    return [...part.ownerSVGElement.querySelectorAll('polyline[stroke-width="1"]')].filter(line => {
+      const { left, right, top, bottom } = line.getBoundingClientRect();
+      return left > box.left && right < box.right && top > box.top && bottom < box.bottom;
+    }).length;
   });
-  const wrapped = await strokes();
+  expect(await teeth(), "순환 기호의 톱니파").toBe(1);
   await mode.selectOption("clamp");
   await expect(hint).toBeHidden();
-  await expect.poll(strokes, { message: "제한으로 바꾼 기호" }).toBe(wrapped - 1);
+  await expect.poll(teeth, { message: "제한으로 바꾼 기호의 톱니파" }).toBe(0);
   await page.screenshot({ path: join(evidence, "clamp-symbol.png") });
   await button(circuit, "되돌리기").click();
   await expect(mode).toHaveValue("wrap");
-  await expect.poll(strokes, { message: "되돌린 순환 기호" }).toBe(wrapped);
+  await expect.poll(teeth, { message: "되돌린 순환 기호의 톱니파" }).toBe(1);
   await mode.selectOption("clamp");
   await expect(hint).toBeHidden();
   const min = circuit.locator('[data-parameter="min"]');

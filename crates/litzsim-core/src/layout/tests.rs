@@ -88,7 +88,7 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
             tag.bounds.intersection(caption.bounds),
             Some(caption.bounds)
         );
-        let [Stroke::Polyline { points }] = tag.strokes.as_slice() else {
+        let [Stroke::Polyline { points, .. }] = tag.strokes.as_slice() else {
             panic!("expected a single tag outline");
         };
         assert_eq!(
@@ -166,7 +166,7 @@ fn net_label_tag_is_symmetric_about_its_terminal_in_every_orientation() {
                 "{case}: text between the flat end and the shoulder"
             );
             // The point of the tag lies on the terminal row as well.
-            let [Stroke::Polyline { points }] = tag.strokes.as_slice() else {
+            let [Stroke::Polyline { points, .. }] = tag.strokes.as_slice() else {
                 panic!("expected a single tag outline");
             };
             let rows: Vec<_> = points.iter().map(|point| point[1] - 32).collect();
@@ -200,6 +200,7 @@ fn connected_signal_outputs_hide_only_the_tip() {
                 expected.as_array_mut().unwrap().push(
                     serde_json::to_value(Stroke::Polyline {
                         points: vec![[23, 4], [29, 0], [23, -4]],
+                        width: None,
                     })
                     .unwrap(),
                 );
@@ -319,70 +320,105 @@ fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
 
 /// docs/design-rules.md: the rules every library symbol has to keep.
 #[test]
-fn wrapping_integrator_adds_an_upright_sawtooth_in_every_orientation() {
+fn integrator_strokes_stay_upright_in_every_orientation() {
     for rotation in [0, 90, 180, 270] {
         for mirror in [None, Some("horizontal"), Some("vertical")] {
-            let draw = |mode: &str, state: Option<&str>| {
+            let draw = |mut part: Value, state: Option<&str>| {
                 let mut placement = json!({"x": 3, "y": 2, "rotation": rotation});
                 if let Some(mirror) = mirror {
                     placement["mirror"] = json!(mirror);
                 }
-                let mut part = json!({"type": "integrator", "parameters":
-                    {"initialValue": 0, "min": 0, "max": 1, "limitMode": mode}});
                 if let Some(state) = state {
                     part["state"] = json!(state);
                 }
                 let sample = document(&json!({
-                    "version": 27, "parts": {"I": part}, "nets": {}, "layout": {"I": placement},
+                    "version": 27, "parts": {"I": part},
+                    "nets": {}, "layout": {"I": placement},
                     "simulation": {"timeStep_s": 0.001, "stopTime_s": 1}
                 }));
                 serde_json::to_value(&layout(&sample).symbols[0]).unwrap()
             };
+            let integrator = |mode: &str, state: Option<&str>| {
+                draw(
+                    json!({"type": "integrator", "parameters":
+                        {"initialValue": 0, "min": 0, "max": 1, "limitMode": mode}}),
+                    state,
+                )
+            };
             let case = format!("rotation {rotation}, mirror {mirror:?}");
-            let (clamp, wrap) = (draw("clamp", None), draw("wrap", None));
-            let center = [3 * GRID_PITCH, 2 * GRID_PITCH];
-            assert_eq!(clamp["meterMark"]["at"], json!(center), "{case}");
+            let block = draw(
+                json!({"type": "pi", "parameters":
+                    {"kp": 1, "ki": 1, "min": 0, "max": 1, "initialIntegral": 0}}),
+                None,
+            );
+            // The strokes that the plain block lacks, turned as the screen does: rotate, then
+            // mirror on the sheet axes.
+            let shown = |symbol: &Value| -> Vec<Vec<[f64; 2]>> {
+                assert_eq!(symbol["bounds"], block["bounds"], "{case}");
+                assert_eq!(symbol.get("meterMark"), None, "{case}");
+                let plain = block["strokes"].as_array().unwrap();
+                let added = symbol["strokes"].as_array().unwrap().iter();
+                added
+                    .filter(|stroke| !plain.contains(stroke))
+                    .map(|stroke| {
+                        let points = stroke["points"].as_array().unwrap().iter();
+                        points
+                            .map(|point| {
+                                let [x, y] = [0, 1].map(|axis| point[axis].as_f64().unwrap());
+                                let [x, y] = match rotation {
+                                    0 => [x, y],
+                                    90 => [-y, x],
+                                    180 => [-x, -y],
+                                    _ => [y, -x],
+                                };
+                                match mirror {
+                                    Some("horizontal") => [-x, y],
+                                    Some(_) => [x, -y],
+                                    None => [x, y],
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            let (clamp, wrap) = (integrator("clamp", None), integrator("wrap", None));
+            let sign = shown(&clamp);
+            assert_eq!(sign.len(), 3, "{case}");
+            assert_eq!(sign[0][0], [5.5, -9.5], "{case}: top of the ∫");
+            assert_eq!(sign[2][3], [-5.5, 9.5], "{case}: bottom of the ∫");
+            let mut waves = shown(&wrap);
+            let teeth = waves.pop().unwrap();
+            assert_eq!(waves, sign, "{case}");
             assert_eq!(
-                wrap["meterMark"]["at"],
-                json!([center[0] - 9, center[1]]),
+                teeth,
+                [
+                    [-13.0, -2.0],
+                    [-9.0, -5.0],
+                    [-9.0, 5.0],
+                    [9.0, -5.0],
+                    [9.0, 5.0],
+                    [13.0, 2.0]
+                ],
                 "{case}"
             );
-            assert_eq!(wrap["bounds"], clamp["bounds"], "{case}");
-            let added: Vec<_> = wrap["strokes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|stroke| !clamp["strokes"].as_array().unwrap().contains(stroke))
-                .collect();
-            assert_eq!(added.len(), 1, "{case}");
-            // Turn the stroke as the screen does: rotate, then mirror on the sheet axes.
-            let shown: Vec<_> = added[0]["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| {
-                    let [x, y] = [0, 1].map(|axis| point[axis].as_i64().unwrap());
-                    let [x, y] = match rotation {
-                        0 => [x, y],
-                        90 => [-y, x],
-                        180 => [-x, -y],
-                        _ => [y, -x],
-                    };
-                    match mirror {
-                        Some("horizontal") => [-x, y],
-                        Some(_) => [x, -y],
-                        None => [x, y],
-                    }
-                })
-                .collect();
-            assert_eq!(shown, [[-2, 7], [12, -7], [12, 7]], "{case}");
-            // A through line runs down the center of a turned block, right of the ∫.
-            let bypassed = draw("wrap", Some("bypassed"));
-            let lift = if rotation % 180 == 0 { 8 } else { 0 };
+            // Only the ∫ moves off a vertical through line.
+            let shift = if rotation % 180 == 0 { 0.0 } else { -7.0 };
+            let mut moved = shown(&integrator("wrap", Some("bypassed")));
+            assert_eq!(moved.pop().unwrap(), teeth, "{case}: bypassed");
+            for (moved, stroke) in moved.iter().flatten().zip(sign.iter().flatten()) {
+                assert_eq!(*moved, [stroke[0] + shift, stroke[1]], "{case}: bypassed");
+            }
+            // Only the sawtooth is thinner than the usual line.
+            let widths = |symbol: &Value| -> Vec<Value> {
+                let strokes = symbol["strokes"].as_array().unwrap().iter();
+                strokes
+                    .filter_map(|stroke| stroke.get("width").cloned())
+                    .collect()
+            };
             assert_eq!(
-                bypassed["meterMark"]["at"],
-                json!([center[0] - 9, center[1] - lift]),
-                "{case}: bypassed"
+                (widths(&clamp), widths(&wrap)),
+                (vec![], vec![json!(1)]),
+                "{case}"
             );
         }
     }
@@ -433,7 +469,7 @@ fn every_library_symbol_keeps_the_design_rules() {
         let vertical_limit = if phase_pwm { 2 * GRID_PITCH + 10 } else { 48 };
         let bottom = if park {
             assert_eq!(max[1], 2 * GRID_PITCH, "{kind}: theta lead extent");
-            let Stroke::Polyline { points } = &symbol.strokes[0] else {
+            let Stroke::Polyline { points, .. } = &symbol.strokes[0] else {
                 panic!("{kind}: expected rectangular body");
             };
             i64::from(points.iter().map(|point| point[1]).max().unwrap())
@@ -472,7 +508,7 @@ fn every_library_symbol_keeps_the_design_rules() {
             let back = [tip[0] - dx.signum() as i32, tip[1] - dy.signum() as i32];
             assert!(
                 symbol.strokes.iter().any(|stroke| matches!(stroke,
-                Stroke::Polyline { points } if points.windows(2).any(|edge| {
+                Stroke::Polyline { points, .. } if points.windows(2).any(|edge| {
                     let on = |at: [i32; 2]| {
                         let [a, b] = [edge[0], edge[1]];
                         (b[0] - a[0]) * (at[1] - a[1]) == (b[1] - a[1]) * (at[0] - a[0])
@@ -2146,7 +2182,7 @@ fn gain_mark_follows_the_input_side_of_the_triangle() {
             let drawing = layout(&doc);
             assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
             let symbol = &drawing.symbols[0];
-            let Stroke::Polyline { points } = &symbol.strokes[0] else {
+            let Stroke::Polyline { points, .. } = &symbol.strokes[0] else {
                 panic!("expected gain triangle");
             };
             assert_eq!(
