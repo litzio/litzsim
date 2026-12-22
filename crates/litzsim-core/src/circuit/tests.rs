@@ -4356,6 +4356,34 @@ fn fixed_label_group_refuses_to_strand_a_second_crossing() {
         assert_eq!(e.related_ids, ["bg.ref"]);
         assert!(e.message.contains("common") && e.message.contains("Select"));
     }
+
+    // With one of the two left automatic, its wire comes to the fixed one.
+    for (kept, freed) in [("a", "b"), ("b", "a")] {
+        for bent in [false, true] {
+            let mut file = file.clone();
+            file["routes"].as_object_mut().unwrap().remove(freed);
+            if bent {
+                file["bends"][format!("{freed}g.ref")] = json!({"x":4,"y":5});
+            }
+            let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+            for ids in [["ag", "bg"], ["al", "bl"]] {
+                let folded = route_batch(
+                    &d,
+                    json!([{"op":"createSubcircuit","name":"Fold","ids":ids}]),
+                )
+                .document;
+                let body = folded.scoped("Fold").unwrap();
+                let side = if ids[0] == "ag" { &body } else { &folded };
+                assert_eq!(side.0.nets.len(), 1);
+                assert!(side.0.routes.contains_key(kept));
+                assert_eq!(folded.flatten().unwrap().0.connections().nets.len(), 1);
+                Document::from_bytes(&folded.to_bytes()).unwrap();
+                let expanded =
+                    route_batch(&folded, json!([{"op":"expandSubcircuit","id":"X1"}])).document;
+                assert_eq!(expanded.0.connections().nets.len(), 1);
+            }
+        }
+    }
 }
 
 #[test]
