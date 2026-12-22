@@ -81,38 +81,54 @@ export function parameterFields(part, symbol, info) {
     });
 }
 
-/** With `newInput`, inside a definition, the lists also offer a clock input that does not exist yet. */
+const CLOCK_CHANGED = "시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.";
+
+/**
+ * The fields of a sample clock, which is one parameter with several entries. An edit can run
+ * after another that was still pending when these fields were shown, so each one changes the
+ * clock it is given then and never writes back what was shown.
+ * With `newInput`, inside a definition, the lists also offer a clock input that does not exist yet:
+ * `startsInput` gives the function that makes the clock to put it in.
+ */
 export function clockFields(property, info, newInput = false) {
   const { key, clock } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
   const missing = newInput ? property.newInputModes.filter(mode => !property.modes.some(entry => entry.mode === mode)) : [];
-  const switchMode = (next, values, id) =>
-    clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
+  const current = (values, same = mode => clockTiming(mode) === timing) => {
+    if (!same(values[key]?.mode)) throw Error(CLOCK_CHANGED);
+    return values[key];
+  };
+  const switchTiming = (next, values, id) => {
+    const pwm = values[key]?.pwm;
+    // A PWM set after these lists were shown may suit `next` too. Do not replace it unasked.
+    if (pwm && pwm !== clock?.pwm && clockReferences(property, next).length && !property.modes.some(({ references }) => references?.includes(pwm))) throw Error(CLOCK_CHANGED);
+    return clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
+  };
   const item = (name, label, value, read, operations, extra) => ({
     name, label, value, read, operations, ...extra, match: JSON.stringify([key, name]),
   });
   const number = (name, label, unit) => item(name, label, clock[name], values => values[key]?.[name],
-    (value, values, id) => {
-      const current = values[key];
-      if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
-      return clockParameterOps(id, key, { ...current, [name]: value });
-    }, { unit, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
+    (value, values, id) => clockParameterOps(id, key, { ...current(values, now => now === mode), [name]: value }),
+    { unit, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
   const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
-    values => clockTiming(values[key]?.mode ?? "default"), switchMode, {
+    values => clockTiming(values[key]?.mode ?? "default"), switchTiming, {
       options: [...clockOptions(property), ...missing.map(mode => ({ value: mode, label: `${timingLabel(mode)} (새 시계 입력)` }))],
-      startsInput: next => missing.includes(next) && initialClock(next, clock),
+      startsInput: next => missing.includes(next) && (values => initialClock(next, values[key])),
     })];
   if (mode === "fixed") fields.push(number("frequency_Hz", "주파수", "Hz"), number("phase_deg", "위상 (°)"));
   if (clock?.pwm) fields.push(item("pwm", clockReferenceLabel(mode), clock.pwm, values => values[key]?.pwm,
-    (pwm, values, id) => clockParameterOps(id, key, { ...values[key], pwm }),
+    (pwm, values, id) => clockParameterOps(id, key, { ...current(values), pwm }),
     {
       options: [...clockTargetOptions(clockReferences(property, mode)), ...newInput ? [{ value: NEW_CLOCK_INPUT, label: "새 시계 입력…" }] : []],
-      startsInput: next => next === NEW_CLOCK_INPUT && clock,
+      startsInput: next => next === NEW_CLOCK_INPUT && current,
     }));
   if (timing === "pwm" && positions.length > 1) fields.push(item("mode", "샘플링 위치", mode,
-    values => values[key]?.mode, switchMode, { options: positions }));
+    values => values[key]?.mode, (next, values, id) => {
+      const now = current(values);
+      return clockParameterOps(id, key, initialClock(next, now, [now.pwm]));
+    }, { options: positions }));
   if (mode === "pwm") fields.push(number("position", "주기 내 위치 (0–1)"));
   return fields;
 }

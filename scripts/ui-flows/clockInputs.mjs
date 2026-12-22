@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { button, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "제어기와 PWM을 다른 서브회로로 나누고 따르는 PWM 고르기";
 export const expected = "블록 속성과 정의 안 소자에서 따르는 PWM을 보고 바꾸며 되돌리기 한 번에 돌아오고, PWM이 필요한 배치와 붙여넣기는 고르게 하고, 파형은 묶기 전과 같다";
@@ -97,7 +97,10 @@ export async function run(page, work, log, expect) {
   expect(await options(select("기준 PWM"))).toEqual(["블록의 시계 입력 sync", "새 시계 입력…"]);
   const followers = page.getByRole("region", { name: "블록마다 따르는 PWM" });
   await expect(followers.getByRole("listitem")).toHaveText(["X1 → X2/PWM"]);
-  await select("기준 PWM").selectOption({ label: "새 시계 입력…" });
+  // The new input is asked for while the position is still being applied.
+  const placed = await holdOperation(page, "apply", expect);
+  await submit(circuit.locator('[data-parameter="position"]'), "0.37");
+  await placed(() => select("기준 PWM").selectOption({ label: "새 시계 입력…" }));
   const choice = page.getByRole("dialog", { name: "새 시계 입력 sync2" });
   await expect(button(choice, "적용"), "PWM을 고르기 전").toBeDisabled();
   await choice.getByRole("combobox", { name: "X1 블록" }).selectOption("X3/PWM");
@@ -105,13 +108,37 @@ export async function run(page, work, log, expect) {
   await expect(choice).toBeHidden();
   await expect(select("기준 PWM"), "새 시계 입력").toHaveValue("@sync2");
   await expect(followers.getByRole("listitem")).toHaveText(["X1 → X3/PWM"]);
+  await button(circuit, "저장").click();
+  await expect.poll(() => saved().subcircuits?.Controller.parts.ZOH_V.parameters.soc, { message: "대기 중이던 위치와 새 시계 입력" })
+    .toEqual({ mode: "pwm", pwm: "@sync2", position: 0.37 });
   await button(path, "회로").click();
   await part("X1").click();
   await expect(select("sync"), "입력이 둘인 블록").toHaveValue("X2/PWM");
   await expect(select("sync2")).toHaveValue("X3/PWM");
+  // Two inputs and two values of one block, each changed while the one before is pending.
+  const swapping = await holdOperation(page, "apply", expect);
+  await select("sync").selectOption("X3/PWM");
+  await swapping(() => select("sync2").selectOption("X2/PWM"));
+  await expect(button(circuit, "되돌리기")).toBeEnabled();
+  const limiting = await holdOperation(page, "apply", expect);
+  await submit(circuit.locator('[data-parameter="Imax"]'), "5");
+  await limiting(() => submit(circuit.locator('[data-parameter="Imin"]'), "0.3"));
+  await button(circuit, "저장").click();
+  await expect.poll(() => [saved().parts.X1?.clockInputs, saved().parts.X1?.parameters], { message: "이어서 바꾼 블록의 시계 입력과 값" })
+    .toEqual([{ sync: "X3/PWM", sync2: "X2/PWM" }, { Imax: 5, Imin: 0.3 }]);
+  for (const [field, value] of [['[data-parameter="Imin"]', "Imin"], ['[data-parameter="Imax"]', "Imax"]]) {
+    await button(circuit, "되돌리기").click();
+    await expect(circuit.locator(field)).toHaveValue(value);
+  }
+  for (const [name, value] of [["sync2", "X3/PWM"], ["sync", "X2/PWM"]]) {
+    await button(circuit, "되돌리기").click();
+    await expect(select(name)).toHaveValue(value);
+  }
   await button(circuit, "되돌리기").click();
   await expect(select("따르는 PWM"), "새 입력까지 한 번에 되돌린 블록").toHaveValue("X2/PWM");
   await expect(select("sync2")).toHaveCount(0);
+  await button(circuit, "되돌리기").click();
+  await expect(button(circuit, "되돌리기")).toBeEnabled();
 
   // Placing the definition again asks instead of failing.
   await insert("Controller", { x: 300, y: 60 });

@@ -78,11 +78,61 @@ test("a definition without a PWM can still start following one through a new clo
   const property = { key: "soc", required: true, modes: [{ mode: "fixed" }], newInputModes: ["pwm", "pwmSoc"], clock: { mode: "fixed", frequency_Hz: 1e5, phase_deg: 0 } };
   const [timing] = clockFields(property, undefined, true);
   assert.deepEqual(timing.options.map(({ value }) => value), ["fixed", "pwm", "pwmSoc"]);
-  assert.equal(timing.startsInput("pwmSoc").mode, "pwmSoc");
+  assert.equal(timing.startsInput("pwmSoc")({ [property.key]: property.clock }).mode, "pwmSoc");
   assert.equal(timing.startsInput("fixed"), false);
   assert.deepEqual(clockFields(property)[0].options.map(({ value }) => value), ["fixed"]);
   const followed = { ...property, modes: [{ mode: "pwmSoc", references: ["@sync"] }], clock: { mode: "pwmSoc", pwm: "@sync" } };
   const pwm = clockFields(followed, undefined, true).find(({ name }) => name === "pwm");
   assert.deepEqual(pwm.options.map(({ value }) => value), ["@sync", NEW_CLOCK_INPUT]);
-  assert.equal(pwm.startsInput(NEW_CLOCK_INPUT), followed.clock);
+  assert.equal(pwm.startsInput(NEW_CLOCK_INPUT)({ [followed.key]: followed.clock }), followed.clock);
+});
+
+test("a clock edit made while another is pending keeps what the other changed", () => {
+  const modes = ["fixed", "pwm", "onCenter", "offCenter"].map(mode => ({ mode, ...mode !== "fixed" && { references: ["PWM", "PWM2"] } }));
+  modes.push({ mode: "pwmSoc", references: ["DPWM"] });
+  const clocks = [{ mode: "fixed", frequency_Hz: 1e4, phase_deg: 0 }, { mode: "pwm", pwm: "PWM", position: 0 },
+    { mode: "onCenter", pwm: "PWM" }, { mode: "pwmSoc", pwm: "DPWM" }];
+  const edits = { soc: ["fixed", "pwm", "pwmSoc"], frequency_Hz: [2e4], phase_deg: [90], pwm: ["PWM2", NEW_CLOCK_INPUT],
+    mode: ["pwm", "onCenter", "offCenter"], position: [0.37] };
+  const outcomes = {};
+  for (const clock of clocks) {
+    const fields = clockFields({ key: "soc", clock, modes, newInputModes: [] }, undefined, true);
+    // What the panel shows stays the same while the edits run one after another on the newest value.
+    const run = (field, next, soc) => {
+      const start = field.startsInput?.(next);
+      if (start) return { ...start({ soc }), pwm: "@sync2" };
+      return field.read({ soc }) === next ? soc : field.operations(next, { soc }, "ZOH1")[0].value;
+    };
+    for (const first of fields) for (const a of edits[first.name]) for (const second of fields) for (const b of edits[second.name]) {
+      if (first === second || a === first.value || b === second.value) continue;
+      const pending = run(first, a, clock);
+      let result;
+      try {
+        result = run(second, b, pending);
+      } catch (error) {
+        assert.match(error.message, /시계 설정이 바뀌었습니다/);
+      }
+      const title = `${JSON.stringify(clock)}: ${first.name}=${a}, ${second.name}=${b}`;
+      const pair = `${first.name} > ${second.name}`;
+      (outcomes[pair] ??= new Set()).add(result ? "kept" : "refused");
+      if (!result) continue;
+      const changed = Object.keys(pending).filter(entry => pending[entry] !== clock[entry]);
+      const chosen = second.name === "soc" ? "mode" : second.name;
+      for (const entry of changed) {
+        if (entry === chosen) continue;
+        // Only a mode that has no such entry, or does not allow this PWM, may drop it.
+        const allowed = Object.hasOwn(result, entry) && (entry !== "pwm" || pending.pwm.startsWith("@")
+          || modes.find(({ mode }) => mode === result.mode).references.includes(pending.pwm));
+        if (allowed) assert.equal(result[entry], pending[entry], title);
+        else assert.equal(chosen, "mode", title);
+      }
+    }
+  }
+  assert.deepEqual([...outcomes["position > pwm"]], ["kept"]);
+  assert.deepEqual([...outcomes["pwm > position"]], ["kept"]);
+  assert.deepEqual([...outcomes["pwm > mode"]], ["kept"]);
+  assert.deepEqual([...outcomes["frequency_Hz > phase_deg"]], ["kept"]);
+  assert.deepEqual([...outcomes["phase_deg > frequency_Hz"]], ["kept"]);
+  assert.deepEqual([...outcomes["soc > pwm"]], ["refused"]);
+  assert.deepEqual([...outcomes["soc > mode"]], ["refused"]);
 });

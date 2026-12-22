@@ -1020,8 +1020,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     return [[point.x - box.left, box.width], [point.y - box.top, box.height]].map(([value, size]) => Math.max(0, Math.min(value, size - 1)));
   }
 
-  /** Lets a part follow a PWM through a new clock input, which every block of the definition has to be given. */
-  function startClockInput(id, key, clock) {
+  /**
+   * Lets a part follow a PWM through a new clock input, which every block of the definition has to
+   * be given. `clockOf` makes the clock from the part's values at that time.
+   */
+  function startClockInput(id, key, clockOf) {
     return afterPartValues(() => perform(async () => {
       const current = latest.current;
       const [target] = queuedFieldOps([{ id }], sheet.rootDocument, history, current, sheet.scope) ?? [];
@@ -1029,7 +1032,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const before = current.sheet;
       const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
       const input = unusedClockInput(subcircuits[before.scope].clockInputs);
-      const set = { op: "setParameter", id: target.id, key, value: { ...clock, pwm: `@${input}` } };
+      const set = { op: "setParameter", id: target.id, key, value: { ...clockOf(before.document.parts[target.id].parameters), pwm: `@${input}` } };
       try {
         return await applyNow([set]);
       } catch (failure) {
