@@ -1,6 +1,8 @@
 import React from "react";
 
 export const FieldCommits = React.createContext(null);
+/** The editor keeps refused value drafts here. A field without it keeps its own. */
+export const RefusedDrafts = React.createContext(undefined);
 export const PartValueDrafts = React.createContext(null);
 
 /** A host close request can arrive before React delivers the input's blur. */
@@ -19,7 +21,7 @@ export function useFieldCommit() {
   const commits = React.useContext(FieldCommits);
   const field = React.useId();
   const clear = React.useCallback(() => commits.clear(field), [commits, field]);
-  const run = React.useCallback(commit => commits.run(field, commit), [commits, field]);
+  const run = React.useCallback((commit, info) => commits.run(field, commit, info), [commits, field]);
   React.useLayoutEffect(() => clear, [clear]);
   return { run, clear };
 }

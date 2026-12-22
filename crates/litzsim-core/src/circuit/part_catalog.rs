@@ -1,6 +1,6 @@
 //! Read-only authoring metadata for the core circuit library.
 
-use super::library::{PartKind, PartKind::*};
+use super::library::{DEFAULT_CLOCK, PartKind, PartKind::*};
 use super::variables::COEFFICIENT_KEYS;
 use super::{
     Circuit, Document, Error, Measurement, Part, PartState, PinKind, RecordQuantity,
@@ -161,6 +161,58 @@ struct ParameterInfo {
     choices: &'static [&'static str],
     #[serde(skip_serializing_if = "Option::is_none")]
     used_when: Option<&'static str>,
+    /// An editor fills in the default when this value is cleared. Clearing any
+    /// other number leaves the choice to the author.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auxiliary: bool,
+    /// The numbers inside a structured value.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    fields: BTreeMap<&'static str, ParameterInfo>,
+}
+
+impl ParameterInfo {
+    fn new(key: &str, unit: Option<&'static str>, default: Value) -> Self {
+        Self {
+            unit,
+            default,
+            choices: &[],
+            used_when: None,
+            auxiliary: is_auxiliary(key),
+            fields: BTreeMap::new(),
+        }
+    }
+}
+
+/// Parasitics, initial conditions and phases. A value that could be the point
+/// of the part, such as a dead time or a limit, is not listed.
+fn is_auxiliary(key: &str) -> bool {
+    matches!(
+        key,
+        "dcr_ohm"
+            | "esr_ohm"
+            | "internalResistance_ohm"
+            | "onResistance_ohm"
+            | "forwardVoltage_V"
+            | "initialCurrent_A"
+            | "initialVoltage_V"
+            | "initialValue"
+            | "initialIntegral"
+            | "initialDuty"
+            | "phase_deg"
+    )
+}
+
+/// The numbers a sample clock can hold, in any of its modes.
+fn clock_fields() -> BTreeMap<&'static str, ParameterInfo> {
+    let (frequency, phase) = DEFAULT_CLOCK;
+    [
+        ("frequency_Hz", Some("Hz"), frequency),
+        ("phase_deg", Some("deg"), phase),
+        ("position", Some("1"), 0),
+    ]
+    .into_iter()
+    .map(|(key, unit, default)| (key, ParameterInfo::new(key, unit, default.into())))
+    .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -423,10 +475,13 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             (
                 name.clone(),
                 ParameterInfo {
-                    unit: parameter_unit(kind, name),
-                    default: value.clone(),
                     choices,
-                    used_when: None,
+                    fields: if name == "soc" {
+                        clock_fields()
+                    } else {
+                        BTreeMap::new()
+                    },
+                    ..ParameterInfo::new(name, parameter_unit(kind, name), value.clone())
                 },
             )
         })
@@ -435,12 +490,14 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         parameters.insert(
             key.into(),
             ParameterInfo {
-                unit: None,
-                default: part.parameters.get(key).cloned().unwrap_or_default(),
-                choices: &[],
                 used_when: COEFFICIENT_KEYS
                     .contains(&key)
                     .then_some("Provide numerator and denominator together instead of expression"),
+                ..ParameterInfo::new(
+                    key,
+                    None,
+                    part.parameters.get(key).cloned().unwrap_or_default(),
+                )
             },
         );
     }
@@ -448,10 +505,8 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         parameters.insert(
             "sampleClock".into(),
             ParameterInfo {
-                unit: None,
-                default: Value::Null,
-                choices: &[],
-                used_when: None,
+                fields: clock_fields(),
+                ..ParameterInfo::new("sampleClock", None, Value::Null)
             },
         );
     }

@@ -21,7 +21,7 @@ export function partStateActions(parts, ids, catalog, busy, edit) {
   const selected = ids.filter(id => ownEntry(parts, id));
   if (!selected.length) return [];
   const prefix = selected.length > 1 ? "선택 소자 " : "";
-  const unsupported = catalog && selected.filter(id => !ownEntry(catalog, parts[id].type));
+  const unsupported = catalog && selected.filter(id => !ownEntry(catalog, parts[id].type)?.bypass);
   const cannotBypass = unsupported?.length > 0;
   const disabledReason = !catalog ? "통과 지원 여부를 불러오는 중입니다." : cannotBypass
     ? prefix ? `통과 미지원 소자 · ${unsupported.join(", ")}`
@@ -116,16 +116,17 @@ export function ownsEditingKeys(target) {
 }
 
 /** A blur can start an edit before the toolbar receives the click. Keep its outcome
- * until the toolbar has seen it or the user replaces or leaves the draft. `count` hears +1 and -1
- * as each edit starts and settles. */
-export function fieldCommits(count = () => {}) {
+ * until the toolbar has seen it or the user replaces or leaves the draft. `changed` hears +1 and -1
+ * as each edit starts and settles, and 0 when a draft is replaced. */
+export function fieldCommits(changed = () => {}) {
   const edits = new Map();
   const pending = new Set();
   return {
-    run(field, commit) {
+    /** `info` describes the field when a command stops at its refused edit. */
+    run(field, commit, info) {
       const previous = edits.get(field);
       if (previous?.pending) return previous.result;
-      const entry = { pending: true };
+      const entry = { pending: true, info };
       edits.set(field, entry);
       entry.result = Promise.resolve().then(commit).then(accepted => {
         if (accepted && edits.get(field) === entry) edits.delete(field);
@@ -133,13 +134,17 @@ export function fieldCommits(count = () => {}) {
       }).finally(() => {
         entry.pending = false;
         pending.delete(entry.result);
-        count(-1);
+        changed(-1);
       });
       pending.add(entry.result);
-      count(1);
+      changed(1);
       return entry.result;
     },
-    clear(field) { edits.delete(field); },
+    clear(field) {
+      edits.delete(field);
+      changed(0);
+    },
+    refused: () => [...edits.values()].find(({ pending, info }) => !pending && info)?.info,
     async accepted() {
       // Replacing a draft clears its outcome, but its in-flight edit still has to settle.
       while (pending.size) await Promise.all(pending);
@@ -240,10 +245,11 @@ export function editsVariable(name, { base, rename = name, newName = "", draft }
 
 /**
  * What closing the circuit would lose: accepted edits, edits on their way and drafts left in fields.
- * `waiting` tells whether an edit is on its way. Every kind of draft that outlives its field belongs here.
+ * `waiting` tells whether an edit is on its way, `hasRefused` whether a property field's value was refused.
+ * Every kind of draft that outlives its field belongs here.
  */
-export function hasUnsavedWork(revision, storage, { waiting, variableDrafts }) {
-  return waiting || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
+export function hasUnsavedWork(revision, storage, { waiting, hasRefused, variableDrafts }) {
+  return Boolean(waiting || hasRefused) || isDiskDirty(revision, storage) || [...variableDrafts].some(([name, draft]) => editsVariable(name, draft));
 }
 
 export function diskChange(revision, storage, opened) {
@@ -776,6 +782,9 @@ export function subcircuitFailureText(failure) {
 export function expressionProblem(failure) {
   if (failure.expression?.reason === "infinityNotAllowed") {
     return "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+  }
+  if (failure.expression?.reason === "infinitySpelling") {
+    return "제한 없는 한계는 소문자 inf로 씁니다. PI·리미터와 멈춤 적분기의 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
   if (failure.expression?.reason === "finiteLimitRequired") {
     const [limits] = /(?<=set ).+(?= to)/.exec(failure.message);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
-import { addVariableKeys, canEditPartValues, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, variableSubmissions } from "./field-edits.js";
+import { addVariableKeys, canEditPartValues, clearedValue, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
 import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
-import { commonValueFields, parameterFields, setParameter } from "./value-fields.js";
+import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
@@ -186,6 +186,69 @@ function draftField(value) {
   });
   return { ...field, view, commits, initial };
 }
+
+test("a cleared value follows the core's part list, alone or shared by several parts", async () => {
+  const catalog = Object.fromEntries((await call("parts")).parts.map(part => [part.type, part]));
+  const sheet = await apply(await call("new"), [
+    { op: "add", type: "inductor", grid: [0, 0] }, { op: "add", type: "inductor", grid: [5, 0] },
+    { op: "add", type: "capacitor", grid: [10, 0] }, { op: "add", type: "sampler", grid: [15, 0] },
+  ]);
+  const single = id => parameterFields(sheet.document.parts[id], undefined, catalog[sheet.document.parts[id].type]);
+  const named = (fields, name) => fields.find(field => field.name === name);
+  const blank = error => error.blank === true;
+  assert.equal(clearedValue(named(single("L1"), "dcr_ohm")), 0);
+  assert.equal(clearedValue(named(single("C1"), "esr_ohm")), 1e-6);
+  assert.throws(() => clearedValue(named(single("L1"), "inductance_H")), blank);
+  assert.equal(named(single("L1"), "inductance_H").default, 0.001);
+  const shared = commonValueFields(sheet, ["L1", "L2"], catalog).fields;
+  assert.equal(clearedValue(named(shared, "dcr_ohm")), 0);
+  assert.throws(() => clearedValue(named(shared, "inductance_H")), blank);
+  const clock = clockFields({ key: "soc", clock: sheet.document.parts.ZOH1.parameters.soc, modes: [] }, catalog.sampler);
+  assert.equal(clearedValue(named(clock, "phase_deg")), 0);
+  assert.throws(() => clearedValue(named(clock, "frequency_Hz")), blank);
+  // Before the part list arrives nothing is filled in by guesswork.
+  assert.throws(() => clearedValue(named(parameterFields(sheet.document.parts.L1), "dcr_ohm")), blank);
+});
+
+test("a refused draft outlives its field and ends when undone, corrected or overtaken", async () => {
+  const store = refusedDrafts();
+  const document = { parts: { R1: { parameters: { r: 2 } }, R2: { parameters: { r: 3 } } } };
+  const describe = id => ({ owners: [id], name: "r", label: "저항", confirm: ([{ values }]) => values.r });
+  const commits = fieldCommits();
+  const open = (id, publish = () => {}) => valueDraft({ owner: id, info: describe(id), value: document.parts[id].parameters.r, restoreVersion: 0 }, {
+    run: (commit, info) => commits.run(id, commit, info), clear: () => commits.clear(id),
+  }, publish, store);
+  const refuse = async id => {
+    const field = open(id);
+    field.change("");
+    await field.submit(operations => {
+      try {
+        operations(document.parts[id].parameters, id);
+      } catch (problem) {
+        return { problem };
+      }
+      return {};
+    }, () => clearedValue({ default: 1000 }));
+  };
+  await refuse("R1");
+  await refuse("R2");
+  assert.equal(refusedText("실행", ["R1"], store.first().info), "실행 안 함 · R1 저항: 비어 있음");
+  // A new field for the part shows the same empty draft.
+  assert.equal(open("R1").initial.draft.text, "");
+  // An unrelated accepted edit keeps both; a change to one refused value drops only that one.
+  store.prune(document, []);
+  assert.deepEqual([store.first().info.owners, store.last().info.owners], [["R1"], ["R2"]]);
+  store.prune({ parts: { ...document.parts, R1: { parameters: { r: 5 } } } }, []);
+  assert.deepEqual(store.first().info.owners, ["R2"]);
+  store.prune({ parts: { R1: document.parts.R1 } }, []);
+  assert.equal(store.first(), undefined);
+  await refuse("R1");
+  store.discard(store.last());
+  assert.equal(store.first(), undefined);
+  assert.equal(open("R1").initial.draft, null);
+  assert.equal(refusedText("저장", [], { label: "종료 시각", blank: false }), "저장 안 함 · 종료 시각: 입력 오류");
+  assert.equal(refusedText("실행", ["R1", "R2", "R3", "R4"], { label: "저항", blank: true }), "실행 안 함 · R1, R2, R3 외 1개 저항: 비어 있음");
+});
 
 test("a numeric blur queued before selection changes still applies to the original part", async () => {
   const field = draftField("1k");
@@ -559,6 +622,7 @@ test("a command applies every variable draft left behind, and a refused one keep
   }
   editor.type("G", { draft: " " });
   assert.equal((await editor.command()).name, "G");
+  assert.equal(editor.refusal("G").info.blank, true);
   editor.type("G", { draft: "Kint*2", rename: "Kp" });
   assert.equal((await editor.command()).name, "G");
   assert.match(editor.drafts.get("G").renameError, /이미 정의된/);
@@ -619,6 +683,11 @@ test("every variable edit on its way counts as unsaved, and a command waits for 
     name: draft => [draft.rename, /이미 정의된/.test(draft.renameError)], remove: draft => [draft.failure.action, draft.failure.problem.reason],
     paste: draft => [draft.pasted.length],
   };
+  const notes = {
+    add: ["value", "실행 안 함 · 새 변수 gain: 입력 오류"], value: ["value", "실행 안 함 · 변수 Kp: 입력 오류"],
+    name: ["name", "실행 안 함 · 변수 Kp: 입력 오류"], remove: ["value", "실행 안 함 · 변수 Kp: 삭제할 수 없음"],
+    paste: ["review", "실행 안 함 · 붙여넣은 변수: 입력 오류"],
+  };
   const expected = { add: ["gain", "1+", "edit"], value: ["1+", "edit"], name: ["Ki", true], remove: ["delete", "inUse"], paste: [2] };
   for (const [path, begin] of Object.entries(paths)) for (const wrong of [false, true]) {
     const editor = await draftEditor({ Kp: 2, Ki: "Kp*3" });
@@ -639,6 +708,10 @@ test("every variable edit on its way counts as unsaved, and a command waits for 
       const at = path === "add" || path === "paste" ? undefined : "Kp";
       assert.deepEqual([refused.name, refused.explained], [at, path !== "paste"], label);
       assert.deepEqual(left[path](editor.drafts.get(at)), expected[path], label);
+      const { info, field, live } = editor.refusal(at);
+      assert.deepEqual([field, refusedText("실행", [], info), live()], [...notes[path], true], label);
+      editor.type(at, { draft: "" });
+      assert.equal(live(), false, label + " and changed");
       assert.equal(editor.sheet.revision, revision, label);
     } else {
       assert.equal(refused, null, label);

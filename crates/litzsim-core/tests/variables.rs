@@ -1164,6 +1164,21 @@ fn infinity_is_rejected_outside_a_limit_of_its_own_sign() {
             );
         }
     }
+    // Other spellings are ordinary names, so an existing variable keeps working.
+    for (text, start) in [("Inf", 0), ("-INF", 1), ("infinity", 0)] {
+        source["parts"] = json!({"P": controller("limiter", json!(text), json!(1))});
+        let error = rejection(&source, "undefined", "/parts/P/parameters/min");
+        let detail = error.expression.as_deref().unwrap();
+        assert_eq!((detail.reason, detail.start), ("infinitySpelling", start));
+        assert!(
+            error.message.contains("-inf alone as min"),
+            "{}",
+            error.message
+        );
+    }
+    source["variables"]["Inf"] = json!(-2);
+    source["parts"] = json!({"P": controller("limiter", json!("Inf"), json!(1))});
+    read(&source).unwrap();
     for (part, key) in [
         (
             json!({"type":"resistor", "parameters":{"resistance_ohm":"inf"}}),
