@@ -3,7 +3,7 @@ import { fileCommands, runCommands, runTuningCommand, saveCircuit } from "./edit
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
-import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
@@ -15,7 +15,7 @@ import {
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -100,7 +100,10 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rename, close }) {
+const [SIDE_LABEL, SIDE_NAMES] = CHOICES.side;
+const SIDE_OPTIONS = Object.entries(SIDE_NAMES).map(([value, label]) => ({ value, label }));
+
+function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge, rename, close }) {
   const isLabel = type === "label";
   const title = partLabel(type) + " 이름";
   const { useRef, useState } = React;
@@ -110,6 +113,7 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
   const [submission] = useState(labelDraftSubmission);
   const [draft, setDraft] = useState(value);
   const [all, setAll] = useState(false);
+  const [sideDraft, setSideDraft] = useState(side);
   const [mergeWarning, setMergeWarning] = useState(false);
   const [problem, setProblem] = useState(null);
   const [pending, setPending] = useState(false);
@@ -141,12 +145,12 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
-    if (draft === value && !all) {
+    if (draft === value && !all && sideDraft === side) {
       dismiss(true);
       return;
     }
     const form = event.currentTarget;
-    const submitted = { text: draft, all };
+    const submitted = { text: draft, all, side: sideDraft };
     const checked = await submission.check(mergeCheck.current, mergeWarning);
     if (!checked || submitting.current || !form.isConnected) return;
     if (checked.error) {
@@ -155,7 +159,7 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
     }
     submitting.current = true;
     setPending(true);
-    const reason = await rename(submitted.text, submitted.all);
+    const reason = await rename(submitted.text, submitted.all, submitted.side);
     if (reason === null) dismiss(true);
     else if (input.current) {
       submitting.current = false;
@@ -190,6 +194,11 @@ function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rena
           autoComplete="off" spellCheck={false}
           onChange={event => changeDraft(event.target.value)} />
       </label>
+      {side !== undefined && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+        <span className="type-item-name">{SIDE_LABEL}</span>
+        <ui.Select compact hideLabel label={SIDE_LABEL} value={sideDraft} options={SIDE_OPTIONS} disabled={pending}
+          onValueChange={next => { setSideDraft(next); setProblem(null); }} />
+      </label>}
       {isLabel && count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <input type="checkbox" checked={all} disabled={pending}
           onChange={event => {
@@ -1079,8 +1088,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Resolves to the name field's reason when the core refuses the name, else null. */
-  function rename(id, text) {
-    const ops = renameOps(id, text);
+  function rename(id, text, before = []) {
+    const ops = [...before, ...renameOps(id, text)];
     if (!ops.length) return Promise.resolve(null);
     return perform(async () => {
       try {
@@ -2126,7 +2135,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
     const { type, parameters } = sheet.document.parts[id];
-    setNameEdit({ id, anchor, type, revision: sheet.revision, value: type === "label" ? parameters.text : id });
+    setNameEdit({ id, anchor, type, revision: sheet.revision, value: type === "label" ? parameters.text : id,
+      side: PORT_TYPES.includes(type) ? parameters.side : undefined });
   }
 
   function openTransferEdit(id) {
@@ -2727,11 +2737,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
       onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
     {nameEdit && <NamePopover key={nameEdit.id} ui={ui} anchor={nameEdit.anchor} drawing={scrollRef.current}
-      type={nameEdit.type} value={nameEdit.value}
+      type={nameEdit.type} value={nameEdit.value} side={nameEdit.side}
       count={sheet.layout.labelCounts?.[nameEdit.id]}
       checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: nameEdit.id, text })}
-      rename={(value, all) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
-        : rename(nameEdit.id, value)}
+      rename={(value, all, side) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
+        // The side applies under the old name, so one undo restores both.
+        : rename(nameEdit.id, value, side === nameEdit.side ? [] : [{ op: "setParameter", id: nameEdit.id, key: "side", value: side }])}
       close={() => setNameEdit(current => current === nameEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       variables={sheet.layout.variables}

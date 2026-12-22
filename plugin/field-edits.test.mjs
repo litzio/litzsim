@@ -74,8 +74,8 @@ test("a common field sends one atomic apply, leaves other values alone and undoe
   assert.deepEqual(restored.document, prepared.document);
 });
 
-test("only labels and the three meters open a name popover on double-click", () => {
-  for (const type of ["label", "voltageProbe", "voltmeter", "ammeter"]) {
+test("only labels, the three meters and the three subcircuit ports open a name popover on double-click", () => {
+  for (const type of ["label", "voltageProbe", "voltmeter", "ammeter", "port", "inputPort", "outputPort"]) {
     assert.equal(opensNamePopover(type), true, type);
   }
   for (const type of ["resistor", "comparator", "multiply", "divide", "ground", "transferFunction", "subcircuit"]) {

@@ -117,8 +117,10 @@ export function labelSubmitKey(event) {
   if (!event.repeat) event.currentTarget.requestSubmit();
 }
 
+export const PORT_TYPES = ["port", "inputPort", "outputPort"];
+
 export function opensNamePopover(type) {
-  return ["label", "voltageProbe", "voltmeter", "ammeter"].includes(type);
+  return ["label", "voltageProbe", "voltmeter", "ammeter", ...PORT_TYPES].includes(type);
 }
 
 export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
