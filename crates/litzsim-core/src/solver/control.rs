@@ -127,6 +127,7 @@ pub(super) enum Equation {
         max: f64,
     },
     Integrator {
+        wrap: bool,
         state: f64,
         min: f64,
         max: f64,
@@ -251,11 +252,15 @@ impl Equation {
                     ));
                 }
                 match part.kind() {
-                    Integrator => Self::Integrator {
-                        state: param("initialValue").clamp(min, max),
-                        min,
-                        max,
-                    },
+                    Integrator => {
+                        let wrap = part.parameters["limitMode"] == "wrap";
+                        Self::Integrator {
+                            state: integral_limit(param("initialValue"), min, max, wrap),
+                            min,
+                            max,
+                            wrap,
+                        }
+                    }
                     Pi => Self::Pi {
                         state: param("initialIntegral"),
                         kp: param("kp"),
@@ -2594,9 +2599,15 @@ impl<'a> Control<'a> {
                             block.equation.source_value(eval_time)
                         }
                     }
-                    Equation::Integrator { state, min, max } => {
+                    Equation::Integrator {
+                        state,
+                        min,
+                        max,
+                        wrap,
+                    } => {
                         if interval > 0.0 {
-                            *state = (*state + input(0) * interval).clamp(*min, *max);
+                            *state =
+                                integral_limit(*state + input(0) * interval, *min, *max, *wrap);
                         }
                         *state
                     }
@@ -2892,6 +2903,39 @@ impl<'a> Control<'a> {
     }
 }
 
+fn integral_limit(value: f64, min: f64, max: f64, wrap: bool) -> f64 {
+    if !wrap {
+        return value.clamp(min, max);
+    }
+    if !value.is_finite() || (min..max).contains(&value) {
+        return value;
+    }
+    let width = max - min;
+    // Measure from the crossed edge to retain small overshoots.
+    let edge = if value >= max { max } else { min };
+    let delta = value - edge;
+    let result = if width.is_infinite() {
+        // A finite value can cross this interval at most once.
+        if value >= max {
+            min + delta
+        } else {
+            max + delta
+        }
+    } else if delta.abs() < width {
+        if delta < 0.0 {
+            max + delta
+        } else {
+            min + delta
+        }
+    } else {
+        // Reduce separately so a large value cannot swallow the origin.
+        let offset = value.rem_euclid(width) - min.rem_euclid(width);
+        min + offset.rem_euclid(width)
+    };
+    // Both rem_euclid and the final addition may round up to the open end.
+    if result >= max { min } else { result }
+}
+
 fn pi_output(state: &mut f64, proportional: f64, increment: f64, min: f64, max: f64) -> f64 {
     let integral = *state + increment;
     let output = proportional + integral;
@@ -2912,7 +2956,12 @@ fn feedback_value(
     let input = |pin: usize| values[block.inputs[pin]];
     let u = input(0);
     let value = match &mut block.equation {
-        Equation::Integrator { state, min, max } => {
+        Equation::Integrator {
+            state,
+            min,
+            max,
+            wrap,
+        } => {
             let mut next = *state;
             if interval > 0.0 {
                 let increment = if predict {
@@ -2920,7 +2969,7 @@ fn feedback_value(
                 } else {
                     (interval / 2.0) * (previous + u)
                 };
-                next = (next + increment).clamp(*min, *max);
+                next = integral_limit(next + increment, *min, *max, *wrap);
             }
             if !predict {
                 *state = next;
@@ -3343,4 +3392,13 @@ mod transfer_tests {
             last = time;
         }
     }
+}
+#[test]
+fn wrap_preserves_the_origin_and_excludes_the_open_endpoint() {
+    assert_eq!(integral_limit(-f64::EPSILON, 0., 10., true), 0.);
+    assert_eq!(integral_limit(1e30, -1., 1., true), 0.);
+    assert_eq!(
+        integral_limit(f64::MAX, -f64::MAX, f64::MAX, true),
+        -f64::MAX
+    );
 }

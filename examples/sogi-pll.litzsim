@@ -1,0 +1,308 @@
+{
+  "version": 24,
+  "simulation": {
+    "timeStep_s": 1e-05,
+    "stopTime_s": 0.4
+  },
+  "parts": {
+    "ERR": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "rectangular"
+      }
+    },
+    "K": {
+      "type": "gain",
+      "parameters": {
+        "gain": 1.414
+      }
+    },
+    "D1": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "rectangular"
+      }
+    },
+    "MW1": {
+      "type": "multiply",
+      "parameters": {}
+    },
+    "V1": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 0,
+        "min": -1000000,
+        "max": 1000000
+      }
+    },
+    "MW2": {
+      "type": "multiply",
+      "parameters": {}
+    },
+    "V2": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 0,
+        "min": -1000000,
+        "max": 1000000
+      }
+    },
+    "SINB": {
+      "type": "sin",
+      "parameters": {}
+    },
+    "COSB": {
+      "type": "cos",
+      "parameters": {}
+    },
+    "MA": {
+      "type": "multiply",
+      "parameters": {}
+    },
+    "MB": {
+      "type": "multiply",
+      "parameters": {}
+    },
+    "PD": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "++",
+        "iconShape": "rectangular"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PIB": {
+      "type": "pi",
+      "parameters": {
+        "kp": 92,
+        "ki": 4232,
+        "initialIntegral": 0,
+        "min": -300,
+        "max": 300
+      }
+    },
+    "W0": {
+      "type": "constant",
+      "parameters": {
+        "value": 314.1592653589793
+      }
+    },
+    "WS": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "++",
+        "iconShape": "rectangular"
+      }
+    },
+    "TH": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 0,
+        "min": 0,
+        "max": 6.283185307179586,
+        "limitMode": "wrap"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Grid": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 1,
+        "frequency_Hz": 51
+      }
+    },
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "U": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      }
+    },
+    "Hz": {
+      "type": "gain",
+      "parameters": {
+        "gain": 0.15915494309189535
+      },
+      "record": {
+        "output": true
+      }
+    }
+  },
+  "nets": {
+    "v": [
+      "U.out",
+      "ERR.in1"
+    ],
+    "e": [
+      "ERR.out",
+      "K.in"
+    ],
+    "ke": [
+      "K.out",
+      "D1.in1"
+    ],
+    "d": [
+      "D1.out",
+      "MW1.a"
+    ],
+    "m1": [
+      "MW1.out",
+      "V1.in"
+    ],
+    "al": [
+      "V1.out",
+      "ERR.in2",
+      "MW2.a",
+      "MA.a"
+    ],
+    "m2": [
+      "MW2.out",
+      "V2.in"
+    ],
+    "be": [
+      "V2.out",
+      "D1.in2",
+      "MB.a"
+    ],
+    "s": [
+      "SINB.out",
+      "MB.b"
+    ],
+    "c": [
+      "COSB.out",
+      "MA.b"
+    ],
+    "ma": [
+      "MA.out",
+      "PD.in1"
+    ],
+    "mb": [
+      "MB.out",
+      "PD.in2"
+    ],
+    "pd": [
+      "PD.out",
+      "PIB.in"
+    ],
+    "pi": [
+      "PIB.out",
+      "WS.in1"
+    ],
+    "w0": [
+      "W0.out",
+      "WS.in2"
+    ],
+    "w": [
+      "WS.out",
+      "MW1.b",
+      "MW2.b",
+      "TH.in",
+      "Hz.in"
+    ],
+    "th": [
+      "TH.out",
+      "SINB.in",
+      "COSB.in"
+    ],
+    "line": [
+      "Grid.p",
+      "U.p"
+    ],
+    "neutral": [
+      "Grid.n",
+      "U.n",
+      "G.ref"
+    ]
+  },
+  "layout": {
+    "Grid": {
+      "x": 0,
+      "y": 0
+    },
+    "G": {
+      "x": 0,
+      "y": 6
+    },
+    "U": {
+      "x": 7,
+      "y": 0
+    },
+    "ERR": {
+      "x": 14,
+      "y": 1
+    },
+    "K": {
+      "x": 20,
+      "y": 1
+    },
+    "D1": {
+      "x": 26,
+      "y": 2
+    },
+    "MW1": {
+      "x": 32,
+      "y": 3
+    },
+    "V1": {
+      "x": 38,
+      "y": 3
+    },
+    "MW2": {
+      "x": 44,
+      "y": 4
+    },
+    "V2": {
+      "x": 50,
+      "y": 4
+    },
+    "MA": {
+      "x": 38,
+      "y": 17
+    },
+    "MB": {
+      "x": 50,
+      "y": 25
+    },
+    "COSB": {
+      "x": 28,
+      "y": 18
+    },
+    "SINB": {
+      "x": 28,
+      "y": 26
+    },
+    "PD": {
+      "x": 57,
+      "y": 18
+    },
+    "PIB": {
+      "x": 63,
+      "y": 18
+    },
+    "WS": {
+      "x": 70,
+      "y": 19
+    },
+    "W0": {
+      "x": 63,
+      "y": 25
+    },
+    "TH": {
+      "x": 18,
+      "y": 22
+    },
+    "Hz": {
+      "x": 77,
+      "y": 19
+    }
+  }
+}

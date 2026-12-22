@@ -229,7 +229,7 @@ const PARAMETER_ORDER = {
   carrier: ["waveform", "frequency_Hz", "amplitude_pp", "offset", "phase_deg"],
   pi: ["kp", "ki", "min", "max", "initialIntegral"],
   limiter: ["min", "max"],
-  integrator: ["initialValue", "min", "max"],
+  integrator: ["initialValue", "min", "max", "limitMode"],
   timedSwitch: ["initiallyClosed", "switchTime_s"],
   transferFunction: ["numerator", "denominator", "initialState"],
 };
@@ -258,6 +258,7 @@ export function sinePeakFromInput(value, rms = false) {
 /** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */
 export const CHOICES = {
   zeroSequence: ["영상분 단자", { off: "숨김", on: "표시" }],
+  limitMode: ["한계 동작", { clamp: "멈춤", wrap: "되감기" }],
   thetaOutput: ["위상각 출력", { off: "숨김", zeroToTwoPi: "0 ~ 2π rad", minusPiToPi: "−π ~ π rad" }],
   alignment: ["축 정렬", { cos: "θ = 0에서 a축 = d축", sin: "θ = 0에서 a축 = q축" }],
   socEvent: ["SOC 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)" }],

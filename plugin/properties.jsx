@@ -336,6 +336,8 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
           </React.Fragment>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
             disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
+      {part.type === "integrator" && part.parameters.limitMode === "wrap" &&
+        <span>각도는 하한과 상한을 0 ~ 2π 또는 −π ~ π로 설정하세요.</span>}
     </FieldGroup>}
     {clock && <FieldGroup>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} scope={scope} disabled={busy} />
