@@ -36,6 +36,11 @@ test("extractable rows share the editor's numeric fields and explain blocked val
   assert.equal(inductance(selected).problem, "값이 서로 다름");
   assert.equal(selected.values.find(field => field.name === "initialCurrent_A").problem, "2*0.125");
   assert.equal(selected.values.some(field => !field.problem), false);
+  assert.equal(selected.disabledReason, "변수로 만들 수 있는 값이 없습니다.");
+  assert.equal(targets(await fixture(), ids).disabledReason, undefined);
+  sheet = await apply(sheet, [{ op: "add", type: "limiter", grid: [-20, 3] },
+    { op: "setParameter", id: "LIM1", key: "min", value: "-inf" }, { op: "setParameter", id: "LIM1", key: "max", value: "inf" }]);
+  assert.equal(targets(sheet, ["LIM1"]).disabledReason, "제한 없는 한계는 변수로 만들 수 없습니다.");
 });
 
 test("one core apply preserves the original literal and one undo restores the whole edit", async () => {

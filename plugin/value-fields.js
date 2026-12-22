@@ -37,7 +37,13 @@ export function definitionDefaults(document, part, resolved = {}) {
     }));
 }
 
-export function parameterFields(part, symbol) {
+/** What the core's part list says about clearing a value: its default, and whether that is filled in. */
+function clearing(info) {
+  return { default: info?.default ?? undefined, auxiliary: info?.auxiliary === true };
+}
+
+/** `info` is the part type's entry in the core's part list, or undefined until it arrives. */
+export function parameterFields(part, symbol, info) {
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
@@ -48,6 +54,8 @@ export function parameterFields(part, symbol) {
       const field = {
         name, label, unit, coreUnit, value, read: values => ownEntry(values, name),
         operations: (next, values, id) => setParameter(id, name, next, values),
+        // null gives a block's variable back to its definition.
+        ...(part.type === "subcircuit" ? { optional: true } : clearing(ownEntry(info?.parameters, name))),
       };
       if (part.type === "sum") {
         if (name === "inputs") return { ...field, label: "입력 부호", textExpression: true };
@@ -72,7 +80,7 @@ export function parameterFields(part, symbol) {
     });
 }
 
-export function clockFields(property) {
+export function clockFields(property, info) {
   const { key, clock } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
@@ -87,7 +95,7 @@ export function clockFields(property) {
       const current = values[key];
       if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
       return clockParameterOps(id, key, { ...current, [name]: value });
-    }, { unit });
+    }, { unit, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
   const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
     values => clockTiming(values[key]?.mode ?? "default"), switchMode, { options: clockOptions(property) })];
   if (mode === "fixed") fields.push(number("frequency_Hz", "주파수", "Hz"), number("phase_deg", "위상 (°)"));
@@ -100,7 +108,17 @@ export function clockFields(property) {
   return fields;
 }
 
-export function commonValueFields(sheet, selectedIds) {
+/** Both a block's own values and the definition variables it leaves at their defaults. */
+export function shownFields(sheet, id, info) {
+  const part = sheet.document.parts[id];
+  const resolved = ownEntry(sheet.layout.resolvedParameters, id);
+  const defaults = definitionDefaults(sheet.document, part, resolved);
+  return parameterFields({ ...part, parameters: valueParameters(sheet.document, part, resolved) },
+    sheet.layout.symbols.find(symbol => symbol.id === id), info)
+    .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
+}
+
+export function commonValueFields(sheet, selectedIds, catalog) {
   if (!sheet) return null;
   const ids = selectedIds.filter(id => sheet.document.parts[id]?.type !== "label");
   if (ids.length < 2) return null;
@@ -110,7 +128,8 @@ export function commonValueFields(sheet, selectedIds) {
     if (!part || part.type === "transferFunction") return [];
     const symbol = symbols.get(id);
     const clock = clockProperty(part, symbol);
-    return [...parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
+    const info = ownEntry(catalog, part.type);
+    return [...shownFields(sheet, id, info), ...(clock ? clockFields(clock, info) : [])];
   });
   const signature = field => JSON.stringify([
     field.match ?? field.name, field.coreUnit ?? field.unit ?? "", field.options ?? null, !!field.textExpression,
@@ -120,10 +139,15 @@ export function commonValueFields(sheet, selectedIds) {
   for (const [key, field] of first) {
     const matching = [field, ...rest.map(fields => fields.get(key))];
     if (matching.includes(undefined)) continue;
-    const mixed = matching.some(other => !Object.is(other.value, field.value));
+    const same = key => matching.every(other => Object.is(other[key], field[key]));
+    const mixed = !same("value");
     fields.push({
       ...field, key, mixed, value: mixed ? undefined : field.value,
+      default: same("default") ? field.default : undefined,
+      auxiliary: matching.every(({ auxiliary }) => auxiliary), optional: matching.every(({ optional }) => optional),
+      placeholder: same("placeholder") ? field.placeholder : undefined,
       confirmedValue: JSON.stringify(matching.map(field => field.value)),
+      confirm: parts => JSON.stringify(matching.map((item, index) => item.read(parts[index].values))),
       read: values => {
         const firstValue = field.read(values[0]);
         return matching.every((item, index) => Object.is(item.read(values[index]), firstValue)) ? firstValue : undefined;

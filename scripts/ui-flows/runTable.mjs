@@ -27,7 +27,11 @@ export async function run(page, work, log, expect, evidence) {
     await table.page().keyboard.press("Escape");
     await table.waitFor({ state: "hidden" });
   };
-  const variable = name => circuit.getByRole("textbox", { name: name + " 수식 또는 값" });
+  // The variable view edits the row picked in its list.
+  const enterVariable = async (name, value) => {
+    await circuit.locator(`[data-variable-row="${name}"]`).click();
+    await submit(circuit.getByRole("textbox", { name: name + " 수식 또는 값" }), value);
+  };
   const save = async () => {
     await button(circuit, "저장").click();
     await expect(button(circuit, "저장")).toBeEnabled();
@@ -36,17 +40,17 @@ export async function run(page, work, log, expect, evidence) {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await start(page, work, "폐루프(이중루프) 벅 컨버터 사본 만들기");
   await button(circuit, "변수").click();
-  await submit(variable("Imax"), "8");
+  await enterVariable("Imax", "8");
   await button(circuit, "실행").click();
   await waitForRun(circuit);
   await runPicker(wave).waitFor();
   for (const value of ["10", "12"]) {
-    await submit(variable("Imax"), value);
+    await enterVariable("Imax", value);
     await runAgain(circuit, wave);
   }
   await circuit.locator('[data-part="L1"]').first().click({ force: true });
   await submit(page.getByRole("textbox", { name: /^인덕턴스/ }).first(), "150u");
-  await submit(variable("Imin"), "0.5");
+  await enterVariable("Imin", "0.5");
   await runAgain(circuit, wave);
   await runAgain(circuit, wave);
   await expect(runPicker(wave)).toHaveText(/바뀐 것 없음/);
@@ -165,12 +169,12 @@ export async function run(page, work, log, expect, evidence) {
 
   // An unsaved edit is the base while the editor is open, here and in another window.
   await button(circuit, "변수").click();
-  await submit(variable("Imax"), "14");
+  await enterVariable("Imax", "14");
   table = await openRuns(wave);
   await base(page, "지금 회로");
   await expect(table.getByText("Imax 6 → 14", { exact: true }), "저장하지 않은 값").toBeVisible();
   await close(table);
-  await submit(variable("Imax"), "15");
+  await enterVariable("Imax", "15");
 
   await page.getByRole("tab", { name: waveName, exact: true }).click({ button: "right" });
   const opened = page.waitForEvent("popup");

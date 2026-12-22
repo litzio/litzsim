@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { button, holdOperation, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "편집 요청이 응답을 기다리는 동안의 실행과 닫기";
-export const expected = "변수의 추가·값·이름·삭제·붙여넣기나 속성 칸의 값을 요청한 직후에도 미저장으로 보이고, 저장·실행·스윕·계단 응답·서브회로 이동·닫기가 결과를 기다리며, 거절되면 멈추고 그 변수로 돌아간다";
-export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js"];
+export const expected = "변수의 추가·값·이름·삭제·붙여넣기나 속성 칸의 값을 요청한 직후에도 미저장으로 보이고, 저장·실행·스윕·계단 응답·서브회로 이동·닫기가 결과를 기다리며, 거절되면 멈추고 단추 옆에 이유를 적고 그 칸으로 돌아가며, 거절된 속성 값이 남은 탭은 확인을 받고 닫는다";
+export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js", "plugin/ac-sweep.jsx"];
 
 export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");
@@ -24,7 +24,7 @@ export async function run(page, work, log, expect) {
     try { await action(); log("ok " + label); } catch (error) { problems.push(label); log(`NG ${label}: ${error.message.split("\n").slice(0, 4).join(" ")}`); }
   };
   const show = async view => {
-    const section = circuit.locator(`[data-left-view='${view === "변수" ? "variables" : "sweep"}']`);
+    const section = circuit.locator(`[data-left-view='${{ 변수: "variables", 스윕: "sweep", "AC 스윕": "ac" }[view]}']`);
     if (!await section.count()) await button(circuit, view).click();
   };
   const pick = name => panel.locator(`[data-variable-row="${name}"]`).click();
@@ -75,6 +75,12 @@ export async function run(page, work, log, expect) {
       await review.press("Enter");
     },
   };
+  const blocked = circuit.locator("[data-run-blocked]");
+  const notes = {
+    추가: "새 변수 gain: 입력 오류", 값: "변수 Kp: 입력 오류", 이름: "변수 Ki: 입력 오류", 삭제: "변수 Kp: 삭제할 수 없음", 붙여넣기: "붙여넣은 변수: 입력 오류",
+  };
+  const place = { 추가: newValue, 값: value("Kp"), 이름: panel.getByRole("textbox", { name: "Ki 이름", exact: true }), 삭제: value("Kp"), 붙여넣기: review };
+  const stopped = { 저장: "저장", 닫기: "저장", 실행: "실행", 스윕: "실행", "AC 스윕": "실행" };
   const refusal = {
     추가: async () => { await expect(newName).toHaveValue("gain"); await expect(newValue).toHaveValue("1+"); await expect(alert.first()).toBeVisible(); },
     값: async () => { await expect(value("Kp")).toHaveValue("1+"); await expect(alert.first()).toBeVisible(); },
@@ -102,26 +108,43 @@ export async function run(page, work, log, expect) {
   await naming.waitFor({ state: "hidden" });
   await button(circuit, "저장").click();
   await expect(unsaved).toHaveCount(0);
-  await show("스윕");
   const sweep = circuit.getByRole("region", { name: "스윕", exact: true });
-  await button(sweep, "바꿀 값").click();
-  const target = page.getByRole("dialog", { name: "바꿀 값 찾기" });
-  await target.getByRole("textbox", { name: "소자나 변수 검색" }).fill("Ki");
-  await target.getByRole("button", { name: /^변수 · Ki/ }).first().click();
-  await sweep.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("40, 60");
-  await button(sweep, "측정 채널").click();
-  await page.getByRole("dialog", { name: "측정 채널 찾기" }).getByRole("button", { name: /_A|_V/ }).first().click();
-  await expect(button(sweep, "2개 실행")).toBeEnabled();
+  const prepareSweep = async () => {
+    await show("스윕");
+    await button(sweep, "바꿀 값").click();
+    const target = page.getByRole("dialog", { name: "바꿀 값 찾기" });
+    await target.getByRole("textbox", { name: "소자나 변수 검색" }).fill("Ki");
+    await target.getByRole("button", { name: /^변수 · Ki/ }).first().click();
+    await sweep.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("40, 60");
+    await button(sweep, "측정 채널").click();
+    await page.getByRole("dialog", { name: "측정 채널 찾기" }).getByRole("button", { name: /_A|_V/ }).first().click();
+    await expect(button(sweep, "2개 실행")).toBeEnabled();
+  };
+  await prepareSweep();
+  const ac = circuit.getByRole("region", { name: "AC 스윕", exact: true });
+  const prepareAc = async () => {
+    // A straight wire has no area for a locator to click.
+    const [x, y] = await canvas.locator('[data-net="duty"]').first().evaluate(wire => {
+      const { left, right, top, bottom } = wire.getBoundingClientRect();
+      return [(left + right) / 2, (top + bottom) / 2];
+    });
+    await page.mouse.click(x, y, { button: "right" });
+    await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
+    await ac.getByRole("textbox", { name: "측정점 수" }).fill("3");
+    await expect(button(ac, "AC 스윕 실행 · 3점")).toBeEnabled();
+  };
+  await prepareAc();
 
   const sent = [];
   page.on("request", request => {
     const operation = request.url().includes("/api/plugins") ? request.postDataJSON()?.operation?.split(".").at(-1) : undefined;
-    if (["save", "start", "batchStart"].includes(operation)) sent.push(operation);
+    if (["save", "start", "batchStart", "acSweepStart"].includes(operation)) sent.push(operation);
   });
   const actions = {
     저장: () => button(circuit, "저장").click(),
     실행: () => button(circuit, "실행").click(),
     스윕: async () => { await show("스윕"); await button(sweep, "2개 실행").click(); },
+    "AC 스윕": async () => { await show("AC 스윕"); await button(ac, "AC 스윕 실행 · 3점").click(); },
     "계단 응답": () => expect(button(circuit, "계단 응답"), "요청 중에는 잠김").toBeDisabled(),
     "서브회로 이동": () => canvas.locator('[data-part^="X"]').dblclick(),
     닫기: async () => {
@@ -144,6 +167,10 @@ export async function run(page, work, log, expect) {
       await actions[action]();
     });
     await refusal[path]();
+    if (stopped[action]) {
+      await expect(blocked, "단추 옆 이유").toHaveText(`${stopped[action]} 안 함 · ${notes[path]}`);
+      await expect(place[path], "막은 값의 칸").toBeFocused();
+    }
     await expect(button(circuit, "저장")).toBeEnabled();
     expect(sent, "거절 뒤 보낸 요청").toEqual([]);
     await expect(tab).toHaveCount(1);
@@ -158,6 +185,7 @@ export async function run(page, work, log, expect) {
     if (path === "붙여넣기" && await review.count()) await review.press("Escape");
     else for (const field of [newValue, value("Kp"), panel.getByRole("textbox", { name: "Ki 이름", exact: true })]) if (await field.count()) await field.press("Escape");
     await expect(unsaved).toHaveCount(0);
+    await expect(blocked).toHaveCount(0);
   });
 
   async function reopen() {
@@ -200,6 +228,75 @@ export async function run(page, work, log, expect) {
     await expect(dialog).toHaveCount(0);
     await expect(tab).toHaveCount(0);
     expect(JSON.parse(readFileSync(join(work, "buck-s-variables.litzsim"), "utf8")).parts.R1.parameters.resistance_ohm).toBe(resistance);
+  });
+
+  const resistance = circuit.locator('[data-panel="properties"] [data-parameter="resistance_ohm"]');
+  await check("거절된 속성 값이 남은 탭 닫기", async () => {
+    if (!await tab.count()) await reopen();
+    await canvas.locator('[data-part="R1"]').click();
+    await resistance.fill("47abcXYZ");
+    await resistance.press("Enter");
+    await expect(circuit.locator('[data-panel="properties"]').getByRole("alert")).toBeVisible();
+    await canvas.locator('[data-part="C1"]').click();
+    await expect(resistance).toHaveCount(0);
+    await expect(unsaved, "거절된 값의 미저장 표시").toBeVisible();
+    await actions.닫기();
+    await expect(dialog).toHaveCount(0);
+    await expect(blocked).toHaveText("저장 안 함 · R1 저항: 입력 오류");
+    await expect(resistance, "막은 값의 칸").toBeFocused();
+    await expect(resistance).toHaveValue("47abcXYZ");
+    await button(page, "buck-s-variables.litzsim 닫기").click();
+    await button(dialog, "저장 안 함").click();
+    await expect(tab).toHaveCount(0);
+    expect(JSON.parse(readFileSync(join(work, "buck-s-variables.litzsim"), "utf8")).parts.R1.parameters.resistance_ohm).toBe(47);
+  });
+
+  await check("거절된 값 편집 창이 남은 탭 닫기", async () => {
+    if (!await tab.count()) await reopen();
+    await canvas.locator('[data-part="R1"]').click();
+    await canvas.locator('[data-part="R1"]').dblclick();
+    const popover = page.getByRole("dialog", { name: "R1 값 편집" });
+    const popoverValue = popover.locator('[data-parameter="resistance_ohm"]');
+    await popoverValue.fill("");
+    await popoverValue.press("Enter");
+    await expect(unsaved, "거절된 값의 미저장 표시").toBeVisible();
+    await popoverValue.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(unsaved, "Esc로 취소").toHaveCount(0);
+  });
+
+  for (const action of ["스윕", "AC 스윕"]) await check(`빈 저항으로 ${action}`, async () => {
+    if (!await tab.count()) await reopen();
+    if (action === "AC 스윕") await prepareAc();
+    else await prepareSweep();
+    sent.length = 0;
+    await canvas.locator('[data-part="R1"]').click();
+    await resistance.fill("");
+    await actions[action]();
+    await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
+    await expect(resistance, "막은 값의 칸").toBeFocused();
+    await expect(resistance).toHaveValue("");
+    expect(sent, "막힌 실행").toEqual([]);
+  }).finally(async () => {
+    await resistance.press("Escape");
+    await expect(blocked).toHaveCount(0);
+  });
+
+  await check("추가 수락 전 AC 스윕", async () => {
+    await show("변수");
+    const applying = await holdOperation(page, "apply", expect);
+    await button(panel, "새 변수").click();
+    await newName.fill("late");
+    await newValue.fill("3*Kp");
+    await newValue.press("Enter");
+    const starting = await holdOperation(page, "acSweepStart", expect);
+    await applying(() => actions["AC 스윕"]());
+    let variables;
+    await starting(input => { ({ variables } = input.document); });
+    await button(ac, "■ 중지").click();
+    await expect(ac.getByRole("alert"), "회로 변경 안내").toHaveCount(0);
+    expect(variables.late, "AC 스윕에 보낸 새 변수").toBe("3*Kp");
+    await expect(button(circuit, "실행")).toBeEnabled();
   });
 
   await check("추가 수락 전 실행", async () => {
