@@ -238,13 +238,16 @@ impl Document {
         // column of the selected terminal nearest to its side.
         let inner_pins = crate::circuit::pin_positions(&inner.parts, &inner.layout);
         let outer_pins = crate::circuit::pin_positions(&self.0.parts, &self.0.layout);
-        let extent = Extent::of(&inner, &inner_pins);
+        // A selection without a crossing net gets no port, and one without
+        // terminals, such as a block that has none, has no extent to measure.
+        let mut extent = None;
         let mut occupied = Vec::new();
         for (resolved, cut) in cuts {
             let Some((local, external)) = cut.inner.zip(cut.outer) else {
                 continue;
             };
             let local = cut.fixed.unwrap_or(local);
+            let extent = extent.get_or_insert_with(|| Extent::of(&inner, &inner_pins));
             let net = &connections.nets[resolved];
             let selected_pins = || inner.nets[local].iter().map(|pin| inner_pins[pin]);
             let (kind, side) = if net.flow.is_signal() {
@@ -693,10 +696,11 @@ struct Extent {
 }
 
 impl Extent {
+    /// `pins` holds a terminal: a crossing net has one in the selection.
     fn of(body: &Circuit, pins: &BTreeMap<String, [i64; 2]>) -> Self {
         let span = |axis: usize| {
             let values = pins.values().map(|at| at[axis]);
-            [values.clone().min().unwrap(), values.max().unwrap()]
+            [values.clone().min(), values.max()].map(|end| end.expect("a selected terminal"))
         };
         let ([left, right], [top, bottom]) = (span(0), span(1));
         let pitch = layout::GRID_PITCH;
@@ -809,6 +813,7 @@ fn saturate(value: i64) -> i32 {
 /// with room comes first, then the one with the shortest wires to its
 /// terminals, then the nearest ones at least two cells away from every earlier
 /// candidate. Its own position is returned apart while it only lacks room.
+/// Without either, the candidates are the nearest positions past the sheet.
 fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placement>) {
     const COUNT: usize = 5;
     const REACH: i32 = 24;
@@ -925,6 +930,40 @@ fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placem
         })
         .collect();
     clear.sort_by_key(|&[dx, dy]| (dx * dx + dy * dy, dy.abs(), dy, dx));
+    let stays = || fits([0, 0], [0; 4], &foreign);
+    // A crowded sheet has no room within reach and may not even leave the
+    // block's own position free. Only then look past the sheet's edge:
+    // straight out each way, one cell beyond every other symbol, kept wire
+    // and terminal.
+    if clear.is_empty() && !stays() {
+        let drawn = boxes.iter().chain(&kept).copied();
+        let pins = taken.keys().map(|at| Rect::point(scene(*at)));
+        if let Some(sheet) = drawn.chain(pins).reduce(Rect::union) {
+            let before = |axis: usize, side: usize| {
+                (sheet.min[axis] - home.max[axis] - margin[side]).div_euclid(pitch) - 1
+            };
+            let after = |axis: usize, side: usize| {
+                -(home.min[axis] - margin[side] - sheet.max[axis]).div_euclid(pitch) + 1
+            };
+            let out = [
+                [before(0, 1), 0],
+                [after(0, 0), 0],
+                [0, before(1, 3)],
+                [0, after(1, 2)],
+            ];
+            clear.extend(
+                out.into_iter()
+                    .filter_map(|[dx, dy]| Some([i32::try_from(dx).ok()?, i32::try_from(dy).ok()?]))
+                    .filter(|&[dx, dy]| {
+                        origin.x.checked_add(dx).is_some() && origin.y.checked_add(dy).is_some()
+                    })
+                    .filter(|&spot| fits(spot, margin, &kept)),
+            );
+            clear.sort_by_key(|&[dx, dy]| {
+                (dx.unsigned_abs().max(dy.unsigned_abs()), dy != 0, dy, dx)
+            });
+        }
+    }
     // A wire leaves along the lead: straight ahead costs its length, a
     // target to the side one turn more, and one behind the block a way
     // around it.
@@ -951,7 +990,7 @@ fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placem
             })
             .sum()
     };
-    let home = (clear.first() != Some(&[0, 0]) && fits([0, 0], [0; 4], &foreign)).then_some(origin);
+    let home = (clear.first() != Some(&[0, 0]) && stays()).then_some(origin);
     let mut chosen: Vec<[i32; 2]> = clear.first().copied().into_iter().collect();
     // `min_by_key` keeps the first of equals, so the nearest of equal wiring.
     chosen.extend(clear.iter().copied().min_by_key(|&spot| wiring(spot)));
@@ -962,7 +1001,7 @@ fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placem
         }
         if chosen
             .iter()
-            .all(|&[x, y]| (dx - x).abs().max((dy - y).abs()) >= 2)
+            .all(|&[x, y]| dx.abs_diff(x).max(dy.abs_diff(y)) >= 2)
         {
             chosen.push([dx, dy]);
         }

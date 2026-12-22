@@ -42,7 +42,7 @@ impl Rect {
             .filter(|rect| rect.min[0] < rect.max[0] && rect.min[1] < rect.max[1])
     }
 
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         Self {
             min: [self.min[0].min(other.min[0]), self.min[1].min(other.min[1])],
             max: [self.max[0].max(other.max[0]), self.max[1].max(other.max[1])],
