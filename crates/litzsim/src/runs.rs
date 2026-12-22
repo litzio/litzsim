@@ -42,6 +42,8 @@ const PINNED: &str = "pinned";
 /// A name the user gave the run. It keeps the run like a pin, without setting the pin.
 const LABEL: &str = "label.json";
 const MAX_NAME: usize = 100;
+/// The last time a JavaScript date can hold, Unix ms. Formatting a later one fails.
+const LAST_DATE: f64 = 8.64e15;
 const DELETING: &str = ".deleting";
 /// Limits for the runs of one circuit file that are neither pinned nor named.
 const KEEP: usize = 10;
@@ -100,7 +102,11 @@ struct Status {
     integration_step: Option<solver::IntegrationStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solver_thread_cycles: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable_error",
+        skip_serializing_if = "Option::is_none"
+    )]
     error: Option<Value>,
 }
 
@@ -111,6 +117,22 @@ struct Status {
 struct Previous {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_id: Option<String>,
+}
+
+/// The screens read these fields of a failure as text. A damaged one is left out.
+fn readable_error<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+    let mut entry = Value::deserialize(input)?;
+    let Some(fields) = entry.as_object_mut() else {
+        return Ok(None);
+    };
+    fields.retain(|key, value| match key.as_str() {
+        "code" | "message" | "hint" | "targetId" | "reason" => value.is_string(),
+        "relatedIds" => value
+            .as_array()
+            .is_some_and(|ids| ids.iter().all(Value::is_string)),
+        _ => true,
+    });
+    Ok(Some(entry))
 }
 
 /// A damaged entry must not take the rest of the status with it.
@@ -1778,6 +1800,7 @@ fn read_listed_run(
             .and_then(|nanos| nanos.parse::<u128>().ok())
             .map_or(0.0, |nanos| (nanos / 1_000_000) as f64)
     });
+    let started = started.clamp(0.0, LAST_DATE);
     let snapshot = snapshots.map(|snapshots| snapshots.read(path, &status));
     let describe = |channels: &[waves::Channel]| match &snapshot {
         Some(snapshot) => {

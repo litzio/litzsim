@@ -92,6 +92,19 @@ function caseText({ kind, operations = [], frequency_Hz }) {
   return [title, Number.isFinite(frequency_Hz) && formatSI(frequency_Hz, { unit: "Hz" }), values.join(", ")].filter(Boolean).join(" ");
 }
 
+/**
+ * The sweep line of a run and what the sweep set. The record is a file of its own: if it
+ * cannot be described, the run is shown without it and with all of its changes.
+ */
+function sweepOf({ case: record }) {
+  try {
+    if (record) return { sweep: caseText(record), swept: new Set(record.operations?.map(target)) };
+  } catch {
+    // Only the record is read above, never the changes.
+  }
+  return { swept: new Set() };
+}
+
 const PREVIOUS = {
   removed: "앞 실행 기록 없음 (정리 또는 삭제됨)",
   previousSnapshot: "앞 실행의 회로 사본이 없거나 실행 당시와 다름",
@@ -101,12 +114,11 @@ const NO_SNAPSHOT = "회로 사본이 없거나 실행 당시와 다름";
 /** The lines of a run against the run before it: `changes`, or a `note` saying why there are none. */
 export function changesFromPrevious(run, clock) {
   const { relation, runId, changes, unavailable } = run.previous ?? {};
-  const sweep = run.case && caseText(run.case);
+  const { sweep, swept } = sweepOf(run);
   if (relation === "first") return { sweep, note: "첫 실행" };
   if (unavailable) return { sweep, note: PREVIOUS[unavailable] ?? NO_SNAPSHOT };
   if (!changes) return { sweep, note: "앞 실행 기록 없음" };
   // The sweep line already says what the sweep set.
-  const swept = new Set(run.case?.operations?.map(target));
   const lines = changes.filter(change => !swept.has(target(change))).map(changeText);
   return {
     sweep, changes: lines,
@@ -117,7 +129,7 @@ export function changesFromPrevious(run, clock) {
 
 /** The same against the circuit now. `compared` is this run's entry of `compareRuns`. */
 export function changesToCurrent(run, compared) {
-  const sweep = run.case && caseText(run.case);
+  const { sweep } = sweepOf(run);
   if (!compared) return { sweep, note: "비교하는 중" };
   if (!compared.changes) return { sweep, note: NO_SNAPSHOT };
   return { sweep, changes: compared.changes.map(changeText), note: compared.changes.length ? undefined : "지금 회로와 같음" };

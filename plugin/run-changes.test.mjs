@@ -61,3 +61,19 @@ test("a sweep run names what the sweep set once and keeps the other changes", ()
   ]);
   assert.equal(runSummary({ case: { kind: "acSweep", frequency_Hz: 1000 } }), "AC 스윕 1 kHz");
 });
+
+test("a damaged sweep record costs only the sweep line", () => {
+  const changes = [{ kind: "parameter", id: "R1", key: "resistance_ohm", from: 1000, to: 500 }];
+  const lines = ["R1 저항 1 kΩ → 500 Ω"];
+  const set = { op: "setParameter", id: "R1", key: "resistance_ohm", value: 500 };
+  for (const operations of [[{ ...set, value: { toString: null } }], [{ ...set, name: { toString: null } }], [set, null], null]) {
+    const run = { case: { kind: "batch", operations }, previous: { relation: "immediate", changes } };
+    const previous = changesFromPrevious(run);
+    assert.deepEqual([previous.sweep, previous.changes], [undefined, lines]);
+    const current = changesToCurrent(run, { changes });
+    assert.deepEqual([current.sweep, current.changes], [undefined, lines]);
+    assert.equal(runSummary(run), lines[0]);
+  }
+  // A comparison is the core's own result. An error in it is not hidden.
+  assert.throws(() => changesToCurrent({}, { changes: [null] }));
+});

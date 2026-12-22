@@ -8188,6 +8188,13 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
         json!({"operations":[{"op":"setVariable","name":7,"value":1}]}),
         json!({"operations":[{"in":3,"op":"setVariable","name":"R","value":1}]}),
         json!({"operations":[{"name":"R","value":1}]}),
+        json!({"operations":[{"op":"setParameter","id":"R1","key":"resistance_ohm","value":{"toString":null}}]}),
+        json!({"operations":[{"op":"setParameter","id":"R1","key":"resistance_ohm","value":[1]}]}),
+        json!({"operations":[{"op":"setParameter","id":"TF","key":"numerator","value":[{"toString":null}]}]}),
+        json!({"operations":[{"op":"setParameter","id":"ZOH","key":"soc","value":{"mode":"pwm","pwm":{"toString":null},"position":0}}]}),
+        json!({"operations":[{"op":"setVariable","name":"R","value":null}]}),
+        json!({"operations":[{"op":"setSimulation","key":"timeStep_s","value":"1u"}]}),
+        json!({"operations":[set, {"op":"setSimulation","key":"later","value":1}]}),
         json!({"injection":null}),
         json!({"injection":{"frequency_Hz":"1k"}}),
         json!({"stimulus":{}, "operations":[null]}),
@@ -8198,6 +8205,19 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
         wanted[0]["sizeBytes"] = list()[0]["sizeBytes"].clone();
         assert_eq!(list(), wanted, "{case}");
     }
+    // Only the fields that were checked are passed on.
+    let extra = json!({"op":"setParameter","id":"R1","key":"resistance_ohm","value":1000,
+        "name":{"toString":null}, "later":{}});
+    let clock = json!({"in":"Loop","op":"setParameter","id":"ZOH","key":"soc",
+        "value":{"mode":"fixed","frequency_Hz":10000,"phase_deg":0}});
+    let numbers = json!({"op":"setParameter","id":"TF","key":"numerator","value":["Kp",1]});
+    let method = json!({"op":"setSimulation","key":"integrationMethod","value":"trapezoidal"});
+    let record = json!({"operations":[extra, clock, numbers, method, {"op":"delete","id":"R2"}]});
+    fs::write(second.join("case.json"), record.to_string()).unwrap();
+    assert_eq!(
+        list()[0]["case"],
+        json!({"kind":"batch","caseId":null,"operations":[set, clock, numbers, method]})
+    );
     fs::remove_file(second.join("case.json")).unwrap();
 
     for label in [
@@ -8231,6 +8251,23 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
         wanted["relation"] = json!("remaining");
         assert_eq!(list()[0]["previous"], wanted, "{previous}");
     }
+
+    // The screens read the failure as text and format the start time as a date.
+    edit(second.join("status.json"), &|status| {
+        status["startedAt"] = json!(1e300);
+        status["error"] = json!({"code":"invalidCircuit","message":"m","hint":7,
+            "targetId":{"toString":null},"relatedIds":[null],"expected":{"min":1}});
+    });
+    let run = list()[0].clone();
+    assert_eq!(run["startedAt"], 8.64e15);
+    assert_eq!(
+        run["error"],
+        json!({"code":"invalidCircuit","message":"m","expected":{"min":1}})
+    );
+    edit(second.join("status.json"), &|status| {
+        status["error"] = json!("m")
+    });
+    assert!(list()[0].get("error").is_none());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use super::{
     run_folders,
 };
 use litzsim_core::circuit::{self, Document, RunInputs};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -62,8 +62,7 @@ impl Snapshot {
 #[derive(Deserialize)]
 struct Case {
     #[serde(rename = "caseId")]
-    _case_id: Option<String>,
-    #[serde(rename = "injection")]
+    case_id: Option<String>,
     injection: Option<Injection>,
     stimulus: Option<serde_json::Map<String, Value>>,
     operations: Option<Vec<Applied>>,
@@ -72,71 +71,75 @@ struct Case {
 #[derive(Deserialize)]
 struct Injection {
     #[serde(rename = "frequency_Hz")]
-    _frequency: Option<f64>,
+    frequency: Option<serde_json::Number>,
 }
 
-#[derive(Deserialize)]
+/// Written out again from these fields, so nothing unchecked is passed on.
+#[derive(Deserialize, Serialize)]
 struct Applied {
-    #[serde(rename = "in")]
-    _scope: Option<String>,
+    #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     #[serde(flatten)]
     operation: Operation,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Operation {
     SetVariable {
-        #[serde(rename = "name")]
-        _name: String,
-        #[serde(rename = "value")]
-        _value: Value,
+        name: String,
+        value: Value,
     },
     SetParameter {
-        #[serde(rename = "id")]
-        _id: String,
-        #[serde(rename = "key")]
-        _key: String,
-        #[serde(rename = "value")]
-        _value: Value,
+        id: String,
+        key: String,
+        value: Value,
     },
     SetSimulation {
-        #[serde(rename = "key")]
-        _key: String,
-        #[serde(rename = "value")]
-        _value: Value,
+        key: String,
+        value: Value,
     },
     /// Structural edits of a compared circuit set no value to describe.
     #[serde(other)]
     Other,
 }
 
+impl Operation {
+    fn has_valid_value(&self) -> bool {
+        match self {
+            Self::SetVariable { value, .. } => circuit::is_variable_value(value),
+            Self::SetParameter { key, value, .. } => circuit::is_parameter_value(key, value),
+            Self::SetSimulation { key, value } => circuit::is_simulation_value(key, value),
+            Self::Other => true,
+        }
+    }
+}
+
 /// What a sweep or analysis applied to its run, without the values resolved for every part.
 fn case(path: &Path) -> Option<Value> {
-    let record: Value = read_json(&path.join("case.json")).ok()?;
-    let checked = Case::deserialize(&record).ok()?;
-    // Only a batch case is nothing without its operations.
-    if checked.injection.is_none() && checked.stimulus.is_none() && checked.operations.is_none() {
-        return None;
-    }
-    let kind = if record.get("injection").is_some() {
+    let record: Case = read_json(&path.join("case.json")).ok()?;
+    let kind = if record.injection.is_some() {
         "acSweep"
-    } else if record.get("stimulus").is_some() {
+    } else if record.stimulus.is_some() {
         "stepResponse"
     } else {
+        // Only a batch case is nothing without its operations.
+        record.operations.as_ref()?;
         "batch"
     };
-    let mut case = json!({ "kind": kind, "caseId": record["caseId"] });
-    if let Some(frequency) = record["injection"].get("frequency_Hz") {
-        case["frequency_Hz"] = frequency.clone();
+    let mut case = json!({ "kind": kind, "caseId": record.case_id });
+    if let Some(frequency) = record.injection.and_then(|injection| injection.frequency) {
+        case["frequency_Hz"] = frequency.into();
     }
-    if let Some(operations) = &checked.operations {
-        case["operations"] = operations
+    if let Some(mut operations) = record.operations {
+        if !operations
             .iter()
-            .zip(record["operations"].as_array().into_iter().flatten())
-            .filter(|(checked, _)| !matches!(checked.operation, Operation::Other))
-            .map(|(_, operation)| operation.clone())
-            .collect();
+            .all(|item| item.operation.has_valid_value())
+        {
+            return None;
+        }
+        operations.retain(|item| !matches!(item.operation, Operation::Other));
+        case["operations"] = json!(operations);
     }
     Some(case)
 }
