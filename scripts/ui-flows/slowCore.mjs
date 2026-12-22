@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { button, start, submit } from "../ui-actions.mjs";
 
@@ -53,10 +54,10 @@ export async function run(page, work, log, expect, evidence) {
   try {
     await expect(waiting, "응답이 늦는 동안의 표시").toBeVisible();
     log(await waiting.innerText());
-    const save = button(circuit, "저장");
     await submit(circuit.getByRole("textbox", { name: /^종료 시각/ }), "11");
-    await save.click();
-    await expect(save, "늦는 동안 편집과 저장").toBeDisabled();
+    await button(circuit, "저장").click();
+    const saved = () => JSON.parse(readFileSync(resolve(work, "buck.litzsim"), "utf8")).simulation.stopTime_s;
+    await expect.poll(saved, { message: "늦는 동안 편집과 저장" }).toBe(11);
     await page.screenshot({ path: resolve(evidence, "waiting.png") });
   } finally {
     core(work, "release");
