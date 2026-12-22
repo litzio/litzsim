@@ -40,6 +40,19 @@ export async function start(page, work, action) {
   return canvas;
 }
 
+// The folder a Litzio path dialog is showing.
+export const shownFolder = dialog => dialog.getByRole("navigation", { name: "폴더 위치" }).locator('[aria-current="location"]');
+
+// Choose a file in Litzio's file dialog by typing its path.
+export async function chooseFile(page, file) {
+  const dialog = page.getByRole("dialog", { name: "파일 선택" });
+  await button(dialog, "경로 입력").click();
+  await dialog.getByRole("combobox", { name: "파일 경로" }).fill(file);
+  await dialog.getByRole("option", { name: file.split("\\").at(-1), selected: true }).waitFor();
+  await button(dialog, "선택").click();
+  await dialog.waitFor({ state: "hidden" });
+}
+
 // Observe only this canvas, after the empty plot and before selecting a signal.
 // Grid lines start a new subpath each time. A trace joins successive samples.
 function observeTrace(canvas) {

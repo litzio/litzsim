@@ -1,6 +1,7 @@
 import React from "react";
 import css from "./start-screen.css";
 import { formatSI } from "./parts.js";
+import { pickerStart } from "./editor-commands.js";
 import { exampleGroups, failureText, fileName } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 import { Schematic, contentBounds } from "./schematic.jsx";
@@ -284,7 +285,7 @@ export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleE
   async function pickWave() {
     setActionError("");
     try {
-      const file = await adapter.pickWave?.();
+      const file = await adapter.pickWave?.((await pickerStart(adapter)).directory);
       if (file) showWaveform(file);
     } catch (failure) {
       setActionError(failureText(failure));

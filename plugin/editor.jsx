@@ -1,5 +1,5 @@
 import React from "react";
-import { fileCommands, runCommands, runTuningCommand, saveCircuit } from "./editor-commands.js";
+import { fileCommands, pickerStart, runCommands, runTuningCommand, saveCircuit } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
@@ -851,7 +851,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     perform(async () => {
-      const sourceFile = await adapter.pickCircuit();
+      const sourceFile = await adapter.pickCircuit((await pickerStart(adapter, latest.current.storage.file)).directory);
       if (!sourceFile) return;
       const result = await adapter.call("inspect", { file: sourceFile, only: "subcircuits" });
       const names = Object.keys(result.subcircuits);
@@ -862,7 +862,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   async function pickReplacement() {
     try {
-      const sourceFile = await adapter.pickCircuit();
+      const sourceFile = await adapter.pickCircuit((await pickerStart(adapter, latest.current.storage.file)).directory);
       if (sourceFile) setImportSubcircuit(previous => previous && { ...previous, sourceFile, fileName: fileName(sourceFile) });
     } catch (failure) {
       if (failure.name !== "AbortError") return { error: failureText(failure) };
@@ -1408,11 +1408,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     perform(async () => {
       const title = example ? "예제 회로 만들기" : "새 회로";
       const retry = retryCreation.current?.example === example ? retryCreation.current : null;
-      const path = await adapter.pickNewCircuit({
-        title,
-        defaultName: retry?.name ?? example?.replace(/\.litzsim$/i, "") ?? "circuit",
-        initialPath: retry?.folder,
-      });
+      const name = retry?.name ?? example?.replace(/\.litzsim$/i, "") ?? "circuit";
+      const start = await pickerStart(adapter, latest.current.storage.file, { name, ...retry && { directory: retry.folder } });
+      const path = await adapter.pickNewCircuit({ title, defaultName: start.name || name, initialPath: start.directory });
       if (!path) return;
       retryCreation.current = null;
       try {
@@ -1428,7 +1426,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     }, { switchCircuit: true });
   }
 
-  const { openCircuit, openCircuitTab } = fileCommands({ adapter, perform, setError });
+  const { openCircuit, openCircuitTab } = fileCommands({ adapter, perform, setError,
+    currentFile: () => latest.current.storage.file });
 
   // A field blur can queue an edit before the click. Keep the command clickable
   // during that edit, then wait for its outcome before adding the command to the queue.

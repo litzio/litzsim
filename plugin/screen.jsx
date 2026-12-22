@@ -10,14 +10,15 @@ import { circuitTab, waveformTab } from "./editor-commands.js";
 export default function Screen({ React, ui, invoke, storage, pickPath, confirm, openScreen, channel, fileOpen, setUnsaved }) {
   const adapter = React.useMemo(() => ({
     call: coreCall(invoke),
-    async pickCircuit() {
-      return (await pickPath({ kind: "file", extensions: [".litzsim"] }))?.path ?? null;
+    // Without a start folder Litzio chooses its own starting place.
+    async pickCircuit(initialPath) {
+      return (await pickPath({ kind: "file", extensions: [".litzsim"], ...initialPath && { initialPath } }))?.path ?? null;
     },
-    async pickWave() {
-      return (await pickPath({ kind: "file", extensions: [".litzwave"] }))?.path ?? null;
+    async pickWave(initialPath) {
+      return (await pickPath({ kind: "file", extensions: [".litzwave"], ...initialPath && { initialPath } }))?.path ?? null;
     },
-    async pickNewCircuit(options) {
-      return (await pickPath({ ...options, kind: "newFile", extension: ".litzsim" }))?.path ?? null;
+    async pickNewCircuit({ initialPath, ...options }) {
+      return (await pickPath({ ...options, kind: "newFile", extension: ".litzsim", ...initialPath && { initialPath } }))?.path ?? null;
     },
     confirm,
     storage,

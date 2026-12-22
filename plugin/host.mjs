@@ -671,6 +671,7 @@ export async function activate({ storage } = {}) {
       "list-open-circuits": () => respond(circuits.listOpenCircuits()),
       listRecentCircuits: () => respond(recent.list()),
       rememberRecentCircuit: ({ file, from }) => respond(recent.remember(file, from)),
+      pickLocation: payload => respond(recent.location(payload)),
       prepareWaveformOpen: payload => respond(waveOpens.prepare(payload)),
       readWaveformOpen: payload => respond(waveOpens.read(payload)),
       clearWaveformOpen: payload => respond(waveOpens.clear(payload)),

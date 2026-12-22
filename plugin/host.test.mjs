@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -141,6 +141,34 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   }
   assert.equal((await remember({ file: "relative.litzsim" })).ok, false);
   assert.equal(children.length, 1);
+});
+
+test("pickers start in the open or last circuit's folder with a free name", async t => {
+  trackCore(t);
+  const root = mkdtempSync(path.join(tmpdir(), "litzsim-places-"));
+  const folders = [path.join(root, "a", "x", "work"), path.join(root, "b", "y", "work"), path.join(root, "c")];
+  const files = [...folders.slice(0, 2).map(folder => path.join(folder, "buck.litzsim")), path.join(folders[2], "other.litzsim")];
+  for (const [index, file] of files.entries()) {
+    mkdirSync(folders[index], { recursive: true });
+    writeFileSync(file, "{}");
+  }
+  const values = new Map();
+  const host = await activate({ storage: { get: async key => values.get(key), set: async (key, value) => values.set(key, value) } });
+  t.after(async () => {
+    await host.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const { rememberRecentCircuit: remember, pickLocation: place } = host.operations;
+  for (const file of files) await remember({ file });
+
+  assert.deepEqual(await place({ file: files[0] }), { ok: true, directory: folders[0] });
+  writeFileSync(path.join(folders[2], "circuit.litzsim"), "{}");
+  writeFileSync(path.join(folders[2], "Circuit-2.litzsim"), "{}");
+  const free = process.platform === "win32" ? "circuit-3" : "circuit-2";
+  assert.deepEqual(await place({ name: "circuit" }), { ok: true, directory: folders[2], name: free });
+  assert.deepEqual(await place({ directory: folders[2] + path.sep, name: "other" }), { ok: true, directory: folders[2], name: "other-2" });
+  rmSync(folders[2], { recursive: true });
+  assert.deepEqual(await place({ name: "circuit" }), { ok: true, directory: null, name: "circuit" });
 });
 
 test("a rename cannot overwrite a newer view from the open waveform", { timeout: 5000 }, async t => {

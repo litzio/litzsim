@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileKey } from "./rules.js";
 
@@ -28,6 +28,31 @@ async function runsStamp(folder) {
   } catch {
     return null;
   }
+}
+
+async function isFolder(directory) {
+  try {
+    return (await stat(directory)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// circuit, circuit-2, circuit-3: the first name whose .litzsim file the folder does not hold.
+async function freeName(directory, name) {
+  let names;
+  try {
+    names = new Set((await readdir(directory)).map(entry => keyOf(entry)));
+  } catch {
+    return name;
+  }
+  const taken = candidate => names.has(keyOf(candidate + ".litzsim"));
+  if (!taken(name)) return name;
+  const [, stem, number] = /^(.*\S)-(\d+)$/.exec(name) ?? [, name, "1"];
+  for (let n = Number(number) + 1; n < Number(number) + 10000; n++) {
+    if (!taken(`${stem}-${n}`)) return `${stem}-${n}`;
+  }
+  return name;
 }
 
 export function recentCircuits(storage) {
@@ -76,6 +101,16 @@ export function recentCircuits(storage) {
         await storage?.set(KEY, next);
       }
       return { ok: true };
+    }),
+    // Start a picker in the given folder, the open circuit's folder or the last used circuit's
+    // folder. A name is made unique in that folder. Without a folder the Host's default applies.
+    location: ({ directory, file, name } = {}) => serialize(async () => {
+      const last = validPath(file) ? file : paths(await read())[0];
+      const folder = typeof directory === "string" && path.isAbsolute(directory) ? path.resolve(directory)
+        : last ? path.dirname(last) : null;
+      const shown = folder && await isFolder(folder) ? folder : null;
+      const unique = typeof name === "string" && name && shown ? await freeName(shown, name) : name;
+      return { ok: true, directory: shown, ...(typeof name === "string" && { name: unique }) };
     }),
     list: (canceled = () => false) => serialize(async () => {
       if (canceled()) return { ok: true, entries: [] };
