@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { button, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "거절된 값을 버린 뒤의 저장과 실행";
-export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장과 실행이 바로 되고, 거절된 값이 남아 있으면 막힌다";
+export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장·실행·스윕·탭 닫기가 바로 되고, 거절된 값이 남아 있으면 막힌다";
 export const files = [
   "plugin/editor.jsx", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx", "plugin/rules.js",
 ];
@@ -220,6 +220,32 @@ export async function run(page, work, log, expect, evidence) {
     await waitForRun(circuit);
     expect(starts).toHaveLength(1);
     expect(starts[0].parts.ZOH_V.parameters.soc.position).toBe(0);
+  });
+  await check("되돌리기 → 스윕", async () => {
+    await button(circuit, "스윕").click();
+    const sweep = circuit.getByRole("region", { name: "스윕", exact: true });
+    await button(sweep, "바꿀 값").click();
+    const target = page.getByRole("dialog", { name: "바꿀 값 찾기" });
+    await target.getByRole("textbox", { name: "소자나 변수 검색" }).fill("Imax");
+    await target.getByRole("button", { name: /Imax/ }).click();
+    await sweep.getByRole("textbox", { name: "쉼표로 구분한 값" }).fill("3, 4");
+    await button(sweep, "측정 채널").click();
+    const channels = page.getByRole("dialog", { name: "측정 채널 찾기" });
+    await channels.getByRole("textbox", { name: "채널이나 단위 검색" }).fill("C1");
+    await channels.getByRole("button", { name: /^C1_V/ }).click();
+    await part("ZOH_V").click();
+    await refuse();
+    await undo.click();
+    await button(sweep, "2개 실행").click();
+    await expect(circuit.getByText("스윕 완료", { exact: true })).toBeVisible({ timeout: 60_000 });
+  });
+  await check("되돌리기 → 탭 닫기", async () => {
+    await save();
+    await refuse();
+    await undo.click();
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await button(page, "buck-dual-loop.litzsim 닫기").click();
+    await expect(circuit, "확인 없이 닫힌 탭").toHaveCount(0);
   });
   expect(failures, "실패한 순서").toEqual([]);
 }
