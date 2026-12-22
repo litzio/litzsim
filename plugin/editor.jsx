@@ -494,6 +494,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [hasRefused, setHasRefused] = useState(false);
   // The command a refused value stopped: { text, live }, shown beside the run button while `live()`.
   const [blocked, setBlocked] = useState(null);
+  // Finds the field a stopped command returns to. It can be drawn only by the change that sets this.
+  const [returning, setReturning] = useState(null);
+  useEffect(() => { returning?.find()?.focus(); }, [returning]);
   const command = useRef(false);
   const [commandPending, setCommandPending] = useState(false);
   const circuitSwitches = useRef(0);
@@ -554,11 +557,6 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function updatePanels(change) {
     setPanels(viewState.current.change(change));
-  }
-
-  /** `find` runs once React has drawn the change, and may return nothing to focus. */
-  function focusNextFrame(find, options) {
-    requestAnimationFrame(() => { (find() || null)?.focus(options); });
   }
 
   function refusedCommit(commits) {
@@ -1214,7 +1212,9 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function closeExtraction(session, restoreFocus = () => document.activeElement === document.body) {
     setExtractEdit(current => current === session ? null : current);
-    focusNextFrame(() => restoreFocus() && scrollRef.current, { preventScroll: true });
+    requestAnimationFrame(() => {
+      if (restoreFocus()) scrollRef.current?.focus({ preventScroll: true });
+    });
   }
 
   async function editTransferDraft(ops) {
@@ -1567,18 +1567,18 @@ export function Editor({ ui, adapter, fileOpen }) {
   function returnToVariable(name, field) {
     setVariableSelection(name);
     updatePanels(() => ({ leftView: "variables" }));
-    focusNextFrame(() => screenRoot.current?.querySelector("[data-left-view='variables']")
-      ?.querySelector(field === "review" ? "[data-variable-review]" : `[data-variable-editor] [data-variable-field="${field}"]`));
+    setReturning({ find: () => screenRoot.current?.querySelector("[data-left-view='variables']")
+      ?.querySelector(field === "review" ? "[data-variable-review]" : `[data-variable-editor] [data-variable-field="${field}"]`) });
   }
 
   function returnToField(info) {
     setSelected({ ...EMPTY_SELECTION, parts: ownersOf(info) });
     setSweepWide(false);
     updatePanels(() => ({ propertiesOpen: true }));
-    focusNextFrame(() => {
+    setReturning({ find() {
       const panel = screenRoot.current?.querySelector("[data-panel='properties']");
       return panel?.querySelector(`[data-parameter="${CSS.escape(info.name)}"]`) ?? (info.name === "id" ? panel?.querySelector("[data-name]") : null);
-    });
+    } });
   }
 
   function save() {
