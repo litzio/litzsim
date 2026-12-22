@@ -121,6 +121,21 @@ function fakeCore(script, options) {
   return realSpawn(process.execPath, ["--input-type=module", "-e", script], options);
 }
 
+// Preserve raw error replies and rejections without replaying the operation.
+async function finalReply(host, op, input) {
+  let reply = await host.operations[op](input);
+  while (reply?.pendingId) reply = await host.operations.pollResult({ pendingId: reply.pendingId });
+  return reply;
+}
+
+function recentCalls(host) {
+  return {
+    remember: input => finalReply(host, "rememberRecentCircuit", input),
+    list: () => finalReply(host, "listRecentCircuits"),
+    place: input => finalReply(host, "pickLocation", input),
+  };
+}
+
 test("Host recent paths cap concurrent opens, promote saves, and prune missing files without reopening circuits", async t => {
   const children = trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-recents-"));
@@ -140,7 +155,7 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
     await host.dispose();
     rmSync(folder, { recursive: true, force: true });
   });
-  const { rememberRecentCircuit: remember, listRecentCircuits: list } = host.operations;
+  const { remember, list } = recentCalls(host);
   assert.deepEqual(await list(), { ok: true, entries: [] });
   await Promise.all(paths.map(file => remember({ file })));
   const expected = paths.slice(2).reverse();
@@ -183,7 +198,7 @@ test("pickers start in the open or last circuit's folder with a free name, and s
     await host.dispose();
     rmSync(root, { recursive: true, force: true });
   });
-  const { rememberRecentCircuit: remember, listRecentCircuits: list, pickLocation: place } = host.operations;
+  const { remember, list, place } = recentCalls(host);
   for (const file of files) await remember({ file });
   const labels = Object.fromEntries((await list()).entries.map(entry => [entry.file, entry.folder]));
   assert.deepEqual(labels, { [files[0]]: path.join("x", "work"), [files[1]]: path.join("y", "work"), [files[2]]: "c" });
@@ -920,7 +935,7 @@ test("Host closes a timed-out core before the next request and never replays the
     index === 0 ? fixture : realSpawn(executable, ["serve"], options));
   const host = await activate();
   try {
-    assert.equal((await host.operations.ping()).version, "fixture");
+    assert.equal((await finalReply(host, "ping")).version, "fixture");
     const startedAt = performance.now();
     const call = coreCall((op, input) => host.operations[op](input));
     const failedCheck = assert.rejects(call("apply"), /did not respond/);
@@ -964,10 +979,10 @@ test("screen wave points survive JSON transport without changing ordinary wave r
   const host = await activate();
   try {
     const params = { waveFile: "data.litzwave", pixels: 500 };
-    assert.deepEqual(await host.operations.wave(params), reply);
-    assert.deepEqual(await host.operations.wave({ ...params, pointFormat: "unknown" }), failure);
+    assert.deepEqual(await finalReply(host, "wave", params), reply);
+    assert.deepEqual(await finalReply(host, "wave", { ...params, pointFormat: "unknown" }), failure);
     const call = coreCall(async (op, input) => {
-      const wire = JSON.parse(JSON.stringify(await host.operations[op](input)));
+      const wire = JSON.parse(JSON.stringify(await finalReply(host, op, input)));
       if (wire.ok) {
         assert.equal(typeof wire.channels[0].points, "string");
         // A round trip alone cannot detect matching layout changes on both sides.
@@ -1027,7 +1042,7 @@ test("a first wave or measurement can take over three seconds without restarting
       assert.equal(result.op, op);
       assert.equal(result.pid, children[1].child.pid);
       await assert.rejects(call("pollResult", ticket), /expired/);
-      assert.equal((await host.operations.ping()).version, "fixture");
+      assert.equal((await finalReply(host, "ping")).version, "fixture");
       assert.equal(children.length, 3);
       assert.equal(processAlive(children[0].child.pid), true);
     }
@@ -1060,7 +1075,7 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
   try {
     children[0].child.kill("SIGKILL");
     await children[0].closed;
-    await assert.rejects(host.operations.apply({}), error => {
+    await assert.rejects(finalReply(host, "apply", {}), error => {
       assert.match(error.message, /core exited/i);
       assert.match(error.message, /final diagnostic \(ping\)/);
       assert.doesNotMatch(error.message, /old diagnostic/);
@@ -1069,14 +1084,14 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
     });
     assert.equal(children.length, 2, "a failed ping does not spawn again in the same call");
     assert.equal(host.status().available, false);
-    assert.equal((await host.operations.ping()).ok, true);
+    assert.equal((await finalReply(host, "ping")).ok, true);
     assert.equal(children.length, 3);
     children[2].child.kill("SIGKILL");
     await children[2].closed;
   } finally {
     await host.dispose();
   }
-  await assert.rejects(host.operations.ping(), /stopping|unavailable/);
+  await assert.rejects(finalReply(host, "ping"), /stopping|unavailable/);
   assert.equal(children.length, 3);
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });
