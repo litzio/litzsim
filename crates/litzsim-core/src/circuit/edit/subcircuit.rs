@@ -286,6 +286,7 @@ impl Document {
                 parameters: BTreeMap::from([("side".into(), side.into())]),
                 record: Default::default(),
                 show_name: None,
+                show_value: None,
                 state: None,
                 block: None,
             };
@@ -337,6 +338,7 @@ impl Document {
                 parameters: outer_variables,
                 record: Default::default(),
                 show_name: None,
+                show_value: None,
                 state: None,
                 block: Some(geometry),
             },

@@ -105,7 +105,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 24);
+    assert_eq!(stored["version"], 25);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -136,6 +136,75 @@ fn show_name_only_omits_block_id_captions() {
 }
 
 #[test]
+fn show_value_hides_only_value_captions_and_keeps_fixed_routes() {
+    let mut input: Value = serde_json::from_slice(BUCK).unwrap();
+    let from = |value: &Value| Document::from_bytes(&serde_json::to_vec(value).unwrap());
+    let original = from(&input).unwrap();
+    input["parts"]["R1"]["showValue"] = json!(true);
+    assert_eq!(from(&input).unwrap(), original);
+    input["parts"]["R1"]["showValue"] = Value::Null;
+    assert_eq!(from(&input).unwrap_err().code, "invalidCircuit");
+    input["parts"]["R1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("showValue");
+    // A ground has no value label to hide.
+    input["parts"]["GND"]["showValue"] = json!(false);
+    assert_eq!(from(&input).unwrap_err().target_id.as_deref(), Some("GND"));
+
+    let set = |id: &str, show| Operation::SetShowValue {
+        id: id.into(),
+        show,
+    };
+    let revision = original.revision();
+    let error = apply(&original, &revision, &[set("GND", false)]).unwrap_err();
+    assert_eq!(error.code, "operationFailed");
+    assert_eq!(error.target_id.as_deref(), Some("GND"));
+    let edited = apply(&original, &revision, &[set("R1", false), set("C1", false)]).unwrap();
+    assert!(edited.receipt.route_changes.is_empty());
+    let hidden = edited.document;
+    assert_eq!(hidden.0.routes, original.0.routes);
+    assert_eq!(hidden.simulation_revision(), original.simulation_revision());
+    let saved = hidden.to_bytes();
+    let reopened = Document::from_bytes(&saved).unwrap();
+    assert_eq!(reopened, hidden);
+    let stored: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(stored["parts"]["R1"]["showValue"], false);
+    assert!(stored["parts"]["L1"].get("showValue").is_none());
+    assert!(stored["parts"]["R1"].get("showName").is_none());
+
+    let before = crate::layout::layout(&original).unwrap();
+    let after = crate::layout::layout(&reopened).unwrap();
+    let ids = |layout: &crate::layout::Layout<'_>| {
+        layout
+            .labels
+            .iter()
+            .map(|label| label.id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let removed: Vec<_> = ids(&before).difference(&ids(&after)).cloned().collect();
+    assert_eq!(removed, ["C1:value", "R1:value"]);
+    assert!(ids(&after).is_subset(&ids(&before)));
+    assert!(after.issues.is_empty());
+    assert_eq!(after.fixed_net_ids, before.fixed_net_ids);
+    let value_labels: BTreeMap<_, _> = after
+        .symbols
+        .iter()
+        .map(|symbol| (symbol.id, symbol.value_label))
+        .collect();
+    assert!(value_labels["R1"] && !value_labels["GND"] && !value_labels["VC"]);
+
+    let shown = apply(
+        &reopened,
+        &reopened.revision(),
+        &[set("R1", true), set("C1", true)],
+    )
+    .unwrap();
+    assert!(shown.receipt.route_changes.is_empty());
+    assert_eq!(shown.document.revision(), revision);
+}
+
+#[test]
 fn archived_examples_keep_their_data_and_have_canonical_bytes() {
     // Compare against the canonical v1 baseline without v6 simulation metadata.
     for (bytes, before_mirror) in [
@@ -156,7 +225,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 24"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 25"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -646,14 +715,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 25] {
-        let bytes = rc.replacen(r#""version": 24"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 26] {
+        let bytes = rc.replacen(r#""version": 25"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v24)")
+            format!("unsupported circuit version: {version} (supported: v17–v25)")
         );
     }
     for (old, new, id, reason) in [
@@ -1260,7 +1329,8 @@ fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
     let ops = serde_json::from_value::<Vec<Operation>>(json!([
         {"op":"add","type":"label","grid":[-2,-1]},
         {"op":"setParameter","id":"LABEL1","key":"text","value":" Out "},
-        {"op":"connect","a":"LABEL1.p","b":"R1.n"}
+        {"op":"connect","a":"LABEL1.p","b":"R1.n"},
+        {"op":"setShowValue","id":"C1","show":false}
     ]))
     .unwrap();
     let before = apply(&rc, &rc.revision(), &ops).unwrap().document;
@@ -1282,6 +1352,8 @@ fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
     ); // Overlaps R1.
     assert_eq!([after.0.layout["C2"].x, after.0.layout["C2"].y], [14, 4]);
     assert_eq!(after.0.parts["LABEL2"].parameters["text"], " Out ");
+    assert_eq!(after.0.parts["C2"].show_value, Some(false));
+    assert_eq!(after.0.parts["R2"].show_value, None);
     let pins = after.inspect().pin_nets;
     assert_eq!(pins["R2.n"], pins["C2.p"]);
     assert_eq!(pins["R2.n"], pins["LABEL2.p"]);
@@ -1316,6 +1388,7 @@ fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
     )
     .unwrap();
     assert_eq!(pasted.document.0.parts.len(), 3);
+    assert_eq!(pasted.document.0.parts["C1"].show_value, Some(false));
     assert_eq!(pasted.document.0.nets["net1"], ["R1.n", "C1.p", "LABEL1.p"]);
 }
 
@@ -2294,7 +2367,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 24);
+    assert_eq!(stored["version"], 25);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2357,7 +2430,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 24);
+    assert_eq!(stored["version"], 25);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2498,7 +2571,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 24);
+    assert_eq!(stored["version"], 25);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -2741,7 +2814,7 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     }
     file["subcircuits"] = json!({"Stage":body});
     let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap());
-    for version in 17..=23 {
+    for version in 17..=24 {
         file["version"] = json!(version);
         let doc = read(&file).unwrap();
         let saved: Value = serde_json::from_slice(&doc.to_bytes()).unwrap();
@@ -3018,9 +3091,13 @@ fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
     let folded = route_batch(
         &d,
         json!([
+            {"op":"setShowValue","id":"C1","show":false},
             {"op":"createSubcircuit","ids":["C1","R1"],"name":"Block"}
         ]),
     );
+    let block = &folded.document.0.subcircuits["Block"];
+    assert_eq!(block.parts["C1"].show_value, Some(false));
+    assert_eq!(block.parts["R1"].show_value, None);
     let changes = &folded.receipt.route_changes;
     assert_eq!(changes.len(), 2);
     assert!(changes[0].scope.is_none() && changes[0].yielded);
@@ -3051,6 +3128,8 @@ fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
         ["GND.ref", "V1.n", "D1.a", "VC.n", "X1_C1.n", "X1_R1.n"]
     );
     assert_eq!(expanded.document.0.routes["input"], d.0.routes["input"]);
+    assert_eq!(expanded.document.0.parts["X1_C1"].show_value, Some(false));
+    assert_eq!(expanded.document.0.parts["X1_R1"].show_value, None);
 }
 
 #[test]
@@ -4168,6 +4247,7 @@ fn imported_port_changes_repair_every_sheet_and_keep_the_incoming_tree() {
     let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
     let mut pfc = file["subcircuits"]["PFC"].clone();
     pfc["parts"]["ac"]["parameters"]["side"] = json!("top");
+    pfc["parts"]["L1"]["showValue"] = json!(false);
     pfc["routes"] =
         json!({"CS1branch":{"points":[[13,5],[15,5]],"edges":[[0,1]],"pins":{"CS1.n":0,"L1.p":1}}});
     let imported = route_batch(
@@ -4181,6 +4261,10 @@ fn imported_port_changes_repair_every_sheet_and_keep_the_incoming_tree() {
     .document;
     assert_eq!(imported.0.routes, imported.0.subcircuits["Parent"].routes);
     assert_ne!(imported.0.routes, d.0.routes);
+    assert_eq!(
+        imported.0.subcircuits["PFC"].parts["L1"].show_value,
+        Some(false)
+    );
     assert!(
         imported.0.subcircuits["PFC"]
             .routes

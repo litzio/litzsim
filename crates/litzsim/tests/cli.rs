@@ -596,7 +596,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 24",
+            "Circuit files are saved as version 25",
         ),
         (
             &["apply", "--help"],
@@ -803,7 +803,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 24);
+    assert_eq!(reopened["document"]["version"], 25);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -855,7 +855,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 24);
+    assert_eq!(reopened["document"]["version"], 25);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1514,7 +1514,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 24);
+        assert_eq!(saved["version"], 25);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -1992,6 +1992,11 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v22/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
+        (
+            24,
+            include_bytes!("../../../tests/fixtures/v24/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
@@ -2042,7 +2047,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
         let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 24);
+        assert_eq!(opened["document"]["version"], 25);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -2069,7 +2074,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 24);
+        assert_eq!(saved["document"]["version"], 25);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2791,7 +2796,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
         r#""version": 19"#,
-        r#""version": 24"#,
+        r#""version": 25"#,
         1,
     );
     let buck = source.as_bytes();
@@ -2857,7 +2862,8 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         {"op":"setSimulation","key":"integrationMethod","value":"backwardEuler"},
         {"op":"setRecording","id":"L1","quantity":"voltage","enabled":true},
         {"op":"setRecording","id":"L1","quantity":"current","enabled":true},
-        {"op":"setShowName","id":"R1","show":false}
+        {"op":"setShowName","id":"R1","show":false},
+        {"op":"setShowValue","id":"L1","show":false}
     ]"#,
     )
     .unwrap();
@@ -2869,8 +2875,10 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 24);
+    assert_eq!(stored["document"]["version"], 25);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
+    assert_eq!(stored["document"]["parts"]["L1"]["showValue"], false);
+    assert!(stored["document"]["parts"]["R1"].get("showValue").is_none());
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

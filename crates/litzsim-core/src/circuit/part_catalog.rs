@@ -96,6 +96,24 @@ pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
     }
 }
 
+/// Kinds that can show a value label on the sheet. The label itself may still
+/// be omitted when the value is a default or too long for one line.
+pub(crate) fn has_value_label(kind: PartKind) -> bool {
+    match kind {
+        Resistor | Inductor | Capacitor | Dc | Sine | Pwm | DutyPwm | DigitalPwm | TimedSwitch
+        | IdealTransformer | Constant | Gain | VoltageSensor | CurrentSensor | SignalVoltage
+        | SignalCurrent | Limiter | Pi | Step | Ramp | Carrier | PhaseShiftPwm | Sampler
+        | TransferFunction | MathFunction | Diode | Nmos => true,
+        // An integrator has no gain and its output limits rarely tell one
+        // integrator from another. A variable resistor takes its value from a
+        // signal and a block holds per-use overrides of its definition.
+        Integrator | VariableResistor | Ground | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
+        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port
+        | InputPort | OutputPort | Subcircuit => false,
+    }
+}
+
 pub(super) fn validate_state(
     id: &str,
     kind: PartKind,
@@ -367,6 +385,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         definition: None,
         record: Default::default(),
         show_name: None,
+        show_value: None,
         state: None,
         block: None,
         parameters: definition.new_parameters(&format!("{}1", definition.id_prefix)),

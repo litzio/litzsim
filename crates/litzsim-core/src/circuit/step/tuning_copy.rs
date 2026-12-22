@@ -241,6 +241,7 @@ impl<'a> Network<'a> {
                 definition: None,
                 state: None,
                 show_name: None,
+                show_value: None,
                 block: None,
             };
             if let Some(v) = value {

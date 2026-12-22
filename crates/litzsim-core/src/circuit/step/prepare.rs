@@ -343,6 +343,7 @@ fn insert(circuit: &mut Circuit, id: &str, stimulus: &Stimulus, request: &Reques
         definition: None,
         state: None,
         show_name: None,
+        show_value: None,
         block: None,
     };
     let pin = match &stimulus.change {

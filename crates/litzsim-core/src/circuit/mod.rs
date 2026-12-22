@@ -35,8 +35,8 @@ pub use library::{
     Measurement, PART_KINDS, PartDefinition, PartKind, RecordQuantity, part_definition,
 };
 pub use part_catalog::PartMeasurement;
-pub(crate) use part_catalog::parameter_unit;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
+pub(crate) use part_catalog::{has_value_label, parameter_unit};
 pub(crate) use subcircuit::Block;
 pub use subcircuit::{InstanceInfo, PortInfo, SubcircuitInfo, VariableInfo};
 pub(crate) use sum::Sum;
@@ -85,7 +85,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 24;
+const FILE_VERSION: i32 = 25;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -335,10 +335,18 @@ pub(crate) struct Part {
         rename = "showName",
         default,
         deserialize_with = "present",
-        skip_serializing_if = "name_is_visible"
+        skip_serializing_if = "caption_is_visible"
     )]
     #[schemars(with = "bool")]
     pub(crate) show_name: Option<bool>,
+    #[serde(
+        rename = "showValue",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "caption_is_visible"
+    )]
+    #[schemars(with = "bool")]
+    pub(crate) show_value: Option<bool>,
     /// A block's terminals, from its definition.
     #[serde(skip)]
     #[schemars(skip)]
@@ -352,8 +360,36 @@ pub enum PartState {
     Bypassed,
 }
 
-fn name_is_visible(show_name: &Option<bool>) -> bool {
-    *show_name != Some(false)
+fn caption_is_visible(show: &Option<bool>) -> bool {
+    *show != Some(false)
+}
+
+/// A caption a part can hide on the sheet. Only hidden captions are stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Caption {
+    Name,
+    Value,
+}
+
+impl Caption {
+    const ALL: [Self; 2] = [Self::Name, Self::Value];
+
+    /// Network labels keep their text, and parts without a value label have
+    /// no value to hide.
+    fn check(self, id: &str, kind: PartKind) -> Result<(), Error> {
+        let supported = match self {
+            Self::Name => kind != PartKind::Label,
+            Self::Value => part_catalog::has_value_label(kind),
+        };
+        if supported {
+            return Ok(());
+        }
+        let message = match self {
+            Self::Name => "Network labels do not support showName".into(),
+            Self::Value => format!("{} has no value label for showValue", kind.as_str()),
+        };
+        Err(Error::invalid(id, message))
+    }
 }
 
 impl Part {
@@ -361,9 +397,45 @@ impl Part {
         self.kind.known().expect("validated part")
     }
 
+    fn caption_mut(&mut self, caption: Caption) -> &mut Option<bool> {
+        match caption {
+            Caption::Name => &mut self.show_name,
+            Caption::Value => &mut self.show_value,
+        }
+    }
+
+    pub(crate) fn set_caption(
+        &mut self,
+        id: &str,
+        caption: Caption,
+        show: bool,
+    ) -> Result<(), Error> {
+        caption.check(id, self.kind())?;
+        *self.caption_mut(caption) = (!show).then_some(false);
+        Ok(())
+    }
+
+    fn validate_captions(&self, id: &str, kind: PartKind) -> Result<(), Error> {
+        Caption::ALL
+            .into_iter()
+            .filter(|&caption| match caption {
+                Caption::Name => self.show_name.is_some(),
+                Caption::Value => self.show_value.is_some(),
+            })
+            .try_for_each(|caption| caption.check(id, kind))
+    }
+
+    /// Whether the file spells out a caption's default visibility.
+    fn shows_caption_explicitly(&self) -> bool {
+        self.show_name == Some(true) || self.show_value == Some(true)
+    }
+
     fn normalize_parameters(&mut self) {
-        if name_is_visible(&self.show_name) {
-            self.show_name = None;
+        for caption in Caption::ALL {
+            let show = self.caption_mut(caption);
+            if caption_is_visible(show) {
+                *show = None;
+            }
         }
         let definition = self.kind.definition().expect("validated part");
         for &(key, allowed) in definition.choices {
@@ -877,6 +949,7 @@ pub(crate) struct LayoutPart<'a> {
     pub sum: Option<Sum>,
     pub math_input_count: Option<usize>,
     pub show_name: bool,
+    pub show_value: bool,
     pub definition: Option<&'a str>,
     pub block: Option<&'a Block>,
 }
@@ -896,7 +969,8 @@ impl Document {
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             sum: part.sum(),
             math_input_count: part.math_input_count(),
-            show_name: name_is_visible(&part.show_name),
+            show_name: caption_is_visible(&part.show_name),
+            show_value: caption_is_visible(&part.show_value),
             definition: part.definition.as_deref(),
             block: part.block.as_deref(),
         })
@@ -979,7 +1053,7 @@ impl Document {
         ) {
             needs_canonical_save |= part.optional_defaults().any(|(key, default)| {
                 part.parameters.get(key).and_then(Value::as_f64) == Some(default)
-            }) || part.show_name == Some(true);
+            }) || part.shows_caption_explicitly();
         }
         circuit.normalize();
         Ok((
@@ -1075,6 +1149,7 @@ impl Document {
                 .flat_map(|definition| definition.parts.values_mut()),
         ) {
             part.show_name = None;
+            part.show_value = None;
             // Only these built-ins use these keys for geometry. A block
             // can have variables of the same names that affect the result.
             if subcircuit::is_port(&part.kind) {
@@ -1298,6 +1373,7 @@ impl Circuit {
             })?;
             let kind = definition.kind;
             part_catalog::validate_state(id, kind, part.state)?;
+            part.validate_captions(id, kind)?;
             if kind == PartKind::Subcircuit {
                 if part.record != Record::default() {
                     return Err(self.recording_error(id, part, definition));
@@ -1360,9 +1436,6 @@ impl Circuit {
                     continue;
                 }
                 PartKind::Label => {
-                    if part.show_name.is_some() {
-                        return Err(Error::invalid(id, "Network labels do not support showName"));
-                    }
                     if part.parameters.len() != 1 {
                         return Err(Error::invalid(id, "Label requires a single text parameter"));
                     }
@@ -1556,6 +1629,13 @@ impl Circuit {
         self.parts
             .get(id)
             .ok_or_else(|| Error::invalid(id, "unknown part"))
+    }
+
+    fn set_caption(&mut self, id: &str, caption: Caption, show: bool) -> Result<(), Error> {
+        self.parts
+            .get_mut(id)
+            .ok_or_else(|| Error::invalid(id, "unknown part"))?
+            .set_caption(id, caption, show)
     }
 
     pub(crate) fn require_pin(&self, terminal: &str) -> Result<PinKind, Error> {

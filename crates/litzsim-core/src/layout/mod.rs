@@ -111,6 +111,9 @@ pub struct Symbol<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bypass_line: Option<[Point; 2]>,
     pub recordable: &'static [RecordQuantity],
+    /// The part kind can show a value label, so showValue applies to it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub value_label: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_recorded: Option<RecordQuantity>,
     #[serde(skip_serializing_if = "Option::is_none")]
