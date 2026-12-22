@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkRunRefresh, checkCurves, start } from "../ui-actions.mjs";
+import { runPicker, button, checkRunRefresh, checkCurves, start } from "../ui-actions.mjs";
 
 export const feature = "도면에서 AC 스윕과 보상기 조정";
 export const expected = "보드선도에 이득·위상과 여유가 나오고 Kp로 예상 여유가 바뀌며 측정점 파형이 열린다";
@@ -40,6 +40,6 @@ export async function run(page, work, log, expect) {
   await button(row, "파형").click();
   const wave = page.getByRole("tabpanel", { name: /^파형 · buck-ac-sweep/ });
   await expect(wave.getByText(/개 신호 · 원본 .*행/), "측정점 파형 열기").toBeVisible();
-  await wave.getByRole("combobox", { name: "실행 기록" }).hover();
+  await runPicker(wave).hover();
   await expect(wave.getByRole("tooltip"), "선택한 주파수의 실행 기록").toHaveText(new RegExp(point.runId + "$"));
 }

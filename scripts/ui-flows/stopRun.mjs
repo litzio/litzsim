@@ -1,4 +1,4 @@
-import { button, checkTrace, start, submit } from "../ui-actions.mjs";
+import { openRuns, button, checkTrace, start, submit } from "../ui-actions.mjs";
 import { parseSI } from "../../plugin/parts.js";
 
 export const feature = "실행 중지와 부분 파형";
@@ -26,6 +26,9 @@ export async function run(page, work, log, expect) {
   await expect(circuit.getByRole("status").filter({ hasText: /^중지됨/ }), "중지 결과").toBeAttached();
   await wave.getByRole("status").filter({ hasText: /^중지됨/ }).waitFor({ state: "attached" });
   await expect(range, "중지 후 기록 범위").toBeVisible();
+  const table = await openRuns(wave);
+  await expect(table.getByRole("row").nth(1)).toContainText("중지됨");
+  await page.keyboard.press("Escape");
   const after = await seconds();
   expect(after).toBeGreaterThanOrEqual(before);
   expect(after).toBeLessThan(1);

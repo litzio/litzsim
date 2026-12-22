@@ -18,7 +18,7 @@ Windows에서는 계산 스레드의 CPU 우선순위를 낮추고 상태 조회
 
 새 실행의 `status.json`과 `start`, `status`, `runs` 응답에는 실행 당시 문서 전체의 `revision`과 해석 입력의 `simulationRevision`이 함께 들어갑니다. 해석 revision은 배치·선 모양 등 표시 정보를 제외하고 정규화한 회로의 SHA-256입니다. 네트 ID와 기록 설정은 포함합니다. 두 값 모두 회로 파일에는 저장하지 않습니다.
 
-`start`와 `batch`는 같은 폴더의 `runs/run-sequence.json`에 발급한 시각과 순번을 기록합니다. 실행 폴더가 정리되거나 삭제돼도 그 번호를 다시 쓰지 않습니다. 로컬 시계가 뒤로 돌아가면 지금까지 발급한 가장 큰 순번 다음부터 붙입니다.
+`start`와 `batch`는 같은 폴더의 `runs/run-sequence.json`에 발급한 시각과 순번을 기록합니다. 실행 폴더가 정리되거나 삭제돼도 그 번호를 다시 쓰지 않습니다. 로컬 시계가 뒤로 돌아가면 지금까지 발급한 가장 큰 순번 다음부터 붙입니다. 회로 파일마다 마지막으로 접수한 실행 ID도 이 파일에 남겨, 새 실행의 `status.json`에 앞 실행 `previous`를 기록합니다.
 
 `runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
@@ -75,6 +75,25 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 첫 조회에서는 공개된 행을 작은 묶음으로 나눠 읽으며 시각 순서와 모든 신호의 값을 검사합니다. 파일이 클수록 첫 조회에 시간이 더 걸립니다. 상주 모드는 파형 하나의 시간 범위와 신호별 극값을 블록 단위로 기억하고, 조회나 측정에 필요한 원본 행을 파일에서 읽습니다. 이 색인과 미리 계산한 전체 구간 통계에는 합계 96 MiB까지 씁니다.
 
 실행 중에는 새로 게시한 행을 색인에 추가합니다. AC 스윕이 같은 측정점을 다시 계산하면 새 시도의 파형으로 색인을 다시 만듭니다. 완료되거나 중지되면 최종 `result.litzwave`를 읽습니다. 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 다시 읽습니다.
+
+### 실행마다 바꾼 값
+
+`runs FILE`의 각 항목에는 앞 실행과 무엇이 다른지 `previous`가 붙습니다. 두 실행 폴더의 회로 스냅샷을 현재 형식으로 올린 뒤 비교하므로 형식 버전만 다르면 차이로 나오지 않습니다. 소자 위치와 배선 모양도 제외합니다. 비교 대상은 `simulationRevision`과 같습니다.
+
+| `previous.relation` | 뜻 |
+| --- | --- |
+| `first` | 이 회로 파일의 첫 실행 |
+| `immediate` | `runId`가 바로 앞 실행 |
+| `remaining` | 앞 실행을 기록하지 않던 버전의 실행이라, 남아 있는 앞 기록 `runId`와 비교함. 그 사이 실행이 정리됐을 수 있음 |
+| `unknown` | 비교할 앞 기록이 없음 |
+
+- `changes`는 바뀐 항목의 배열입니다. 종류 `kind`와 소자 `id`, 변수나 정의 이름 `name`, 항목 `key`, 이전 값 `from`, 새 값 `to`로 나타냅니다. 서브회로 정의 안의 변경에는 정의 이름 `in`이 붙습니다. 배선은 `wiring` 한 항목입니다. 바뀐 것이 없으면 빈 배열입니다.
+- 비교할 수 없으면 `changes` 대신 이유 `unavailable`이 나옵니다. `removed`는 앞 실행이 정리되거나 삭제된 경우, `snapshot`과 `previousSnapshot`은 그 실행 또는 앞 실행의 스냅샷을 읽을 수 없는 경우입니다. 나머지 실행은 그대로 비교합니다.
+- 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다.
+
+`runs FILE --current`는 저장된 회로와 비교해 `runs.<runId>.changes`(실행 값 `from` → 지금 값 `to`)를 반환합니다. 폴더를 주는 `runs DIR`은 비교하지 않습니다.
+
+`name RUN_DIR "이름"`으로 실행에 100자 이하의 한 줄 이름을 붙이고, `name RUN_DIR ""`로 지웁니다. 이름은 실행 폴더의 `label.json`에 저장되며 `runs` 응답의 `name`에 나옵니다. 이름을 붙여도 고정되지는 않으므로 [자동 정리](#실행-보관과-정리)로 지워질 수 있습니다.
 
 ## 주파수 성분과 두 신호의 비
 
@@ -216,6 +235,7 @@ $saved.rows[0]
 | --- | --- |
 | `pin RUN_DIR` | 실행을 고정합니다. 응답은 `runId`, `pinned: true`입니다. |
 | `unpin RUN_DIR` | 고정을 풉니다. 응답은 `runId`, `pinned: false`입니다. |
+| `name RUN_DIR NAME` | [이름](#실행마다-바꾼-값)을 붙입니다. 응답은 `runId`, `name`입니다. 고정 여부는 바뀌지 않습니다. |
 | `delete RUN_DIR` | 고정 여부와 관계없이 끝난 실행 폴더를 지웁니다. 진행 중이면 `runInProgress`, 열린 파일 때문에 지우지 못하면 이유를 담은 `runInUse`를 반환하고 폴더는 그대로 둡니다. |
 
 ```powershell
@@ -230,6 +250,8 @@ $saved.rows[0]
 | `start` | 저장한 회로 파일 `file`, 작업본 `document`, `expectedRevision`. 실행은 `file` 옆 `runs/`에 만들고 `file`의 이름을 기록합니다. |
 | `status`, `stop` | `runId`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
 | `pin`, `unpin`, `delete` | `runId`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
+| `nameRun` | `runId`, `name`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
+| `compareRuns` | 회로 파일 `file`, 비교할 작업본 `document`(생략하면 저장된 회로). 비교한 회로의 `revision`과 실행 ID별 `changes`를 반환합니다. |
 | `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행과 이전 형식 실행) |
 | `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |
 | `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). [주파수 성분과 두 신호의 비](#주파수-성분과-두-신호의-비)를 구할 때는 `fundamentalFrequency_Hz`도 지정합니다. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
@@ -239,6 +261,6 @@ $saved.rows[0]
 
 플러그인에서 `runId`로 실행 상태나 파형을 조회할 때(`status`, `wave`, `measure`)는 같은 세션에서 시작한 실행도 회로 파일 `file` 또는 회로 폴더 `directory`를 함께 전달해야 합니다.
 
-플러그인 Host는 `status`, `stop`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.
+플러그인 Host는 `status`, `stop`, `nameRun`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.
 
 플러그인 Host는 파형 조회(`wave`, `measure`)와 배경에서 폴더 전체를 읽는 실행 목록 조회(`runs`에 `directory` 지정)에 한해 코어 응답을 최대 60초 기다립니다. 회로 파일별 `runs`를 포함한 다른 요청의 응답 제한은 3초입니다.

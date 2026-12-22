@@ -239,6 +239,11 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
         "Make a run eligible for automatic removal again.",
     ),
     (
+        "name",
+        "RUN_DIR NAME",
+        "Name a run in the runs list, or remove its name with \"\". A name does not keep the run from automatic removal; use pin.",
+    ),
+    (
         "delete",
         "RUN_DIR",
         "Delete a finished run and its results.",
@@ -260,8 +265,10 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     ),
     (
         "runs",
-        "DIR|FILE [--sweeps | --sweep ID]",
-        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows.
+        "DIR|FILE [--current | --sweeps | --sweep ID]",
+        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows. Named runs include name.
+For FILE, previous has the changes since the run before it. relation is first, immediate, remaining (runs between them may have been removed) or unknown. unavailable replaces changes when a run or its circuit snapshot cannot be read. case has the values a sweep applied.
+For FILE, --current gives the changes from each run to the saved circuit, by run ID.
 For FILE, --sweeps lists saved AC sweep IDs newest first and --sweep ID reads a table.",
     ),
 ];

@@ -866,6 +866,35 @@ test("step trace retains pre-edge midpoints and both extrema in a single column"
   assert.deepEqual(points, [{ t: -.5, v: 2 }, { t: 1.5, v: 8 }, { t: 3.5, v: -1 }, { t: 4.5, v: 5 }]);
 });
 
+test("runs compare with the shared document of the asked revision or with the saved file", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-host-"));
+  const file = path.join(folder, "rc.litzsim");
+  const source = JSON.parse(readFileSync(new URL("../examples/rc.litzsim", import.meta.url), "utf8"));
+  writeFileSync(file, JSON.stringify(source));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const opened = await call("inspect", { file });
+  const { runId } = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+  const edited = await call("apply", { document: opened.document, expectedRevision: opened.revision,
+    ops: [{ op: "setSimulation", key: "stopTime_s", value: 2 * source.simulation.stopTime_s }] });
+  const revision = edited.layout.revision;
+  await call("shareTuningSource", { file, revision, document: edited.document });
+  const compare = input => call("compareRuns", { file, ...input });
+  const working = await compare({ expectedRevision: revision, editor: true });
+  assert.equal(working.revision, revision);
+  assert.deepEqual(working.runs[runId].changes.map(change => change.key), ["stopTime_s"]);
+  // A newer edit was not shared yet, and a closed editor leaves its document behind.
+  await assert.rejects(compare({ expectedRevision: opened.revision, editor: true }), /회로가 바뀌었습니다/);
+  const saved = await compare({ expectedRevision: revision, editor: false });
+  assert.equal(saved.revision, opened.revision);
+  assert.deepEqual(saved.runs[runId].changes, []);
+});
+
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
   assert.ok(executable, "build the core first: cargo build --release");
   const children = trackCore(t);

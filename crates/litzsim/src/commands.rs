@@ -458,6 +458,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         }
         [cmd, path] if cmd == "status" => return runs::status(Path::new(path)),
         [cmd, path] if cmd == "stop" => return runs::stop(Path::new(path)),
+        [cmd, path, name] if cmd == "name" => {
+            return runs::name(Path::new(path), text_arg(name)?);
+        }
         [cmd, path] if cmd == "pin" => return runs::pin(Path::new(path), true),
         [cmd, path] if cmd == "unpin" => return runs::pin(Path::new(path), false),
         [cmd, path] if cmd == "delete" => return runs::delete(Path::new(path)),
@@ -482,12 +485,15 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, flag, id] if cmd == "runs" && flag == "--sweep" => {
             return runs::sweeps::query(Path::new(file), Some(text_arg(id)?));
         }
+        [cmd, file, flag] if cmd == "runs" && flag == "--current" => {
+            return Runs::default().compare(Path::new(file), None);
+        }
         [cmd, path] if cmd == "runs" => {
             let path = Path::new(path);
             return if path.is_file() {
-                runs::list_circuit(path)
+                Runs::default().list_circuit(path)
             } else {
-                runs::list(path, None)
+                runs::list(path)
             };
         }
         [cmd, flag] if cmd == "apply" && flag == "--schema" => {
@@ -1369,17 +1375,22 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             runs::sweeps::query(&required(request.file, "file")?, request.sweep_id)
         }
         "runs" => match (request.file, request.directory) {
-            (Some(file), None) => runs::list_circuit(&file),
-            (None, Some(directory)) => runs::list(&directory, None),
+            (Some(file), None) => runs.list_circuit(&file),
+            (None, Some(directory)) => runs::list(&directory),
             _ => Err(request_error("runs requires either file or directory")),
         },
+        "compareRuns" => {
+            let document = request.document.map(document).transpose()?;
+            runs.compare(&required(request.file, "file")?, document)
+        }
         "waveInfo" => runs::wave_info(&required(request.wave_file, "waveFile")?),
-        "status" | "stop" | "pin" | "unpin" | "delete" => {
+        "status" | "stop" | "nameRun" | "pin" | "unpin" | "delete" => {
             let id = required(request.run_id, "runId")?;
             let path = runs.directory(id, request.directory.as_deref())?;
             match request.op {
                 "status" => runs::status(&path),
                 "stop" => runs::stop(&path),
+                "nameRun" => runs::name(&path, required(request.name, "name")?),
                 "pin" | "unpin" => runs::pin(&path, request.op == "pin"),
                 _ => runs.delete(path),
             }

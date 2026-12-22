@@ -1,4 +1,5 @@
 pub mod ac_sweep;
+mod changes;
 mod connections;
 mod edit;
 mod expression;
@@ -17,6 +18,7 @@ mod tests;
 mod transfer;
 mod variables;
 
+pub use changes::{Change, ChangeKind, RunInputs};
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
