@@ -318,7 +318,6 @@ fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
     assert!(result.issues.is_empty(), "{:?}", result.issues);
 }
 
-/// docs/design-rules.md: the rules every library symbol has to keep.
 #[test]
 fn integrator_strokes_stay_upright_in_every_orientation() {
     for rotation in [0, 90, 180, 270] {
@@ -424,6 +423,7 @@ fn integrator_strokes_stay_upright_in_every_orientation() {
     }
 }
 
+/// docs/design-rules.md: the rules every library symbol has to keep.
 #[test]
 fn every_library_symbol_keeps_the_design_rules() {
     let blank = document(&json!({
