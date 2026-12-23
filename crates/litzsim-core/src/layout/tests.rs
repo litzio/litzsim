@@ -971,6 +971,198 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
     );
 }
 
+#[test]
+fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
+    let wires = |parts: Value, places: Value, terminals: Value| {
+        let fixture = json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": {"return": terminals}, "layout": places
+        });
+        let document = document(&fixture);
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        check_geometry(&document, &result);
+        let mut wires: Vec<_> = result
+            .segments
+            .iter()
+            .map(|wire| Rect::between(wire.from, wire.to))
+            .map(|wire| [wire.min, wire.max])
+            .collect();
+        wires.sort_unstable();
+        wires
+    };
+    let capacitor =
+        json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}});
+    let hanging = json!({
+        "C1": capacitor, "C2": capacitor,
+        "R1": {"type":"resistor","parameters":{"resistance_ohm":1}}
+    });
+    let terminals = json!(["C1.n", "C2.n", "R1.p"]);
+    // Two shunt capacitors end one row above a series resistor. The rail
+    // stays on the resistor's row instead of first joining the capacitors.
+    assert_eq!(
+        wires(
+            hanging.clone(),
+            json!({"C1":{"x":3,"y":2},"C2":{"x":6,"y":2},"R1":{"x":9,"y":4}}),
+            terminals.clone()
+        ),
+        [
+            [[96, 96], [96, 128]],
+            [[96, 128], [192, 128]],
+            [[192, 96], [192, 128]],
+            [[192, 128], [256, 128]],
+        ]
+    );
+    // Moving one capacitor up a row leaves the rail where it was.
+    assert_eq!(
+        wires(
+            hanging,
+            json!({"C1":{"x":3,"y":2},"C2":{"x":6,"y":1},"R1":{"x":9,"y":4}}),
+            terminals
+        ),
+        [
+            [[96, 96], [96, 128]],
+            [[96, 128], [192, 128]],
+            [[192, 64], [192, 128]],
+            [[192, 128], [256, 128]],
+        ]
+    );
+    // A ground below the source: the rail takes the row between them
+    // rather than leaving the capacitor sideways from the source's tip.
+    assert_eq!(
+        wires(
+            json!({
+                "V1": {"type":"dc","parameters":{"voltage_V":1}},
+                "C1": capacitor,
+                "GND": {"type":"ground","parameters":{}}
+            }),
+            json!({"V1":{"x":0,"y":2},"C1":{"x":5,"y":2},"GND":{"x":0,"y":6}}),
+            json!(["V1.n", "C1.n", "GND.ref"])
+        ),
+        [
+            [[0, 96], [0, 128]],
+            [[0, 128], [0, 160]],
+            [[0, 128], [160, 128]],
+            [[160, 96], [160, 128]],
+        ]
+    );
+}
+
+#[test]
+fn a_rail_never_costs_a_net_that_the_narrower_passes_connect() {
+    let connects = |parts: &[&str], nets: Value, places: Value| {
+        let parts: serde_json::Map<_, _> = parts
+            .iter()
+            .map(|&id| {
+                let part = if id.starts_with('C') {
+                    json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}})
+                } else {
+                    json!({"type":"resistor","parameters":{"resistance_ohm":1}})
+                };
+                (id.to_owned(), part)
+            })
+            .collect();
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": nets, "layout": places
+        }));
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        check_geometry(&document, &result);
+    };
+    // The row above C8 is the only way out for its lower terminal. The
+    // rail of the first net stays off it.
+    connects(
+        &["C6", "C7", "C8", "C9"],
+        json!({
+            "A": ["C6.p", "C7.p", "C8.p", "C9.p"],
+            "B": ["C6.n", "C7.n", "C8.n", "C9.n"]
+        }),
+        json!({
+            "C6": {"x":0,"y":4}, "C7": {"x":3,"y":3,"rotation":90},
+            "C8": {"x":6,"y":4,"rotation":180}, "C9": {"x":8,"y":3}
+        }),
+    );
+    // The rail of the three-terminal net N0 closes off N3, and so does
+    // drawing every net in sheet order. Only the rails every net compares
+    // connect all three, so that drawing is compared as well.
+    connects(
+        &["R0", "C1", "C2", "C3", "C4", "C6", "R7"],
+        json!({
+            "N0": ["R0.n", "C2.n", "C6.p"],
+            "N1": ["R0.p", "C3.n", "C4.p", "C3.p"],
+            "N3": ["C2.p", "R7.p"]
+        }),
+        json!({
+            "R0": {"x":6,"y":7}, "C1": {"x":6,"y":5}, "C2": {"x":1,"y":0},
+            "C3": {"x":9,"y":0,"rotation":270}, "C4": {"x":10,"y":3,"rotation":180},
+            "C6": {"x":4,"y":6,"rotation":180}, "R7": {"x":13,"y":4}
+        }),
+    );
+}
+
+#[test]
+fn a_long_power_net_grows_no_extra_rail_candidate() {
+    let candidates = |count: i64| {
+        let capacitor =
+            json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}});
+        let mut parts = json!({"R": {"type":"resistor","parameters":{"resistance_ohm":1}}});
+        let mut places = json!({"R": {"x": 3 * count, "y": 4}});
+        let mut terminals = vec![json!("R.p")];
+        for i in 1..count {
+            parts[format!("C{i}")] = capacitor.clone();
+            places[format!("C{i}")] = json!({"x": 3 * i, "y": -i});
+            terminals.push(json!(format!("C{i}.n")));
+        }
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": {"return": terminals}, "layout": places
+        }));
+        routing::RAIL_CANDIDATES.set(0);
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        assert_eq!(result.segments.len() as i64, 2 * (count - 1));
+        routing::RAIL_CANDIDATES.get()
+    };
+    // A staircase of capacitors down to a series resistor shares no row or
+    // column. Growing its rail order would search toward every point of a
+    // long rail; only the three-terminal net compares one.
+    assert_eq!([3, 16, 32].map(candidates), [1, 0, 0]);
+}
+
+#[test]
+fn a_terminal_boxed_in_by_parts_fails_without_searching() {
+    let searched = |parts: &[&str]| {
+        let part = |id: &&str| {
+            let part = if id.starts_with('C') {
+                json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}})
+            } else {
+                json!({"type":"resistor","parameters":{"resistance_ohm":1}})
+            };
+            (id.to_string(), part)
+        };
+        let places = json!({
+            "CZ": {"x":0,"y":3}, "CU": {"x":0,"y":0}, "RL": {"x":-2,"y":2},
+            "RR": {"x":2,"y":2}, "CF": {"x":6,"y":3}
+        });
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts.iter().map(part).collect::<serde_json::Map<_, _>>(),
+            "nets": {"Z": ["CZ.p", "CF.p"]},
+            "layout": parts.iter().map(|id| (id.to_string(), places[id].clone()))
+                .collect::<serde_json::Map<_, _>>()
+        }));
+        let result = layout(&document);
+        (result.issues.len(), routing::EXPANDED.get())
+    };
+    // A capacitor above and a resistor on either side leave no way onto
+    // the upper terminal of CZ. No redraw can connect it, so none searches.
+    assert_eq!(searched(&["CZ", "CU", "RL", "RR", "CF"]), (1, 0));
+    let (issues, expanded) = searched(&["CZ", "CU", "RL", "CF"]);
+    assert_eq!(issues, 0);
+    assert!(expanded > 0);
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
@@ -3058,8 +3250,12 @@ fn findings_name_the_terminals_and_measure_of_each_kind() {
     let mut file: Value =
         serde_json::from_slice(include_bytes!("../../../../examples/obc-fast.litzsim")).unwrap();
     let sheet = &mut file["subcircuits"]["CLLC"];
-    // Let the bus rail follow its port off the level of the parts.
-    sheet["routes"].as_object_mut().unwrap().remove("net1");
+    // Pin the bus rail to a step: the port's row, then the row of the parts.
+    sheet["routes"]["net1"] = json!({
+        "points": [[1, 2], [6, 2], [6, 4], [6, 5], [14, 4], [14, 5]],
+        "edges": [[0, 1], [1, 2], [2, 3], [2, 4], [4, 5]],
+        "pins": {"bus.p": 0, "LinkSense.p": 3, "Input.p": 5}
+    });
     let place = &mut sheet["layout"];
     place["bus"]["y"] = json!(2);
     place["TagCS"]["x"] = json!(44);
