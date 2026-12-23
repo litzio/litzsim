@@ -50,9 +50,23 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 ## Windows x64 플러그인 배포
 
-[Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. 배포 전에는 Windows x64에서 `cargo xtask plugin --zip --tag v0.1.0`처럼 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙여 검사한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다. 태그를 주면 [변경 내역](../CHANGELOG.md)에서 그 버전의 절을 찾아 `litzsim-<버전>-notes.md`로 쓰고, 절이 없으면 실패한다. 버전을 올리는 PR에서 그 버전의 절을 함께 쓴다(`cargo test -p xtask`가 플러그인 버전의 절이 있는지 확인한다).
+[Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. Windows x64에서 ZIP을 만들 때는 아래 명령을 사용한다. `--tag`는 선택 사항이며 지정하면 빌드 전에 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙인 값과 대조한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다. 태그를 주면 [변경 내역](../CHANGELOG.md)에서 그 버전의 절을 찾아 `litzsim-<버전>-notes.md`로 쓰고, 절이 없으면 실패한다. 버전을 올리는 PR에서 그 버전의 절을 함께 쓴다(`cargo test -p xtask`가 플러그인 버전의 절이 있는지 확인한다).
 
-`--zip`을 주면 CLI에 전체 링크 최적화(`dist`)를 적용한다([첫 빌드 시간](../README.md#외부-pc에서-설치하기)). ZIP을 만든 뒤 `cargo build --release --locked --package litzsim --target-dir target`과 `node scripts/check-dist-waveforms.mjs`를 차례로 실행하면 릴리스 작업과 같이 ZIP 안의 CLI와 기본 `release`의 예제 파형이 바이트까지 같은지 확인한다.
+ZIP에는 Windows GNU의 기본 CPU 범위를 유지하고 전체 링크 최적화(`dist`)와 PGO를 적용한다. Windows의 `curl.exe`와 GitHub 다운로드 연결이 필요하다. 파형 대조에는 [지정된 Node.js](../.node-version)와 `tar.exe`도 필요하다. 저장소 루트에서 아래 명령을 차례로 실행한다. 다른 브랜치에서도 그 브랜치의 소스와 예제로 새로 학습한다.
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = "1.100.1-x86_64-pc-windows-gnu"
+rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component llvm-tools
+cargo xtask plugin --zip
+cargo build --release --locked --package litzsim --target-dir target
+node scripts/check-dist-waveforms.mjs
+```
+
+[ZIP 빌드](../xtask/src/pgo.rs)는 `llvm-profdata.exe`, Rust 1.100.1의 `profiler_builtins` 소스, llvm-mingw 20261215의 msvcrt x64 ZIP과 그 안의 LLVM 23 계측 라이브러리를 SHA-256으로 확인한다. GNU에 없는 런타임 크레이트를 컴파일할 때만 `RUSTC_BOOTSTRAP=profiler_builtins`를 설정한다. 이 런타임은 계측판에만 연결한다.
+
+계측판으로 `examples/`의 `pfc`, `obc-switch`, `digital-pwm-buck`을 순서대로 한 번씩 실행한다. 이번 실행의 세 프로파일만 병합해 최종 CLI를 다시 빌드한다. 해시 불일치, 학습 실패, 빈 프로파일은 배포를 중단한다. 프로파일을 저장소에 넣지 않는다. 기본 `release`와 로컬 설치용 `cargo xtask plugin`은 이 절차를 거치지 않는다.
+
+마지막 명령은 ZIP에서 꺼낸 CLI와 기본 `release`로 하위 폴더를 포함한 모든 예제를 실행한다. 비어 있지 않은 파형의 바이트와 SHA-256, 경고와 한계 알림 전체가 각각 같아야 한다.
 
 태그를 푸시하기 전에 배포용 ZIP을 풀고 실행 중인 Litzio Host를 지정해 `litzio plugins validate <압축을 푼 폴더> --host <origin> --json`을 실행한다. 결과의 `valid`가 `true`인지 확인한다.
 
