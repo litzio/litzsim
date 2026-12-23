@@ -1021,7 +1021,7 @@ pub fn delete(path: &Path) -> Response {
 
 fn check_reservation(root: &Path, circuit: &str) -> Result<(), Value> {
     if let Some(reservation) = read_reservation(root, circuit)?
-        && !clear_dead_reservation(root, circuit, reservation)?
+        && !clear_dead_reservation(root, circuit, reservation, true)?
     {
         return Err(run_in_progress());
     }
@@ -1040,6 +1040,7 @@ fn clear_dead_reservation(
     root: &Path,
     circuit: &str,
     reservation: Reservation,
+    wait: bool,
 ) -> Result<bool, Value> {
     if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
         return Ok(false);
@@ -1048,7 +1049,9 @@ fn clear_dead_reservation(
         return Err(error("invalidRequest", "Invalid run admission ID"));
     }
     let path = root.join(reservation.run_id);
-    let _control = control(&path)?;
+    let Some(_control) = recovery_control(&path, wait)? else {
+        return Ok(false);
+    };
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     status.state = State::Failed;
     status.written_time = None;
@@ -1824,7 +1827,10 @@ fn read_listed_run(
     circuit: Option<&str>,
     snapshots: &mut history::Snapshots,
 ) -> Result<Option<Listed>, Value> {
-    let status = recover_run(path)?;
+    let status = match try_read_status(path)? {
+        Some(status) => recover_status(path, status, false)?,
+        None => published_status(path)?,
+    };
     if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
         return Ok(None);
     }
@@ -1951,7 +1957,10 @@ pub fn stop(path: &Path) -> Response {
 }
 
 fn recover_run(path: &Path) -> Result<Status, Value> {
-    let status = read_status(path)?;
+    recover_status(path, read_status(path)?, true)
+}
+
+fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Value> {
     if !matches!(status.state, State::Running | State::Stopping) {
         return Ok(status);
     }
@@ -1971,7 +1980,11 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
             if let Some(reservation) = read_reservation(root, circuit)?
                 && reservation.run_id == status.run_id
             {
-                if clear_dead_reservation(root, circuit, reservation)? {
+                let cleared = clear_dead_reservation(root, circuit, reservation, wait)?;
+                if !wait {
+                    return display_status(path);
+                }
+                if cleared {
                     return read_status(path);
                 }
                 return Ok(status);
@@ -1983,8 +1996,10 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
 
     // A healthy supervisor holds its circuit's active lock through terminal publication.
     // Re-read under the status lock in case it just finished and released it.
-    let _control = control(path)?;
-    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let Some(_control) = recovery_control(path, wait)? else {
+        return published_status(path);
+    };
+    let mut status = published_status(path)?;
     if matches!(status.state, State::Running | State::Stopping) {
         // A supervisor can exit between sealing a stopped result and publishing
         // the terminal state. Recovery still treats that run as failed.
@@ -2005,14 +2020,41 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
 
 fn read_status(path: &Path) -> Result<Status, Value> {
     let _control = control(path)?;
+    published_status(path)
+}
+
+// write_status replaces the complete file. A busy run can be displayed from
+// this snapshot, but only a lock holder may recover or update it.
+fn published_status(path: &Path) -> Result<Status, Value> {
     read_json(&path.join(STATUS)).map_err(io_error)
+}
+
+fn display_status(path: &Path) -> Result<Status, Value> {
+    let _control = try_control(path)?;
+    published_status(path)
 }
 
 /// The run's status, or `None` without waiting if its status lock is held.
 fn try_read_status(path: &Path) -> Result<Option<Status>, Value> {
+    let Some(_control) = try_control(path)? else {
+        return Ok(None);
+    };
+    published_status(path).map(Some)
+}
+
+// Another process may have taken the lock since the initial status read.
+fn recovery_control(path: &Path, wait: bool) -> Result<Option<File>, Value> {
+    if wait {
+        control(path).map(Some)
+    } else {
+        try_control(path)
+    }
+}
+
+fn try_control(path: &Path) -> Result<Option<File>, Value> {
     let control = control_file(path)?;
     match control.try_lock() {
-        Ok(()) => read_json(&path.join(STATUS)).map(Some).map_err(io_error),
+        Ok(()) => Ok(Some(control)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(err)) => Err(io_error(err)),
     }
@@ -2368,13 +2410,35 @@ mod tests {
         run("20261128-100000", failed("20261128-100000").as_bytes());
         let gone = run("20261128-110000", failed("20261128-110000").as_bytes());
         let mut session = Runs::default();
+        // The owner has published progress but stalled while staging the next update.
+        let mut progress = read_status(&gone).unwrap();
+        progress.state = State::Running;
+        let owner = control(&gone).unwrap();
+        write_status(&gone, &progress).unwrap();
+        let before = fs::read(gone.join(STATUS)).unwrap();
+        fs::write(gone.join("status.json.tmp"), b"{").unwrap();
+        ON_STATUS_WAIT.set(Some(Box::new(|| panic!("listing waited for status"))));
+        let list = session.list(&directory).unwrap();
+        assert_eq!(list["runs"].as_array().unwrap().len(), 2);
+        assert_eq!(list["runs"][0]["state"], "running");
+        assert_eq!(list["runs"][1]["state"], "failed");
+        assert_eq!(fs::read(gone.join(STATUS)).unwrap(), before);
+
+        // Contention can also start between the first read and recovery.
+        let previous = published_status(&gone).unwrap();
+        progress.simulated_time = 0.5;
+        write_status(&gone, &progress).unwrap();
+        let latest = recover_status(&gone, previous, false).unwrap();
+        assert!(latest.state == State::Running);
+        assert_eq!(latest.simulated_time, 0.5);
         assert_eq!(
-            session.list(&directory).unwrap()["runs"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
+            session.list(&directory).unwrap()["runs"][0]["simulatedTime"],
+            0.5
         );
+        assert!(ON_STATUS_WAIT.take().is_some());
+        drop(owner);
+        let recovered = session.list(&directory).unwrap();
+        assert_eq!(recovered["runs"][0]["error"]["code"], "supervisorExited");
 
         // Deletion renames the folder away after the listing found its status.
         fs::remove_dir_all(&gone).unwrap();
@@ -2390,8 +2454,13 @@ mod tests {
         );
 
         // A run that is still there but unreadable fails the listing.
-        run("20261128-120000", b"{");
+        let damaged = run("20261128-120000", b"{");
+        assert_eq!(session.list(&directory).unwrap_err()["code"], "ioError");
+        let owner = control(&damaged).unwrap();
+        ON_STATUS_WAIT.set(Some(Box::new(|| panic!("listing waited for status"))));
         let err = session.list(&directory).unwrap_err();
+        assert!(ON_STATUS_WAIT.take().is_some());
+        drop(owner);
         fs::remove_dir_all(&directory).unwrap();
         assert_eq!(err["code"], "ioError", "{err}");
     }

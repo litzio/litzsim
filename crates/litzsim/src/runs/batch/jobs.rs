@@ -3,7 +3,9 @@ use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except,
 };
-use crate::runs::{Response, compute, read_status, stop_request};
+#[cfg(test)]
+use crate::runs::read_status;
+use crate::runs::{Response, compute, display_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -352,7 +354,7 @@ impl Jobs {
             .current
             .values()
             .next()
-            .and_then(|path| read_status(path).ok());
+            .and_then(|path| display_status(path).ok());
         let running: Vec<_> = state.current.keys().collect();
         let rows: Vec<_> = state.rows.values().collect();
         Ok(
@@ -565,7 +567,7 @@ impl Progress {
             table["rows"][index] = row.clone();
         }
         for (&index, path) in &state.current {
-            let s = read_status(path)?;
+            let s = display_status(path)?;
             let row = &mut table["rows"][index];
             row["status"] = json!("running");
             if !state.latest.is_empty() {
@@ -602,6 +604,15 @@ fn check_admission_wait(finishing: bool) {
         super::admit_record(&group, i, &progress, &doc, doc.numeric(), json!({}), None).unwrap()
     };
     let (path, id) = admit(0).unwrap();
+    // A stalled publisher must not block the progress table.
+    let stalled = runs::control(&path).unwrap();
+    runs::ON_STATUS_WAIT.set(Some(Box::new(|| panic!("table waited for status"))));
+    let table = progress.sweep_snapshot().unwrap();
+    assert_eq!(table["rows"][0]["runId"], id);
+    assert_eq!(table["rows"][0]["status"], "running");
+    assert!(runs::ON_STATUS_WAIT.take().is_some());
+    drop(stalled);
+
     let sequence = group.root.join(runs::RUN_SEQUENCE);
     let before = std::fs::read(&sequence).unwrap();
     if finishing {
