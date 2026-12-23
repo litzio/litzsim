@@ -627,7 +627,7 @@ pub fn operation_schema() -> Value {
         [{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}],
         [{"op":"moveJunction","netId":"Duty1","atGrid":[34,33],"toGrid":[35,33]}],
         [{"op":"dragSegment","netId":"Duty1","deltaGrid":1,"segment":{
-            "from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H.plus","Cmp1L.minus"]
+            "from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H_inner.plus","Cmp1L_inner.minus"]
         }}],
         [{"op":"disconnect","pin":"Q1.g"},{"op":"connect","a":"PWM.out","b":"Q1.g","viaGrid":[[7,4],[7,3]]}],
         [{"op":"clearNetRoute","netId":"Duty1"}],

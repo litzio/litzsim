@@ -1463,8 +1463,9 @@ test("a release joins the pending preview only for the same sheet, scope, revisi
 });
 
 test("route handles keep screen dimensions and reserve only their own hit area for moves", async () => {
-  const pfc = await call("inspect", { file: `${root}examples/pfc.litzsim` });
-  const { layout } = await apply(pfc, [{ op: "moveJunction", netId: "Duty1", atGrid: [34, 33], toGrid: [38, 32] }]);
+  const { document, revision } = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  const { layout } = await call("apply", { document, expectedRevision: revision, in: "PfcControl",
+    ops: [{ op: "moveJunction", netId: "Duty1", atGrid: [34, 33], toGrid: [38, 32] }] });
   const handles = routeHandles(layout, "Duty1");
   const segment = handleAt(handles, [832, 1040], 1);
   const junction = handleAt(handles, [1216, 1024], 1);
@@ -1476,7 +1477,7 @@ test("route handles keep screen dimensions and reserve only their own hit area f
   }
   assert.equal(handleOp(segment, 0, 32), null);
   assert.deepEqual(handleOp(segment, 32, 64), { op: "dragSegment", netId: "Duty1", deltaGrid: 1,
-    segment: { from: [832, 1024], to: [832, 1056], terminals: ["Cmp1H.plus", "Duty1.out"] } });
+    segment: { from: [832, 1024], to: [832, 1056], terminals: ["Cmp1H_inner.plus", "Duty1.out"] } });
   assert.deepEqual(handleOp(junction, -128, 32), { op: "moveJunction", netId: "Duty1", atGrid: [38, 32], toGrid: [34, 33] });
   assert.equal(startsWireDrag([10, 10], [10, 13.99]), false);
   assert.equal(startsWireDrag([10, 10], [10, 14]), true);

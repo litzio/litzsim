@@ -56,21 +56,7 @@
         "output": true
       }
     },
-    "Cmp1L": {
-      "type": "comparator",
-      "parameters": {},
-      "record": {
-        "output": true
-      }
-    },
     "Cmp2H": {
-      "type": "comparator",
-      "parameters": {},
-      "record": {
-        "output": true
-      }
-    },
-    "Cmp2L": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -84,18 +70,11 @@
         "output": true
       }
     },
-    "Cmp3L": {
-      "type": "comparator",
-      "parameters": {},
-      "record": {
-        "output": true
-      }
-    },
     "Duty1": {
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "++-"
+        "inputs": "+-+"
       },
       "record": {
         "output": true
@@ -105,7 +84,7 @@
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "++-"
+        "inputs": "+-+"
       },
       "record": {
         "output": true
@@ -190,6 +169,30 @@
     "Load": {
       "type": "variableResistor",
       "parameters": {}
+    },
+    "Not1": {
+      "type": "not",
+      "parameters": {},
+      "record": {
+        "output": true
+      },
+      "showName": false
+    },
+    "Not2": {
+      "type": "not",
+      "parameters": {},
+      "record": {
+        "output": true
+      },
+      "showName": false
+    },
+    "Not3": {
+      "type": "not",
+      "parameters": {},
+      "record": {
+        "output": true
+      },
+      "showName": false
     },
     "PI1": {
       "type": "pi",
@@ -520,15 +523,8 @@
     ],
     "Cmp1H_2": [
       "Cmp1H.out",
-      "Tag_g1h_1.p"
-    ],
-    "Cmp1L": [
-      "Q1L.g",
-      "Tag_g1l_2.p"
-    ],
-    "Cmp1L_2": [
-      "Cmp1L.out",
-      "Tag_g1l_1.p"
+      "Tag_g1h_1.p",
+      "Not1.in"
     ],
     "Cmp2H": [
       "Q2H.g",
@@ -536,15 +532,8 @@
     ],
     "Cmp2H_2": [
       "Cmp2H.out",
-      "Tag_g2h_1.p"
-    ],
-    "Cmp2L": [
-      "Q2L.g",
-      "Tag_g2l_2.p"
-    ],
-    "Cmp2L_2": [
-      "Cmp2L.out",
-      "Tag_g2l_1.p"
+      "Tag_g2h_1.p",
+      "Not2.in"
     ],
     "Cmp3H": [
       "Q3H.g",
@@ -552,33 +541,24 @@
     ],
     "Cmp3H_2": [
       "Cmp3H.out",
-      "Tag_g3h_1.p"
+      "Tag_g3h_1.p",
+      "Not3.in"
     ],
     "Cmp3H_3": [
-      "Duty1.in2",
+      "Duty1.in3",
       "Tag_g3h_3.p"
     ],
     "Cmp3H_4": [
-      "Duty2.in2",
+      "Duty2.in3",
       "Tag_g3h_4.p"
-    ],
-    "Cmp3L": [
-      "Q3L.g",
-      "Tag_g3l_2.p"
-    ],
-    "Cmp3L_2": [
-      "Cmp3L.out",
-      "Tag_g3l_1.p"
     ],
     "Duty1": [
       "Duty1.out",
-      "Cmp1H.plus",
-      "Cmp1L.minus"
+      "Cmp1H.plus"
     ],
     "Duty2": [
       "Duty2.out",
-      "Cmp2H.plus",
-      "Cmp2L.minus"
+      "Cmp2H.plus"
     ],
     "Error1": [
       "Error1.out",
@@ -588,13 +568,37 @@
       "Error2.out",
       "PI2.in"
     ],
+    "Not1": [
+      "Q1L.g",
+      "Tag_g1l_2.p"
+    ],
+    "Not1_2": [
+      "Tag_g1l_1.p",
+      "Not1.out"
+    ],
+    "Not2": [
+      "Q2L.g",
+      "Tag_g2l_2.p"
+    ],
+    "Not2_2": [
+      "Tag_g2l_1.p",
+      "Not2.out"
+    ],
+    "Not3": [
+      "Q3L.g",
+      "Tag_g3l_2.p"
+    ],
+    "Not3_2": [
+      "Tag_g3l_1.p",
+      "Not3.out"
+    ],
     "PI1": [
       "PI1.out",
-      "Duty1.in3"
+      "Duty1.in2"
     ],
     "PI2": [
       "PI2.out",
-      "Duty2.in3"
+      "Duty2.in2"
     ],
     "ac": [
       "Vac.p",
@@ -604,13 +608,11 @@
     ],
     "car1": [
       "Car1.out",
-      "Cmp1H.minus",
-      "Cmp1L.plus"
+      "Cmp1H.minus"
     ],
     "car2": [
       "Car2.out",
-      "Cmp2H.minus",
-      "Cmp2L.plus"
+      "Cmp2H.minus"
     ],
     "conductance": [
       "G.out",
@@ -656,7 +658,6 @@
     ],
     "pol_4": [
       "Cmp3H.minus",
-      "Cmp3L.plus",
       "Tag_vac_4.p"
     ],
     "reference": [
@@ -712,8 +713,7 @@
     ],
     "zero": [
       "Zero.out",
-      "Cmp3H.plus",
-      "Cmp3L.minus"
+      "Cmp3H.plus"
     ]
   },
   "layout": {
@@ -727,74 +727,61 @@
       "mirror": "vertical"
     },
     "Car1": {
-      "x": 38,
-      "y": 33
+      "x": 15,
+      "y": 35
     },
     "Car2": {
-      "x": 38,
-      "y": 42
+      "x": 44,
+      "y": 35
     },
     "Cdc": {
       "x": 38,
       "y": 9
     },
     "Cmp1H": {
-      "x": 43,
-      "y": 31
-    },
-    "Cmp1L": {
-      "x": 43,
-      "y": 35
+      "x": 18,
+      "y": 34
     },
     "Cmp2H": {
-      "x": 43,
-      "y": 40
-    },
-    "Cmp2L": {
-      "x": 43,
-      "y": 44
+      "x": 47,
+      "y": 34
     },
     "Cmp3H": {
-      "x": 43,
-      "y": 22,
-      "mirror": "vertical"
-    },
-    "Cmp3L": {
-      "x": 43,
-      "y": 26,
+      "x": 47,
+      "y": 25,
       "mirror": "vertical"
     },
     "Duty1": {
-      "x": 25,
+      "x": 12,
       "y": 33
     },
     "Duty2": {
-      "x": 25,
-      "y": 42
+      "x": 41,
+      "y": 33
     },
     "Error1": {
-      "x": 7,
-      "y": 35
+      "x": 6,
+      "y": 33
     },
     "Error2": {
-      "x": 7,
-      "y": 44
+      "x": 35,
+      "y": 33
     },
     "Feed": {
-      "x": 27,
-      "y": 22
+      "x": 25,
+      "y": 24
     },
     "G": {
-      "x": 12,
-      "y": 24
+      "x": 9,
+      "y": 25
     },
     "GND": {
       "x": 38,
       "y": 19
     },
     "Iref": {
-      "x": 17,
-      "y": 23
+      "x": 13,
+      "y": 24
     },
     "L1": {
       "x": 16,
@@ -809,13 +796,25 @@
       "y": 9,
       "rotation": 90
     },
+    "Not1": {
+      "x": 22,
+      "y": 36
+    },
+    "Not2": {
+      "x": 51,
+      "y": 36
+    },
+    "Not3": {
+      "x": 51,
+      "y": 27
+    },
     "PI1": {
-      "x": 12,
-      "y": 35
+      "x": 9,
+      "y": 33
     },
     "PI2": {
-      "x": 12,
-      "y": 44
+      "x": 38,
+      "y": 33
     },
     "Q1H": {
       "x": 20,
@@ -847,22 +846,22 @@
       "rotation": 180
     },
     "Tag_ff_1": {
-      "x": 30,
-      "y": 21
+      "x": 28,
+      "y": 23
     },
     "Tag_ff_2": {
-      "x": 23,
-      "y": 29,
+      "x": 11,
+      "y": 30,
       "mirror": "horizontal"
     },
     "Tag_ff_3": {
-      "x": 23,
-      "y": 38,
+      "x": 40,
+      "y": 30,
       "mirror": "horizontal"
     },
     "Tag_g1h_1": {
-      "x": 46,
-      "y": 30
+      "x": 24,
+      "y": 33
     },
     "Tag_g1h_2": {
       "x": 18,
@@ -870,8 +869,8 @@
       "mirror": "horizontal"
     },
     "Tag_g1l_1": {
-      "x": 46,
-      "y": 34
+      "x": 24,
+      "y": 35
     },
     "Tag_g1l_2": {
       "x": 18,
@@ -879,8 +878,8 @@
       "mirror": "horizontal"
     },
     "Tag_g2h_1": {
-      "x": 46,
-      "y": 39
+      "x": 53,
+      "y": 33
     },
     "Tag_g2h_2": {
       "x": 25,
@@ -888,8 +887,8 @@
       "mirror": "horizontal"
     },
     "Tag_g2l_1": {
-      "x": 46,
-      "y": 43
+      "x": 53,
+      "y": 35
     },
     "Tag_g2l_2": {
       "x": 25,
@@ -897,8 +896,8 @@
       "mirror": "horizontal"
     },
     "Tag_g3h_1": {
-      "x": 46,
-      "y": 21
+      "x": 53,
+      "y": 24
     },
     "Tag_g3h_2": {
       "x": 32,
@@ -906,18 +905,18 @@
       "mirror": "horizontal"
     },
     "Tag_g3h_3": {
-      "x": 23,
-      "y": 32,
+      "x": 11,
+      "y": 34,
       "mirror": "horizontal"
     },
     "Tag_g3h_4": {
-      "x": 23,
-      "y": 41,
+      "x": 40,
+      "y": 34,
       "mirror": "horizontal"
     },
     "Tag_g3l_1": {
-      "x": 46,
-      "y": 25
+      "x": 53,
+      "y": 26
     },
     "Tag_g3l_2": {
       "x": 32,
@@ -929,8 +928,8 @@
       "y": 2
     },
     "Tag_i_l1_2": {
-      "x": 4,
-      "y": 36,
+      "x": 5,
+      "y": 34,
       "mirror": "horizontal"
     },
     "Tag_i_l2_1": {
@@ -938,22 +937,22 @@
       "y": 10
     },
     "Tag_i_l2_2": {
-      "x": 4,
-      "y": 45,
-      "mirror": "horizontal"
-    },
-    "Tag_iref_1": {
-      "x": 20,
-      "y": 22
-    },
-    "Tag_iref_2": {
-      "x": 4,
+      "x": 34,
       "y": 34,
       "mirror": "horizontal"
     },
-    "Tag_iref_3": {
+    "Tag_iref_1": {
+      "x": 16,
+      "y": 23
+    },
+    "Tag_iref_2": {
       "x": 4,
-      "y": 43,
+      "y": 32,
+      "mirror": "horizontal"
+    },
+    "Tag_iref_3": {
+      "x": 33,
+      "y": 32,
       "mirror": "horizontal"
     },
     "Tag_vac_1": {
@@ -961,17 +960,17 @@
       "y": 8
     },
     "Tag_vac_2": {
-      "x": 14,
-      "y": 21,
+      "x": 11,
+      "y": 22,
       "mirror": "horizontal"
     },
     "Tag_vac_3": {
-      "x": 25,
-      "y": 21,
+      "x": 23,
+      "y": 23,
       "mirror": "horizontal"
     },
     "Tag_vac_4": {
-      "x": 32,
+      "x": 45,
       "y": 23,
       "mirror": "horizontal"
     },
@@ -980,8 +979,8 @@
       "y": 8
     },
     "Tag_vdc_2": {
-      "x": 4,
-      "y": 25,
+      "x": 5,
+      "y": 26,
       "mirror": "horizontal"
     },
     "Vac": {
@@ -989,8 +988,8 @@
       "y": 9
     },
     "Verror": {
-      "x": 7,
-      "y": 24
+      "x": 6,
+      "y": 25
     },
     "Vlink": {
       "x": 50,
@@ -1001,125 +1000,15 @@
       "y": 9
     },
     "Vset": {
-      "x": 2,
-      "y": 24
+      "x": 3,
+      "y": 25
     },
     "Zero": {
-      "x": 38,
-      "y": 24
+      "x": 44,
+      "y": 26
     }
   },
   "routes": {
-    "Duty1": {
-      "points": [
-        [
-          34,
-          30
-        ],
-        [
-          42,
-          30
-        ],
-        [
-          26,
-          33
-        ],
-        [
-          34,
-          33
-        ],
-        [
-          34,
-          36
-        ],
-        [
-          42,
-          36
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Cmp1H.plus": 1,
-        "Cmp1L.minus": 5,
-        "Duty1.out": 2
-      }
-    },
-    "Duty2": {
-      "points": [
-        [
-          34,
-          39
-        ],
-        [
-          42,
-          39
-        ],
-        [
-          26,
-          42
-        ],
-        [
-          34,
-          42
-        ],
-        [
-          34,
-          45
-        ],
-        [
-          42,
-          45
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Cmp2H.plus": 1,
-        "Cmp2L.minus": 5,
-        "Duty2.out": 2
-      }
-    },
     "ac": {
       "points": [
         [
@@ -1174,116 +1063,6 @@
         "CS2.p": 5,
         "Vac.p": 3,
         "Vs.p": 4
-      }
-    },
-    "car1": {
-      "points": [
-        [
-          41,
-          32
-        ],
-        [
-          42,
-          32
-        ],
-        [
-          39,
-          33
-        ],
-        [
-          41,
-          33
-        ],
-        [
-          41,
-          34
-        ],
-        [
-          42,
-          34
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Car1.out": 2,
-        "Cmp1H.minus": 1,
-        "Cmp1L.plus": 5
-      }
-    },
-    "car2": {
-      "points": [
-        [
-          41,
-          41
-        ],
-        [
-          42,
-          41
-        ],
-        [
-          39,
-          42
-        ],
-        [
-          41,
-          42
-        ],
-        [
-          41,
-          43
-        ],
-        [
-          42,
-          43
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Car2.out": 2,
-        "Cmp2H.minus": 1,
-        "Cmp2L.plus": 5
       }
     },
     "dc": {
@@ -1454,61 +1233,6 @@
         "Q3L.d": 6,
         "Vac.n": 1,
         "Vs.n": 2
-      }
-    },
-    "pol_4": {
-      "points": [
-        [
-          34,
-          21
-        ],
-        [
-          42,
-          21
-        ],
-        [
-          32,
-          24
-        ],
-        [
-          34,
-          24
-        ],
-        [
-          34,
-          27
-        ],
-        [
-          42,
-          27
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Cmp3H.minus": 1,
-        "Cmp3L.plus": 5,
-        "Tag_vac_4.p": 2
       }
     },
     "ret": {
@@ -1694,61 +1418,6 @@
         "L2.n": 1,
         "Q2H.s": 0,
         "Q2L.d": 3
-      }
-    },
-    "zero": {
-      "points": [
-        [
-          41,
-          23
-        ],
-        [
-          42,
-          23
-        ],
-        [
-          39,
-          24
-        ],
-        [
-          41,
-          24
-        ],
-        [
-          41,
-          25
-        ],
-        [
-          42,
-          25
-        ]
-      ],
-      "edges": [
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          3
-        ],
-        [
-          2,
-          3
-        ],
-        [
-          3,
-          4
-        ],
-        [
-          4,
-          5
-        ]
-      ],
-      "pins": {
-        "Cmp3H.plus": 1,
-        "Cmp3L.minus": 5,
-        "Zero.out": 2
       }
     }
   },
