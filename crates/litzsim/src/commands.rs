@@ -494,7 +494,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return if path.is_file() {
                 Runs::default().list_circuit(path)
             } else {
-                runs::list(path)
+                Runs::default().list(path)
             };
         }
         [cmd, flag] if cmd == "apply" && flag == "--schema" => {
@@ -1415,7 +1415,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         }
         "runs" => match (request.file, request.directory) {
             (Some(file), None) => runs.list_circuit(&file),
-            (None, Some(directory)) => runs::list(&directory),
+            (None, Some(directory)) => runs.list(&directory),
             _ => Err(request_error("runs requires either file or directory")),
         },
         "compareRuns" => {

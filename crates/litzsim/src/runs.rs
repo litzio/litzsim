@@ -287,6 +287,21 @@ impl Runs {
         })
     }
 
+    /// Runs of a circuit folder, newest first. Completed runs add the rows, time
+    /// range and signals of their result, read from its header. Runs with missing
+    /// or damaged final waveforms are omitted. This is polled while the start
+    /// screen is shown, so it does not compare the runs.
+    pub fn list(&mut self, directory: &Path) -> Response {
+        // Match the folder keys used by circuit_file, including Windows verbatim paths.
+        let canonical = directory.canonicalize();
+        let root = canonical.as_deref().unwrap_or(directory).join("runs");
+        let mut runs = read_runs(&root, None, &mut self.snapshots)?;
+        for (_, _, run) in &mut runs {
+            run.as_object_mut().expect("run object").remove("previous");
+        }
+        Ok(listed(runs))
+    }
+
     /// Runs of a circuit file with what each changed (see `list_circuit`).
     /// Snapshots already read in this session are not read again.
     pub fn list_circuit(&mut self, file: &Path) -> Response {
@@ -1732,21 +1747,9 @@ fn watch_eof(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
 fn list_circuit(file: &Path, snapshots: &mut history::Snapshots) -> Response {
     let (directory, circuit) = circuit_file(file)?;
     let root = directory.join("runs");
-    let mut runs = read_runs(&root, Some(&circuit), Some(&mut *snapshots))?;
+    let mut runs = read_runs(&root, Some(&circuit), snapshots)?;
     snapshots.keep(&root, &circuit, &runs);
     history::describe(&root, &mut runs, snapshots);
-    Ok(listed(runs))
-}
-
-/// Runs of a circuit folder, newest first. Completed runs add the rows, time
-/// range and signals of their result, read from its header. Runs with missing
-/// or damaged final waveforms are omitted. This is polled while the start
-/// screen is shown, so it does not compare the runs.
-pub fn list(directory: &Path) -> Response {
-    let mut runs = read_runs(&directory.join("runs"), None, None)?;
-    for (_, _, run) in &mut runs {
-        run.as_object_mut().expect("run object").remove("previous");
-    }
     Ok(listed(runs))
 }
 
@@ -1762,11 +1765,11 @@ fn listed(runs: Vec<Listed>) -> Value {
 fn read_runs(
     root: &Path,
     circuit: Option<&str>,
-    mut snapshots: Option<&mut history::Snapshots>,
+    snapshots: &mut history::Snapshots,
 ) -> Result<Vec<Listed>, Value> {
     let mut runs = Vec::new();
     for (path, id) in run_folders(root)? {
-        if let Some(run) = list_run(&path, id, circuit, snapshots.as_deref_mut())? {
+        if let Some(run) = list_run(&path, id, circuit, snapshots)? {
             runs.push(run);
         }
     }
@@ -1802,7 +1805,7 @@ fn list_run(
     path: &Path,
     id: String,
     circuit: Option<&str>,
-    snapshots: Option<&mut history::Snapshots>,
+    snapshots: &mut history::Snapshots,
 ) -> Result<Option<Listed>, Value> {
     match read_listed_run(path, id, circuit, snapshots) {
         Err(_)
@@ -1819,7 +1822,7 @@ fn read_listed_run(
     path: &Path,
     id: String,
     circuit: Option<&str>,
-    snapshots: Option<&mut history::Snapshots>,
+    snapshots: &mut history::Snapshots,
 ) -> Result<Option<Listed>, Value> {
     let status = recover_run(path)?;
     if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
@@ -1833,7 +1836,7 @@ fn read_listed_run(
             .map_or(0.0, |nanos| (nanos / 1_000_000) as f64)
     });
     let started = started.clamp(0.0, LAST_DATE);
-    let snapshot = snapshots.map(|snapshots| snapshots.read(path, &status));
+    let snapshot = circuit.map(|_| snapshots.read(path, &status));
     let describe = |channels: &[waves::Channel]| match &snapshot {
         Some(snapshot) => {
             let paths = snapshot
@@ -1841,7 +1844,7 @@ fn read_listed_run(
                 .and_then(|snapshot| snapshot.channel_paths(&status));
             describe_channels(channels, paths)
         }
-        None => snapshot_channels(path, &status.revision, channels),
+        None => snapshot_channels(path, &status, channels, snapshots.get(path)),
     };
     let mut run = json!(status);
     if let Some(name) = run_name(path) {
@@ -1882,12 +1885,22 @@ fn read_listed_run(
     Ok(Some((started, id, run)))
 }
 
-fn snapshot_channels(path: &Path, revision: &str, channels: &[waves::Channel]) -> Value {
-    // Archived runs can still be viewed if their original snapshot is unavailable.
-    let snapshot = circuit::open(&path.join(SNAPSHOT))
-        .ok()
-        .filter(|opened| opened.revision == revision);
-    channels_with_part_paths(channels, snapshot.as_ref().map(|opened| &opened.document))
+fn snapshot_channels(
+    path: &Path,
+    status: &Status,
+    channels: &[waves::Channel],
+    cached: Option<&history::Snapshot>,
+) -> Value {
+    // A folder scan must still notice a replaced or damaged snapshot, even
+    // after a file listing or comparison already resolved its channel paths.
+    let known = cached.map(|s| s.disk_revision.as_str());
+    match circuit::open_if_changed(&path.join(SNAPSHOT), known) {
+        Ok(None) => describe_channels(channels, cached.and_then(|s| s.channel_paths(status))),
+        Ok(Some(opened)) if opened.revision == status.revision => {
+            channels_with_part_paths(channels, Some(&opened.document))
+        }
+        _ => describe_channels(channels, None),
+    }
 }
 
 pub(crate) fn channels_with_part_paths(
@@ -2354,22 +2367,31 @@ mod tests {
         };
         run("20261128-100000", failed("20261128-100000").as_bytes());
         let gone = run("20261128-110000", failed("20261128-110000").as_bytes());
+        let mut session = Runs::default();
         assert_eq!(
-            list(&directory).unwrap()["runs"].as_array().unwrap().len(),
+            session.list(&directory).unwrap()["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
             2
         );
 
         // Deletion renames the folder away after the listing found its status.
         fs::remove_dir_all(&gone).unwrap();
         assert!(
-            list_run(&gone, "20261128-110000".into(), None, None)
-                .unwrap()
-                .is_none()
+            list_run(
+                &gone,
+                "20261128-110000".into(),
+                None,
+                &mut session.snapshots
+            )
+            .unwrap()
+            .is_none()
         );
 
         // A run that is still there but unreadable fails the listing.
         run("20261128-120000", b"{");
-        let err = list(&directory).unwrap_err();
+        let err = session.list(&directory).unwrap_err();
         fs::remove_dir_all(&directory).unwrap();
         assert_eq!(err["code"], "ioError", "{err}");
     }
