@@ -32,7 +32,7 @@ export async function run(page, work, log, expect) {
       await waitForRun(circuit);
       await wave.waitFor();
     }
-    await expect(source("Kp"), "실행한 값").toHaveValue(value);
+    await expect(source("Kp"), "실행하면서 적용한 값").not.toHaveAttribute("data-circuit-draft");
     await expect(find, "찾은 글자를 지우지 않음").toHaveValue("kp");
   }
 

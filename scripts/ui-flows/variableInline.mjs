@@ -73,6 +73,17 @@ export async function run(page, work, log, expect) {
     await expect(value("Kp"), "거절 뒤 초점").toBeFocused();
     expect(await value("Kp").evaluate(node => node.moved), "거절된 뒤에도 같은 입력 요소").toBe("same");
     await press("Escape");
+    // The preview may know the refusal before Enter, or the core reports it only afterwards.
+    for (const wait of [0, 400]) {
+      await value("Kp").fill("nope*2");
+      await press("ArrowLeft");
+      await page.waitForTimeout(wait);
+      await press("Enter");
+      await expect(value("Kp"), "없는 이름").toHaveAttribute("aria-invalid", "true");
+      await type("1");
+      await expect(value("Kp"), `${wait} ms 뒤 거절된 글에 이어 침`).toHaveValue("nope*12");
+      await press("Escape");
+    }
   });
 
   await check("한글 조합 중 펼침과 Enter·Tab·Esc", async () => {
@@ -99,12 +110,37 @@ export async function run(page, work, log, expect) {
     await expect(value("Kp")).toHaveValue(original);
   });
 
-  await check("이름 목록이 잘리지 않음", async () => {
+  // Only a scrolled list cuts names off and moves the pressed row.
+  await check("스크롤된 목록의 누른 줄과 이름 목록", async () => {
     await page.setViewportSize({ width: 1366, height: 768 });
-    for (const open of [() => title("Kp").click(), () => newValue.click(), async () => { await row("wc").scrollIntoViewIfNeeded(); await title("wc").click(); }]) {
-      await open();
+    await newName.evaluate(node => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", Array.from({ length: 40 }, (_, at) => `m${at + 10} = ${at + 1}`).join("\n"));
+      node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const review = panel.getByRole("region", { name: "붙여넣은 변수 확인" });
+    await expect(button(review, "적용 (Enter)")).toBeEnabled();
+    await review.press("Enter");
+    await expect(review).toHaveCount(0);
+    const grid = panel.getByRole("grid", { name: "회로 변수" });
+    await grid.evaluate(node => { node.scrollTop = 300; });
+    const shown = await grid.evaluate(node => {
+      const { top, bottom } = node.getBoundingClientRect();
+      return [...node.querySelectorAll("[data-variable-row]")].filter(row => {
+        const box = row.getBoundingClientRect();
+        return box.top >= top && box.bottom <= bottom;
+      }).map(row => row.dataset.variableRow);
+    });
+    await title(shown[2]).click();
+    await expect(value(shown[2])).toBeFocused();
+    const before = await middle(title(shown[6]));
+    await title(shown[6]).click();
+    await expect(value(shown[6])).toBeFocused();
+    expect(Math.abs(await middle(title(shown[6])) - before), "누른 줄의 자리").toBeLessThanOrEqual(1);
+    const names = panel.getByRole("listbox", { name: "이름과 함수" });
+    for (const target of [title(shown.at(-1)), newValue, title("wc")]) {
+      await target.click();
       await press("Control+Space");
-      const names = panel.getByRole("listbox", { name: "이름과 함수" });
       await expect(names).toBeVisible();
       expect(await names.evaluate(node => {
         const { left, right, top, bottom } = node.getBoundingClientRect();
@@ -114,6 +150,16 @@ export async function run(page, work, log, expect) {
       }), "네 귀퉁이가 보임").toBe(true);
       await press("Escape");
     }
+    await title(shown[6]).click();
+    await press("Control+Space");
+    await grid.hover({ position: { x: 20, y: 12 } });
+    await page.mouse.wheel(0, 60);
+    await expect(names, "입력 칸이 보이는 동안").toBeVisible();
+    await page.mouse.wheel(0, 1000);
+    await expect(names, "입력 칸이 가려진 뒤").toHaveCount(0);
+    await expect(value(shown[6]), "가려진 뒤 초점").toBeFocused();
+    await button(circuit, "되돌리기").click();
+    await expect(row(shown[6]), "붙여넣기 되돌리기").toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 
@@ -176,33 +222,36 @@ export async function run(page, work, log, expect) {
     await press("Tab");
     await press("Enter");
     await expect(nameOf("extra"), "이름 바꾸기 단추").toBeFocused();
-    await type("extra2");
+    await type("mid2");
     await press("Enter");
-    await expect(value("extra2")).toHaveValue("9");
+    await expect(value("mid2")).toHaveValue("9");
     await press("Tab");
     await press("Tab");
-    await expect(button(panel, "extra2 삭제")).toBeFocused();
+    await expect(button(panel, "mid2 삭제")).toBeFocused();
     await press("Enter");
-    await expect(row("extra2")).toHaveCount(0);
+    await expect(row("mid2")).toHaveCount(0);
     const at = panel.locator("[data-variable-row]:focus");
     await expect(at, "삭제한 뒤 다음 줄").toHaveCount(1);
+    await expect(at, "Tab으로 돌아올 줄").toHaveAttribute("tabindex", "0");
     const from = await at.getAttribute("data-variable-row");
     await press("ArrowDown");
     await expect(at).not.toHaveAttribute("data-variable-row", from);
     await press("Control+z");
-    await expect(row("extra2"), "삭제 되돌리기").toHaveCount(1);
+    await expect(row("mid2"), "삭제 되돌리기").toHaveCount(1);
   });
 
   await check("넓게 보기의 같은 규칙", async () => {
-    await title("extra2").click();
+    await title("mid2").click();
     await button(panel, "넓게 보기").click();
-    await expect(value("extra2")).toBeFocused();
-    expect(Math.abs(await below("extra2")), "넓은 표의 값 자리").toBeLessThanOrEqual(5);
+    await expect(value("mid2")).toBeFocused();
+    expect(Math.abs(await below("mid2")), "넓은 표의 값 자리").toBeLessThanOrEqual(5);
     await type("12");
     await press("Enter");
-    await settled("extra2");
+    await settled("mid2");
     await title("wc").click();
     expect(await below("wc"), "넓은 표의 수식은 줄 아래").toBeGreaterThan(15);
+    expect(await panel.getByRole("row").evaluateAll(rows => [...new Set(rows.map(row => [...row.querySelectorAll("[role=gridcell], [role=columnheader]")]
+      .reduce((sum, cell) => sum + Number(cell.getAttribute("aria-colspan") ?? 1), 0)))]), "머리글과 줄의 칸 수").toEqual([4]);
     await newName.fill("wide");
     await press("Tab");
     await type("2*Ki");

@@ -136,7 +136,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
 
   async function applyValue() {
     const result = await edits.submit(name, "value");
-    if (!result || result.problem) return;
+    if (!result || result.problem) return result;
     const kind = ownEntry(result.variables, name)?.kind;
     if (kind && kind !== variable.kind) {
       updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
@@ -168,10 +168,16 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   }
 
   // The applied text stays selected, so the next value replaces it right after a run.
-  function enterValue(event) {
-    commitValue();
+  async function enterValue({ currentTarget: input }) {
+    const { value, selectionStart, selectionEnd } = input;
+    const outcome = applyValue();
     editedSinceFocus.current = false;
-    if (!adding && !valueProblem) event.currentTarget.select();
+    if (refusedValue) return;
+    input.select();
+    // A refused text is there to be corrected. Unless the user went on, give the caret back.
+    if ((await outcome)?.problem && input.value === value && input.selectionEnd - input.selectionStart === value.length) {
+      input.setSelectionRange(selectionStart, selectionEnd);
+    }
   }
 
   function updateName(value) {
@@ -255,7 +261,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     <div role="gridcell" ref={root} onPaste={disabled ? undefined : paste} style={{ display: "contents" }}>
       {wide && !inline && <SourceText source={source} />}
       {value}
-      {(wide || !inline) && <Result variable={variable} wide={wide} />}
+      {!wide && !inline && <Result variable={variable} />}
       {nameError && <span role="alert" id={nameErrorId} style={alert}>{nameError}</span>}
       {deleteFailed && <span role="alert" style={alert}>{deleteFailed.reason === "inUse"
         ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)}</span>}
@@ -273,6 +279,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
       </div>
       {listed && <div style={{ ...below, maxHeight: "6rem", overflow: "auto" }}>{usesList}</div>}
     </div>
+    {wide && <Result variable={variable} wide role="gridcell" />}
     {wide && <div role="gridcell" style={{ gridColumn: 4, gridRow: 1, minWidth: 0 }}><VariableUses ui={ui} paths={variable.uses} jumpToPart={jumpToPart} select={select} /></div>}
   </>;
 }
@@ -340,9 +347,9 @@ function RowName({ name, variable, relation, state, selected }) {
   </span>;
 }
 
-const SourceText = ({ source }) => <span title={source} data-variable-head="" style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono }}>{source}</span>;
+const SourceText = ({ source, role }) => <span role={role} title={source} data-variable-head="" style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono }}>{source}</span>;
 
-const Result = ({ variable, wide }) => <span data-variable-head=""
+const Result = ({ variable, wide, role }) => <span role={role} data-variable-head=""
   style={{ gridColumn: wide ? 3 : 2, gridRow: 1, textAlign: "end", ...oneLine, fontVariantNumeric: "tabular-nums" }}>{variableResult(variable)}</span>;
 
 const WIDE_COLUMNS = "24% minmax(0, 1fr) 7.5rem 28%";
@@ -357,10 +364,8 @@ const VariableRow = React.memo(function VariableRow({ ui, wide, name, variable, 
       ...(added && { boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" }) }}>
     {editor ?? <>
       <div role="gridcell" style={{ minWidth: 0 }}><RowName {...{ name, variable, relation, state }} /></div>
-      <div role="gridcell" style={{ display: "contents" }}>
-        {wide && <SourceText source={String(variable.source)} />}
-        <Result variable={variable} wide={wide} />
-      </div>
+      {wide && <SourceText source={String(variable.source)} role="gridcell" />}
+      <Result variable={variable} wide={wide} role="gridcell" />
       {wide && <div role="gridcell" style={{ minWidth: 0 }}><VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} /></div>}
     </>}
   </div>;
@@ -395,6 +400,8 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const [catalog, setCatalog] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [added, setAdded] = React.useState([]);
+  // The row that took the focus of a deleted one, without being selected.
+  const [neighbor, setNeighbor] = React.useState(undefined);
   // Rows waiting for review stay with the new variable's draft, so a refusal finds them after a view change.
   const { pasted } = drafts.get(undefined) ?? {};
   const setPasted = rows => changeDraft(undefined, undefined, previous => ({ ...previous, pasted: rows ?? undefined }));
@@ -406,7 +413,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const grouped = Object.values(variables).some(({ kind }) => kind === "transfer");
   const isOpen = kind => searching || !grouped || !panels.collapsedVariables.includes(kind);
   const visible = groups.flatMap(({ kind, names }) => isOpen(kind) ? names : []);
-  const tabbable = visible.includes(name) ? name : visible[0];
+  const tabbable = [name, neighbor].find(row => visible.includes(row)) ?? visible[0];
 
   React.useEffect(() => {
     // The formula fields work without the list when an older core cannot supply it.
@@ -414,10 +421,12 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   }, [adapter]);
 
   React.useLayoutEffect(() => {
-    if (!target) return;
-    const { focus, top, caret, ifLost } = target;
+    // A refused save or run asks for its field ahead of anything the panel wanted.
+    const next = returning ? { row: returning.name, focus: returning.field, caret: true } : target;
+    if (!next) return;
+    const { focus, top, caret, ifLost } = next;
     // A renamed row is still the selected one.
-    const at = target.selected ? name : target.row;
+    const at = next.selected ? name : next.row;
     const kind = ownEntry(variables, at)?.kind;
     if (kind && !visible.includes(at)) {
       // A search or a folded group hides it. Show the row first.
@@ -425,6 +434,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       return updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
     }
     setTarget(null);
+    if (returning) returned();
     if (ifLost && document.activeElement !== document.body) return;
     const row = at === undefined ? undefined : list.current.querySelector(`[data-variable-row="${CSS.escape(at)}"]`);
     // The previous row closing above must not move the row away from the pointer.
@@ -434,13 +444,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       : focus && (at === undefined ? root.current.querySelector("[data-variable-add]") : row)?.querySelector(`[data-variable-field="${focus}"]`);
     field?.focus({ preventScroll: !wide });
     if (!caret) field?.select?.();
-  }, [target, visible]);
-
-  React.useEffect(() => {
-    if (!returning) return;
-    setTarget({ row: returning.name, focus: returning.field, caret: true });
-    returned();
-  }, [returning]);
+  }, [target, returning, visible]);
 
   const select = useLatest((next, focus = "value", top) => {
     setSelection(next);
@@ -475,7 +479,9 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     const at = visible.indexOf(name);
     const row = visible[at + 1] ?? visible[at - 1];
     const result = await edits.remove(name);
-    if (result && !result.problem) setTarget({ row, focus: row ? "row" : "name", ifLost: true });
+    if (!result || result.problem) return;
+    setNeighbor(row);
+    setTarget({ row, focus: row ? "row" : "name", ifLost: true });
   }
 
   // The outcome of a field left by this press can move the rows. Send it on release, or the click would miss.
@@ -548,7 +554,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       </div>}
       {/* One flat list. A row that changes its group keeps its field and focus. */}
       {groups.flatMap(({ kind, names }) => [
-        grouped && <div key={"group-" + kind} role="row"><div role="gridcell"><GroupToggle {...{ ui, kind, searching, updatePanels }}
+        grouped && <div key={"group-" + kind} role="row"><div role="gridcell" aria-colspan={wide ? 4 : 2}><GroupToggle {...{ ui, kind, searching, updatePanels }}
           open={isOpen(kind)} count={names.length} /></div></div>,
         ...(isOpen(kind) ? names.map(renderRow) : []),
       ])}

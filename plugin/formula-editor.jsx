@@ -56,7 +56,11 @@ export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle
     place();
     view.addEventListener("scroll", place, true);
     view.addEventListener("resize", place);
+    // Scrolled out of its rows, the field leaves nothing for the list to belong to.
+    const seen = new view.IntersectionObserver(([{ isIntersecting }]) => { if (!isIntersecting) setList(null); });
+    seen.observe(area.current);
     return () => {
+      seen.disconnect();
       view.removeEventListener("scroll", place, true);
       view.removeEventListener("resize", place);
     };

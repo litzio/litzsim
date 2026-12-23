@@ -47,6 +47,6 @@
   "plugin/sweep.jsx": {"lifecycle/useEffect": 3},
   "plugin/transfer-function-panel.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
   "plugin/tuning-map.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
-  "plugin/variable-panel.jsx": {"lifecycle/useEffect": 4, "lifecycle/useLayoutEffect": 3},
+  "plugin/variable-panel.jsx": {"lifecycle/useEffect": 3, "lifecycle/useLayoutEffect": 3},
   "plugin/waveform.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 17, "lifecycle/useLayoutEffect": 5}
 }
