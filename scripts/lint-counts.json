@@ -32,6 +32,7 @@
   "plugin/editor.jsx": {"lifecycle/requestAnimationFrame": 10, "lifecycle/setInterval": 2, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 20, "lifecycle/useLayoutEffect": 3},
   "plugin/extract-variable.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/useEffect": 1},
   "plugin/field-commit.jsx": {"lifecycle/useLayoutEffect": 2},
+  "plugin/formula-editor.jsx": {"lifecycle/useLayoutEffect": 1},
   "plugin/measurement-view.jsx": {"lifecycle/useLayoutEffect": 1},
   "plugin/properties.jsx": {"lifecycle/useLayoutEffect": 2},
   "plugin/recent-runs.js": {"lifecycle/setTimeout": 2},
@@ -46,6 +47,6 @@
   "plugin/sweep.jsx": {"lifecycle/useEffect": 3},
   "plugin/transfer-function-panel.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
   "plugin/tuning-map.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
-  "plugin/variable-panel.jsx": {"lifecycle/useEffect": 3, "lifecycle/useLayoutEffect": 1},
+  "plugin/variable-panel.jsx": {"lifecycle/useEffect": 3, "lifecycle/useLayoutEffect": 3},
   "plugin/waveform.jsx": {"lifecycle/requestAnimationFrame": 1, "lifecycle/setTimeout": 4, "lifecycle/useEffect": 17, "lifecycle/useLayoutEffect": 5}
 }

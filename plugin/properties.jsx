@@ -46,6 +46,7 @@ const ICONS = {
   unfoldAll: "M7 9l5-5 5 5M7 15l5 5 5-5",
   help: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01",
   hide: "M6 6l6 6-6 6M13 6l6 6-6 6",
+  search: "M21 21l-4.34-4.34M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16",
 };
 
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"

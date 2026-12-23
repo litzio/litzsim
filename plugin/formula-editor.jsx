@@ -3,10 +3,11 @@ import { isComposing } from "./field-edits.js";
 import { matchingCandidates, problemText, wordAt } from "./formula.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
+const LIST_HEIGHT = 224;
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
 // The mark behind the text only lines up while both layers share these.
 const text = {
-  boxSizing: "border-box", width: "100%", margin: 0, padding: "var(--space-1) var(--space-3)",
+  boxSizing: "border-box", width: "100%", margin: 0, padding: "var(--space-1) var(--space-2)",
   fontFamily: "var(--font-family-mono)", fontSize: "var(--font-size-sm)", lineHeight: "18px", letterSpacing: 0,
   whiteSpace: "pre-wrap", overflowWrap: "anywhere",
 };
@@ -14,10 +15,14 @@ const text = {
 /**
  * A formula field that grows with its text. Enter applies, Shift+Enter breaks the line, Esc
  * cancels and Ctrl+Space lists names and functions. While the list is open its keys come first.
+ * With `height` it is one line of that height. The field and what it reports below are items of the
+ * parent's grid, so the field can move there without being made again.
  */
-export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLines, onChange, onKeyDown, children, ...input }) {
+export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle, textAlign, pending, maxLines, onChange, onKeyDown, children, ...input }) {
   const area = React.useRef(null);
   const mark = React.useRef(null);
+  const names = React.useRef(null);
+  const reported = React.useRef(0);
   const inserting = React.useRef(false);
   const id = React.useId();
   const [list, setList] = React.useState(null);
@@ -29,6 +34,41 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
   function placeMark(node) {
     mark.current = node;
     if (node) node.scrollTop = area.current?.scrollTop ?? 0;
+  }
+
+  // The list is in the top layer, where neither the scrolled rows nor the panel cut it off.
+  React.useLayoutEffect(() => {
+    if (!list) return;
+    const view = area.current.ownerDocument.defaultView;
+    const gap = 4;
+    function place() {
+      const box = area.current.getBoundingClientRect();
+      const width = Math.max(box.width, 232);
+      const below = view.innerHeight - box.bottom - 2 * gap;
+      const above = box.top - 2 * gap;
+      const up = below < Math.min(LIST_HEIGHT, names.current.scrollHeight + 2) && above > below;
+      Object.assign(names.current.style, {
+        width: width + "px", left: Math.max(gap, box.right - width) + "px", maxHeight: Math.min(LIST_HEIGHT, up ? above : below) + "px",
+        top: up ? "auto" : box.bottom + gap + "px", bottom: up ? view.innerHeight - box.top + gap + "px" : "auto",
+      });
+    }
+    if (!names.current.matches(":popover-open")) names.current.showPopover();
+    place();
+    view.addEventListener("scroll", place, true);
+    view.addEventListener("resize", place);
+    // Scrolled out of its rows, the field leaves nothing for the list to belong to.
+    const seen = new view.IntersectionObserver(([{ isIntersecting }]) => { if (!isIntersecting) setList(null); });
+    seen.observe(area.current);
+    return () => {
+      seen.disconnect();
+      view.removeEventListener("scroll", place, true);
+      view.removeEventListener("resize", place);
+    };
+  });
+
+  // A pending preview keeps the height of the last one, so the rows below stay while typing.
+  function measure(node) {
+    if (node && !pending) reported.current = node.offsetHeight;
   }
 
   function follow(value, caret) {
@@ -68,7 +108,7 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
         event.preventDefault();
         const active = (list.active + step + items.length) % items.length;
         setList({ ...list, active });
-        area.current.parentElement.querySelectorAll('[role="option"]')[active].scrollIntoView({ block: "nearest" });
+        names.current.querySelectorAll('[role="option"]')[active].scrollIntoView({ block: "nearest" });
         return;
       }
       if (event.key === "Escape" || (active && (event.key === "Tab" || event.key === "Enter") && !event.shiftKey)) {
@@ -82,8 +122,11 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
     onKeyDown(event);
   }
 
-  return <div style={{ display: "grid", gap: "var(--space-1)", minWidth: 0 }}>
-    <div style={{ position: "relative", minWidth: 0, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)" }}>
+  const line = height !== undefined;
+  const report = problem || children;
+  if (!report && !pending) reported.current = 0;
+  return <>
+    <div style={{ position: "relative", minWidth: 0, ...boxStyle, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)" }}>
       {located && <div ref={placeMark} aria-hidden="true" style={{ ...text, position: "absolute", inset: 0, overflow: "auto",
         border: "var(--border-width) solid transparent", color: "transparent", pointerEvents: "none" }}>
         {value.slice(0, problem.start)}
@@ -91,13 +134,13 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
           {value.slice(problem.start, problem.end) || " "}</mark>
         {value.slice(problem.end) + " "}
       </div>}
-      <ui.Textarea {...input} ref={area} data-variable-field="value" value={value} rows={Math.min(maxLines, value.split("\n").length)}
+      <ui.Textarea {...input} ref={area} data-variable-field="value" value={value} rows={line ? 1 : Math.min(maxLines, value.split("\n").length)}
         spellCheck={false} autoComplete="off" aria-invalid={!!problem} aria-describedby={problem ? id + "-problem" : undefined}
         aria-controls={list ? id + "-names" : undefined} aria-activedescendant={active ? `${id}-${list.active}` : undefined}
         style={{ ...text, position: "relative", display: "block", resize: "none", overflow: "auto", background: "transparent",
-          fieldSizing: "content", ...(!value && { fontFamily: "inherit" }),
-          // A short panel keeps room for the list and the uses.
-          maxHeight: `min(${maxLines} * 18px + 2 * var(--space-1) + 2 * var(--border-width), max(24cqh, 4 * 18px))` }}
+          textAlign, ...(!value && { fontFamily: "inherit" }), ...(line
+            ? { height, paddingBlock: `calc((${height}px - 18px) / 2 - var(--border-width))`, whiteSpace: "pre", overflow: "hidden" }
+            : { fieldSizing: "content", maxHeight: `calc(${maxLines} * 18px + 2 * var(--space-1) + 2 * var(--border-width))` }) }}
         onScroll={event => { if (mark.current) mark.current.scrollTop = event.currentTarget.scrollTop; }}
         onChange={event => {
           const { value, selectionStart } = event.currentTarget;
@@ -108,10 +151,10 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
         }}
         onBlur={event => { setList(null); input.onBlur?.(event); }}
         onKeyDown={keyDown} />
-      {list && <ul id={id + "-names"} role="listbox" aria-label="이름과 함수" style={{ position: "absolute", zIndex: 3, insetInline: 0,
-        [listAbove ? "bottom" : "top"]: "calc(100% + var(--space-1))", maxHeight: "14rem", overflow: "auto", boxSizing: "border-box",
+      {list && <ul ref={names} popover="manual" id={id + "-names"} role="listbox" aria-label="이름과 함수" style={{ position: "fixed", inset: "auto",
+        overflow: "auto", boxSizing: "border-box",
         margin: 0, padding: "var(--space-1) 0", listStyle: "none", border, borderRadius: "var(--id-radius-md)",
-        background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)" }}>
+        color: "var(--id-color-text)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)" }}>
         {items.map((item, index) => <li key={item.label ?? item.name} id={`${id}-${index}`} role="option"
           aria-selected={index === list.active} aria-disabled={item.blocked || undefined} title={`${item.label ?? item.name} · ${item.detail}`}
           onMouseDown={event => { event.preventDefault(); insert(item); }}
@@ -125,14 +168,17 @@ export function FormulaEditor({ ui, value, candidates, problem, listAbove, maxLi
         {!items.length && <li style={{ ...muted, padding: "2px var(--space-2)" }}>맞는 이름이 없습니다.</li>}
       </ul>}
     </div>
-    {problem && <div role="alert" id={id + "-problem"} style={{ ...muted, color: "var(--id-color-danger)", overflowWrap: "anywhere" }}>
-      {located ? <button type="button" title="틀린 자리 고르기" onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          area.current.focus();
-          area.current.setSelectionRange(problem.start, problem.end);
-        }}
-        style={{ padding: 0, border: "none", background: "none", font: "inherit", color: "inherit", textAlign: "start", cursor: "pointer" }}>
-        {problemText(problem, value)}</button> : problemText(problem, value)}</div>}
-    {children}
-  </div>;
+    {(report || (pending && reported.current > 0)) && <div ref={measure}
+      style={{ display: "grid", gap: "var(--space-1)", gridColumn: "1 / -1", minWidth: 0, minHeight: pending ? reported.current : undefined }}>
+      {problem && <div role="alert" id={id + "-problem"} style={{ ...muted, color: "var(--id-color-danger)", overflowWrap: "anywhere" }}>
+        {located ? <button type="button" title="틀린 자리 고르기" onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            area.current.focus();
+            area.current.setSelectionRange(problem.start, problem.end);
+          }}
+          style={{ padding: 0, border: "none", background: "none", font: "inherit", color: "inherit", textAlign: "start", cursor: "pointer" }}>
+          {problemText(problem, value)}</button> : problemText(problem, value)}</div>}
+      {children}
+    </div>}
+  </>;
 }

@@ -32,17 +32,18 @@ export async function run(page, work, log, expect) {
       await waitForRun(circuit);
       await wave.waitFor();
     }
-    await expect(row("Kp"), "실행한 값").toContainText(1000 * value + " m");
+    await expect(source("Kp"), "실행하면서 적용한 값").not.toHaveAttribute("data-circuit-draft");
+    await expect(find, "찾은 글자를 지우지 않음").toHaveValue("kp");
   }
 
   // Define an s-expression, use it in the block, then reach the block from the variable.
   await find.fill("");
-  await button(panel, "새 변수").click();
+  await panel.getByRole("textbox", { name: "새 변수 이름" }).click();
   await page.keyboard.type("Gnew");
   await page.keyboard.press("Tab");
   await page.keyboard.type("Kp + 2*Ki/s");
   await page.keyboard.press("Enter");
-  await expect(panel.getByRole("listbox", { name: "s-수식 변수" }).locator('[data-variable-row="Gnew"]')).toBeVisible();
+  await expect(row("Gnew"), "s-수식의 차수").toContainText("1차");
   await canvas.locator('[data-part="TF1"]').dblclick();
   const dialog = page.getByRole("dialog", { name: "전달함수 편집" });
   await dialog.getByRole("textbox").first().fill("Gnew*Gf");

@@ -25,7 +25,6 @@ export async function run(page, work, log, expect) {
   const source = name => panel.getByRole("textbox", { name: name + " 수식 또는 값", exact: true });
   const newName = panel.getByRole("textbox", { name: "새 변수 이름" });
   const newValue = panel.getByRole("textbox", { name: "새 변수 수식 또는 값" });
-  const add = button(panel, "새 변수");
   const undo = button(page, "되돌리기");
   const type = text => page.keyboard.type(text);
   const press = key => page.keyboard.press(key);
@@ -55,11 +54,15 @@ export async function run(page, work, log, expect) {
   await press("Enter");
   await expect(page.getByText("계산 결과 300 Ω", { exact: true }), "변경된 R1 계산 결과").toBeVisible();
   await expect(resistance).toHaveValue("2*Load");
-  await submit(panel.getByRole("textbox", { name: "Load 이름" }), "Rload");
+  await button(panel, "Load 이름 바꾸기").click();
+  await submit(panel.getByRole("textbox", { name: "Load 이름", exact: true }), "Rload");
   await expect(resistance, "이름 변경이 소자 값에 반영").toHaveValue("2*Rload");
   await expect(source("Rload"), "이름을 바꾼 변수가 골라진 채 남음").toHaveValue("150");
+  await expect(source("Rload"), "이름을 바꾼 뒤 값 칸").toBeFocused();
+  await expect(button(panel, "Iout"), "접힌 사용처 목록").toHaveCount(0);
   await button(panel, "Rload 삭제").click();
   await expect(panel.getByRole("alert"), "사용 중인 변수 삭제").toContainText("사용 중이라 삭제할 수 없습니다.");
+  // The refusal opens the list of uses.
   await button(panel, "Iout").click();
   await expect(source("Iout"), "사용처의 변수로 이동").toHaveValue("Vout/Rload");
   await button(panel, "Iout 삭제").click();
@@ -67,11 +70,12 @@ export async function run(page, work, log, expect) {
   await undo.click();
   await expect(row("Iout"), "삭제 되돌리기").toHaveCount(1);
   await row("Rload").click();
+  await button(panel, "사용처 2").click();
   await button(panel, "R1 · 저항").click();
   await expect(page.locator('input[data-name="R1"]'), "사용처의 소자를 도면에서 고름").toBeVisible();
 
   // Typing goes on while the core applies the previous variable.
-  await add.click();
+  await newName.click();
   await type("fsw");
   await press("Tab");
   await type("100k");
@@ -158,7 +162,7 @@ export async function run(page, work, log, expect) {
   await row("k2").click();
   await expect(source("k2")).toHaveValue("Rload\n+ 1");
   await button(panel, "넓게 보기").click();
-  await expect(panel.getByRole("table", { name: "회로 변수" })).toBeVisible();
+  await expect(panel.getByRole("grid", { name: "회로 변수" }).getByRole("columnheader", { name: "사용처" })).toBeVisible();
   await expect(source("k2"), "넓은 표의 행 아래 편집 칸").toBeFocused();
   await press("Control+End");
   await type("0");
@@ -171,7 +175,6 @@ export async function run(page, work, log, expect) {
   await expect(source("k2"), "값을 고쳐도 남는 줄바꿈").toHaveValue("Rload\n+ 10");
 
   // An s-expression has its own group, which opens again for a new one.
-  await add.click();
   await newName.fill("Gc");
   await submit(newValue, "1/s");
   await expect(row("Gc")).toBeVisible();
