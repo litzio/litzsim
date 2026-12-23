@@ -3089,8 +3089,12 @@ fn findings_name_the_terminals_and_measure_of_each_kind() {
     let mut file: Value =
         serde_json::from_slice(include_bytes!("../../../../examples/obc-fast.litzsim")).unwrap();
     let sheet = &mut file["subcircuits"]["CLLC"];
-    // Let the bus rail follow its port off the level of the parts.
-    sheet["routes"].as_object_mut().unwrap().remove("net1");
+    // Pin the bus rail to a step: the port's row, then the row of the parts.
+    sheet["routes"]["net1"] = json!({
+        "points": [[1, 2], [6, 2], [6, 4], [6, 5], [14, 4], [14, 5]],
+        "edges": [[0, 1], [1, 2], [2, 3], [2, 4], [4, 5]],
+        "pins": {"bus.p": 0, "LinkSense.p": 3, "Input.p": 5}
+    });
     let place = &mut sheet["layout"];
     place["bus"]["y"] = json!(2);
     place["TagCS"]["x"] = json!(44);
