@@ -44,6 +44,7 @@ const ICONS = {
   unfolded: "M6 9l6 6 6-6",
   foldAll: "M7 4l5 5 5-5M7 20l5-5 5 5",
   unfoldAll: "M7 9l5-5 5 5M7 15l5 5 5-5",
+  help: "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01",
   hide: "M6 6l6 6-6 6M13 6l6 6-6 6",
 };
 
@@ -465,10 +466,19 @@ function StepGuidance({ ui, guidance, edit, busy }) {
   </div>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance, instances, onNewInput }) {
+function HelpButton({ open, onOpen }) {
+  // Pressing the button already closes the popover as an outside press. Its click must not open it again.
+  const closing = React.useRef(false);
+  return <button type="button" style={{ ...styles.iconButton, marginInlineEnd: "auto" }} aria-label="도움말" title="도움말"
+    aria-haspopup="dialog" aria-expanded={open} onPointerDown={() => { closing.current = open; }}
+    onClick={event => { if (!event.detail || !closing.current) onOpen(); }}><Icon name="help" size={16} /></button>;
+}
+
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance, instances, onNewInput, onHelp, helpOpen }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
+    {onHelp && <HelpButton open={helpOpen} onOpen={onHelp} />}
     <button type="button" style={styles.iconButton} aria-label={hideLabel} title={hideLabel} data-properties-hide=""
       onClick={onHide}><Icon name="hide" size={16} /></button>
   </div>;

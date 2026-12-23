@@ -43,7 +43,7 @@ pub use library::{
 };
 pub use part_catalog::PartMeasurement;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
-pub(crate) use part_catalog::{has_value_label, parameter_unit};
+pub(crate) use part_catalog::{has_value_label, parameter_unit, pin_unit};
 pub(crate) use subcircuit::Block;
 pub use subcircuit::{InstanceInfo, PortInfo, SubcircuitInfo, VariableInfo};
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};

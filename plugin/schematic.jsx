@@ -76,16 +76,32 @@ function Label({ label, tagInk }) {
     fill={tagInk ?? INK} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
 }
 
+/** The box around a symbol and its labels. */
+function drawnBounds(symbol, labels) {
+  const boxes = [symbol.bounds, ...labels.map(label => label.bounds)];
+  return {
+    min: [0, 1].map(axis => Math.min(...boxes.map(box => box.min[axis]))),
+    max: [0, 1].map(axis => Math.max(...boxes.map(box => box.max[axis]))),
+  };
+}
+
+/** A library symbol with its terminal names, at a fixed scale. */
+export function SymbolFigure({ preview: { symbol, labels }, scale = 0.9 }) {
+  const box = boxProps(drawnBounds(symbol, labels), 4);
+  return <svg aria-hidden="true" viewBox={`${box.x} ${box.y} ${box.width} ${box.height}`}
+    width={box.width * scale} height={box.height * scale} style={{ display: "block", background: PAPER, ...SANS }}
+    stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
+    <Symbol symbol={symbol} />
+    {labels.map(label => <Label key={label.id} label={label} />)}
+  </svg>;
+}
+
 export function SymbolThumbnail({ preview: { symbol, labels } }) {
   // Keep the same framing when terminal names are hidden in tiles.
-  const bounds = [symbol.bounds, ...labels.map(label => label.bounds)];
-  const left = Math.min(...bounds.map(box => box.min[0])) - 4;
-  const top = Math.min(...bounds.map(box => box.min[1])) - 4;
-  const right = Math.max(...bounds.map(box => box.max[0])) + 4;
-  const bottom = Math.max(...bounds.map(box => box.max[1])) + 4;
+  const { min: [left, top], max: [right, bottom] } = drawnBounds(symbol, labels);
   // A minimum 72-unit view box height caps the scale at 0.5 px per scene unit.
-  const height = Math.max(72, bottom - top);
-  return <svg aria-hidden="true" viewBox={`${left} ${(top + bottom - height) / 2} ${right - left} ${height}`}
+  const height = Math.max(72, bottom - top + 8);
+  return <svg aria-hidden="true" viewBox={`${left - 4} ${(top + bottom - height) / 2} ${right - left + 8} ${height}`}
     style={{ display: "block", width: "100%", height: 36, background: PAPER, ...SANS }}
     stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
     <Symbol symbol={symbol} />
@@ -150,7 +166,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, limitedIds, acMarkers,
+  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, limitedIds, acMarkers, helpId, helpRef,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -315,6 +331,10 @@ export function Schematic({
         </g>
       </g>;
     })}
+    {/* What the help of a part must not cover: its symbol and every label shown for it. */}
+    {helpId && layout.symbols.filter(symbol => symbol.id === helpId).map(symbol =>
+      <rect key={helpId} ref={helpRef} fill="none" pointerEvents="none"
+        {...boxProps(drawnBounds(symbol, layout.labels.filter(label => label.partId === helpId && shown(label))))} />)}
     {acMarkers && <AcMarkers {...acMarkers} layout={layout} zoom={zoom} />}
     {/* Hit targets, drawn transparent above the ink. */}
     <g fill="none" stroke="transparent" strokeWidth={12} onPointerDown={onSegmentDown}>

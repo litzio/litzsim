@@ -723,6 +723,51 @@ fn transform_leads_and_labels_follow_all_orientations() {
 }
 
 #[test]
+fn angle_unit_stays_beside_the_input_lead_in_every_orientation() {
+    for kind in ["sin", "cos"] {
+        for rotation in [0, 90, 180, 270] {
+            for mirror in [None, Some("horizontal"), Some("vertical")] {
+                let mut position = json!({"x": 0, "y": 0, "rotation": rotation});
+                if let Some(mirror) = mirror {
+                    position["mirror"] = json!(mirror);
+                }
+                // A long name shares the drawing with the unit.
+                let placed = document(&json!({
+                    "version": 19, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+                    "parts": {"GRID_ANGLE": {"type": kind, "parameters": {}}}, "nets": {},
+                    "layout": {"GRID_ANGLE": position}
+                }));
+                let result = layout(&placed);
+                let case = format!("{kind} {rotation} {mirror:?}");
+                assert!(result.issues.is_empty(), "{case}: {:?}", result.issues);
+                let label = result
+                    .labels
+                    .iter()
+                    .find(|label| label.terminal_id.as_deref() == Some("GRID_ANGLE.in"))
+                    .unwrap();
+                assert_eq!(label.text, "rad");
+                let Rect { min, max } = label.bounds;
+                let tip = result.pins["GRID_ANGLE.in"].at;
+                let along = usize::from(tip[0] == 0);
+                let across = 1 - along;
+                // Beside the lead, on the input's side, and clear of its row.
+                assert!(
+                    min[across] > 0 || max[across] < 0,
+                    "{case}: {min:?} {max:?}"
+                );
+                let center = (min[along] + max[along]) / 2;
+                assert_eq!(center.signum(), tip[along].signum(), "{case}");
+                // A wire two grid positions from the center keeps its half-pitch room.
+                assert!(
+                    min.iter().chain(&max).all(|edge| edge.abs() <= 48),
+                    "{case}: {min:?} {max:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn symbols_list_the_clock_modes_and_references_validation_accepts() {
     let example = include_bytes!("../../../../examples/digital-pwm-buck.litzsim");
     let sheet = document(&serde_json::from_slice(example).unwrap());
