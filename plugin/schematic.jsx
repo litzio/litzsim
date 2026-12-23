@@ -2,6 +2,7 @@ import React from "react";
 import { AcMarkers } from "./ac-markers.jsx";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
+import { PORT_TYPES } from "./field-edits.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
 // These two values are the documented exception to Litzio color tokens.
@@ -16,6 +17,11 @@ const LIMITED = "oklch(from var(--id-color-highlight-amber-paper) 0.95 0.11 h)";
 const LIMITED_FALLBACK = `color-mix(in srgb, var(--id-color-highlight-amber-paper) 30%, ${PAPER})`;
 const LINE = 2;
 const INACTIVE_INK = "#707882";
+// Values and terminal names read quieter than part names. No paper token lies between the
+// text and the muted gray, so this is a fixed value: 11.5:1 on the white paper of both themes.
+export const QUIET_INK = "#333a44";
+// The body of a port, which sets it apart from a net label. A paper token keeps its light value in both themes.
+const TINT = "var(--id-color-border-subtle-paper, #e7eaf0)";
 // Labels use the Litzio body face; the core sizes each label box (docs/layout.md).
 const SANS = { fontFamily: "var(--font-family-sans)" };
 
@@ -24,7 +30,7 @@ const join = points => points.map(([x, y]) => `${x},${y}`).join(" ");
 function Stroke({ stroke }) {
   switch (stroke.kind) {
     case "polyline":
-      return <polyline points={join(stroke.points)} strokeWidth={stroke.width} fill="none" />;
+      return <polyline points={join(stroke.points)} strokeWidth={stroke.width} fill={stroke.tint ? TINT : "none"} />;
     case "filledTriangle":
       return <polygon points={join(stroke.points)} fill={INK} />;
     case "circle":
@@ -61,7 +67,7 @@ function Symbol({ symbol, tagInk }) {
       <polyline points={join([arrow.head[0], arrow.to, arrow.head[1]])} />
     </g>}
     {mark && <text x={mark.at[0]} y={mark.at[1]}
-      fontSize={symbol.bypassLine ? 10 : 14} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
+      fontSize={symbol.bypassLine ? 10 : 13} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
   </g>;
 }
 
@@ -70,10 +76,11 @@ function Label({ label, tagInk }) {
   const { fontSize, bold, padding } = label.metrics;
   const [x, y] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2];
   const axis = label.rotation ? 1 : 0;
+  const quiet = label.kind === "value" || label.kind === "terminal";
   return <text x={x} y={y} fontSize={fontSize}
     transform={label.rotation ? `rotate(${label.rotation} ${x} ${y})` : undefined}
     fontWeight={bold ? 700 : 400} textAnchor="middle" dominantBaseline="central"
-    fill={tagInk ?? INK} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
+    fill={tagInk ?? (quiet ? QUIET_INK : INK)} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
 }
 
 /** The box around a symbol and its labels. */
@@ -139,13 +146,6 @@ function RecordingBadge({ symbol, tag }) {
   </g>;
 }
 
-function BlockSignalArrows({ layout }) {
-  return <g pointerEvents="none" fill="none" stroke={SIGNAL_INK} strokeWidth={1.5}>
-    {Object.entries(layout.pins).map(([id, pin]) => pin.blockArrow &&
-      <polyline key={id} data-block-pin={id} data-signal-direction={pin.signalDirection} points={join(pin.blockArrow)} />)}
-  </g>;
-}
-
 function RouteGuides({ op, view, zoom, blocked }) {
   if (!op) return null;
   const { segment, toGrid, deltaGrid } = op;
@@ -194,6 +194,9 @@ export function Schematic({
   const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
     id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
   ]));
+  // A net label and a port carry their name inside the body: it is the symbol, not a caption.
+  const tagNames = new Map(layout.symbols.filter(symbol => symbol.type === "label" || PORT_TYPES.includes(symbol.type))
+    .map(({ id, type }) => [id, type === "label" ? "네트 라벨" : "포트"]));
   const hovered = layout.segments[hoverSegment];
   // A wire being drawn shows the net it would join; the core's verdict colors it before release.
   // Once the core accepts, the band shows the joined net as the core will draw it, branch points included.
@@ -219,8 +222,8 @@ export function Schematic({
   const symbols = React.useMemo(() => layout.symbols.map(symbol => <g key={symbol.id} opacity={symbol.state ? 0.47 : undefined}>
     <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} />
   </g>), [symbolKey, styleKey]);
-  // The view switches hide part names and values. Net label text, terminal names and polarity stay.
-  const shown = label => label.kind === "id" ? showNames || tagInk.has(label.partId) : showValues || label.kind !== "value";
+  // The view switches hide part names and values. Net label and port names, terminal names and polarity stay.
+  const shown = label => label.kind === "id" ? showNames || tagNames.has(label.partId) : showValues || label.kind !== "value";
   const texts = React.useMemo(() => layout.labels.filter(shown)
     .map(label => <Label key={label.id} label={label} tagInk={states.get(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />),
     [labelKey, styleKey, showNames, showValues]);
@@ -235,7 +238,6 @@ export function Schematic({
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
-    <BlockSignalArrows layout={layout} />
     <g ref={labels} style={SANS} pointerEvents="none">
       {texts}
     </g>
@@ -344,11 +346,11 @@ export function Schematic({
       {layout.symbols.map(symbol => <rect key={symbol.id} data-part={symbol.id} data-selected={selectedIds.includes(symbol.id) || undefined}
         data-center={symbol.center.join(" ")} {...boxProps(symbol.bounds)}
         style={{ cursor: "move" }} onPointerDown={event => onSymbolDown(symbol.id, event)}
-        tabIndex={onEditLabel && tagInk.has(symbol.id) ? 0 : undefined}
-        role={onEditLabel && tagInk.has(symbol.id) ? "button" : undefined}
-        aria-label={onEditLabel && tagInk.has(symbol.id)
-          ? `네트 라벨 이름 변경: ${layout.labels.find(label => label.partId === symbol.id)?.text}` : undefined}
-        onKeyDown={onEditLabel && tagInk.has(symbol.id) ? event => {
+        tabIndex={onEditLabel && tagNames.has(symbol.id) ? 0 : undefined}
+        role={onEditLabel && tagNames.has(symbol.id) ? "button" : undefined}
+        aria-label={onEditLabel && tagNames.has(symbol.id)
+          ? `${tagNames.get(symbol.id)} 이름 변경: ${layout.labels.find(label => label.partId === symbol.id)?.text}` : undefined}
+        onKeyDown={onEditLabel && tagNames.has(symbol.id) ? event => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           event.stopPropagation();

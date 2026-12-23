@@ -280,7 +280,7 @@ impl Document {
             let pin = inner_pins[anchor];
             let id = anchor.split_once('.').expect("terminal").0;
             let owner = inner.layout[id];
-            let drawn = layout::symbol_box(&inner.parts[id], owner);
+            let drawn = layout::symbol_box(id, &inner.parts[id], owner);
             let gap = |axis: usize| {
                 let at = pin[axis] * layout::GRID_PITCH;
                 [at - drawn.min[axis], drawn.max[axis] - at]
@@ -300,7 +300,7 @@ impl Document {
             let preferred = pin[axis] + lead[axis].signum();
             // Prefer a place whose straight run to the terminal crosses no
             // other selected symbol and no other net's terminal. Ports on one
-            // side stay two cells apart for their names.
+            // side stay two cells apart, clear of each other's outline.
             let run = |along: i64| {
                 let mut ends = [[along; 2]; 2];
                 ends[0][1 - axis] = i64::from(across) + if side % 2 == 0 { 1 } else { -1 };
@@ -795,7 +795,7 @@ impl Extent {
         let mut boxes = Vec::new();
         for (id, part) in &body.parts {
             let at = body.layout[id];
-            let drawn = layout::symbol_box(part, at);
+            let drawn = layout::symbol_box(id, part, at);
             boxes.push(drawn);
             for (side, center) in [(0, at.x), (1, at.x), (2, at.y), (3, at.y)] {
                 let axis = side / 2;
@@ -908,14 +908,14 @@ fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placem
     let scene = |at: [i64; 2]| at.map(|n| n * pitch);
     let part = &circuit.parts[block];
     let origin = circuit.layout[block];
-    let home = layout::symbol_box(part, origin);
+    let home = layout::symbol_box(block, part, origin);
     let boxes: Vec<_> = circuit
         .parts
         .iter()
         .filter(|(id, _)| *id != block)
         .map(|(id, part)| {
             let at = circuit.layout.get(id).copied().unwrap_or_default();
-            layout::symbol_box(part, at)
+            layout::symbol_box(id, part, at)
         })
         .collect();
     let positions = crate::circuit::pin_positions(&circuit.parts, &circuit.layout);

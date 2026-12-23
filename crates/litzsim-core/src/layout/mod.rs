@@ -161,6 +161,9 @@ pub enum Stroke {
         /// Line width when it differs from the usual 2 units.
         #[serde(skip_serializing_if = "Option::is_none")]
         width: Option<u8>,
+        /// Fills the closed outline with a light tint under its line.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        tint: bool,
     },
     FilledTriangle {
         points: [[i32; 2]; 3],
@@ -190,8 +193,6 @@ pub struct Pin<'a> {
     pub net_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_direction: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_arrow: Option<[Point; 3]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -354,8 +355,7 @@ fn prepare<'a>(
             .get(part.id)
             .map(|info| &info.measurement);
         let id = part.id;
-        let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
-        let (mut symbol, labels) = symbols::geometry(part, measurement, connected);
+        let (mut symbol, labels) = symbols::geometry(part, measurement);
         symbol.clock = circuit.clock_choices(id, &clock_targets);
         symbol.clock_inputs = circuit.block_clock_inputs(id, &clock_targets);
         for (pin, _, kind) in document.circuit().parts[symbol.id].pins() {
@@ -377,12 +377,6 @@ fn prepare<'a>(
                     at,
                     net_id,
                     signal_direction,
-                    block_arrow: signal_direction
-                        .filter(|_| {
-                            symbol.kind == PartKind::Subcircuit
-                                && symbol.state != Some(PartState::Disabled)
-                        })
-                        .map(|direction| symbols::block_arrow(symbol.bounds, at, direction)),
                 },
             );
         }
@@ -578,20 +572,33 @@ pub(crate) fn branch_cut(
     Ok((net.to_owned(), pins))
 }
 
+/// The text that sizes a tag's body: a net label's name or a port's own name.
+fn tag_text<'a>(
+    kind: PartKind,
+    id: &'a str,
+    parameters: &'a BTreeMap<String, serde_json::Value>,
+) -> Option<&'a str> {
+    match kind {
+        PartKind::Label => Some(parameters["text"].as_str().expect("validated label")),
+        PartKind::Port | PartKind::InputPort | PartKind::OutputPort => Some(id),
+        _ => None,
+    }
+}
+
 /// A part's drawn box in scene units: its body and leads without captions.
+/// A net label and a port draw their name inside the body, so `id` sizes a port.
 pub(crate) fn symbol_box(
+    id: &str,
     part: &crate::circuit::Part,
     placement: crate::circuit::Placement,
 ) -> Rect {
     let kind = part.kind();
-    let label_text = (kind == PartKind::Label)
-        .then(|| part.parameters["text"].as_str().expect("validated label"));
     symbols::ink_bounds(
         kind,
         placement,
         part.input_list().as_ref(),
         part.math_input_count(),
-        label_text,
+        tag_text(kind, id, &part.parameters),
         crate::circuit::zero_pin_enabled(&part.parameters),
         part.block.as_deref(),
     )
@@ -610,14 +617,12 @@ pub(crate) fn series_part_overlap<'a>(
     document
         .layout_parts()
         .find(|part| {
-            let label_text = (part.kind == PartKind::Label)
-                .then(|| part.parameters["text"].as_str().expect("validated label"));
             symbols::ink_bounds(
                 part.kind,
                 part.placement,
                 part.input_list.as_ref(),
                 part.math_input_count,
-                label_text,
+                tag_text(part.kind, part.id, part.parameters),
                 crate::circuit::zero_pin_enabled(part.parameters),
                 part.block,
             )

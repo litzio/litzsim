@@ -395,6 +395,63 @@ fn folding_unrouted_pfc_rails_separates_ports_and_keeps_connections() {
     }
 }
 
+/// A new port carries its name inside its body, which grows away from the selection
+/// with the length of the name. Folding leaves every port clear of the other symbols.
+#[test]
+fn folded_ports_enclose_their_names_and_stay_clear_of_other_symbols() {
+    use litzsim_core::circuit::PartKind;
+    let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
+    let folded = fold(&original, 0.003, PFC_CONTROL, "Control");
+    let sheet = folded.scoped("Control").unwrap();
+    let drawing = litzsim_core::layout::layout(&sheet).unwrap();
+    let is_port = |kind| {
+        matches!(
+            kind,
+            PartKind::Port | PartKind::InputPort | PartKind::OutputPort
+        )
+    };
+    let ports: Vec<_> = drawing
+        .symbols
+        .iter()
+        .filter(|symbol| is_port(symbol.kind))
+        .collect();
+    assert!(ports.len() >= 10, "{}", ports.len());
+    assert!(ports.iter().any(|port| port.id.len() >= 8));
+    for port in &ports {
+        let names: Vec<_> = drawing
+            .labels
+            .iter()
+            .filter(|label| label.part_id == port.id)
+            .collect();
+        let [name] = names.as_slice() else {
+            panic!("{}: {names:?}", port.id);
+        };
+        assert_eq!(name.text, port.id);
+        for axis in [0, 1] {
+            assert!(
+                port.bounds.min[axis] <= name.bounds.min[axis]
+                    && name.bounds.max[axis] <= port.bounds.max[axis],
+                "{}: name outside the body",
+                port.id
+            );
+        }
+        for other in drawing.symbols.iter().filter(|other| other.id != port.id) {
+            let apart = [0, 1].into_iter().any(|axis| {
+                port.bounds.max[axis] <= other.bounds.min[axis]
+                    || other.bounds.max[axis] <= port.bounds.min[axis]
+            });
+            assert!(apart, "{} overlaps {}", port.id, other.id);
+        }
+    }
+    let on_port = |id: &str| ports.iter().any(|port| port.id == id);
+    for issue in &drawing.issues {
+        assert!(
+            !issue.targets.iter().any(|target| on_port(&target.id)),
+            "{issue:?}"
+        );
+    }
+}
+
 #[test]
 fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();

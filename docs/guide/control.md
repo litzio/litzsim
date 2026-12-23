@@ -184,7 +184,7 @@ A/B 주기 시작에 두 지령을 읽어 해당 주기가 끝날 때까지 유�
 
 `litzsim run examples/control-signals.litzsim control-signals.litzwave`로 지령과 연산 블록 예제를 실행할 수 있습니다.
 
-회로도에서 파일 네트에 속한 신호 출력은 화살표 없이 배선으로 이어집니다. 파일 네트에 속하지 않은 출력에는 화살표와 미접속 원이 표시됩니다.
+회로도에서 신호의 방향은 입력 쪽 화살촉으로 표시됩니다. 신호 입력마다 리드가 몸체에 닿는 자리에 화살촉이 하나 있고 출력에는 없습니다. 파일 네트에 속하지 않은 단자에는 미접속 원이 표시됩니다.
 
 `litzsim run examples/buck-voltage-loop.litzsim buck-voltage-loop.litzwave`는 전압 센서, 샘플러, 지령 합산, PI, 듀티 입력 PWM으로 2.5 V를 추종하는 벅 예제를 실행합니다. `VC_V`, `ERR_out`, `PI_out`에 출력 전압, 전압 오차, 듀티 지령을 기록합니다.
 
