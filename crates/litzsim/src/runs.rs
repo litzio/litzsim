@@ -1020,10 +1020,11 @@ pub fn delete(path: &Path) -> Response {
 }
 
 fn check_reservation(root: &Path, circuit: &str) -> Result<(), Value> {
-    if let Some(reservation) = read_reservation(root, circuit)?
-        && !clear_dead_reservation(root, circuit, reservation, true)?
-    {
-        return Err(run_in_progress());
+    if let Some(reservation) = read_reservation(root, circuit)? {
+        if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
+            return Err(run_in_progress());
+        }
+        clear_dead_reservation(root, circuit, reservation, true)?;
     }
     Ok(())
 }
@@ -1041,16 +1042,13 @@ fn clear_dead_reservation(
     circuit: &str,
     reservation: Reservation,
     wait: bool,
-) -> Result<bool, Value> {
-    if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
-        return Ok(false);
-    }
+) -> Result<(), Value> {
     if !valid_run_id(&reservation.run_id) {
         return Err(error("invalidRequest", "Invalid run admission ID"));
     }
     let path = root.join(reservation.run_id);
     let Some(_control) = recovery_control(&path, wait)? else {
-        return Ok(false);
+        return Ok(());
     };
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     status.state = State::Failed;
@@ -1061,8 +1059,7 @@ fn clear_dead_reservation(
     ));
     write_status(&path, &status).map_err(io_error)?;
     cleanup_staged(&path);
-    fs::remove_file(root.join(starting(circuit))).map_err(io_error)?;
-    Ok(true)
+    fs::remove_file(root.join(starting(circuit))).map_err(io_error)
 }
 
 fn valid_run_id(id: &str) -> bool {
@@ -1980,14 +1977,15 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
             if let Some(reservation) = read_reservation(root, circuit)?
                 && reservation.run_id == status.run_id
             {
-                let cleared = clear_dead_reservation(root, circuit, reservation, wait)?;
-                if !wait {
-                    return display_status(path);
+                if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
+                    return Ok(status);
                 }
-                if cleared {
-                    return read_status(path);
-                }
-                return Ok(status);
+                clear_dead_reservation(root, circuit, reservation, wait)?;
+                return if wait {
+                    read_status(path)
+                } else {
+                    display_status(path)
+                };
             }
             Some(lock)
         }
