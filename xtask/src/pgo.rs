@@ -71,6 +71,9 @@ fn train(root: &Path, dir: &Path) -> Result<String, Box<dyn Error>> {
     let sysroot = String::from_utf8(run(Command::new("rustc").args(["--print", "sysroot"]))?)?;
     let tool =
         Path::new(sysroot.trim()).join("lib/rustlib/x86_64-pc-windows-gnu/bin/llvm-profdata.exe");
+    if !tool.is_file() {
+        return Err("Missing llvm-profdata.exe. Run `rustup component add llvm-tools`.".into());
+    }
     verify(
         &tool,
         "c84431b44d1346bf764665c99c907167d0e8f7a62e71fb6f634c9101f7a3f357",

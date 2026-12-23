@@ -68,6 +68,11 @@ node scripts/check-dist-waveforms.mjs
 
 마지막 명령은 ZIP에서 꺼낸 CLI와 기본 `release`로 하위 폴더를 포함한 모든 예제를 실행한다. 비어 있지 않은 파형의 바이트와 SHA-256, 경고와 한계 알림 전체가 각각 같아야 한다.
 
-태그를 푸시하기 전에 배포용 ZIP을 풀고 실행 중인 Litzio Host를 지정해 `litzio plugins validate <압축을 푼 폴더> --host <origin> --json`을 실행한다. 결과의 `valid`가 `true`인지 확인한다.
+태그를 푸시하기 전에 [배포용 Rust 버전과 도구 확인](#배포용-rust-버전과-도구-확인)을 거쳐 로컬에서 ZIP을 만든다.
+ZIP을 풀고 실행 중인 Litzio Host를 지정해 `litzio plugins validate <압축을 푼 폴더> --host <origin> --json`을 실행한다. 결과의 `valid`가 `true`인지 확인한다.
 
 소유자 승인 후 새 버전 태그를 푸시하면 [릴리스 작업](../.github/workflows/plugin-release.yml)이 같은 CI를 호출한다. 태그에서는 전체 검사를 통과해야 ZIP과 체크섬을 만들고 GitHub Release에 올린다. 그 버전의 변경 내역 절을 Release 설명으로 쓴다. 기존 릴리스는 덮어쓰지 않는다. 공식 카탈로그 등록은 공개된 ZIP의 태그와 SHA-256을 고정하는 별도 PR로 진행한다.
+
+### 배포용 Rust 버전과 도구 확인
+
+Rust를 올릴 때는 [배포 작업](../.github/workflows/plugin-release.yml)의 `RUSTUP_TOOLCHAIN`과 [pgo.rs](../xtask/src/pgo.rs)의 버전 검사·오류 문구, 이 문서와 README의 설치 명령을 함께 갱신한다. 새 Rust 태그의 `profiler_builtins` 소스 주소를 바꾸고, 내려받은 소스와 새 툴체인의 `llvm-profdata.exe`에 `Get-FileHash -Algorithm SHA256`을 실행해 두 해시를 갱신한다. `rustc -vV`에서 LLVM 주 버전이 바뀌었으면 이에 맞는 llvm-mingw 버전과 다운로드 주소, ZIP 내부 경로를 바꾸고 ZIP과 추출한 계측 라이브러리의 해시도 각각 갱신한다. 일반 CI는 `stable`을 사용하므로 통과해도 고정 버전의 배포 빌드는 검증되지 않는다. **태그를 푸시하기 전에** 위 명령으로 배포용 툴체인을 선택해 로컬에서 `cargo xtask plugin --zip`을 실행하고 일반 `release`와 전체 예제 대조까지 통과하는지 확인한다.
