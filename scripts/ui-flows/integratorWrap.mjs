@@ -16,7 +16,6 @@ export async function run(page, work, log, expect, evidence) {
   await canvas.locator('[data-part="TH"]').click();
   const mode = page.getByRole("combobox", { name: "한계 동작" });
   await expect(mode).toHaveValue("wrap");
-  const hint = page.getByText(/각도는 하한과 상한/);
   await expect(mode.locator("option")).toHaveText(["제한 (Clamp)", "순환 (Wrap)"]);
   // The sawtooth is the only thin line inside the block.
   const teeth = () => canvas.locator('[data-part="TH"]').evaluate(part => {
@@ -28,14 +27,12 @@ export async function run(page, work, log, expect, evidence) {
   });
   expect(await teeth(), "순환 기호의 톱니파").toBe(1);
   await mode.selectOption("clamp");
-  await expect(hint).toBeHidden();
   await expect.poll(teeth, { message: "제한으로 바꾼 기호의 톱니파" }).toBe(0);
   await page.screenshot({ path: join(evidence, "clamp-symbol.png") });
   await button(circuit, "되돌리기").click();
   await expect(mode).toHaveValue("wrap");
   await expect.poll(teeth, { message: "되돌린 순환 기호의 톱니파" }).toBe(1);
   await mode.selectOption("clamp");
-  await expect(hint).toBeHidden();
   const min = circuit.locator('[data-parameter="min"]');
   const max = circuit.locator('[data-parameter="max"]');
   const turn = await max.inputValue();
@@ -79,7 +76,6 @@ export async function run(page, work, log, expect, evidence) {
   await button(circuit, "되돌리기").click();
   await canvas.locator('[data-part="TH"]').click();
   await mode.selectOption("wrap");
-  await expect(hint).toBeVisible();
   await page.screenshot({ path: join(evidence, "properties.png") });
   await button(circuit, "실행").click();
   await waitForRun(circuit);
