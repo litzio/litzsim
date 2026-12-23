@@ -689,6 +689,13 @@ impl<const N: usize> StateSpace<N> {
                 *value = self.state[row] + half * derivative(&self.state, row);
             }
             rhs[n - 1] += half * (previous + u);
+            // For one state there are no row operations or known terms.
+            // Keep the same empty sum (including its zero sign) as solve.
+            if n == 1 {
+                let known = std::iter::empty::<f64>().sum::<f64>();
+                rhs[0] = (rhs[0] - known) / (1.0 + half * self.a[0]);
+                return rhs;
+            }
             // Each block owns its fixed matrix coefficients. A cache hit
             // requires the exact interval bits for this same matrix.
             let bits = interval.to_bits();
@@ -995,6 +1002,9 @@ pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     command_read: Option<CommandRead>,
     order: Vec<usize>,
+    trial_states: Vec<usize>,
+    between_ticks: Vec<usize>,
+    next_ticks: [f64; 2],
     feedback: Vec<Vec<FeedbackBlock>>,
     values: Vec<f64>,
     recorded: Vec<usize>,
@@ -1732,10 +1742,17 @@ impl<'a> Control<'a> {
         if !power_inputs.values().any(|(pin, _)| *pin == "in") {
             order.retain(|&i| i >= blocks.len() || !blocks[i].held);
         }
+        let mut trial_states = Vec::new();
         let mut clocked_blocks = [Vec::new(), Vec::new()];
         let mut discontinuous_sources = Vec::new();
         let mut electrical_sensors = false;
         for (index, block) in blocks.iter().enumerate() {
+            if matches!(
+                block.equation,
+                Equation::Pi { .. } | Equation::Integrator { .. } | Equation::TransferFunction(_)
+            ) {
+                trial_states.push(index);
+            }
             if block.clock.is_some() {
                 clocked_blocks[usize::from(drives_power[index])].push(index);
             }
@@ -1749,10 +1766,24 @@ impl<'a> Control<'a> {
             }
             electrical_sensors |= matches!(block.equation, Equation::Sensor(..));
         }
-        Ok(Some(Self {
+        // On accepted steps between ticks, unclocked constants already
+        // have their initial values. Keep component markers in place.
+        let between_ticks = order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                i >= blocks.len()
+                    || (blocks[i].clock.is_none()
+                        && !matches!(blocks[i].equation, Equation::Constant(_)))
+            })
+            .collect();
+        let mut control = Self {
             blocks,
+            between_ticks,
+            next_ticks: [f64::INFINITY; 2],
             command_read: None,
             order,
+            trial_states,
             feedback,
             values,
             recorded,
@@ -1783,7 +1814,9 @@ impl<'a> Control<'a> {
             captures: Vec::with_capacity(samplers.len()),
             samplers,
             digital_nots,
-        }))
+        };
+        control.refresh_ticks();
+        Ok(Some(control))
     }
 
     pub(super) fn drives_power(&self, index: usize) -> bool {
@@ -1832,16 +1865,29 @@ impl<'a> Control<'a> {
                 .any(|s| same_clock_time(s.clock.next(), time))
     }
 
+    // Only a latch, a clock advance or an observer commit changes these
+    // minima. Preserve the physical/observer split and the original tick bits.
+    fn refresh_ticks(&mut self) {
+        for (physical, next) in self.next_ticks.iter_mut().enumerate() {
+            *next = self.clocked_blocks[physical]
+                .iter()
+                .map(|&i| self.blocks[i].clock.as_ref().unwrap().next())
+                .chain(
+                    self.samplers
+                        .iter()
+                        .filter(|s| usize::from(self.drives_power[s.index]) == physical)
+                        .map(|s| s.clock.next()),
+                )
+                .fold(f64::INFINITY, f64::min);
+        }
+    }
+
+    fn before_ticks(&self, time: f64) -> bool {
+        let next = self.next_ticks[0].min(self.next_ticks[1]);
+        time < next && !same_clock_time(time, next)
+    }
+
     pub(super) fn next_event(&self, time: f64, physical: bool) -> f64 {
-        let ticks = self.clocked_blocks[usize::from(physical)]
-            .iter()
-            .map(|&i| self.blocks[i].clock.as_ref().unwrap().next())
-            .chain(
-                self.samplers
-                    .iter()
-                    .filter(|s| self.drives_power[s.index] == physical)
-                    .map(|s| s.clock.next()),
-            );
         let sources = if physical {
             &self.physical_sources
         } else {
@@ -1850,7 +1896,7 @@ impl<'a> Control<'a> {
         let corners = sources
             .iter()
             .map(|&index| self.blocks[index].equation.next_corner(time));
-        ticks.chain(corners).fold(f64::INFINITY, f64::min)
+        corners.fold(self.next_ticks[usize::from(physical)], f64::min)
     }
 
     pub(super) fn step_limit(&self) -> Option<(&str, f64, f64)> {
@@ -1936,6 +1982,7 @@ impl<'a> Control<'a> {
         held: &[f64],
         [left, right]: &mut [Vec<f64>; 2],
     ) -> Result<(), Error> {
+        debug_assert!(self.power_inputs.values().any(|(pin, _)| *pin == "in"));
         for side in [&mut *left, &mut *right] {
             side.clear();
             side.extend_from_slice(held);
@@ -2210,6 +2257,7 @@ impl<'a> Control<'a> {
         {
             clock.latch(id, cycle, frequency, duty);
         }
+        self.refresh_ticks();
     }
 
     /// Capture the SOCs due at `time`, before the boundary evaluates the
@@ -2221,6 +2269,9 @@ impl<'a> Control<'a> {
         include_unrecorded_changes: bool,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
+        if self.samplers.is_empty() || self.before_ticks(time) {
+            return Ok(false);
+        }
         if self
             .samplers
             .iter()
@@ -2288,6 +2339,9 @@ impl<'a> Control<'a> {
             }
         }
         let mut changed = false;
+        if !self.captures.is_empty() {
+            self.refresh_ticks();
+        }
         for (index, value) in self.captures.drain(..) {
             let block = &self.blocks[index];
             if !value.is_finite() {
@@ -2455,6 +2509,7 @@ impl<'a> Control<'a> {
                 sampler.clone_from(updated);
             }
         }
+        self.refresh_ticks();
     }
 
     fn evaluate(
@@ -2477,7 +2532,13 @@ impl<'a> Control<'a> {
         // A change of slope can place another comparator's root within this
         // very clock instant even when its inputs are distinguishable here.
         let mut changed = false;
-        for &index in &self.order {
+        let order = if evaluation == Evaluation::Accept && self.before_ticks(time) {
+            &self.between_ticks
+        } else {
+            &self.order
+        };
+        let mut advanced = false;
+        for &index in order {
             if index >= self.blocks.len() {
                 let component = &mut self.feedback[index - self.blocks.len()];
                 let first = component[0].index;
@@ -2589,6 +2650,7 @@ impl<'a> Control<'a> {
                     continue;
                 }
                 clock.advance();
+                advanced = true;
                 verify_advance(block.id, clock, nominal)?;
                 // Clocked blocks are skipped during trials. Read the injected
                 // branch before a later evaluation can overwrite its value.
@@ -2723,6 +2785,9 @@ impl<'a> Control<'a> {
             }
             self.values[index] = value;
         }
+        if advanced {
+            self.refresh_ticks();
+        }
         Ok(changed)
     }
 
@@ -2820,8 +2885,8 @@ impl<'a> Control<'a> {
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
         self.values.copy_from_slice(&accepted.values);
         self.feedback.clone_from(&accepted.feedback);
-        for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
-            trial.take_evaluated_state(block);
+        for &index in &self.trial_states {
+            self.blocks[index].take_evaluated_state(&accepted.blocks[index]);
         }
     }
 
