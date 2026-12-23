@@ -1,5 +1,5 @@
 {
-  "version": 27,
+  "version": 28,
   "subcircuits": {
     "CLLC": {
       "source": {
@@ -499,7 +499,10 @@
         },
         "Idc": {
           "type": "multiply",
-          "parameters": {}
+          "parameters": {
+            "inputs": "**",
+            "iconShape": "rectangular"
+          }
         },
         "Inject": {
           "type": "signalCurrent",
@@ -685,7 +688,10 @@
         },
         "Vac": {
           "type": "multiply",
-          "parameters": {}
+          "parameters": {
+            "inputs": "**",
+            "iconShape": "rectangular"
+          }
         },
         "Verror": {
           "type": "sum",
@@ -729,7 +735,7 @@
         "net12": [
           "Tagdc.p",
           "Mod.in1",
-          "Vac.a"
+          "Vac.in1"
         ],
         "net13": [
           "Sense.p",
@@ -796,8 +802,8 @@
         ],
         "net27": [
           "Mod.out",
-          "Vac.b",
-          "Idc.a"
+          "Vac.in2",
+          "Idc.in1"
         ],
         "net28": [
           "Bridge.in",
@@ -817,7 +823,7 @@
         ],
         "net31": [
           "Tagig.p",
-          "Idc.b"
+          "Idc.in2"
         ],
         "net32": [
           "TagIdc.p",

@@ -1,9 +1,13 @@
-use super::{Error, FILE_VERSION};
+use super::subcircuit::in_definition;
+use super::{Candidates, Circuit, Error, FILE_VERSION, Part, PartKind, Point, input_list};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 const FIRST_READABLE_VERSION: i32 = 17;
+/// The type that v28 replaced with a `multiply` block whose inputs are `*/`.
+pub(super) const DIVIDE: &str = "divide";
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -23,7 +27,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=26 => {
+            17..=27 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -41,6 +45,8 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v25 -> v26 reserves inf. Document::read renames a variable
                 // called inf after parsing, because its uses are expressions.
                 // v26 -> v27 keeps every clock reference on its own sheet.
+                // v27 -> v28 merges multiply and divide. Document::read converts
+                // the parsed parts together with every reference to their pins.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);
@@ -55,4 +61,111 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
             }
         }
     }
+}
+
+/// The multiply and divide blocks of one sheet as v27 stored them. v28 has one
+/// block with an operator for each numbered input.
+pub(super) struct OldProducts(BTreeMap<String, [&'static str; 2]>);
+
+impl OldProducts {
+    /// Convert the parts. Their terminals must then be renamed wherever the
+    /// sheet refers to them.
+    pub(super) fn merge<'a>(
+        parts: impl Iterator<Item = (&'a String, &'a mut Part)>,
+    ) -> Result<Self, Error> {
+        let mut merged = BTreeMap::new();
+        for (id, part) in parts {
+            let (pins, inputs) = match part.kind.as_str() {
+                kind if kind == PartKind::Multiply.as_str() => (["a", "b"], "**"),
+                DIVIDE => (["num", "den"], "*/"),
+                _ => continue,
+            };
+            // Neither block had parameters. Do not make an invalid file valid.
+            if let Some(key) = part.parameters.keys().next() {
+                return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+            }
+            part.kind = PartKind::Multiply.into();
+            part.parameters = input_list::product_parameters(inputs, "rectangular");
+            merged.insert(id.clone(), pins);
+        }
+        Ok(Self(merged))
+    }
+
+    pub(super) fn rename(&self, terminal: &mut String) -> Result<(), Error> {
+        let Some((id, pin)) = terminal.split_once('.') else {
+            return Ok(());
+        };
+        let Some(&[first, second]) = self.0.get(id) else {
+            return Ok(());
+        };
+        let number = if pin == first {
+            1
+        } else if pin == second {
+            2
+        } else if pin == "out" {
+            return Ok(());
+        } else {
+            return Err(
+                Error::invalid(terminal, "unknown terminal").with_candidates(
+                    Candidates::Terminals {
+                        valid_terminals: vec![first.into(), second.into(), "out".into()],
+                    },
+                ),
+            );
+        };
+        *terminal = format!("{id}.in{number}");
+        Ok(())
+    }
+
+    pub(super) fn rename_keys<T>(&self, map: &mut BTreeMap<String, T>) -> Result<(), Error> {
+        *map = std::mem::take(map)
+            .into_iter()
+            .map(|(mut terminal, value)| {
+                self.rename(&mut terminal)?;
+                Ok((terminal, value))
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(())
+    }
+}
+
+impl Circuit {
+    /// v27 -> v28 on the top-level sheet and every definition, used or not.
+    pub(super) fn merge_products(&mut self) -> Result<(), Error> {
+        merge_sheet(
+            &mut self.parts,
+            &mut self.nets,
+            &mut self.bends,
+            self.routes.values_mut().map(|route| &mut route.pins),
+        )?;
+        for (name, sheet) in &mut self.subcircuits {
+            merge_sheet(
+                &mut sheet.parts,
+                &mut sheet.nets,
+                &mut sheet.bends,
+                sheet.routes.values_mut().map(|route| &mut route.pins),
+            )
+            .map_err(|error| in_definition(error, name))?;
+        }
+        Ok(())
+    }
+}
+
+fn merge_sheet<'a>(
+    parts: &mut BTreeMap<String, Part>,
+    nets: &mut BTreeMap<String, Vec<String>>,
+    bends: &mut Option<BTreeMap<String, Point>>,
+    route_pins: impl Iterator<Item = &'a mut BTreeMap<String, usize>>,
+) -> Result<(), Error> {
+    let old = OldProducts::merge(parts.iter_mut())?;
+    for terminal in nets.values_mut().flatten() {
+        old.rename(terminal)?;
+    }
+    if let Some(bends) = bends {
+        old.rename_keys(bends)?;
+    }
+    for pins in route_pins {
+        old.rename_keys(pins)?;
+    }
+    Ok(())
 }

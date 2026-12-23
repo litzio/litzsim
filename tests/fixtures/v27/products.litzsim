@@ -1,0 +1,84 @@
+{
+  "version": 27,
+  "subcircuits": {
+    "Calc": {
+      "parts": {
+        "u": {"type": "inputPort", "parameters": {"side": "left"}},
+        "v": {"type": "inputPort", "parameters": {"side": "left"}},
+        "w": {"type": "outputPort", "parameters": {"side": "right"}},
+        "Square": {"type": "multiply", "parameters": {}, "record": {"output": true}},
+        "Inner": {"type": "subcircuit", "definition": "Ratio", "parameters": {}}
+      },
+      "nets": {
+        "u": ["u.p", "Square.a", "Square.b"],
+        "square": ["Square.out", "Inner.n"],
+        "v": ["v.p", "Inner.d"],
+        "w": ["Inner.q", "w.p"]
+      },
+      "layout": {
+        "u": {"x": 0, "y": 0},
+        "v": {"x": 0, "y": 6},
+        "Square": {"x": 6, "y": 1},
+        "Inner": {"x": 12, "y": 3},
+        "w": {"x": 18, "y": 3}
+      }
+    },
+    "Ratio": {
+      "parts": {
+        "n": {"type": "inputPort", "parameters": {"side": "left"}},
+        "d": {"type": "inputPort", "parameters": {"side": "left"}},
+        "q": {"type": "outputPort", "parameters": {"side": "right"}},
+        "DIV": {"type": "divide", "parameters": {}, "record": {"output": true}}
+      },
+      "nets": {"n": ["n.p", "DIV.num"], "d": ["d.p", "DIV.den"], "q": ["DIV.out", "q.p"]},
+      "layout": {"n": {"x": 0, "y": 0}, "d": {"x": 0, "y": 4}, "DIV": {"x": 6, "y": 2}, "q": {"x": 12, "y": 2}},
+      "bends": {"DIV.num": {"x": 3, "y": 0}, "DIV.den": {"x": 3, "y": 4}}
+    },
+    "Spare": {
+      "parts": {
+        "s": {"type": "inputPort", "parameters": {"side": "left"}},
+        "t": {"type": "outputPort", "parameters": {"side": "right"}},
+        "DIV": {"type": "divide", "parameters": {}},
+        "MUL": {"type": "multiply", "parameters": {}, "showName": false}
+      },
+      "nets": {"s": ["s.p", "DIV.den", "MUL.b"], "m": ["MUL.out", "DIV.num"], "t": ["DIV.out", "t.p", "MUL.a"]},
+      "layout": {
+        "s": {"x": 0, "y": 4},
+        "MUL": {"x": 5, "y": 1, "rotation": 180},
+        "DIV": {"x": 12, "y": 2, "mirror": "vertical"},
+        "t": {"x": 18, "y": 2}
+      }
+    }
+  },
+  "parts": {
+    "A": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 30000.0, "finalValue": 2}},
+    "B": {"type": "step", "parameters": {"stepTime_s": 5e-05, "before": -0.3, "after": 0}, "record": {"output": true}},
+    "MUL1": {"type": "multiply", "parameters": {}, "record": {"output": true}},
+    "DIV1": {"type": "divide", "parameters": {}, "record": {"output": true}},
+    "X1": {"type": "subcircuit", "definition": "Calc", "parameters": {}},
+    "G1": {"type": "gain", "parameters": {"gain": 1}, "record": {"output": true}}
+  },
+  "nets": {
+    "a": ["A.out", "MUL1.a", "DIV1.den", "X1.u"],
+    "b": ["B.out", "MUL1.b", "DIV1.num"],
+    "product": ["MUL1.out", "X1.v"],
+    "w": ["X1.w", "G1.in"]
+  },
+  "layout": {
+    "A": {"x": 0, "y": 0},
+    "B": {"x": 0, "y": 8},
+    "MUL1": {"x": 8, "y": 4, "rotation": 90},
+    "DIV1": {"x": 8, "y": 14, "mirror": "horizontal"},
+    "X1": {"x": 18, "y": 4},
+    "G1": {"x": 26, "y": 4}
+  },
+  "simulation": {"timeStep_s": 1e-06, "stopTime_s": 0.0001},
+  "routes": {
+    "b": {
+      "points": [[3, 1], [7, 1], [7, 3], [1, 8], [3, 8], [13, 8], [9, 13], [13, 13]],
+      "edges": [[0, 1], [1, 2], [0, 4], [3, 4], [4, 5], [5, 7], [6, 7]],
+      "pins": {"B.out": 3, "MUL1.b": 2, "DIV1.num": 6}
+    }
+  },
+  "bends": {"MUL1.a": {"x": 9, "y": 0}}
+}

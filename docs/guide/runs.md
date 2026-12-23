@@ -68,7 +68,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `integrationStep.requested_s`는 요청한 해석 간격이고 `integrationStep.applied_s`는 실제 적용 간격입니다(초). 완료 상태의 `warnings`와 적용 간격은 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행에는 접수 시점에 계산한 경고와 해석 간격이 남습니다.
 
-[나눗셈 또는 수식 블록](control.md#나눗셈-블록)에서 수락된 해석 스텝에 0으로 나누면 `warnings`에 `divisionByZero`가 블록마다 한 번씩 기록됩니다. `partIds`에는 블록 ID가, `message`에는 처음 발생한 시각(초)과 적용한 처리 방식이 표시됩니다.
+[곱셈·나눗셈 블록](control.md#곱셈나눗셈)의 `/` 입력이나 수식 블록에서 수락된 해석 스텝에 0으로 나누면 `warnings`에 `divisionByZero`가 블록마다 한 번씩 기록됩니다. `partIds`에는 블록 ID가, `message`에는 처음 발생한 시각(초)과 적용한 처리 방식이 표시됩니다.
 
 `limits`에는 한계에 걸린 제어 블록이 담깁니다. `status`와 `runs`에서 완료되거나 중지된 실행을 조회하거나 `run`으로 해석하면 볼 수 있습니다. `limits.blocks`가 빈 배열이면 걸린 블록이 없는 실행이고, `limits` 자체가 없으면 기록이 없는 실행입니다. 진행 중이거나 실패한 실행과 이 기록을 남기지 않던 버전의 실행이 여기에 해당합니다.
 

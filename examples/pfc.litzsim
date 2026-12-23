@@ -1,5 +1,5 @@
 {
-  "version": 27,
+  "version": 28,
   "parts": {
     "CS1": {
       "type": "currentSensor",
@@ -159,7 +159,10 @@
     },
     "Iref": {
       "type": "multiply",
-      "parameters": {},
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      },
       "record": {
         "output": true
       }
@@ -611,7 +614,7 @@
     ],
     "conductance": [
       "G.out",
-      "Iref.b"
+      "Iref.in2"
     ],
     "dc": [
       "Cdc.p",
@@ -644,7 +647,7 @@
       "Tag_vac_1.p"
     ],
     "pol_2": [
-      "Iref.a",
+      "Iref.in1",
       "Tag_vac_2.p"
     ],
     "pol_3": [

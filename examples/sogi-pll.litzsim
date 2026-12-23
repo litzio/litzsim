@@ -1,5 +1,5 @@
 {
-  "version": 27,
+  "version": 28,
   "simulation": {
     "timeStep_s": 1e-05,
     "stopTime_s": 0.4
@@ -27,7 +27,10 @@
     },
     "MW1": {
       "type": "multiply",
-      "parameters": {}
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      }
     },
     "V1": {
       "type": "integrator",
@@ -39,7 +42,10 @@
     },
     "MW2": {
       "type": "multiply",
-      "parameters": {}
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      }
     },
     "V2": {
       "type": "integrator",
@@ -59,11 +65,17 @@
     },
     "MA": {
       "type": "multiply",
-      "parameters": {}
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      }
     },
     "MB": {
       "type": "multiply",
-      "parameters": {}
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      }
     },
     "PD": {
       "type": "sum",
@@ -152,7 +164,7 @@
     ],
     "d": [
       "D1.out",
-      "MW1.a"
+      "MW1.in1"
     ],
     "m1": [
       "MW1.out",
@@ -161,8 +173,8 @@
     "al": [
       "V1.out",
       "ERR.in2",
-      "MW2.a",
-      "MA.a"
+      "MW2.in1",
+      "MA.in1"
     ],
     "m2": [
       "MW2.out",
@@ -171,15 +183,15 @@
     "be": [
       "V2.out",
       "D1.in2",
-      "MB.a"
+      "MB.in1"
     ],
     "s": [
       "SINB.out",
-      "MB.b"
+      "MB.in2"
     ],
     "c": [
       "COSB.out",
-      "MA.b"
+      "MA.in2"
     ],
     "ma": [
       "MA.out",
@@ -203,8 +215,8 @@
     ],
     "w": [
       "WS.out",
-      "MW1.b",
-      "MW2.b",
+      "MW1.in2",
+      "MW2.in2",
       "TH.in",
       "Hz.in"
     ],

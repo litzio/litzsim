@@ -25,7 +25,7 @@ use wave::column;
 /// VDC / 2, so either error shows in the recorded switch voltages.
 fn bridge(control: Value, nets: Value) -> Value {
     let mut value = json!({
-        "version": 19,
+        "version": 28,
         "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
         "parts": {
             "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},
@@ -449,21 +449,20 @@ fn not_of_a_continuous_signal_cannot_drive_a_gate() {
 #[test]
 fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
     let mut value = comparator_bridge(constant(0.3), carrier(false));
-    for (id, part) in [
-        ("ZOH_CMP", "sampler"),
-        ("ZOH_NOT", "sampler"),
-        ("MUL", "multiply"),
-    ] {
-        value["parts"][id] = json!({"type": part, "parameters": {}, "record": {"output": true}});
+    for id in ["ZOH_CMP", "ZOH_NOT"] {
+        value["parts"][id] =
+            json!({"type": "sampler", "parameters": {}, "record": {"output": true}});
     }
+    value["parts"]["MUL"] = json!({"type": "multiply", "record": {"output": true},
+        "parameters": {"inputs": "**", "iconShape": "rectangular"}});
     // Samples at the comparator edges and between them.
     let soc = json!({"mode": "fixed", "frequency_Hz": 20.0 / PERIOD, "phase_deg": 0});
     value["parts"]["ZOH_CMP"]["parameters"]["soc"] = soc.clone();
     value["parts"]["ZOH_NOT"]["parameters"]["soc"] = soc;
     value["parts"]["THREE"] = constant(3.0);
     value["nets"]["high"] = json!(["CMP.out", "Q1.g", "NOT1.in", "ZOH_CMP.in"]);
-    value["nets"]["low"] = json!(["NOT1.out", "Q2.g", "ZOH_NOT.in", "MUL.a"]);
-    value["nets"]["three"] = json!(["THREE.out", "MUL.b"]);
+    value["nets"]["low"] = json!(["NOT1.out", "Q2.g", "ZOH_NOT.in", "MUL.in1"]);
+    value["nets"]["three"] = json!(["THREE.out", "MUL.in2"]);
     // PLECS Logical Operator NOT: only an exact zero is false.
     let levels = [-0.5, -0.0, 0.0, 1e-300, 1.0];
     for (k, level) in levels.into_iter().enumerate() {

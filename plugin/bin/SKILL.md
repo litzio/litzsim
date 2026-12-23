@@ -15,7 +15,7 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 
 빈 회로 파일은 `litzsim serve`의 표준 입력에 `{"op":"create","file":"circuit.litzsim"}`을 한 줄로 보내 만든다. 응답의 `revision`을 `apply`에 쓴다.
 
-더하기·빼기에는 `sum`, 곱하기에는 `multiply`, 나누기에는 `divide`, 상수배에는 `gain`을 먼저 쓴다. 제어 오차(지령 − 귀환)는 반드시 `sum`으로 만든다. 수식 블록으로 오차를 만들면 계단 응답·PI의 AC 스윕·튜닝이 루프를 찾지 못하므로(`missingSum`), `mathFunction`은 `(Vpeak*sin(x3)-x2)/x1`처럼 전용 블록으로 만들면 더 복잡해지는 식에 쓴다.
+더하기·빼기에는 `sum`, 곱하기와 나누기에는 `multiply`, 상수배에는 `gain`을 먼저 쓴다. `multiply`의 `inputs`에는 입력마다 `*`나 `/`를 순서대로 적는다. `**/`는 `in1×in2÷in3`이며, 나눗셈은 `{"op":"add","type":"multiply","inputs":"*/"}`로 추가한다. 제어 오차(지령 − 귀환)는 반드시 `sum`으로 만든다. 수식 블록으로 오차를 만들면 계단 응답·PI의 AC 스윕·튜닝이 루프를 찾지 못하므로(`missingSum`), `mathFunction`은 `(Vpeak*sin(x3)-x2)/x1`처럼 전용 블록으로 만들면 더 복잡해지는 식에 쓴다.
 
 새 PI와 적분기는 한계 없이(`min` `"-inf"`, `max` `"inf"`) 시작한다. 듀티나 주파수, 전류 지령을 내는 PI에는 `min`과 `max`를 뒤에서 쓸 수 있는 범위로 정한다. 정하지 않으면 PWM이 제한하는 동안에도 적분값이 계속 쌓인다.
 

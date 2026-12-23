@@ -329,7 +329,8 @@ function BlockClocks({ ui, fields, scope, disabled }) {
   </FieldGroup>;
 }
 
-function SumProperties({ ui, fields, scope, disabled }) {
+/** A block with one input for each symbol typed: the signs of a sum or the operators of a product. */
+function InputListProperties({ ui, fields, scope, disabled }) {
   const inputField = fields.find(field => field.name === "inputs");
   const shape = fields.find(field => field.name === "iconShape");
   const inputs = inputField.value;
@@ -411,7 +412,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     {parameters.length + arrays.length > 0 && <FieldGroup>
       {!compact && <h4 style={{ margin: 0 }}>값</h4>}
       {arrays.map(arrayField)}
-      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} fields={parameters} scope={scope} disabled={busy} />
+      {part.type === "sum" || part.type === "multiply" ? <InputListProperties key={fieldOwner} ui={ui} fields={parameters} scope={scope} disabled={busy} />
         : parameters.map(field => part.type === "sine" && field.name === "amplitude_V"
           ? <React.Fragment key={field.name}>
             {sineAmplitudeField(false, field)}

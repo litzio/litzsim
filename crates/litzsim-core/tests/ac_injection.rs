@@ -49,6 +49,7 @@ fn add_save_and_reopen_preserves_only_the_location() {
             definition: None,
             clock_inputs: Default::default(),
             kind: "acInjection".into(),
+            inputs: None,
             grid: Some([20, 20]),
         }],
     )
@@ -56,7 +57,7 @@ fn add_save_and_reopen_preserves_only_the_location() {
     .document;
     let bytes = added.to_bytes();
     let stored: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(stored["version"], 27);
+    assert_eq!(stored["version"], 28);
     assert_eq!(
         stored["parts"]["AC1"],
         json!({"type":"acInjection","parameters":{}})

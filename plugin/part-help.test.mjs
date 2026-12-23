@@ -8,7 +8,7 @@ import katex from "./vendor/katex/katex.min.cjs";
 // Kinds whose help is still to be written (#1025). Remove a kind when its help is added.
 const NOT_WRITTEN = [
   "abcToAlphaBeta", "acInjection", "alphaBetaToAbc", "ammeter", "capacitor", "carrier", "comparator", "constant",
-  "currentSensor", "dc", "digitalPwm", "diode", "divide", "dutyPwm", "gain", "ground", "idealTransformer",
+  "currentSensor", "dc", "digitalPwm", "diode", "dutyPwm", "gain", "ground", "idealTransformer",
   "inductor", "inputPort", "integrator", "label", "limiter", "mathFunction", "multiply", "nmos", "not", "outputPort",
   "pi", "port", "pwm", "ramp", "resistor", "sampler", "signalCurrent", "signalVoltage", "sine", "step", "subcircuit",
   "sum", "timedSwitch", "transferFunction", "variableResistor", "voltageProbe", "voltageSensor", "voltmeter",

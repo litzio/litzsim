@@ -803,6 +803,9 @@ export function subcircuitFailureText(failure) {
 export function expressionProblem(failure) {
   const clock = clockFailureText(failure);
   if (clock) return clock;
+  if (failure.reason === "inputOperators") {
+    return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
+  }
   if (failure.expression?.reason === "infinityNotAllowed") {
     return "inf는 PI·리미터와 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }

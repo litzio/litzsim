@@ -90,7 +90,7 @@ pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
         | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | MathFunction | AcInjection | Port | InputPort | OutputPort
         | Subcircuit => None,
     }
@@ -108,9 +108,9 @@ pub(crate) fn has_value_label(kind: PartKind) -> bool {
         // integrator from another. A variable resistor takes its value from a
         // signal and a block holds per-use overrides of its definition.
         Integrator | VariableResistor | Ground | Comparator | Voltmeter | Ammeter
-        | VoltageProbe | Label | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
-        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port
-        | InputPort | OutputPort | Subcircuit => false,
+        | VoltageProbe | Label | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => false,
     }
 }
 
@@ -127,10 +127,10 @@ pub(super) fn validate_state(
             Resistor | VariableResistor | Inductor | IdealTransformer | Ground | Diode | Nmos
             | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator
             | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor
-            | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
-            | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
-            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos
-            | Port | InputPort | OutputPort | Subcircuit => "",
+            | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+            | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+            | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => "",
         };
         let kind = kind.as_str();
         return Err(
@@ -540,10 +540,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
         | Capacitor | IdealTransformer | Ground | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm
         | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-        | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide | Atan2
-        | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler
-        | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection
-        | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
+        | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
+        | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin
+        | Cos | Port | InputPort | OutputPort | Subcircuit => None,
     };
     let convention = match kind {
         Sine => Some(
@@ -574,7 +574,9 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         SignalVoltage => Some("V(p) - V(n) = gain * in."),
         SignalCurrent => Some("I(p -> n) = gain * in."),
         Sin | Cos => Some("Input is in radians."),
-        Divide => Some("Output is num / den. An exact zero denominator is replaced with 1e-8."),
+        Multiply => Some(
+            "Each * or / in inputs adds a numbered signal input (in1, in2, ...), applied from left to right: ** is in1 * in2, */ is in1 / in2, **/ is in1 * in2 / in3, and a leading / is 1 / in1. | leaves an empty symbol slot. A positive integer multiplies that many inputs. A denominator of exactly zero is replaced with 1e-8.",
+        ),
         Atan2 => Some("Output is atan2(y, x) in radians."),
         AlphaBetaToDq | DqToAlphaBeta => {
             Some("theta is in radians. At theta = 0, cos aligns a with d and sin aligns a with q.")
@@ -596,8 +598,8 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         ),
         Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode | Nmos
         | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
-        | VoltageSensor | CurrentSensor | Constant | Multiply | AbcToAlphaBeta | AlphaBetaToAbc
-        | Gain | Limiter | AcInjection | Not => None,
+        | VoltageSensor | CurrentSensor | Constant | AbcToAlphaBeta | AlphaBetaToAbc | Gain
+        | Limiter | AcInjection | Not => None,
     };
     let output_recording = (matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc)
         || matches!(kind, Sine | Atan2))
