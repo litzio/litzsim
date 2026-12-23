@@ -80,7 +80,14 @@ fn points<T: Display>(points: &[[T; 2]]) -> String {
 
 fn stroke(svg: &mut String, stroke: &Stroke) -> fmt::Result {
     match stroke {
-        Stroke::Polyline { points: p } => writeln!(svg, r#"<polyline points="{}"/>"#, points(p)),
+        Stroke::Polyline { points: p, width } => {
+            write!(svg, r#"<polyline points="{}""#, points(p))?;
+            if let Some(width) = width {
+                write!(svg, r#" stroke-width="{width}""#)?;
+            }
+            svg.push_str("/>\n");
+            Ok(())
+        }
         Stroke::FilledTriangle { points: p } => {
             writeln!(svg, r#"<polygon points="{}" fill="{INK}"/>"#, points(p))
         }
@@ -106,13 +113,21 @@ fn stroke(svg: &mut String, stroke: &Stroke) -> fmt::Result {
         ),
         Stroke::Cubic {
             points: [a, b, c, d],
-        } => writeln!(
-            svg,
-            r#"<path d="M{},{}C{}"/>"#,
-            a[0],
-            a[1],
-            points(&[*b, *c, *d])
-        ),
+            round,
+        } => {
+            let cap = if *round {
+                r#" stroke-linecap="round""#
+            } else {
+                ""
+            };
+            writeln!(
+                svg,
+                r#"<path d="M{},{}C{}"{cap}/>"#,
+                a[0],
+                a[1],
+                points(&[*b, *c, *d])
+            )
+        }
     }
 }
 

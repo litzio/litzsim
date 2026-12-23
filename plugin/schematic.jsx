@@ -24,7 +24,7 @@ const join = points => points.map(([x, y]) => `${x},${y}`).join(" ");
 function Stroke({ stroke }) {
   switch (stroke.kind) {
     case "polyline":
-      return <polyline points={join(stroke.points)} fill="none" />;
+      return <polyline points={join(stroke.points)} strokeWidth={stroke.width} fill="none" />;
     case "filledTriangle":
       return <polygon points={join(stroke.points)} fill={INK} />;
     case "circle":
@@ -35,7 +35,7 @@ function Stroke({ stroke }) {
     }
     case "cubic": {
       const [a, b, c, d] = stroke.points;
-      return <path d={`M${a}C${b} ${c} ${d}`.replaceAll(",", " ")} fill="none" />;
+      return <path d={`M${a}C${b} ${c} ${d}`.replaceAll(",", " ")} strokeLinecap={stroke.round ? "round" : undefined} fill="none" />;
     }
     default:
       return null;

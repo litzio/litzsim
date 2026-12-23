@@ -13,7 +13,40 @@ type LocalPoint = [i32; 2];
 fn line(points: &[LocalPoint]) -> Stroke {
     Stroke::Polyline {
         points: points.to_vec(),
+        width: None,
     }
+}
+
+/// The ∫ of every integrator, crossed by a thin sawtooth when it wraps. The strokes undo
+/// the placement, so they stand upright like the text in other blocks.
+fn integral(placement: Placement, wraps: bool, bypassed: bool) -> Vec<Stroke> {
+    // A vertical through line would hide the stem of the ∫, so it moves to the left of the line.
+    let shift = if bypassed && placement.rotation.unwrap_or_default() % 180 != 0 {
+        -7.0
+    } else {
+        0.0
+    };
+    let [[a, b], [c, d]] = [[1, 0], [0, 1]].map(|axis| placement.orient(axis));
+    let curve = |points: [[f64; 2]; 4]| Stroke::Cubic {
+        points: points.map(|[x, y]| {
+            [[a, b], [c, d]].map(|[m, n]| f64::from(m) * (x + shift) + f64::from(n) * y)
+        }),
+        round: true,
+    };
+    let (top, bottom) = ([0.5, -7.5], [-0.5, 7.5]);
+    let mut strokes = vec![
+        curve([[5.5, -9.5], [4.5, -12.5], [1.0, -12.0], top]),
+        curve([top, top, bottom, bottom]),
+        curve([bottom, [-1.0, 12.0], [-4.5, 12.5], [-5.5, 9.5]]),
+    ];
+    if wraps {
+        let teeth = [[-13, -2], [-9, -5], [-9, 5], [9, -5], [9, 5], [13, 2]];
+        strokes.push(Stroke::Polyline {
+            points: teeth.map(|[x, y]| [a * x + b * y, c * x + d * y]).to_vec(),
+            width: Some(1),
+        });
+    }
+    strokes
 }
 
 /// A diode pointing up, centered on `[x, 0]`, `2 * half` tall.
@@ -244,7 +277,8 @@ fn transformer_strokes() -> Vec<Stroke> {
         let bulge = x - side * 12;
         strokes.push(line(&[p, [x, p[1]], [x, -24]]));
         strokes.extend([-24, -12, 0, 12].map(|y| Stroke::Cubic {
-            points: [[x, y], [bulge, y], [bulge, y + 12], [x, y + 12]],
+            points: [[x, y], [bulge, y], [bulge, y + 12], [x, y + 12]].map(|p| p.map(f64::from)),
+            round: false,
         }));
         strokes.push(line(&[[x, 24], [x, n[1]], n]));
         strokes.push(Stroke::Circle {
@@ -508,10 +542,12 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             if kind == Sine {
                 strokes.extend([
                     Stroke::Cubic {
-                        points: [[-14, 0], [-10, -15], [-5, -15], [0, 0]],
+                        points: [[-14.0, 0.0], [-10.0, -15.0], [-5.0, -15.0], [0.0, 0.0]],
+                        round: false,
                     },
                     Stroke::Cubic {
-                        points: [[0, 0], [5, 15], [10, 15], [14, 0]],
+                        points: [[0.0, 0.0], [5.0, 15.0], [10.0, 15.0], [14.0, 0.0]],
+                        round: false,
                     },
                 ]);
             }
@@ -534,9 +570,14 @@ fn local_bounds(stroke: &Stroke) -> Rect {
             .unwrap()
     }
     match stroke {
-        Stroke::Polyline { points: vertices } => points(vertices),
+        Stroke::Polyline {
+            points: vertices, ..
+        } => points(vertices),
         Stroke::FilledTriangle { points: vertices } => points(vertices),
-        Stroke::Cubic { points: vertices } => points(vertices),
+        Stroke::Cubic {
+            points: vertices, ..
+        } => points(&vertices.map(|p| p.map(|n| n.floor() as i32)))
+            .union(points(&vertices.map(|p| p.map(|n| n.ceil() as i32)))),
         Stroke::Circle {
             center: [x, y],
             radius: r,
@@ -985,6 +1026,13 @@ pub(super) fn geometry<'a>(
             line(&[[-14, 7], [-7, -7], [0, 7], [7, -7], [14, 7]])
         });
     }
+    if kind == Integrator {
+        strokes.extend(integral(
+            placement,
+            part.parameters["limitMode"] == "wrap",
+            part.bypass_pins.is_some(),
+        ));
+    }
     // Keep the full symbol footprint for routing and label placement.
     let local = strokes
         .iter()
@@ -1126,7 +1174,6 @@ pub(super) fn geometry<'a>(
         OutputPort => Some("O"),
         Pi => Some("PI"),
         Gain => Some("K"),
-        Integrator => Some("∫"),
         TransferFunction => Some("TF"),
         AcInjection => Some("+∿"),
         MathFunction => Some("f(x)"),
@@ -1141,7 +1188,7 @@ pub(super) fn geometry<'a>(
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Multiply | Sum | Sampler | Limiter | Not | Port | Subcircuit => None,
+        | Integrator | Multiply | Sum | Sampler | Limiter | Not | Port | Subcircuit => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
         at: if kind == Gain { at([-8, 0]) } else { center },

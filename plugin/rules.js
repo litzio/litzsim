@@ -804,15 +804,15 @@ export function expressionProblem(failure) {
   const clock = clockFailureText(failure);
   if (clock) return clock;
   if (failure.expression?.reason === "infinityNotAllowed") {
-    return "inf는 PI·리미터와 멈춤 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+    return "inf는 PI·리미터와 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
   if (failure.expression?.reason === "infinitySpelling") {
-    return "제한 없는 한계는 소문자 inf로 씁니다. PI·리미터와 멈춤 적분기의 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+    return "한계를 없애는 값은 소문자 inf로 씁니다. PI·리미터와 한계 동작이 제한인 적분기의 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
   if (failure.expression?.reason === "finiteLimitRequired") {
     const [limits] = /(?<=set ).+(?= to)/.exec(failure.message);
     const names = { min: "하한", max: "상한", "min and max": "하한과 상한" }[limits];
-    return `되감기에는 유한한 하한과 상한이 필요합니다. ${names}을 먼저 숫자로 바꾸세요.`;
+    return `순환에는 유한한 하한과 상한이 필요합니다. ${names}을 먼저 숫자로 바꾸세요.`;
   }
   const match = /^(.+) cannot use s-expression (\w+)$/.exec(failure.message);
   if (match) {

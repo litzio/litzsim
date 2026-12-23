@@ -12,7 +12,7 @@ test("a change reads like the circuit screen and never looks like no change", ()
     [{ kind: "parameter", id: "PI_V", key: "max", from: 1, to: "inf" }, "PI_V 상한 1 → inf"],
     [{ kind: "parameter", id: "PI_V", key: "min", from: "-inf", to: 0 }, "PI_V 하한 -inf → 0"],
     [{ kind: "parameter", id: "RAMP", key: "slope_per_s", from: 1, to: 2 }, "RAMP 기울기 1 → 2"],
-    [{ kind: "parameter", id: "INT", key: "limitMode", from: "clamp", to: "wrap" }, "INT 한계 동작 멈춤 → 되감기"],
+    [{ kind: "parameter", id: "INT", key: "limitMode", from: "clamp", to: "wrap" }, "INT 한계 동작 제한 (Clamp) → 순환 (Wrap)"],
     [{ kind: "parameter", id: "ZOH", key: "soc", from: { mode: "fixed", frequency_Hz: 1e4, phase_deg: 0 }, to: { mode: "onCenter", pwm: "PWM1" } },
       "ZOH 샘플링 시점 고정 주파수 · 10 kHz · 0 ° → PWM 켜짐 구간 중앙 · PWM1"],
     // A block's variable is named by its definition, not by a parameter of the catalog.

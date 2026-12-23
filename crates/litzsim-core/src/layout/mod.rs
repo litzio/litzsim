@@ -158,6 +158,9 @@ pub struct MeterMark<'a> {
 pub enum Stroke {
     Polyline {
         points: Vec<[i32; 2]>,
+        /// Line width when it differs from the usual 2 units.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        width: Option<u8>,
     },
     FilledTriangle {
         points: [[i32; 2]; 3],
@@ -172,7 +175,10 @@ pub enum Stroke {
         radii: [i32; 2],
     },
     Cubic {
-        points: [[i32; 2]; 4],
+        points: [[f64; 2]; 4],
+        /// Round line ends instead of square ones.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        round: bool,
     },
 }
 
