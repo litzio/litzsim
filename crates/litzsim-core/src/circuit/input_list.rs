@@ -108,6 +108,11 @@ impl InputList {
         }
     }
 
+    /// A rectangular sum that keeps the output row free since v29.
+    pub(crate) fn splits_sum(&self) -> bool {
+        !self.product && !self.round && self.slots.len().is_multiple_of(2)
+    }
+
     pub(crate) fn rows(&self) -> i32 {
         self.slots.len() as i32
     }

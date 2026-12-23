@@ -1107,9 +1107,9 @@ impl Document {
             .map_or(&circuit, |(numeric, _)| numeric)
             .validate()?;
         if upgraded_from.is_some_and(|version| version < 29) {
-            circuit.normalize();
-            if circuit.fit_moved_terminals()? {
-                projection = circuit.resolve()?;
+            circuit.free_moved_terminals();
+            if let Some((numeric, _)) = &mut projection {
+                numeric.free_moved_terminals();
             }
         }
         circuit.normalize_routes()?;

@@ -289,8 +289,11 @@ fn lead_direction(symbol: &Symbol<'_>, pin: Point) -> Point {
 struct Obstacle<'a> {
     target: Target,
     bounds: Rect,
-    symbol: Option<&'a str>,
+    symbol: Option<(&'a str, Point)>,
     terminal_face_is_clear: bool,
+    /// The input side of a rectangular sum with a blank output row. Its leads
+    /// are perpendicular to that side, though none sits in the middle.
+    split_input_face: bool,
 }
 
 /// Compute the schematic from the normalized document, in scene units.
@@ -348,6 +351,7 @@ fn prepare<'a>(
     let circuit = document.numeric().circuit();
     let clock_targets = circuit.clock_targets();
     let mut captions = Vec::new();
+    let mut split_sums = BTreeSet::new();
     for part in document.layout_parts() {
         let measurement = inspection
             .measurements
@@ -355,6 +359,13 @@ fn prepare<'a>(
             .map(|info| &info.measurement);
         let id = part.id;
         let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
+        if part
+            .input_list
+            .as_ref()
+            .is_some_and(|list| list.splits_sum())
+        {
+            split_sums.insert(id);
+        }
         let (mut symbol, labels) = symbols::geometry(part, measurement, connected);
         symbol.clock = circuit.clock_choices(id, &clock_targets);
         symbol.clock_inputs = circuit.block_clock_inputs(id, &clock_targets);
@@ -395,8 +406,9 @@ fn prepare<'a>(
         .map(|symbol| Obstacle {
             target: Target::new("symbol", symbol.id),
             bounds: symbol.bounds,
-            symbol: Some(symbol.id),
+            symbol: Some((symbol.id, symbol.center)),
             terminal_face_is_clear: symbol.kind != PartKind::Label,
+            split_input_face: split_sums.contains(symbol.id),
         })
         .collect();
     let mut fixed_turns = 0;

@@ -1453,6 +1453,7 @@ pub(super) fn place_labels<'a>(
                 bounds: label.bounds,
                 symbol: None,
                 terminal_face_is_clear: false,
+                split_input_face: false,
             });
             label
         })

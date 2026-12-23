@@ -329,7 +329,7 @@ impl Board<'_, '_> {
 
     fn allows_contact(&self, wire: Rect, axis: Axis, obstacle: &Obstacle, contact: Rect) -> bool {
         let Rect { min: a, max: b } = wire;
-        obstacle.symbol.is_some_and(|part| {
+        obstacle.symbol.is_some_and(|(part, center)| {
             let owns_pin = |at| {
                 self.pins
                     .get(&at)
@@ -341,15 +341,20 @@ impl Board<'_, '_> {
             {
                 return true;
             }
-            // A terminal face contains only the tips of its leads. Meeting
+            // The terminal face contains only the tip of its lead. Meeting
             // it tangentially lets opposing tips share a straight rail.
             let normal = if axis == Axis::Horizontal { 1 } else { 0 };
-            let face = a[normal];
+            let mut tip = center;
+            tip[normal] = a[normal];
             obstacle.terminal_face_is_clear
-                && (face == obstacle.bounds.min[normal] || face == obstacle.bounds.max[normal])
-                && self.pins.iter().any(|(at, pins)| {
-                    at[normal] == face && pins.iter().any(|(_, pin)| pin.part_id == part)
-                })
+                && (a[normal] == obstacle.bounds.min[normal]
+                    || a[normal] == obstacle.bounds.max[normal])
+                && (owns_pin(tip)
+                    || obstacle.split_input_face
+                        && self.pins.iter().any(|(at, pins)| {
+                            at[normal] == a[normal]
+                                && pins.iter().any(|(_, pin)| pin.part_id == part)
+                        }))
         })
     }
 

@@ -650,6 +650,47 @@ fn every_library_symbol_keeps_the_design_rules() {
     }
 }
 
+/// Transformer leads run along the edge of the symbol, so a wire between two
+/// terminals on that edge has to go around instead of over them.
+#[test]
+fn wires_never_run_over_transformer_leads() {
+    let mut circuit = json!({
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "parts": {"T": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}}},
+        "nets": {}, "layout": {}
+    });
+    let pins = PartKind::IdealTransformer.definition().pins;
+    for (i, a) in pins.iter().enumerate() {
+        for b in &pins[i + 1..] {
+            circuit["nets"] = json!({"n": [format!("T.{a}"), format!("T.{b}")]});
+            for rotation in [0, 90, 180, 270] {
+                for mirror in [None, Some("horizontal"), Some("vertical")] {
+                    let mut place = json!({"x": 0, "y": 0, "rotation": rotation});
+                    if let Some(mirror) = mirror {
+                        place["mirror"] = json!(mirror);
+                    }
+                    circuit["layout"]["T"] = place;
+                    let document = document(&circuit);
+                    let drawing = layout(&document);
+                    let case = format!("{a}-{b} {rotation} {mirror:?}");
+                    assert!(drawing.issues.is_empty(), "{case}: {:?}", drawing.issues);
+                    assert!(!drawing.segments.is_empty(), "{case}");
+                    let symbol = &drawing.symbols[0];
+                    for pin in drawing.pins.values() {
+                        let toward = lead_direction(symbol, pin.at);
+                        let inner = [0, 1].map(|k| pin.at[k] - toward[k].signum());
+                        for segment in &drawing.segments {
+                            let wire = Rect::between(segment.from, segment.to);
+                            let over = wire.intersection(Rect::point(inner));
+                            assert!(over.is_none(), "{case}: {:?}", pin.at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn transform_leads_and_labels_follow_all_orientations() {
     for (kind, id, pins) in [
