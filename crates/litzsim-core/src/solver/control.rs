@@ -2512,8 +2512,6 @@ impl<'a> Control<'a> {
         self.refresh_ticks();
     }
 
-    // Specialize the inner loop for each evaluation mode at its call site.
-    #[inline(always)]
     fn evaluate(
         &mut self,
         time: f64,
