@@ -147,6 +147,48 @@
       "record": {
         "output": true
       }
+    },
+    "Tag_w_1": {
+      "type": "label",
+      "parameters": {
+        "text": "w"
+      }
+    },
+    "Tag_w_2": {
+      "type": "label",
+      "parameters": {
+        "text": "w"
+      }
+    },
+    "Tag_w_3": {
+      "type": "label",
+      "parameters": {
+        "text": "w"
+      }
+    },
+    "Tag_alpha_1": {
+      "type": "label",
+      "parameters": {
+        "text": "alpha"
+      }
+    },
+    "Tag_alpha_2": {
+      "type": "label",
+      "parameters": {
+        "text": "alpha"
+      }
+    },
+    "Tag_beta_1": {
+      "type": "label",
+      "parameters": {
+        "text": "beta"
+      }
+    },
+    "Tag_beta_2": {
+      "type": "label",
+      "parameters": {
+        "text": "beta"
+      }
     }
   },
   "nets": {
@@ -174,7 +216,7 @@
       "V1.out",
       "ERR.in2",
       "MW2.in1",
-      "MA.in1"
+      "Tag_alpha_1.p"
     ],
     "m2": [
       "MW2.out",
@@ -183,7 +225,7 @@
     "be": [
       "V2.out",
       "D1.in2",
-      "MB.in1"
+      "Tag_beta_1.p"
     ],
     "s": [
       "SINB.out",
@@ -215,10 +257,9 @@
     ],
     "w": [
       "WS.out",
-      "MW1.in2",
-      "MW2.in2",
       "TH.in",
-      "Hz.in"
+      "Hz.in",
+      "Tag_w_1.p"
     ],
     "th": [
       "TH.out",
@@ -233,6 +274,22 @@
       "Grid.n",
       "U.n",
       "G.ref"
+    ],
+    "w_2": [
+      "MW1.in2",
+      "Tag_w_2.p"
+    ],
+    "w_3": [
+      "MW2.in2",
+      "Tag_w_3.p"
+    ],
+    "al_2": [
+      "MA.in1",
+      "Tag_alpha_2.p"
+    ],
+    "be_2": [
+      "MB.in1",
+      "Tag_beta_2.p"
     ]
   },
   "layout": {
@@ -242,79 +299,111 @@
     },
     "G": {
       "x": 0,
-      "y": 6
+      "y": 2
     },
     "U": {
-      "x": 7,
+      "x": 4,
       "y": 0
     },
     "ERR": {
-      "x": 14,
+      "x": 7,
       "y": 1
     },
     "K": {
-      "x": 20,
+      "x": 10,
       "y": 1
     },
     "D1": {
-      "x": 26,
+      "x": 13,
       "y": 2
     },
     "MW1": {
-      "x": 32,
+      "x": 17,
       "y": 3
     },
     "V1": {
-      "x": 38,
+      "x": 20,
       "y": 3
     },
     "MW2": {
-      "x": 44,
+      "x": 26,
       "y": 4
     },
     "V2": {
-      "x": 50,
+      "x": 29,
       "y": 4
     },
     "MA": {
-      "x": 38,
-      "y": 17
+      "x": 12,
+      "y": 10
     },
     "MB": {
-      "x": 50,
-      "y": 25
+      "x": 12,
+      "y": 14
     },
     "COSB": {
-      "x": 28,
-      "y": 18
+      "x": 8,
+      "y": 11
     },
     "SINB": {
-      "x": 28,
-      "y": 26
+      "x": 8,
+      "y": 15
     },
     "PD": {
-      "x": 57,
-      "y": 18
+      "x": 16,
+      "y": 12
     },
     "PIB": {
-      "x": 63,
-      "y": 18
+      "x": 19,
+      "y": 12
     },
     "WS": {
-      "x": 70,
-      "y": 19
+      "x": 24,
+      "y": 13
     },
     "W0": {
-      "x": 63,
-      "y": 25
+      "x": 21,
+      "y": 14
     },
     "TH": {
-      "x": 18,
-      "y": 22
+      "x": 3,
+      "y": 13
     },
     "Hz": {
-      "x": 77,
-      "y": 19
+      "x": 28,
+      "y": 13
+    },
+    "Tag_w_1": {
+      "x": 27,
+      "y": 10
+    },
+    "Tag_w_2": {
+      "x": 15,
+      "y": 3,
+      "mirror": "horizontal"
+    },
+    "Tag_w_3": {
+      "x": 24,
+      "y": 4,
+      "mirror": "horizontal"
+    },
+    "Tag_alpha_1": {
+      "x": 23,
+      "y": 0
+    },
+    "Tag_alpha_2": {
+      "x": 10,
+      "y": 8,
+      "mirror": "horizontal"
+    },
+    "Tag_beta_1": {
+      "x": 32,
+      "y": 3
+    },
+    "Tag_beta_2": {
+      "x": 10,
+      "y": 12,
+      "mirror": "horizontal"
     }
   }
 }

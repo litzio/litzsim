@@ -775,19 +775,21 @@
   "layout": {
     "Demand": {
       "x": 15,
-      "y": 0
+      "y": 0,
+      "rotation": 180
     },
     "Ground": {
-      "x": 9,
-      "y": 5
+      "x": 6,
+      "y": 3
     },
     "Link": {
-      "x": 9,
+      "x": 6,
       "y": 0
     },
     "Load": {
-      "x": 21,
-      "y": 0
+      "x": 11,
+      "y": 0,
+      "mirror": "horizontal"
     },
     "X1": {
       "x": 0,

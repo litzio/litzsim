@@ -16,8 +16,8 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
     let example = include_bytes!("../../../../examples/control-signals-labels.litzsim");
     let original = Document::from_bytes(example).unwrap();
     let drawing = layout(&original);
-    assert_eq!(drawing.pins["STEP_FROM.p"].at, [256, 0]);
-    assert_eq!(drawing.pins["STEP_TO.p"].at, [224, 64]);
+    assert_eq!(drawing.pins["STEP_FROM.p"].at, [160, -64]);
+    assert_eq!(drawing.pins["STEP_TO.p"].at, [160, 32]);
     assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
     for (net, from, to) in [
         ("step", "STEP1.out", "STEP_FROM.p"),
@@ -1178,7 +1178,7 @@ fn examples_are_connected_clear_and_deterministic() {
                 let [x, y] = pin.at;
                 assert!(
                     result.segments.iter().any(|wire| {
-                        wire.net_id == "theta"
+                        Some(wire.net_id) == pin.net_id
                             && [wire.from, wire.to].contains(&pin.at)
                             && wire.from[0] == x
                             && wire.to[0] == x
@@ -1317,15 +1317,15 @@ fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
     fixture.as_object_mut().unwrap().remove("routes");
     let doc = document(&fixture);
     for (id, x, net, pins, column) in [
-        ("QAh", 14, "qAh", ["QAh.s", "Dah.n"], 12),
-        ("QBh", 24, "qBh", ["QBh.s", "Dbh.n"], 26),
+        ("QAh", 13, "qAh", ["QAh.s", "Dah.n"], 11),
+        ("QBh", 23, "qBh", ["QBh.s", "Dbh.n"], 25),
     ] {
         let moved = apply(
             &doc,
             &doc.revision(),
             &[Operation::Move {
                 id: id.into(),
-                grid: [x, -1],
+                grid: [x, -2],
             }],
         )
         .unwrap()
@@ -1340,8 +1340,8 @@ fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
         let insert = Operation::InsertInBranch {
             kind: "ammeter".into(),
             terminals: pins.map(str::to_owned),
-            from: scene([column, 0]),
-            to: scene([column, 6]),
+            from: scene([column, -1]),
+            to: scene([column, 4]),
         };
         let metered = apply(&moved, &moved.revision(), &[insert])
             .unwrap()
@@ -3033,36 +3033,11 @@ fn findings_name_the_terminals_and_measure_of_each_kind() {
     );
 }
 
-/// Every drawing the plugin ships follows the placement rules. The drawings
-/// still to be rearranged (#1043) may not get worse; remove them once clean.
+/// Every drawing the plugin ships follows the placement rules.
 #[test]
 fn examples_follow_the_placement_rules() {
-    let known = BTreeMap::from([
-        ("buck-ac-sweep", 3),
-        ("buck-analog-pi", 1),
-        ("buck-s-variables", 1),
-        ("buck-transfer-function", 1),
-        ("buck-voltage-loop", 2),
-        ("clarke-park", 7),
-        ("cllc-stage/CLLC", 2),
-        ("cllc-switch/CLLC", 2),
-        ("clllc-current-loop", 2),
-        ("control-signals", 2),
-        ("control-signals-labels", 1),
-        ("integrator-oscillator", 2),
-        ("obc-switch/CLLC", 2),
-        ("obc-switch/PFC", 18),
-        ("pfc", 2),
-        ("pfc-cllc-system/CLLC", 2),
-        ("pfc-dq-average", 3),
-        ("pfc-dq-switch", 3),
-        ("pfc-dq-switch/PFC", 18),
-        ("sogi-pll", 11),
-        ("synchronous-buck", 1),
-        ("three-phase-dq", 1),
-    ]);
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
-    let mut worse = Vec::new();
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path
@@ -3080,10 +3055,10 @@ fn examples_follow_the_placement_rules() {
         for (sheet, id) in sheets {
             let scoped = id.map(|id| file.scoped(id).unwrap());
             let findings = layout(scoped.as_ref().unwrap_or(&file)).quality.findings;
-            if findings.len() > known.get(sheet.as_str()).copied().unwrap_or(0) {
-                worse.push(format!("{sheet} {}: {}", findings.len(), json!(findings)));
+            if !findings.is_empty() {
+                found.push(format!("{sheet} {}: {}", findings.len(), json!(findings)));
             }
         }
     }
-    assert!(worse.is_empty(), "{}", worse.join("\n"));
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

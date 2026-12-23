@@ -12,8 +12,17 @@
     "position": ["Position.out", "Acceleration.in"]
   },
   "layout": {
-    "Acceleration": {"x": 0, "y": 0},
-    "Velocity": {"x": 6, "y": 0},
-    "Position": {"x": 12, "y": 0}
+    "Acceleration": {
+      "x": 0,
+      "y": 0
+    },
+    "Velocity": {
+      "x": 4,
+      "y": 0
+    },
+    "Position": {
+      "x": 8,
+      "y": 0
+    }
   }
 }

@@ -2143,19 +2143,21 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         // Compare revisions against today's circuit with the legacy drawing.
         let mut reference: Value = serde_json::from_slice(current).unwrap();
         let legacy: Value = serde_json::from_slice(old).unwrap();
-        let restore_bends = |sheet: &mut Value, prior: &Value| {
-            // Fixed routes came with v21.
-            if version < 21 && sheet.as_object_mut().unwrap().remove("routes").is_some() {
-                sheet["bends"] = prior["bends"].clone();
+        let restore_drawing = |sheet: &mut Value, prior: &Value| {
+            for key in ["layout", "bends", "routes"] {
+                sheet.as_object_mut().unwrap().remove(key);
+                if let Some(drawing) = prior.get(key) {
+                    sheet[key] = drawing.clone();
+                }
             }
         };
-        restore_bends(&mut reference, &legacy);
+        restore_drawing(&mut reference, &legacy);
         if let Some(defs) = reference
             .get_mut("subcircuits")
             .and_then(Value::as_object_mut)
         {
             for (name, body) in defs {
-                restore_bends(body, &legacy["subcircuits"][name]);
+                restore_drawing(body, &legacy["subcircuits"][name]);
                 // The v17 CLLC used literal component values. Migration does not
                 // introduce the shared variables in today's example.
                 if let Some(vars) = body.as_object_mut().unwrap().remove("variables") {
