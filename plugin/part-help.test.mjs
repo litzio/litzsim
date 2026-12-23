@@ -5,19 +5,10 @@ import { call, root } from "./fixtures.mjs";
 import { PART_HELP, helpPins, tileTitle } from "./part-help.js";
 import katex from "./vendor/katex/katex.min.cjs";
 
-// Kinds whose help is still to be written (#1025). Remove a kind when its help is added.
-const NOT_WRITTEN = [
-  "ammeter", "capacitor", "dc", "diode", "ground", "idealTransformer", "inductor", "inputPort", "label", "nmos",
-  "outputPort", "port", "resistor", "signalCurrent", "signalVoltage", "sine", "subcircuit", "timedSwitch",
-  "variableResistor", "voltageProbe", "voltmeter",
-];
-
-test("every core part and terminal has help or is listed as not written", async () => {
+test("every core part and terminal has help", async () => {
   const { parts } = await call("parts");
-  const written = Object.keys(PART_HELP);
-  assert.deepEqual(written.filter(type => NOT_WRITTEN.includes(type)), [], "help exists, so remove it from NOT_WRITTEN");
-  assert.deepEqual([...written, ...NOT_WRITTEN].sort(), parts.map(part => part.type).sort());
-  for (const info of parts.filter(part => written.includes(part.type))) {
+  assert.deepEqual(Object.keys(PART_HELP).sort(), parts.map(part => part.type).sort());
+  for (const info of parts) {
     const { type } = info;
     const help = PART_HELP[type];
     const shown = helpPins(help, info).flatMap(([, pins]) => pins.map(pin => pin.name));
@@ -52,7 +43,8 @@ test("help and the library tooltip show the core's units and terminal directions
   }
   const title = tileTitle({ type: "sin", label: "사인 (sin)" }, catalog.sin);
   assert.match(title, /^사인 \(sin\)\n입력 각도의 사인을 출력합니다\.\n입력 in: 각도 \[rad\]\n.*배치$/);
-  assert.equal(tileTitle({ type: "resistor", label: "저항" }, catalog.resistor), "저항 — 누르면 빈 자리에, 끌면 놓은 자리에 배치");
+  assert.match(tileTitle({ type: "variableResistor", label: "가변저항" }, catalog.variableResistor), /\n입력 r: .+ \[Ω\]\n/);
+  assert.match(tileTitle({ type: "subcircuit", definition: "Stage", label: "Stage" }, catalog.subcircuit), /^Stage\n.+\n.*배치$/, "a definition keeps its own name");
 });
 
 test("every core terminal falls in a named group and a conditional one says when it is there", async () => {

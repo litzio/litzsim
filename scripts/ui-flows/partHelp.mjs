@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { button, start } from "../ui-actions.mjs";
+import { button, start, submit } from "../ui-actions.mjs";
 
 export const feature = "블록 도움말";
 export const expected = "타일 툴팁·타일과 도면의 우클릭 메뉴·속성의 ?가 도움말을 열고, 1366×768에서 스크롤 없이 속성 칸과 소자 글자를 가리지 않으며, 다른 소자 선택·되돌리기·탭 전환 뒤에 남지 않으며, 입력하던 값은 그대로 있다";
@@ -48,18 +48,9 @@ export async function run(page, work, log, expect, evidence) {
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
   await expect(canvas.locator("[data-part]"), "도움말만 보고 배치하지 않음").toHaveCount(0);
-  await button(page, "저항 R").click({ button: "right" });
-  await expect(menuHelp, "도움말이 없는 타일의 메뉴").toHaveCount(0);
   log("ok tile");
 
   await place("저항 R", "R1");
-  await expect(button(panel, "삭제")).toBeVisible();
-  await expect(question, "도움말이 없는 블록의 단추").toHaveCount(0);
-  await part("R1").click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "삭제 (Delete)" })).toBeVisible();
-  await expect(menuHelp, "도움말이 없는 블록의 메뉴").toHaveCount(0);
-  await page.keyboard.press("Escape");
-
   await place("사인 (sin)", "SIN1");
   await expect(canvas.getByText("rad", { exact: true })).toBeVisible();
   await question.click();
@@ -166,9 +157,11 @@ export async function run(page, work, log, expect, evidence) {
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
 
-  // The longest of the control blocks still fit without scrolling.
+  // The longest helps still fit without scrolling.
   for (const [name, id, type] of [["전류 센서", "CS1", "currentSensor"], ["곱셈", "MUL1", "multiply"], ["적분기", "INT1", "integrator"],
-    ["PI 제어기", "PI1", "pi"], ["전달함수", "TF1", "transferFunction"], ["디지털 PWM", "DPWM1", "digitalPwm"]]) {
+    ["PI 제어기", "PI1", "pi"], ["전달함수", "TF1", "transferFunction"], ["디지털 PWM", "DPWM1", "digitalPwm"],
+    ["N채널 MOSFET M", "Q1", "nmos"], ["다이오드 D", "D1", "diode"], ["이상 변압기", "T1", "idealTransformer"],
+    ["사인 전압원 S", "V1", "sine"], ["신호 입력 전류원", "I1", "signalCurrent"]]) {
     await place(name, id);
     await question.click();
     await expect(help).toHaveAttribute("data-part-help", type);
@@ -176,8 +169,24 @@ export async function run(page, work, log, expect, evidence) {
     await page.keyboard.press("Escape");
     await expect(help).toHaveCount(0);
   }
+  log("ok long helps");
+
+  // A subcircuit block has no drawing of its type and no terminals of its own to list.
+  await part("R1").click();
+  await part("R1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
+  const naming = page.getByRole("dialog", { name: "서브회로로 만들기" });
+  await submit(naming.getByRole("textbox", { name: "정의 이름" }), "Load");
+  await naming.waitFor({ state: "hidden" });
+  await part("X1").click();
+  await question.click();
+  await expect(help).toHaveAttribute("data-part-help", "subcircuit");
+  await expect(help.locator("[data-help-pin]")).toHaveCount(0);
+  await besidePanel("subcircuit");
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Load")).toHaveAttribute("title", /^Load\n.+\n.*배치$/);
   await part("AB2DQ1").click();
-  log("ok control blocks");
+  log("ok subcircuit");
 
   await button(page, "색상 모드: 라이트").click();
   await question.click();
@@ -195,5 +204,5 @@ export async function run(page, work, log, expect, evidence) {
     if (await theme.getAttribute("aria-label") !== "색상 모드: 라이트") await theme.click();
     await expect(theme).toHaveAccessibleName("색상 모드: 라이트", { timeout: 500 });
   }).toPass();
-  return "SIN1·PSPWM1·AB2DQ1과 제어 블록 6종 도움말 확인";
+  return "SIN1·PSPWM1·AB2DQ1, 긴 도움말 11종과 서브회로 확인";
 }
