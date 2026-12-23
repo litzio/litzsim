@@ -6135,6 +6135,7 @@ fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
     let nets = &mut buck["nets"];
     nets.as_object_mut().unwrap().remove("feedback");
     nets["voltage_sense"] = json!(["VS.out", "ERR.in2"]);
+    nets.as_object_mut().unwrap().remove("voltage_sense_2");
     nets["error"] = json!(["ERR.out", "INJ.in"]);
     nets["injected"] = json!(["INJ.out", "PI.in"]);
     for step in [None, Some(0.0000995)] {
@@ -7723,6 +7724,10 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     }
     auto["nets"].as_object_mut().unwrap().remove("injected");
     auto["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    auto["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("voltage_sense_2");
     std::fs::write(&file, auto.to_string()).unwrap();
     let plant = sweep(&["--block", "PI", "--output", "VC_V", "--reference", "PI_out"]);
     assert_eq!(plant["settings"]["mode"], "transfer");

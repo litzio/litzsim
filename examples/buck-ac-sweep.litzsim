@@ -93,6 +93,30 @@
       "record": {
         "output": true
       }
+    },
+    "Tag_vout_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "Tag_vout_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "Tag_gate_1": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "Tag_gate_2": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
     }
   },
   "nets": {
@@ -102,7 +126,7 @@
     ],
     "gate": [
       "PWM.out",
-      "Q1.g"
+      "Tag_gate_1.p"
     ],
     "sw": [
       "Q1.s",
@@ -129,7 +153,10 @@
       "REF.out",
       "ERR.in1"
     ],
-    "voltage_sense": ["VS.out", "INJ.in"],
+    "voltage_sense": [
+      "VS.out",
+      "Tag_vout_1.p"
+    ],
     "injected": ["INJ.out", "ZOH_V.in"],
     "feedback": [
       "ZOH_V.out",
@@ -142,6 +169,14 @@
     "duty": [
       "PI.out",
       "PWM.duty"
+    ],
+    "gate_2": [
+      "Q1.g",
+      "Tag_gate_2.p"
+    ],
+    "voltage_sense_2": [
+      "INJ.in",
+      "Tag_vout_2.p"
     ]
   },
   "layout": {
@@ -155,7 +190,7 @@
       "rotation": 270
     },
     "PWM": {
-      "x": 9,
+      "x": 15,
       "y": 10
     },
     "D1": {
@@ -184,16 +219,16 @@
       "y": 7
     },
     "REF": {
-      "x": 0,
+      "x": 6,
       "y": 10
     },
     "INJ": {
-      "x": 9,
+      "x": 15,
       "y": 13,
       "rotation": 180
     },
     "ZOH_V": {
-      "x": 6,
+      "x": 12,
       "y": 13,
       "rotation": 180
     },
@@ -202,12 +237,29 @@
       "y": 4
     },
     "ERR": {
-      "x": 3,
+      "x": 9,
       "y": 10
     },
     "PI": {
-      "x": 6,
+      "x": 12,
       "y": 10
+    },
+    "Tag_vout_1": {
+      "x": 33,
+      "y": 3
+    },
+    "Tag_vout_2": {
+      "x": 17,
+      "y": 12
+    },
+    "Tag_gate_1": {
+      "x": 17,
+      "y": 9
+    },
+    "Tag_gate_2": {
+      "x": 10,
+      "y": 3,
+      "mirror": "horizontal"
     }
   },
   "routes": {
