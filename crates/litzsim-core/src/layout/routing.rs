@@ -299,6 +299,21 @@ impl Board<'_, '_> {
             .is_some_and(|leads| !leads.contains(&axis))
     }
 
+    // Bends of a finished tree as drawn: a corner between terminals, or a
+    // wire that ends on a terminal across its lead. A rail that runs
+    // straight over the tip of a terminal does not bend there.
+    fn bends(&self, tree: &Tree) -> usize {
+        tree.iter()
+            .filter(|&(&point, neighbors)| match self.leads.get(&point) {
+                Some(leads) => {
+                    let across = |next: &&Point| !leads.contains(&Axis::between(point, **next));
+                    neighbors.iter().filter(across).count() == 1
+                }
+                None => neighbors.len() == 2 && straight_axis(point, neighbors).is_none(),
+            })
+            .count()
+    }
+
     fn allows_node(&self, net: &str, point: Point, endpoint: bool) -> bool {
         if let Some(pins) = self.pins.get(&point)
             && (!endpoint || pins.iter().any(|(_, pin)| pin.net_id != Some(net)))
@@ -524,8 +539,15 @@ pub(super) fn route<'a>(
     }
     let fixed_wires = board.wires.clone();
     let fixed_jumps = jumps.len();
-    let (mut routes, failed_after_rail) =
-        first_pass(&mut board, document, pins, &leads, jumps, fixed, true);
+    let (mut routes, failed_after_rail) = first_pass(
+        &mut board,
+        document,
+        pins,
+        &leads,
+        jumps,
+        fixed,
+        Some(signal_nets),
+    );
     // A rail can close off a later net. Compare complete drawings on a
     // clean board so the fallback has exactly the original search space.
     if failed_after_rail {
@@ -538,7 +560,7 @@ pub(super) fn route<'a>(
             &leads,
             &mut plain_jumps,
             fixed,
-            false,
+            None,
         );
         let score = |routes: &Routes, crossings| {
             let failures: usize = routes.values().map(|(_, r)| r.failures.len()).sum();
@@ -629,7 +651,8 @@ fn first_pass<'a>(
     leads: &BTreeMap<&str, Axis>,
     jumps: &mut Vec<Jump<'a>>,
     fixed: &BTreeMap<String, RouteTree>,
-    allow_rails: bool,
+    // The signal nets when tees and rails may be compared.
+    rails: Option<&BTreeSet<&str>>,
 ) -> (Routes<'a>, bool) {
     let mut routes = BTreeMap::new();
     let mut used_rail = false;
@@ -647,7 +670,7 @@ fn first_pass<'a>(
 
         let mut route = grow(board, document, pins, leads, net, &ids);
         failed_after_rail |= used_rail && !route.failures.is_empty();
-        if allow_rails
+        if rails.is_some()
             && route.automatic()
             && route.turns > 0
             && let &[a, b, c] = ids.as_slice()
@@ -658,27 +681,41 @@ fn first_pass<'a>(
             route = tee;
         }
         // Compare the rail and sheet orders before occupying any channel.
-        // Keep the rail order for the single retry even if it loses here.
-        if allow_rails
+        if let Some(signals) = rails
             && board.extra_left.get() > 0
-            && ids.len() >= 4
             && route.automatic()
             && route.turns > 0
         {
-            let rail = rail_order(&ids, pins, leads);
+            let power = !signals.contains(net.as_str());
+            let rail = rail_order(&ids, pins, leads, power);
             if rail != ids {
-                ids = rail;
+                // The order every net compares is kept for the single
+                // retry even if it loses here. One that only a power net
+                // compares has to win first.
+                let retried = !power || rail == rail_order(&ids, pins, leads, false);
                 board.optional = true;
-                let aligned = grow(board, document, pins, leads, net, &ids);
+                let aligned = grow(board, document, pins, leads, net, &rail);
                 board.optional = false;
-                if aligned.failures.is_empty()
-                    && (aligned.turns, aligned.length) < (route.turns, route.length)
-                    && aligned.length
-                        <= route.length + BEND_LENGTH * (route.turns - aligned.turns) as i64
-                    && aligned.crossings <= route.crossings
-                {
+                // A power wire that ends on a terminal across its lead
+                // looks bent there, so a rail one row away may replace it.
+                let bends = |route: &Routed| {
+                    if power {
+                        board.bends(&route.tree)
+                    } else {
+                        route.turns
+                    }
+                };
+                let (before, after) = (bends(&route), bends(&aligned));
+                let adopted = aligned.failures.is_empty()
+                    && (after, aligned.length) < (before, route.length)
+                    && aligned.length <= route.length + BEND_LENGTH * (before - after) as i64
+                    && aligned.crossings <= route.crossings;
+                if adopted {
                     used_rail = true;
                     route = aligned;
+                }
+                if adopted || retried {
+                    ids = rail;
                 }
             }
         }
@@ -701,18 +738,27 @@ fn rail_order<'a>(
     ids: &[&'a String],
     pins: &BTreeMap<String, Pin>,
     leads: &BTreeMap<&str, Axis>,
+    power: bool,
 ) -> Vec<&'a String> {
     let mut rail = ids.to_vec();
+    let anchor = ids
+        .iter()
+        .find(|id| leads.get(id.as_str()) == Some(&Axis::Horizontal));
     // Only consider a rail when some terminals share a row or column.
-    if ids
-        .windows(2)
-        .all(|pair| pins[pair[0]].at[1] != pins[pair[1]].at[1])
-        && ids
-            .iter()
-            .map(|id| pins[*id].at[0])
-            .collect::<BTreeSet<_>>()
-            .len()
-            == ids.len()
+    // A port or series part also gives a power rail its row when the
+    // parts hanging from it are not aligned, and three terminals are
+    // enough there. Signal nets need four.
+    if ids.len() < if power { 3 } else { 4 }
+        || !(power && anchor.is_some())
+            && ids
+                .windows(2)
+                .all(|pair| pins[pair[0]].at[1] != pins[pair[1]].at[1])
+            && ids
+                .iter()
+                .map(|id| pins[*id].at[0])
+                .collect::<BTreeSet<_>>()
+                .len()
+                == ids.len()
     {
         return rail;
     }
@@ -720,10 +766,7 @@ fn rail_order<'a>(
     let right = ids.iter().map(|id| pins[*id].at[0]).max().unwrap();
     let height = pins[*ids.last().unwrap()].at[1] - pins[ids[0]].at[1];
     // Stable sorts retain the original sheet order on ties.
-    if let Some(anchor) = ids
-        .iter()
-        .find(|id| leads.get(id.as_str()) == Some(&Axis::Horizontal))
-    {
+    if let Some(anchor) = anchor {
         // Extend the lead along its row before attaching the farthest branch.
         let [x, y] = pins[*anchor].at;
         rail.sort_by_key(|id| {

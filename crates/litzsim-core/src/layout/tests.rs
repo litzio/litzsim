@@ -971,6 +971,83 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
     );
 }
 
+#[test]
+fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
+    let wires = |parts: Value, places: Value, terminals: Value| {
+        let fixture = json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": {"return": terminals}, "layout": places
+        });
+        let document = document(&fixture);
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        check_geometry(&document, &result);
+        let mut wires: Vec<_> = result
+            .segments
+            .iter()
+            .map(|wire| Rect::between(wire.from, wire.to))
+            .map(|wire| [wire.min, wire.max])
+            .collect();
+        wires.sort_unstable();
+        wires
+    };
+    let capacitor =
+        json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}});
+    let hanging = json!({
+        "C1": capacitor, "C2": capacitor,
+        "R1": {"type":"resistor","parameters":{"resistance_ohm":1}}
+    });
+    let terminals = json!(["C1.n", "C2.n", "R1.p"]);
+    // Two shunt capacitors end one row above a series resistor. The rail
+    // stays on the resistor's row instead of first joining the capacitors.
+    assert_eq!(
+        wires(
+            hanging.clone(),
+            json!({"C1":{"x":3,"y":2},"C2":{"x":6,"y":2},"R1":{"x":9,"y":4}}),
+            terminals.clone()
+        ),
+        [
+            [[96, 96], [96, 128]],
+            [[96, 128], [192, 128]],
+            [[192, 96], [192, 128]],
+            [[192, 128], [256, 128]],
+        ]
+    );
+    // Moving one capacitor up a row leaves the rail where it was.
+    assert_eq!(
+        wires(
+            hanging,
+            json!({"C1":{"x":3,"y":2},"C2":{"x":6,"y":1},"R1":{"x":9,"y":4}}),
+            terminals
+        ),
+        [
+            [[96, 96], [96, 128]],
+            [[96, 128], [192, 128]],
+            [[192, 64], [192, 128]],
+            [[192, 128], [256, 128]],
+        ]
+    );
+    // A ground below the source: the rail takes the row between them
+    // rather than leaving the capacitor sideways from the source's tip.
+    assert_eq!(
+        wires(
+            json!({
+                "V1": {"type":"dc","parameters":{"voltage_V":1}},
+                "C1": capacitor,
+                "GND": {"type":"ground","parameters":{}}
+            }),
+            json!({"V1":{"x":0,"y":2},"C1":{"x":5,"y":2},"GND":{"x":0,"y":6}}),
+            json!(["V1.n", "C1.n", "GND.ref"])
+        ),
+        [
+            [[0, 96], [0, 128]],
+            [[0, 128], [0, 160]],
+            [[0, 128], [160, 128]],
+            [[160, 96], [160, 128]],
+        ]
+    );
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
