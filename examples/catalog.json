@@ -147,7 +147,7 @@
     "file": "sogi-pll.litzsim",
     "title": "단상 SOGI-PLL의 위상 추적",
     "category": "제어·변환",
-    "description": "50 Hz에서 시작해 51 Hz 사인 전압에 동기화합니다. Hz의 추정 주파수와 TH의 0 ~ 2π 되감기, PD의 위상 오차를 비교해 보세요."
+    "description": "50 Hz에서 시작해 51 Hz 사인 전압에 동기화합니다. Hz의 추정 주파수와 TH가 0 ~ 2π를 순환하는 모습, PD의 위상 오차를 비교해 보세요."
   },
   {
     "file": "integrator-oscillator.litzsim",

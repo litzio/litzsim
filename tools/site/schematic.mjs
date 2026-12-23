@@ -8,7 +8,7 @@ const escape = text => String(text).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<"
 
 function stroke(item) {
   switch (item.kind) {
-    case "polyline": return `<polyline points="${join(item.points)}"/>`;
+    case "polyline": return `<polyline points="${join(item.points)}"${item.width ? ` stroke-width="${item.width}"` : ""}/>`;
     case "filledTriangle": return `<polygon class="f" points="${join(item.points)}"/>`;
     case "circle": return `<circle${item.filled ? ' class="f"' : ""} cx="${item.center[0]}" cy="${item.center[1]}" r="${item.radius}"/>`;
     case "upperArc": {
@@ -17,7 +17,7 @@ function stroke(item) {
     }
     case "cubic": {
       const [a, b, c, d] = item.points;
-      return `<path d="M${a.join(" ")}C${b.join(" ")} ${c.join(" ")} ${d.join(" ")}"/>`;
+      return `<path d="M${a.join(" ")}C${b.join(" ")} ${c.join(" ")} ${d.join(" ")}"${item.round ? ' stroke-linecap="round"' : ""}/>`;
     }
     default: throw new Error(`Unknown stroke kind: ${item.kind}`);
   }
