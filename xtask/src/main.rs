@@ -194,6 +194,17 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::copy(source.join(file), output.join(file))?;
         files.push(file.to_owned());
     }
+    // The Host installs only the skill folder for the assistant, so the drawings that the
+    // placement rules name as models travel inside it.
+    fs::create_dir_all(bin.join("examples"))?;
+    for name in ["buck", "buck-dual-loop", "obc-fast", "pfc-stage"] {
+        let file = format!("bin/examples/{name}.litzsim");
+        fs::copy(
+            root.join(format!("examples/{name}.litzsim")),
+            output.join(&file),
+        )?;
+        files.push(file);
+    }
     fs::copy(executable, bin.join("litzsim.exe"))?;
     // The executable writes this font into the schematics it exports and the editor draws the
     // sheet with it. Its license travels with it.

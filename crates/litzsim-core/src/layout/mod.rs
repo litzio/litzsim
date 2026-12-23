@@ -1,3 +1,4 @@
+mod findings;
 mod quality;
 mod routing;
 mod symbols;
@@ -8,6 +9,7 @@ use crate::circuit::{
     BlockClockInput, ClockChoices, Document, Error, LabelWarning, PartKind, PartState,
     RecordQuantity,
 };
+pub use findings::Finding;
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
 pub(crate) use routing::junction::junction_routes;
@@ -323,7 +325,7 @@ pub fn layout_with_routes<'a>(
 ) -> Result<Layout<'a>, Error> {
     let (mut result, obstacles, fixed_turns) = prepare(document, routes)?;
     let bend_count = routing::route(document, &obstacles, &mut result, routes) + fixed_turns;
-    result.quality = LayoutQuality::summarize(&result, bend_count);
+    result.quality = LayoutQuality::summarize(document, &result, bend_count);
     Ok(result)
 }
 
