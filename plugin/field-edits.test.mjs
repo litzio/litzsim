@@ -78,7 +78,7 @@ test("only labels, the three meters and the three subcircuit ports open a name p
   for (const type of ["label", "voltageProbe", "voltmeter", "ammeter", "port", "inputPort", "outputPort"]) {
     assert.equal(opensNamePopover(type), true, type);
   }
-  for (const type of ["resistor", "comparator", "multiply", "divide", "ground", "transferFunction", "subcircuit"]) {
+  for (const type of ["resistor", "comparator", "multiply", "ground", "transferFunction", "subcircuit"]) {
     assert.equal(opensNamePopover(type), false, type);
   }
 });
@@ -292,7 +292,7 @@ test("a numeric blur queued before selection changes still applies to the origin
 });
 
 for (const [name, key, initial, submitted, accepted, newer] of [
-  ["SumProperties", "inputs", "|+-", "|++", "|++", "|--"],
+  ["InputListProperties", "inputs", "|+-", "|++", "|++", "|--"],
   ["ArrayField", "coefficients", [1, 2], "3, 4", [3, 4], "5, 6"],
 ]) {
   test(`${name} keeps a newer draft after its own response and clears an error after an external value change`, async () => {

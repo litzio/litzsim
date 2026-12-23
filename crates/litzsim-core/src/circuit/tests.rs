@@ -105,7 +105,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 27);
+    assert_eq!(stored["version"], 28);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -225,7 +225,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 27"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 28"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -715,14 +715,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 28] {
-        let bytes = rc.replacen(r#""version": 27"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 29] {
+        let bytes = rc.replacen(r#""version": 28"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v27)")
+            format!("unsupported circuit version: {version} (supported: v17–v28)")
         );
     }
     for (old, new, id, reason) in [
@@ -765,6 +765,7 @@ fn new_parts_take_short_designators_and_skip_used_numbers() {
     let add = |kind: &str| Operation::Add {
         definition: None,
         clock_inputs: BTreeMap::new(),
+        inputs: None,
         kind: kind.into(),
         grid: None,
     };
@@ -832,6 +833,7 @@ fn builds_archived_buck_topology_using_only_apply() {
         ops.push(Operation::Add {
             definition: None,
             clock_inputs: BTreeMap::new(),
+            inputs: None,
             kind: part.kind.to_string(),
             grid: Some([pos.x, pos.y]),
         });
@@ -1506,6 +1508,7 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
             Operation::Add {
                 definition: None,
                 clock_inputs: BTreeMap::new(),
+                inputs: None,
                 kind: "voltageProbe".into(),
                 grid: Some([11, 2]),
             },
@@ -1922,6 +1925,22 @@ fn replacement_succeeds_after_a_reader_releases_its_handle() {
     assert!(!staged.0.exists());
 }
 
+#[test]
+fn an_unreadable_snapshot_leaves_the_file_unchanged() {
+    let folder = SaveTestDirectory::new("unreadable-snapshot");
+    let path = folder.0.join("circuit.litzsim");
+    fs::write(&path, RC).unwrap();
+    let divide = include_str!("../../../../tests/fixtures/v27/divide.litzsim");
+    for snapshot in [
+        divide.replacen("DIV1.den", "DIV1.b", 1),
+        divide.replacen("\"version\": 27", "\"version\": 28", 1),
+    ] {
+        let error = save_snapshot(&path, snapshot.as_bytes(), &revision(RC)).unwrap_err();
+        assert_eq!(error.code, "invalidCircuit");
+        assert_eq!(fs::read(&path).unwrap(), RC);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_replacement_checks_for_changes_before_retrying() {
@@ -2064,6 +2083,7 @@ fn receipt_reports_voltage_sources_newly_shorted_by_the_edit() {
         &[Operation::Add {
             definition: None,
             clock_inputs: BTreeMap::new(),
+            inputs: None,
             kind: "pwm".into(),
             grid: None,
         }],
@@ -2168,6 +2188,7 @@ fn receipt_distinguishes_new_parts_from_surviving_parts_with_reused_ids() {
     let add_resistor = || Operation::Add {
         definition: None,
         clock_inputs: BTreeMap::new(),
+        inputs: None,
         kind: "resistor".into(),
         grid: None,
     };
@@ -2265,6 +2286,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
         &[Operation::Add {
             definition: None,
             clock_inputs: BTreeMap::new(),
+            inputs: None,
             kind: "transferFunction".into(),
             grid: Some([0, 0]),
         }],
@@ -2403,7 +2425,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 27);
+    assert_eq!(stored["version"], 28);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2466,7 +2488,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 27);
+    assert_eq!(stored["version"], 28);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2607,7 +2629,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 27);
+    assert_eq!(stored["version"], 28);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -3699,7 +3721,7 @@ fn fixed_fragment_uses_local_indices_and_only_keeps_whole_trees() {
     };
     let paste = |f: &Value| route_batch(&d, json!([{"op":"paste","fragment":f,"grid":[30,10]}]));
     let mut full = fragment(&["C1", "V1", "D1", "GND", "VC", "R1"]);
-    assert_eq!(full["version"], 2);
+    assert_eq!(full["version"], 4);
     let pasted = paste(&full);
     let net = &pasted.receipt.route_changes[0].net_id;
     let tree = &pasted.document.0.routes[net];

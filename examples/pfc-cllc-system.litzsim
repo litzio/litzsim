@@ -1,5 +1,5 @@
 {
-  "version": 27,
+  "version": 28,
   "subcircuits": {
     "CLLC": {
       "source": {
@@ -2126,7 +2126,10 @@
         },
         "Iref": {
           "type": "multiply",
-          "parameters": {},
+          "parameters": {
+            "inputs": "**",
+            "iconShape": "rectangular"
+          },
           "record": {
             "output": true
           }
@@ -2323,7 +2326,7 @@
         ],
         "conductance": [
           "G.out",
-          "Iref.b"
+          "Iref.in2"
         ],
         "feedforward": [
           "Feed.out",
@@ -2340,7 +2343,7 @@
         "pol": [
           "Cmp3H_inner.minus",
           "Cmp3L_inner.plus",
-          "Iref.a",
+          "Iref.in1",
           "Feed.in",
           "pol.p"
         ],
@@ -2900,7 +2903,7 @@
             "Cmp3H_inner.minus": 6,
             "Cmp3L_inner.plus": 12,
             "Feed.in": 10,
-            "Iref.a": 8,
+            "Iref.in1": 8,
             "pol.p": 0
           }
         },

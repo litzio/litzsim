@@ -1,0 +1,18 @@
+{
+  "version": 27,
+  "simulation": {"timeStep_s": 0.00001, "stopTime_s": 0.0001},
+  "parts": {
+    "NUM": {"type": "constant", "parameters": {"value": 1}},
+    "DEN": {"type": "step", "parameters": {"stepTime_s": 0.00005, "before": 1, "after": 0}, "record": {"output": true}},
+    "DIV1": {"type": "divide", "parameters": {}, "record": {"output": true}}
+  },
+  "nets": {
+    "numerator": ["NUM.out", "DIV1.num"],
+    "denominator": ["DEN.out", "DIV1.den"]
+  },
+  "layout": {
+    "NUM": {"x": 5, "y": -2},
+    "DEN": {"x": 5, "y": 2},
+    "DIV1": {"x": 10, "y": 1}
+  }
+}

@@ -45,8 +45,7 @@ const CONTROL_LABELS = {
   constant: "상수 지령",
   step: "계단 지령",
   ramp: "램프 지령",
-  multiply: "곱셈",
-  divide: "나눗셈",
+  multiply: "곱셈·나눗셈",
   acInjection: "AC 주입",
   mathFunction: "수식",
   sin: "사인 (sin)",
@@ -72,6 +71,17 @@ const CONTROL_LABELS = {
   timedSwitch: "시간 스위치",
 };
 
+// One block type offered as two tiles, which differ only in the operators a new block starts with.
+const TILES = {
+  multiply: [
+    { type: "multiply", label: "곱셈" },
+    { id: "divide", type: "multiply", inputs: "*/", label: "나눗셈" },
+  ],
+};
+
+/** The name of a library tile that is not a subcircuit definition: its type unless it has its own. */
+export const tileId = part => part.id ?? part.type;
+
 const CONTROL_SUBGROUPS = [
   { id: "control:sensors", label: "센서", kinds: ["voltageSensor", "currentSensor"] },
   { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp", "acInjection"] },
@@ -82,10 +92,10 @@ const CONTROL_SUBGROUPS = [
 ];
 
 function controlSubgroups(parts) {
-  const remaining = new Map(parts.map(part => [part.type, part]));
+  const remaining = new Map(parts.map(part => [tileId(part), part]));
   const subgroups = CONTROL_SUBGROUPS.map(({ id, label, kinds }) => {
-    const entries = kinds.map(type => remaining.get(type)).filter(Boolean);
-    for (const type of kinds) remaining.delete(type);
+    const entries = kinds.map(id => remaining.get(id)).filter(Boolean);
+    for (const id of kinds) remaining.delete(id);
     return { id, label, parts: entries };
   });
   subgroups.push({ id: "control:other", label: "기타", parts: [...remaining.values()] });
@@ -127,7 +137,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds, definitions,
   const trimmed = query.trim();
   const search = trimmed.toLowerCase();
   const categories = CATEGORIES.map(group => {
-    const parts = [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))];
+    const parts = [...group.parts, ...(coreKinds[group.id] ?? []).flatMap(type => TILES[type] ?? { type, label: partLabel(type) })];
     return group.id === "control" ? { ...group, parts, subgroups: controlSubgroups(parts) } : { ...group, parts };
   });
   if (scope) categories.unshift({ id: "ports", label: "포트",
@@ -140,7 +150,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds, definitions,
     const subgroupLabels = new Map(group.subgroups?.flatMap(subgroup =>
       subgroup.parts.map(part => [part, subgroup.label])));
     const parts = group.parts.filter(part => [
-      part.label, part.type, part.key ?? "", group.label, subgroupLabels.get(part) ?? "",
+      part.label, tileId(part), part.key ?? "", group.label, subgroupLabels.get(part) ?? "",
     ].some(text => matches(text.toLowerCase())));
     if (!group.subgroups) return { ...group, parts };
     const matching = new Set(parts);

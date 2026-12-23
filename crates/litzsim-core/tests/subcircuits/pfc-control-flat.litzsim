@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 28,
   "simulation": {
     "timeStep_s": 1e-06,
     "stopTime_s": 0.02,
@@ -172,7 +172,10 @@
     },
     "X1_Iref": {
       "type": "multiply",
-      "parameters": {},
+      "parameters": {
+        "inputs": "**",
+        "iconShape": "rectangular"
+      },
       "record": {
         "output": true
       }
@@ -350,7 +353,7 @@
       "Vs.out",
       "X1_Cmp3H_inner.minus",
       "X1_Cmp3L_inner.plus",
-      "X1_Iref.a",
+      "X1_Iref.in1",
       "X1_Feed.in"
     ],
     "sw1": [
@@ -465,7 +468,7 @@
     ],
     "X1_conductance": [
       "X1_G.out",
-      "X1_Iref.b"
+      "X1_Iref.in2"
     ],
     "resistance": [
       "Rstep.out",

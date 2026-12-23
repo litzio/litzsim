@@ -933,6 +933,20 @@ fn inspect_reply(
     Ok(response)
 }
 
+/// A library entry to preview: a part type, or a type with the inputs it is
+/// added with, under the entry's own name.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum LibraryTile {
+    Kind(String),
+    Preset {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+        inputs: String,
+    },
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request<'a> {
@@ -941,7 +955,7 @@ struct Request<'a> {
     part_id: Option<&'a str>,
     part_ids: Option<Vec<String>>,
     name: Option<&'a str>,
-    types: Option<Vec<String>>,
+    types: Option<Vec<LibraryTile>>,
     text: Option<String>,
     grid: Option<[i32; 2]>,
     /// The caller's label for the file, to tell another file's fragment apart.
@@ -1238,14 +1252,19 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let blank = Document::new();
             let revision = blank.revision();
             let mut previews = serde_json::Map::new();
-            for kind in required(request.types, "types")? {
+            for tile in required(request.types, "types")? {
+                let (name, kind, inputs) = match tile {
+                    LibraryTile::Kind(kind) => (kind.clone(), kind, None),
+                    LibraryTile::Preset { id, kind, inputs } => (id, kind, Some(inputs)),
+                };
                 let edited = circuit::apply(
                     &blank,
                     &revision,
                     &[Operation::Add {
-                        kind: kind.clone(),
+                        kind,
                         definition: None,
                         clock_inputs: Default::default(),
+                        inputs,
                         grid: Some([0, 0]),
                     }],
                 )
@@ -1260,7 +1279,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     })
                     .collect();
                 previews.insert(
-                    kind,
+                    name,
                     json!({ "symbol": layout.symbols[0], "labels": labels }),
                 );
             }

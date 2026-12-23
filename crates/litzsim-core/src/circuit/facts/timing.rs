@@ -31,7 +31,7 @@ fn clock_role(part: &Part) -> ClockRole {
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier
             | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
-            | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+            | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
             | DqToAlphaBeta | Gain | Limiter | MathFunction | AcInjection | Not | Sin | Cos | Port
             | InputPort | OutputPort | Subcircuit,
         )
@@ -340,7 +340,7 @@ pub(crate) fn switching_rate(id: &str, part: &Part) -> Result<Option<Rate>, Erro
         Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Comparator
         | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
-        | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
         | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
         | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
         | OutputPort | Subcircuit => None,

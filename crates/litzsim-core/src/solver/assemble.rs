@@ -98,10 +98,10 @@ pub(super) fn assemble<'a>(
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
             | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-            | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
-            | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
-            | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-            | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
+            | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
+            | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
+            | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not
+            | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
         }
     }
     for (id, part) in &circuit.parts {

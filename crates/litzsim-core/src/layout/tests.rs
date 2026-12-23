@@ -289,6 +289,85 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 }
 
 #[test]
+fn product_slots_and_operator_marks_follow_the_inputs() {
+    let mut circuit = json!({
+        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "parts": {"MUL": {"type": "multiply", "parameters": {}}},
+        "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
+    });
+    for (inputs, shape, positions, divisions) in [
+        // Two rectangular inputs keep the output row free, as before v28.
+        ("**", "rectangular", vec![[-32, -32], [-32, 32]], 0),
+        ("*/", "rectangular", vec![[-32, -32], [-32, 32]], 1),
+        (
+            "/*/",
+            "rectangular",
+            vec![[-32, -32], [-32, 0], [-32, 32]],
+            2,
+        ),
+        ("*|/", "rectangular", vec![[-32, -32], [-32, 32]], 1),
+        ("|**", "round", vec![[-32, 0], [0, 32]], 0),
+        ("|*/", "round", vec![[-32, 0], [0, 32]], 1),
+        ("3", "round", vec![[0, -32], [-32, 0], [0, 32]], 0),
+    ] {
+        circuit["parts"]["MUL"]["parameters"] = json!({"inputs": inputs, "iconShape": shape});
+        for rotation in [0, 90, 180, 270] {
+            circuit["layout"]["MUL"]["rotation"] = json!(rotation);
+            let document = document(&circuit);
+            let drawing = layout(&document);
+            check_geometry(&document, &drawing);
+            assert!(drawing.issues.is_empty(), "{inputs}: {:?}", drawing.issues);
+            assert_eq!(drawing.pins.len(), positions.len() + 1);
+            if rotation == 0 {
+                assert_eq!(drawing.pins["MUL.out"].at, [32, 0]);
+                for (index, at) in positions.iter().enumerate() {
+                    let pin = &drawing.pins[&format!("MUL.in{}", index + 1)];
+                    assert_eq!(pin.at, *at, "{inputs}");
+                }
+            }
+            let strokes = &drawing.symbols[0].strokes;
+            let dots: Vec<_> = strokes
+                .iter()
+                .filter_map(|stroke| match stroke {
+                    Stroke::Circle {
+                        center,
+                        filled: true,
+                        ..
+                    } => Some(*center),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dots.len(), 2 * divisions, "{inputs}");
+            // One dot stands above the other in every orientation. Strokes are
+            // local: a quarter turn draws the local x axis upright.
+            let upright = usize::from(rotation % 180 == 0);
+            for pair in dots.chunks(2) {
+                let gap = [0, 1].map(|axis: usize| (pair[0][axis] - pair[1][axis]).abs());
+                assert_eq!(gap[upright], 10, "{inputs} at {rotation}°");
+                assert_eq!(gap[1 - upright], 0, "{inputs} at {rotation}°");
+            }
+            // Only a block that divides marks its inputs; otherwise one × is
+            // in the middle.
+            let crosses = strokes
+                .iter()
+                .filter(|stroke| {
+                    matches!(stroke, Stroke::Polyline { points, .. } if points.len() == 2
+                        && points[0][0] != points[1][0] && points[0][1] != points[1][1])
+                })
+                .count();
+            let multiplied = positions.len() - divisions;
+            assert_eq!(crosses, 2 * if divisions == 0 { 1 } else { multiplied });
+        }
+    }
+    for inputs in ["", "|", "0", "*+", "x", "1.5"] {
+        circuit["parts"]["MUL"]["parameters"]["inputs"] = json!(inputs);
+        let error = Document::from_bytes(circuit.to_string().as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("MUL"));
+        assert_eq!(error.reason, Some("inputOperators"));
+    }
+}
+
+#[test]
 fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
     let document =
         Document::from_bytes(include_bytes!("../../../../examples/buck-probe.litzsim")).unwrap();
@@ -451,6 +530,7 @@ fn every_library_symbol_keeps_the_design_rules() {
         let add = Operation::Add {
             definition: None,
             clock_inputs: Default::default(),
+            inputs: None,
             kind: kind.into(),
             grid: Some([0, 0]),
         };
@@ -707,6 +787,7 @@ fn symbols_list_the_clock_modes_and_references_validation_accepts() {
     let add = Operation::Add {
         definition: None,
         clock_inputs: Default::default(),
+        inputs: None,
         kind: "sampler".into(),
         grid: Some([0, 0]),
     };

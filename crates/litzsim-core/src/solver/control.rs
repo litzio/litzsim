@@ -115,8 +115,8 @@ pub(super) enum Equation {
         signed: bool,
     },
     Sum(Vec<f64>),
-    Multiply,
-    Divide,
+    /// Whether each input divides, in terminal order.
+    Product(Vec<bool>),
     MathFunction(Box<ScalarEvaluator>),
     Injection(Tone),
     Sin,
@@ -235,9 +235,14 @@ impl Equation {
                     final_value,
                 }
             }
-            Sum => Self::Sum(part.sum().expect("validated sum").signs().collect()),
-            Multiply => Self::Multiply,
-            Divide => Self::Divide,
+            Sum => Self::Sum(part.input_list().expect("validated sum").signs().collect()),
+            Multiply => Self::Product(
+                part.input_list()
+                    .expect("validated multiply")
+                    .operators()
+                    .map(|operator| operator == b'/')
+                    .collect(),
+            ),
             Sin => Self::Sin,
             Cos => Self::Cos,
             Atan2 => Self::Atan2,
@@ -348,8 +353,7 @@ impl Equation {
     fn is_combinational(&self) -> bool {
         matches!(
             self,
-            Self::Multiply
-                | Self::Divide
+            Self::Product(_)
                 | Self::Injection(_)
                 | Self::MathFunction(_)
                 | Self::Sin
@@ -379,15 +383,25 @@ impl Equation {
                 let first = terms.next().expect("sum has at least one input");
                 terms.fold(first, |total, term| total + term)
             }
-            Self::Multiply => input(0) * input(1),
-            Self::Divide => {
-                let denominator = input(1);
-                input(0)
-                    / if denominator == 0.0 {
-                        1e-8
+            Self::Product(divides) => {
+                let denominator = |index| match input(index) {
+                    0.0 => 1e-8,
+                    value => value,
+                };
+                // Apply the operators in order. Collecting the denominators
+                // first would change the last bits of the result.
+                let first = if divides[0] {
+                    1.0 / denominator(0)
+                } else {
+                    input(0)
+                };
+                (1..divides.len()).fold(first, |result, index| {
+                    if divides[index] {
+                        result / denominator(index)
                     } else {
-                        denominator
+                        result * input(index)
                     }
+                })
             }
             Self::MathFunction(expression) => expression
                 .evaluate(time, input)
@@ -1067,8 +1081,8 @@ impl<'a> Control<'a> {
                 Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
                 | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
                 | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Divide
-                | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
+                | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
                 | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
                 | OutputPort | Subcircuit => {}
             }
@@ -1119,9 +1133,9 @@ impl<'a> Control<'a> {
                     Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground
                     | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
                     | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-                    | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
-                    | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
-                    | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                    | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
+                    | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
+                    | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
                     | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
                     | OutputPort | Subcircuit => continue,
                 }
@@ -1577,8 +1591,7 @@ impl<'a> Control<'a> {
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }
                 | Equation::TransferFunction(_)
-                | Equation::Multiply
-                | Equation::Divide
+                | Equation::Product(_)
                 | Equation::MathFunction(_)
                 | Equation::Injection(_)
                 | Equation::Sin
@@ -2954,7 +2967,12 @@ impl<'a> Control<'a> {
             .iter()
             .enumerate()
             .filter_map(|(i, block)| {
-                matches!(block.equation, Equation::Divide | Equation::MathFunction(_)).then_some(i)
+                match &block.equation {
+                    Equation::Product(divides) => divides.contains(&true),
+                    Equation::MathFunction(_) => true,
+                    _ => false,
+                }
+                .then_some(i)
             })
             .collect()
     }
@@ -2970,7 +2988,14 @@ impl<'a> Control<'a> {
         let block = &self.blocks[index];
         let input = |pin: usize| self.values[block.inputs[pin]];
         let action = match &block.equation {
-            Equation::Divide if input(1) == 0.0 => "used 1e-8 as denominator",
+            Equation::Product(divides)
+                if divides
+                    .iter()
+                    .enumerate()
+                    .any(|(pin, &divides)| divides && input(pin) == 0.0) =>
+            {
+                "used 1e-8 as denominator"
+            }
             Equation::MathFunction(expression)
                 if self.values[index] == 0.0
                     && matches!(expression.evaluate(time, input), Ok(None)) =>
@@ -3273,8 +3298,7 @@ fn check_isr_inputs(
             Equation::Sum(_)
             | Equation::Gain(_)
             | Equation::Limiter { .. }
-            | Equation::Multiply
-            | Equation::Divide
+            | Equation::Product(_)
             | Equation::MathFunction(_)
             | Equation::Sin
             | Equation::Cos

@@ -1,17 +1,19 @@
 use super::clock_ref;
 use super::connections::{label_name, read_text};
 use super::library::unlimited;
+use super::migration::OldProducts;
 use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
-    Caption, Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
-    RecordQuantity, SampleTiming, Sum, choice_parameter, numeric_parameter, part_definition,
+    Caption, Circuit, Document, Error, InputList, IntegrationMethod, Mirror, Part, PartState,
+    Placement, RecordQuantity, SampleTiming, choice_parameter, numeric_parameter, part_definition,
     transfer,
 };
 use crate::circuit::PartKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod batch;
@@ -60,6 +62,10 @@ pub enum Operation {
             deserialize_with = "super::unique_map"
         )]
         clock_inputs: BTreeMap<String, String>,
+        /// The operators a `multiply` block starts with, such as `*/` for a
+        /// division. New blocks multiply two inputs when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inputs: Option<String>,
         #[serde(default)]
         grid: Option<[i32; 2]>,
     },
@@ -383,7 +389,9 @@ struct FragmentPart {
 }
 
 impl Fragment {
-    const VERSION: u32 = 3;
+    /// v4 numbers the inputs of multiply blocks. Earlier fragments can hold the
+    /// separate multiply and divide blocks of a v27 circuit.
+    const VERSION: u32 = 4;
 
     /// Label the file the parts were copied from, so that pasting them in
     /// another file cannot follow an unrelated PWM of the same name.
@@ -405,6 +413,34 @@ impl Fragment {
                 })
                 .map(move |reference| (id.as_str(), reference))
         })
+    }
+
+    /// The fragment in today's version, checked against what its own could hold.
+    fn upgraded(&self) -> Result<Cow<'_, Self>, Error> {
+        let supported = match self.version {
+            1 => self.routes.is_empty() && self.partial_nets.is_empty() && self.origin.is_none(),
+            2 => self.origin.is_none(),
+            3 => true,
+            Self::VERSION => return Ok(Cow::Borrowed(self)),
+            _ => false,
+        };
+        if !supported {
+            return Err(Error::invalid(
+                "fragment",
+                "unsupported circuit fragment version",
+            ));
+        }
+        let mut fragment = self.clone();
+        fragment.version = Self::VERSION;
+        let parts = fragment.parts.iter_mut();
+        let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
+        for terminal in fragment.nets.iter_mut().flatten() {
+            old.rename(terminal)?;
+        }
+        for route in fragment.routes.values_mut() {
+            old.rename_keys(&mut route.pins)?;
+        }
+        Ok(Cow::Owned(fragment))
     }
 
     pub fn from_text(text: &str) -> Result<Self, Error> {
@@ -463,16 +499,7 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
     }
     let mut fragment = Fragment {
         format: FragmentFormat::Circuit,
-        version: if parts
-            .values()
-            .any(|entry: &FragmentPart| !entry.part.clock_inputs.is_empty())
-        {
-            Fragment::VERSION
-        } else if routes.is_empty() && partial_nets.is_empty() {
-            1
-        } else {
-            2
-        },
+        version: Fragment::VERSION,
         origin: None,
         routes,
         partial_nets,
@@ -480,7 +507,6 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
         nets,
     };
     if fragment.outside_clocks().next().is_some() {
-        fragment.version = Fragment::VERSION;
         fragment.origin = Some(FragmentOrigin {
             document_id: None,
             definition: circuit.scope.as_ref().map(|scope| scope.name.clone()),
@@ -597,6 +623,7 @@ pub fn operation_schema() -> Value {
         [{"op":"disconnect","pin":"Q1.g"},{"op":"connect","a":"PWM.out","b":"Q1.g","viaGrid":[[7,4],[7,3]]}],
         [{"op":"clearNetRoute","netId":"Duty1"}],
         [{"op":"removeVariable", "name":"unused"}],
+        [{"op":"add", "type":"multiply", "inputs":"**/", "grid":[8,5]}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
         [{"op":"rotateGroup", "ids":["PI_I", "PI_V"]}],
         [{"op":"mirrorGroup", "ids":["PI_I", "PI_V"], "axis":"horizontal"}],
@@ -651,18 +678,21 @@ pub fn operation_schema() -> Value {
                 kind: "sin".into(),
                 definition: None,
                 clock_inputs: BTreeMap::new(),
+                inputs: None,
                 grid: Some([3, 3]),
             },
             Operation::Add {
                 kind: "cos".into(),
                 definition: None,
                 clock_inputs: BTreeMap::new(),
+                inputs: None,
                 grid: Some([3, 7]),
             },
             Operation::Add {
                 kind: "atan2".into(),
                 definition: None,
                 clock_inputs: BTreeMap::new(),
+                inputs: None,
                 grid: Some([8, 5]),
             },
             Operation::Connect {
@@ -686,6 +716,7 @@ pub fn operation_schema() -> Value {
                 kind: "not".into(),
                 definition: None,
                 clock_inputs: BTreeMap::new(),
+                inputs: None,
                 grid: Some([13, 15]),
             },
             Operation::Disconnect { pin: "Q2.g".into() },
@@ -1694,6 +1725,7 @@ impl Circuit {
                 kind,
                 definition: block_definition,
                 clock_inputs,
+                inputs,
                 grid,
             } => {
                 let definition =
@@ -1719,6 +1751,13 @@ impl Circuit {
                 };
                 let id = next_id(definition.id_prefix, &self.parts);
                 let mut parameters = definition.new_parameters(&id);
+                if let Some(inputs) = inputs {
+                    if definition.kind != PartKind::Multiply {
+                        return Err(Error::invalid(kind, "inputs is only for multiply parts"));
+                    }
+                    parameters.insert("inputs".into(), inputs.as_str().into());
+                    InputList::read(definition.kind, &id, &parameters)?;
+                }
                 if definition.kind == PartKind::Label {
                     let text = (0..)
                         .map(|suffix| {
@@ -1849,13 +1888,13 @@ impl Circuit {
                 let value = if is_label {
                     read_text(id, Some(value))?;
                     value.clone()
-                } else if part.kind.known() == Some(PartKind::Sum) {
+                } else if let Some(list) = part.input_list() {
                     let mut parameters = part.parameters.clone();
                     parameters.insert(key.clone(), value.clone());
-                    let revised = Sum::read(id, &parameters)?;
+                    let revised = InputList::read(part.kind(), id, &parameters)?;
                     if key == "inputs" {
-                        let before = part.sum().expect("validated sum").signs().count();
-                        let after = revised.signs().count();
+                        let before = list.operators().count();
+                        let after = revised.operators().count();
                         self.shrink_inputs(id, before, after)?;
                     }
                     value.clone()
@@ -2061,21 +2100,7 @@ impl Circuit {
         index: usize,
         notices: &mut Vec<Notice>,
     ) -> Result<Vec<String>, Error> {
-        let supported = match fragment.version {
-            1 => {
-                fragment.routes.is_empty()
-                    && fragment.partial_nets.is_empty()
-                    && fragment.origin.is_none()
-            }
-            2 => fragment.origin.is_none(),
-            version => version == Fragment::VERSION,
-        };
-        if !supported {
-            return Err(Error::invalid(
-                "fragment",
-                "unsupported circuit fragment version",
-            ));
-        }
+        let fragment = &*fragment.upgraded()?;
         let left = fragment.parts.values().map(|part| part.placement.x).min();
         let top = fragment.parts.values().map(|part| part.placement.y).min();
         let (Some(left), Some(top)) = (left, top) else {

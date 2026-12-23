@@ -9,7 +9,7 @@ import { clockTargetName } from "./clock-inputs.js";
 const LABELS = {
   ...PARAMETER_LABELS,
   ...Object.fromEntries(Object.entries(CHOICES).map(([key, [label]]) => [key, label])),
-  inputs: "입력 부호",
+  inputs: "입력",
   soc: "샘플링 시점",
   sampleClock: "갱신 시점",
   timeStep_s: "해석 간격",

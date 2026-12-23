@@ -11,7 +11,7 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   hangulToKeys, plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf, tileId } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
@@ -22,7 +22,7 @@ import {
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
-import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+import { commonValueFields, definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
 
 test("only yielded routes get a band and a scoped count in the status hint", () => {
   const clear = { scope: null, netId: "input", before: "fixed", after: "auto" };
@@ -634,17 +634,22 @@ test("library search retries Korean keyboard input and unfinished syllables afte
 test("every searchable library tile uses the same geometry as placing that part", async () => {
   const blank = await call("new");
   const layout = await call("layout", { document: blank.document });
-  const types = libraryCategories(layout).flatMap(group => group.parts.map(part => part.type));
-  const { previews } = await call("librarySymbols", { types });
-  assert.deepEqual(Object.keys(previews).sort(), [...types].sort());
-  for (const type of types) {
-    const { layout: placed } = await apply(blank, [{ op: "add", type, grid: [0, 0] }]);
-    assert.ok(previews[type].symbol.strokes.length, type);
-    assert.deepEqual(previews[type].symbol, placed.symbols[0], type);
-    assert.deepEqual(previews[type].labels,
-      placed.labels.filter(label => label.terminalId || type === "label"), type);
+  const tiles = libraryCategories(layout).flatMap(group => group.parts);
+  const { previews } = await call("librarySymbols", {
+    types: tiles.map(({ id, type, inputs }) => id ? { id, type, inputs } : type),
+  });
+  assert.deepEqual(Object.keys(previews).sort(), tiles.map(tileId).sort());
+  for (const tile of tiles) {
+    const { type, inputs } = tile, id = tileId(tile);
+    const { layout: placed } = await apply(blank, [{ op: "add", type, inputs, grid: [0, 0] }]);
+    assert.ok(previews[id].symbol.strokes.length, id);
+    assert.deepEqual(previews[id].symbol, placed.symbols[0], id);
+    assert.deepEqual(previews[id].labels,
+      placed.labels.filter(label => label.terminalId || type === "label"), id);
   }
-  const matches = query => libraryCategories(layout, query).flatMap(group => group.parts.map(part => part.type));
+  assert.notDeepEqual(previews.divide.symbol.strokes, previews.multiply.symbol.strokes);
+  const matches = query => libraryCategories(layout, query).flatMap(group => group.parts.map(tileId));
+  assert.deepEqual(["곱셈", "multiply", "나눗셈", "divide"].map(matches), [["multiply"], ["multiply"], ["divide"], ["divide"]]);
   assert.deepEqual(matches("  SHIFT+V  "), ["voltmeter"]);
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
   assert.deepEqual(matches("캐리어"), ["carrier"]);
@@ -983,7 +988,7 @@ test("the control library, recording and wire styles follow the core layout", as
   const categories = libraryCategories(sheet.layout);
   const control = categories.find(group => group.id === "control");
   assert.equal(control.label, "제어");
-  assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
+  assert.deepEqual(control.parts.map(part => [tileId(part), part.key]), [
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["phaseShiftPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["divide", undefined],
     ["acInjection", undefined], ["mathFunction", undefined], ["sin", undefined], ["cos", undefined], ["atan2", undefined],
@@ -1036,7 +1041,27 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.match(invalid.error.message, /^inputs /);
 });
 
-test("multiply and divide keep their signal pins, symbols and connections after saving and reopening", async () => {
+test("the operators of a product are refused in Korean and stay apart from the signs of a sum", async () => {
+  const sheet = await apply(await rc(), [
+    { op: "add", type: "sum", grid: [6, 11] }, { op: "add", type: "multiply", grid: [12, 11] },
+    { op: "add", type: "multiply", inputs: "*/", grid: [18, 11] },
+  ]);
+  for (const value of ["+-", "a", "|", "", "0", "1.5", "2*3"]) {
+    const { ok, error } = await send("apply", {
+      document: sheet.document, expectedRevision: sheet.revision,
+      ops: [{ op: "setParameter", id: "MUL1", key: "inputs", value }],
+    });
+    assert.equal(ok, false, value);
+    assert.match(expressionProblem(error), /^입력 연산에는 \*, \/, \|와 양의 정수만 쓸 수 있습니다\./, value);
+  }
+  const { parts } = await call("parts");
+  const catalog = Object.fromEntries(parts.map(part => [part.type, part]));
+  const common = ids => commonValueFields(sheet, ids, catalog).fields.map(field => [field.label, field.mixed]);
+  assert.deepEqual(common(["MUL1", "MUL2"]).sort(), [["모양", false], ["입력 연산", true]]);
+  assert.deepEqual(common(["SUM1", "MUL1"]), [["모양", true]]);
+});
+
+test("a product and a quotient keep their signal pins, symbols and connections after saving and reopening", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-multiply-"));
   try {
     const file = path.join(folder, "multiply.litzsim");
@@ -1044,32 +1069,33 @@ test("multiply and divide keep their signal pins, symbols and connections after 
     const sheet = await apply(blank, [
       { op: "add", type: "multiply", grid: [6, 5] },
       { op: "add", type: "constant", grid: [0, 4] },
-      { op: "connect", a: "CONST1.out", b: "MUL1.a" },
-      { op: "connect", a: "CONST1.out", b: "MUL1.b" },
+      { op: "connect", a: "CONST1.out", b: "MUL1.in1" },
+      { op: "connect", a: "CONST1.out", b: "MUL1.in2" },
       { op: "setRecording", id: "MUL1", quantity: "output", enabled: true },
-      { op: "add", type: "divide", grid: [12, 6] },
+      { op: "add", type: "multiply", inputs: "*/", grid: [12, 6] },
       { op: "add", type: "constant", grid: [6, 9] },
-      { op: "connect", a: "MUL1.out", b: "DIV1.num" },
-      { op: "connect", a: "CONST2.out", b: "DIV1.den" },
-      { op: "setRecording", id: "DIV1", quantity: "output", enabled: true },
+      { op: "connect", a: "MUL1.out", b: "MUL2.in1" },
+      { op: "connect", a: "CONST2.out", b: "MUL2.in2" },
+      { op: "setRecording", id: "MUL2", quantity: "output", enabled: true },
     ]);
     await call("save", { file, document: sheet.document, expectedDiskRevision: blank.diskRevision });
     const opened = await call("inspect", { file });
     assert.deepEqual(opened.document, sheet.document);
     const layout = await call("layout", { document: opened.document });
     assert.deepEqual(layout.issues, []);
-    assert.deepEqual(["a", "b", "out"].map(pin => layout.pins["MUL1." + pin].signalDirection),
+    assert.deepEqual(["in1", "in2", "out"].map(pin => layout.pins["MUL1." + pin].signalDirection),
       ["input", "input", "output"]);
     const symbol = layout.symbols.find(s => s.id === "MUL1");
-    assert.deepEqual(symbol.strokes.slice(4, 6).map(s => s.points),
-      [[[-8, -8], [8, 8]], [[-8, 8], [8, -8]]]);
-    const [num, den, out] = ["num", "den", "out"].map(pin => layout.pins["DIV1." + pin]);
+    const drawn = (symbol, points) => symbol.strokes.some(s => JSON.stringify(s.points) === JSON.stringify(points));
+    assert.ok(drawn(symbol, [[-8, -8], [8, 8]]) && drawn(symbol, [[-8, 8], [8, -8]]));
+    const [num, den, out] = ["in1", "in2", "out"].map(pin => layout.pins["MUL2." + pin]);
     assert.deepEqual([num, den, out].map(pin => pin.signalDirection), ["input", "input", "output"]);
     assert.ok(num.at[1] < den.at[1]);
-    assert.equal(layout.symbols.find(s => s.id === "DIV1").meterMark.text, "÷");
-    for (const pin of ["num", "den"]) {
-      assert.equal(layout.labels.find(l => l.terminalId === "DIV1." + pin).text, pin);
-    }
+    // The ÷ is at the denominator, and its operators are drawn instead of written.
+    const divided = layout.symbols.find(s => s.id === "MUL2");
+    assert.equal(drawn(divided, [[-8, -8], [8, 8]]), false);
+    assert.deepEqual(divided.strokes.filter(s => s.filled).map(s => s.center), [[-11, 27], [-11, 37]]);
+    assert.equal(layout.labels.some(l => l.terminalId?.startsWith("MUL2.")), false);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -1082,11 +1108,14 @@ test("new control and switch types use the same display names in the library and
     ["acInjection", "AC 주입"], ["mathFunction", "수식"], ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
     ["abcToAlphaBeta", "클라크 변환 (abc → αβ)"], ["alphaBetaToAbc", "역 클라크 변환 (αβ → abc)"],
     ["alphaBetaToDq", "파크 변환 (αβ → dq)"], ["dqToAlphaBeta", "역 파크 변환 (dq → αβ)"],
-    ["multiply", "곱셈"], ["divide", "나눗셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
+    ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);
   }
+  // One block type has two tiles. A placed block can be either, so its name covers both.
+  assert.deepEqual(entries.filter(part => part.type === "multiply").map(part => part.label), ["곱셈", "나눗셈"]);
+  assert.equal(partLabel("multiply"), "곱셈·나눗셈");
 });
 
 test("coordinate transform choices and optional terminals follow the core layout", async () => {
@@ -2242,7 +2271,7 @@ test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and nam
 test("library groups fold one by one, a search opens every match, and folding never hides or adds a core part", async () => {
   const layout = await call("layout", { document: (await rc()).document });
   const all = libraryCategories(layout);
-  const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
+  const types = groups => groups.flatMap(group => group.parts.map(tileId));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
     ["sources", 5], ["passive", 5], ["switches", 3], ["control", 30], ["connections", 1], ["meters", 3],

@@ -3,7 +3,7 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    Block, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, Sum, TURNS_RATIO,
+    Block, InputList, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, TURNS_RATIO,
     has_value_label, math_block, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
@@ -71,7 +71,6 @@ const PALETTE: &[PartKind] = &[
     PartKind::Ramp,
     PartKind::Sum,
     PartKind::Multiply,
-    PartKind::Divide,
     PartKind::AcInjection,
     PartKind::MathFunction,
     PartKind::Sin,
@@ -202,19 +201,30 @@ fn control_block(
     body
 }
 
-fn sum_strokes(sum: &Sum) -> Vec<Stroke> {
+/// A sum or multiply block. `placement` keeps division signs level on a turned block.
+fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
     let pitch = GRID_PITCH as i32;
-    let column = sum.output_column();
+    let column = list.output_column();
     let radius = column * pitch - if column == 1 { 10 } else { 24 };
-    let mut strokes = if sum.round {
+    let mut strokes = if list.round {
         vec![Stroke::Circle {
             center: [0, 0],
             radius,
             filled: false,
         }]
+    } else if list.product {
+        // The outline of the other operation blocks, including the blank slots.
+        let height = (list.rows() / 2 * pitch + 10).max(16);
+        vec![line(&[
+            [-20, -height],
+            [20, -height],
+            [20, height],
+            [-20, height],
+            [-20, -height],
+        ])]
     } else {
-        let top = -(sum.rows() / 2) * pitch - 12;
-        let bottom = top + (sum.rows() - 1) * pitch + 24;
+        let top = -(list.rows() / 2) * pitch - 12;
+        let bottom = top + (list.rows() - 1) * pitch + 24;
         vec![
             line(&[
                 [-20, top],
@@ -226,27 +236,67 @@ fn sum_strokes(sum: &Sum) -> Vec<Stroke> {
             line(&[[9, -9], [-5, -9], [3, 0], [-5, 9], [9, 9]]),
         ]
     };
-    for (plus, offset) in sum.ports() {
+    // One × in the middle reads best while every input multiplies.
+    let marked = !list.product || list.operators().any(|operator| operator == b'/');
+    // A ÷ is taller than the other signs and needs room beside the outline.
+    let inset = match (list.product, list.round) {
+        (true, _) => 9,
+        (false, true) => 8,
+        (false, false) => 7,
+    };
+    for (operator, offset) in list.ports() {
         let tip = offset.map(|value| value * pitch);
-        let (edge, mark) = if sum.round {
+        let (edge, mark) = if list.round {
             let [x, y] = tip.map(f64::from);
             let distance = x.hypot(y);
             let at = |r| tip.map(|n| (f64::from(n) / distance * f64::from(r)).round() as i32);
-            (at(radius), at(radius - 8))
+            (at(radius), at(radius - inset))
         } else {
-            ([-20, tip[1]], [-13, tip[1]])
+            ([-20, tip[1]], [inset - 20, tip[1]])
         };
-        let [x, y] = mark;
-        strokes.extend([line(&[edge, tip]), line(&[[x - 4, y], [x + 4, y]])]);
-        if plus {
-            strokes.push(line(&[[x, y - 4], [x, y + 4]]));
+        strokes.push(line(&[edge, tip]));
+        if marked {
+            strokes.extend(operator_strokes(operator, mark, placement));
         }
     }
     strokes.push(line(&[
-        [if sum.round { radius } else { 20 }, 0],
+        [if list.round { radius } else { 20 }, 0],
         [column * pitch, 0],
     ]));
+    if !marked {
+        strokes.extend(cross([0, 0], 8));
+    }
     strokes
+}
+
+fn cross([x, y]: LocalPoint, half: i32) -> [Stroke; 2] {
+    [
+        line(&[[x - half, y - half], [x + half, y + half]]),
+        line(&[[x - half, y + half], [x + half, y - half]]),
+    ]
+}
+
+fn operator_strokes(operator: u8, [x, y]: LocalPoint, placement: Placement) -> Vec<Stroke> {
+    let minus = line(&[[x - 4, y], [x + 4, y]]);
+    match operator {
+        b'+' => vec![minus, line(&[[x, y - 4], [x, y + 4]])],
+        b'-' => vec![minus],
+        b'*' => cross([x, y], 3).into(),
+        _ => {
+            // A quarter turn would stand the sign on its end.
+            let [dx, dy] = placement.orient([1, 0]).map(i32::abs);
+            let dot = |side: i32| Stroke::Circle {
+                center: [x + side * dy * 5, y + side * dx * 5],
+                radius: 1,
+                filled: true,
+            };
+            vec![
+                line(&[[x - 4 * dx, y - 4 * dy], [x + 4 * dx, y + 4 * dy]]),
+                dot(-1),
+                dot(1),
+            ]
+        }
+    }
 }
 
 fn output_tip([column, row]: LocalPoint) -> Stroke {
@@ -440,11 +490,6 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 [12, -8],
             ])],
         ),
-        Multiply => control_block(
-            kind,
-            zero,
-            [line(&[[-8, -8], [8, 8]]), line(&[[-8, 8], [8, -8]])],
-        ),
         Gain => vec![
             line(&[[-22, -22], [22, 0], [-22, 22], [-22, -22]]),
             line(&[[-32, 0], [-22, 0]]),
@@ -464,7 +509,7 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 },
             ],
         ),
-        Carrier | Divide | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        Carrier | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Sin
         | Cos => control_block(kind, zero, []),
         Ammeter => vec![
@@ -600,7 +645,7 @@ fn transform_bounds(local: Rect, placement: Placement, center: Point) -> Rect {
 pub(super) fn ink_bounds(
     kind: PartKind,
     placement: Placement,
-    sum: Option<&Sum>,
+    input_list: Option<&InputList>,
     math_input_count: Option<usize>,
     label_text: Option<&str>,
     zero: bool,
@@ -614,11 +659,14 @@ pub(super) fn ink_bounds(
     } else if let Some(count) = math_input_count {
         math_strokes(count)
     } else {
-        sum.map_or_else(|| strokes(kind, zero), sum_strokes)
+        input_list.map_or_else(
+            || strokes(kind, zero),
+            |list| input_list_strokes(list, placement),
+        )
     };
     strokes
         .into_iter()
-        .chain(sum.map(|sum| output_tip([sum.output_column(), 0])))
+        .chain(input_list.map(|list| output_tip([list.output_column(), 0])))
         .chain(math_input_count.map(|_| output_tip([1, 0])))
         .map(move |stroke| transform_bounds(local_bounds(&stroke), placement, center))
 }
@@ -987,10 +1035,10 @@ pub(super) fn geometry<'a>(
         let (outline, label) = net_label_tag(id, text, placement, center);
         labels.push(label);
         (vec![outline], Vec::new())
-    } else if let Some(sum) = &part.sum {
+    } else if let Some(list) = &part.input_list {
         (
-            sum_strokes(sum),
-            vec![("out", output_tip([sum.output_column(), 0]))],
+            input_list_strokes(list, placement),
+            vec![("out", output_tip([list.output_column(), 0]))],
         )
     } else if let Some(count) = part.math_input_count {
         (math_strokes(count), vec![("out", output_tip([1, 0]))])
@@ -1106,13 +1154,8 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if matches!(kind, Atan2 | Divide) {
-        let [top, bottom] = if kind == Divide {
-            ["num", "den"]
-        } else {
-            ["y", "x"]
-        };
-        for (pin, y) in [(top, -45), (bottom, 45)] {
+    if kind == Atan2 {
+        for (pin, y) in [("y", -45), ("x", 45)] {
             labels.push(caption(
                 id,
                 LabelKind::Terminal,
@@ -1161,7 +1204,6 @@ pub(super) fn geometry<'a>(
         MathFunction => Some("f(x)"),
         Sin => Some("sin"),
         Cos => Some("cos"),
-        Divide => Some("÷"),
         Atan2 => Some("atan2"),
         AbcToAlphaBeta | DqToAlphaBeta => Some("→αβ"),
         AlphaBetaToAbc => Some("→abc"),
@@ -1221,11 +1263,9 @@ pub(super) fn geometry<'a>(
         | Subcircuit => true,
         // A disabled voltage sensor loses its measurement and uses the block label position.
         Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
-        | Constant | Step | Ramp | Multiply | Divide | Atan2 | Sum | AbcToAlphaBeta
-        | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
-        | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => {
-            measurement.is_none()
-        }
+        | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+        | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
+        | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => measurement.is_none(),
         Dc | Sine | SignalVoltage | SignalCurrent | Capacitor | Ground | Diode | Nmos
         | TimedSwitch | Voltmeter | VoltageProbe | Label | Port | InputPort | OutputPort => false,
     };

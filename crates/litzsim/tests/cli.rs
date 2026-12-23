@@ -660,7 +660,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 27",
+            "Circuit files are saved as version 28",
         ),
         (
             &["apply", "--help"],
@@ -867,7 +867,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 27);
+    assert_eq!(reopened["document"]["version"], 28);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -919,7 +919,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 27);
+    assert_eq!(reopened["document"]["version"], 28);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1578,7 +1578,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 27);
+        assert_eq!(saved["version"], 28);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -2017,7 +2017,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
     // v26 wrote "inf" for a missing limit. The other limit stops at zero.
     let no_limit = include_str!("../../../tests/fixtures/v26/integrator-no-limit.litzsim");
-    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 27", 1);
+    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 28", 1);
     for (version, old, current) in [
         (
             17,
@@ -2075,6 +2075,16 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
         (26, no_limit.as_bytes(), no_limit_now.as_bytes()),
+        (
+            27,
+            include_bytes!("../../../tests/fixtures/v27/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
+        (
+            27,
+            include_bytes!("../../../tests/fixtures/v27/divide.litzsim").as_slice(),
+            include_bytes!("../../../examples/divide.litzsim").as_slice(),
+        ),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
@@ -2125,7 +2135,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
         let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 27);
+        assert_eq!(opened["document"]["version"], 28);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -2152,7 +2162,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 27);
+        assert_eq!(saved["document"]["version"], 28);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2365,6 +2375,87 @@ fn timed_switch_edit_saves_and_undo_restores_the_original_circuit() {
         true,
     );
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn undo_and_redo_restore_snapshots_of_an_older_version() {
+    use std::fs;
+
+    let folder = TestDirectory::new("old-snapshot");
+    let file = "circuit.litzsim";
+    let path = folder.0.join(file);
+    let before = include_str!("../../../tests/fixtures/v27/divide.litzsim");
+    let after = before.replacen("{\"value\": 1}", "{\"value\": 2}", 1);
+    assert_ne!(before, after);
+    fs::write(&path, before).unwrap();
+    fs::write(folder.0.join("before.litzsim"), before).unwrap();
+    fs::write(folder.0.join("after.litzsim"), after).unwrap();
+    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let original = inspect();
+    assert_eq!(original["upgradedFromVersion"], 27);
+    let revision = original["revision"].as_str().unwrap();
+    fs::write(
+        folder.0.join("ops.json"),
+        r#"[{"op":"setParameter","id":"NUM","key":"value","value":2}]"#,
+    )
+    .unwrap();
+    let edited = folder.run(
+        &["apply", file, "--expect", revision, "--ops", "ops.json"],
+        true,
+    );
+    let edited_revision = edited["receipt"]["afterRevision"].as_str().unwrap();
+    let saved = fs::read(&path).unwrap();
+    let undo = |snapshot, ok| {
+        let args = [
+            "undo",
+            file,
+            "--expect",
+            edited_revision,
+            "--before",
+            revision,
+            "--previous",
+            snapshot,
+        ];
+        folder.run(&args, ok)
+    };
+
+    // A snapshot that cannot be read leaves the circuit alone.
+    fs::write(
+        folder.0.join("broken.litzsim"),
+        before.replacen("DIV1.den", "DIV1.b", 1),
+    )
+    .unwrap();
+    assert_eq!(
+        undo("broken.litzsim", false)["error"]["code"],
+        "invalidCircuit"
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+
+    undo("before.litzsim", true);
+    let undone = inspect();
+    assert_eq!(undone["upgradedFromVersion"], Value::Null);
+    assert_eq!(undone["revision"], revision);
+    assert_eq!(undone["document"], original["document"]);
+
+    let args = [
+        "redo",
+        file,
+        "--expect",
+        revision,
+        "--after",
+        edited_revision,
+        "--next",
+        "after.litzsim",
+    ];
+    folder.run(&args, true);
+    assert_eq!(inspect()["document"], edited["document"]);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+
+    // A snapshot of the current version keeps its own formatting.
+    let compact = serde_json::to_vec(&original["document"]).unwrap();
+    fs::write(folder.0.join("compact.litzsim"), &compact).unwrap();
+    undo("compact.litzsim", true);
+    assert_eq!(fs::read(&path).unwrap(), compact);
 }
 
 #[test]
@@ -2874,7 +2965,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
         r#""version": 19"#,
-        r#""version": 27"#,
+        r#""version": 28"#,
         1,
     );
     let buck = source.as_bytes();
@@ -2953,7 +3044,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 27);
+    assert_eq!(stored["document"]["version"], 28);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(stored["document"]["parts"]["L1"]["showValue"], false);
     assert!(stored["document"]["parts"]["R1"].get("showValue").is_none());
