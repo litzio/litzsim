@@ -145,33 +145,13 @@ impl MatrixBuffer {
 #[derive(Default)]
 pub(super) struct Factors {
     row_scales: Vec<f64>,
-    pivots: Vec<usize>,
-    diagonal: Vec<f64>,
-    lower: Entries,
-    upper: Entries,
+    // Traverse lower columns forward and upper rows backward. Store the
+    // cut for each split beside the pivot or diagonal used at that step.
+    pivots: Vec<(usize, usize)>, // pivot row, lower column length
+    diagonal: Vec<(f64, usize)>, // diagonal, upper row start
+    lower: Vec<(usize, f64)>,
+    upper: Vec<(usize, f64)>,
     skip_zeros: bool,
-}
-
-#[derive(Default)]
-struct Entries {
-    offsets: Vec<usize>,
-    values: Vec<(usize, f64)>,
-}
-
-impl Entries {
-    fn clear(&mut self) {
-        self.offsets.clear();
-        self.offsets.push(0);
-        self.values.clear();
-    }
-
-    fn finish_group(&mut self) {
-        self.offsets.push(self.values.len());
-    }
-
-    fn group(&self, index: usize) -> &[(usize, f64)] {
-        &self.values[self.offsets[index]..self.offsets[index + 1]]
-    }
 }
 
 impl Factors {
@@ -218,12 +198,21 @@ impl Factors {
     ) -> Result<(), usize> {
         self.skip_zeros = true;
         for (i, (row, &mask)) in rows.iter_mut().zip(touched.iter()).enumerate() {
-            let scale = row_scale(indices(mask).map(|j| row[j]));
-            self.row_scales.push(scale);
-            for j in indices(mask) {
-                row[j] /= scale;
-                self.skip_zeros &= row[j].is_finite() && row[j].to_bits() != (-0.0f64).to_bits();
+            // Build the column masks while finding the scale. Finite unit-scale
+            // rows need no second pass. Keep the dense fallback for -0 (also
+            // from underflow during scaling) and non-finite coefficients.
+            let scale = row_scale(indices(mask).map(|j| {
                 columns[j] |= M::ONE << i;
+                let value = row[j];
+                self.skip_zeros &= value.is_finite() && value.to_bits() != (-0.0f64).to_bits();
+                value
+            }));
+            self.row_scales.push(scale);
+            if scale != 1. || !self.skip_zeros {
+                for j in indices(mask) {
+                    row[j] /= scale;
+                    self.skip_zeros &= row[j].to_bits() != (-0.0f64).to_bits();
+                }
             }
         }
         if !self.skip_zeros {
@@ -250,7 +239,6 @@ impl Factors {
             if largest == 0. {
                 return Err(k);
             }
-            self.pivots.push(pivot);
             if pivot != k {
                 let swapped = (M::ONE << k) | (M::ONE << pivot);
                 // Earlier columns are no longer used.
@@ -264,25 +252,26 @@ impl Factors {
             let (head, tail) = rows.split_at_mut(k + 1);
             let upper = &head[k];
             let diagonal = upper[k];
-            self.diagonal.push(diagonal);
+            let upper_start = self.upper.len();
+            self.diagonal.push((diagonal, upper_start));
             let mut upper_mask = M::default();
             for j in indices(touched[k] & after_k) {
                 let coefficient = upper[j];
                 if coefficient != 0. {
-                    self.upper.values.push((j, coefficient));
+                    self.upper.push((j, coefficient));
                     upper_mask |= M::ONE << j;
                 }
             }
-            self.upper.finish_group();
+            let lower_start = self.lower.len();
 
-            let upper = self.upper.group(k);
+            let upper = &self.upper[upper_start..];
             for i in indices(columns[k] & after_k) {
                 let row = &mut tail[i - k - 1];
                 if row[k] == 0. {
                     continue;
                 }
                 let factor = row[k] / diagonal;
-                self.lower.values.push((i, factor));
+                self.lower.push((i, factor));
                 for j in indices(upper_mask & !touched[i]) {
                     columns[j] |= M::ONE << i;
                 }
@@ -291,7 +280,7 @@ impl Factors {
                     row[j] -= factor * coefficient;
                 }
             }
-            self.lower.finish_group();
+            self.pivots.push((pivot, self.lower.len() - lower_start));
         }
         Ok(())
     }
@@ -308,34 +297,34 @@ impl Factors {
             if matrix[pivot][k] == 0.0 {
                 return Err(k);
             }
-            self.pivots.push(pivot);
             matrix.swap(k, pivot);
             let (head, tail) = matrix.split_at_mut(k + 1);
             let upper = &head[k];
             let diagonal = upper[k];
-            self.diagonal.push(diagonal);
+            let upper_start = self.upper.len();
+            self.diagonal.push((diagonal, upper_start));
             for (j, &coefficient) in upper.iter().enumerate().skip(k + 1) {
                 if !self.skip_zeros || coefficient != 0. {
-                    self.upper.values.push((j, coefficient));
+                    self.upper.push((j, coefficient));
                 }
             }
-            self.upper.finish_group();
+            let lower_start = self.lower.len();
 
             // A finite zero product can only change the sign of a -0 cell.
             // Here scaled cells never start at -0, and subtracting binary64
             // values cannot create -0 from a nonzero cell or from +0.
-            let upper = self.upper.group(k);
+            let upper = &self.upper[upper_start..];
             for (i, row) in tail.iter_mut().enumerate() {
                 if self.skip_zeros && row[k] == 0. {
                     continue;
                 }
                 let factor = row[k] / diagonal;
-                self.lower.values.push((k + 1 + i, factor));
+                self.lower.push((k + 1 + i, factor));
                 for &(j, coefficient) in upper {
                     row[j] -= factor * coefficient;
                 }
             }
-            self.lower.finish_group();
+            self.pivots.push((pivot, self.lower.len() - lower_start));
         }
         Ok(())
     }
@@ -390,12 +379,14 @@ impl Factors {
     }
 
     fn solve<const RESTORE_ZEROS: bool, const UNIT_DIAGONAL: bool>(&self, rhs: &mut [f64]) {
-        for (k, &pivot) in self.pivots.iter().enumerate() {
+        let mut lower = self.lower.as_slice();
+        for (k, &(pivot, len)) in self.pivots.iter().enumerate() {
             rhs.swap(k, pivot);
             let value = rhs[k];
-            let column = self.lower.group(k);
+            let (column, rest) = lower.split_at(len);
+            lower = rest;
             if RESTORE_ZEROS {
-                let zero = 0.0f64.copysign(self.diagonal[k]);
+                let zero = 0.0f64.copysign(self.diagonal[k].0);
                 let mut entries = column.iter().copied().peekable();
                 for (i, target) in rhs.iter_mut().enumerate().skip(k + 1) {
                     *target -= coefficient_at(&mut entries, i, zero) * value;
@@ -406,9 +397,11 @@ impl Factors {
                 }
             }
         }
-        for i in (0..rhs.len()).rev() {
+        let mut upper = self.upper.as_slice();
+        for (i, &(diagonal, start)) in self.diagonal.iter().enumerate().rev() {
             let mut value = rhs[i];
-            let row = self.upper.group(i);
+            let (rest, row) = upper.split_at(start);
+            upper = rest;
             if RESTORE_ZEROS {
                 let mut entries = row.iter().copied().peekable();
                 for (j, &solved) in rhs.iter().enumerate().skip(i + 1) {
@@ -419,7 +412,6 @@ impl Factors {
                     value -= coefficient * rhs[j];
                 }
             }
-            let diagonal = self.diagonal[i];
             // Division by either unit preserves the magnitude, even for zero.
             rhs[i] = if UNIT_DIAGONAL && diagonal == 1. {
                 value
