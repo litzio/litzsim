@@ -8268,6 +8268,20 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     let compared = ask(json!({"op":"compareRuns","file":file,"document":draft}));
     assert_eq!(compared["runs"][&third], json!({"changes":[]}));
 
+    // Folder scans reuse the comparison's channel paths only for unchanged bytes.
+    let listing = json!({"op":"runs","directory":folder.0});
+    let original = ask(listing.clone());
+    let channels = &original["runs"][0]["channels"];
+    assert_eq!(channels[0]["partPath"], "VC");
+    assert!(original["runs"][1]["channels"][0].get("partPath").is_none());
+    let snapshot = third_dir.join("circuit.litzsim");
+    let saved = fs::read(&snapshot).unwrap();
+    fs::write(&snapshot, b"{").unwrap();
+    let damaged = ask(listing.clone());
+    assert!(damaged["runs"][0]["channels"][0].get("partPath").is_none());
+    fs::write(&snapshot, saved).unwrap();
+    assert_eq!(ask(listing), original);
+
     // A name is not a pin, and leaves the status file alone.
     let status = fs::read(second_dir.join("status.json")).unwrap();
     let name = |name: &str, ok| folder.run(&["name", second_dir.to_str().unwrap(), name], ok);

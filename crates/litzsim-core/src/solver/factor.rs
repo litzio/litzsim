@@ -229,8 +229,14 @@ impl Factors {
             let after_k = (M::MAX << k) << 1;
             let mut pivot = k;
             let mut largest = rows[k][k].abs();
-            for i in indices(columns[k] & after_k) {
+            // Collect the actual elimination rows during the pivot scan.
+            // A touched entry can already have cancelled to zero.
+            let mut below = columns[k] & after_k;
+            for i in indices(below) {
                 let candidate = rows[i][k].abs();
+                if candidate == 0. {
+                    below ^= M::ONE << i;
+                }
                 if candidate > largest {
                     largest = candidate;
                     pivot = i;
@@ -240,6 +246,9 @@ impl Factors {
                 return Err(k);
             }
             if pivot != k {
+                if rows[k][k] == 0. {
+                    below ^= M::ONE << pivot;
+                }
                 let swapped = (M::ONE << k) | (M::ONE << pivot);
                 // Earlier columns are no longer used.
                 for j in indices((touched[k] ^ touched[pivot]) & (M::MAX << k)) {
@@ -259,22 +268,19 @@ impl Factors {
                 let coefficient = upper[j];
                 if coefficient != 0. {
                     self.upper.push((j, coefficient));
+                    // All rows below with a nonzero multiplier input will
+                    // write this column. Mark the whole set in one operation.
+                    columns[j] |= below;
                     upper_mask |= M::ONE << j;
                 }
             }
             let lower_start = self.lower.len();
 
             let upper = &self.upper[upper_start..];
-            for i in indices(columns[k] & after_k) {
+            for i in indices(below) {
                 let row = &mut tail[i - k - 1];
-                if row[k] == 0. {
-                    continue;
-                }
                 let factor = row[k] / diagonal;
                 self.lower.push((i, factor));
-                for j in indices(upper_mask & !touched[i]) {
-                    columns[j] |= M::ONE << i;
-                }
                 touched[i] |= upper_mask;
                 for &(j, coefficient) in upper {
                     row[j] -= factor * coefficient;
@@ -341,7 +347,7 @@ impl Factors {
             self.solve::<false, false>(rhs);
             // A non-finite intermediate survives to the result. Repeat with
             // the omitted terms so 0 * Inf and 0 * NaN still propagate.
-            if rhs.iter().all(|value| value.is_finite()) {
+            if all_finite(rhs) {
                 return true;
             }
             if self.skip_zeros {
@@ -352,7 +358,7 @@ impl Factors {
             }
             return false;
         }
-        rhs.iter().all(|value| value.is_finite())
+        all_finite(rhs)
     }
 
     /// Only the listed rows can contain values other than positive zero.
@@ -371,7 +377,7 @@ impl Factors {
             return self.apply(input, rhs);
         }
         self.solve::<false, true>(rhs);
-        if rhs.iter().all(|value| value.is_finite()) {
+        if all_finite(rhs) {
             return true;
         }
         // Use the normal fallback to restore the omitted zero terms.
@@ -422,6 +428,11 @@ impl Factors {
             };
         }
     }
+}
+
+fn all_finite(values: &[f64]) -> bool {
+    // Avoid the early exit of all() so the compiler can vectorize the checks.
+    values.iter().fold(true, |ok, value| ok & value.is_finite())
 }
 
 fn coefficient_at(
