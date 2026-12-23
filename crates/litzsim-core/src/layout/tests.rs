@@ -350,7 +350,7 @@ fn product_slots_and_operator_marks_follow_the_inputs() {
             let crosses = strokes
                 .iter()
                 .filter(|stroke| {
-                    matches!(stroke, Stroke::Polyline { points } if points.len() == 2
+                    matches!(stroke, Stroke::Polyline { points, .. } if points.len() == 2
                         && points[0][0] != points[1][0] && points[0][1] != points[1][1])
                 })
                 .count();
