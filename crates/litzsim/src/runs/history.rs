@@ -1,7 +1,7 @@
 //! What each run of a circuit changed, read from the circuit snapshot in its folder.
 
 use super::{
-    Listed, Response, SNAPSHOT, State, Status, circuit_file, ok, read_json, read_status,
+    Listed, Response, SNAPSHOT, State, Status, circuit_file, display_status, ok, read_json,
     run_folders,
 };
 use litzsim_core::circuit::{self, Document, RunInputs};
@@ -253,7 +253,7 @@ pub(super) fn compare(file: &Path, document: &Document, snapshots: &mut Snapshot
     let mut runs = serde_json::Map::new();
     for (path, id) in run_folders(&directory.join("runs"))? {
         // A run can be removed meanwhile. The listing reports a damaged status.
-        let Ok(status) = read_status(&path) else {
+        let Ok(status) = display_status(&path) else {
             continue;
         };
         if status
