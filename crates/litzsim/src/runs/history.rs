@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 /// Snapshots by run folder. Run IDs are never reused and the snapshot of a
 /// finished run does not change, so each is read and upgraded once.
@@ -157,6 +158,60 @@ fn case(path: &Path) -> Option<Value> {
 }
 
 impl Snapshots {
+    /// Only uncached, finished runs can be read independently. Leave recovery
+    /// and locked runs to the caller, in the original directory order.
+    pub(super) fn scan<T: Send>(
+        &mut self,
+        folders: Vec<(PathBuf, String)>,
+        serial_status: fn(&Path) -> Result<Status, Value>,
+        read: impl Fn(&Path, String, &mut Self, Result<Status, Value>) -> Result<Option<T>, Value>
+        + Sync,
+    ) -> Result<Vec<T>, Value> {
+        let mut ready: Vec<_> = folders.iter().map(|_| None).collect();
+        let cold = folders.iter().filter(|(path, _)| self.get(path).is_none());
+        // Avoid thread startup for small or already cached lists.
+        if cold.take(8).count() == 8 && super::batch::default_jobs() > 1 {
+            let queue = Mutex::new(folders.iter().zip(&mut ready));
+            let work = || loop {
+                let Some(((path, id), slot)) = queue.lock().unwrap().next() else {
+                    break;
+                };
+                if self.get(path).is_some() {
+                    continue;
+                }
+                let status = match super::try_read_status(path) {
+                    Ok(Some(s)) if !matches!(s.state, State::Running | State::Stopping) => Ok(s),
+                    Ok(_) => continue,
+                    Err(err) => Err(err),
+                };
+                let mut local = Self::default();
+                let result = read(path, id.clone(), &mut local, status);
+                *slot = Some((result, local));
+            };
+            thread::scope(|scope| {
+                for _ in 1..4.min(super::batch::default_jobs()) {
+                    if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                        break;
+                    }
+                }
+                work();
+            });
+        }
+        // Publish snapshots only through the first error, as in a serial scan.
+        let mut runs = Vec::new();
+        for ((path, id), slot) in folders.into_iter().zip(ready) {
+            let run = match slot {
+                Some((result, local)) => {
+                    self.0.extend(local.0);
+                    result?
+                }
+                None => read(&path, id, self, serial_status(&path))?,
+            };
+            runs.extend(run);
+        }
+        Ok(runs)
+    }
+
     pub(super) fn read(&mut self, path: &Path, status: &Status) -> Option<Arc<Snapshot>> {
         if let Some(entry) = self.0.get(path)
             && entry.finished
@@ -250,25 +305,29 @@ fn previous(root: &Path, runs: &[Listed], index: usize, snapshots: &Snapshots) -
 pub(super) fn compare(file: &Path, document: &Document, snapshots: &mut Snapshots) -> Response {
     let (directory, circuit) = circuit_file(file)?;
     let current = document.run_inputs();
-    let mut runs = serde_json::Map::new();
-    for (path, id) in run_folders(&directory.join("runs"))? {
-        // A run can be removed meanwhile. The listing reports a damaged status.
-        let Ok(status) = display_status(&path) else {
-            continue;
-        };
-        if status
-            .circuit
-            .as_deref()
-            .is_some_and(|name| name != circuit)
-        {
-            continue;
-        }
-        let compared = match snapshots.read(&path, &status) {
-            Some(snapshot) => json!({ "changes": current.changes_since(&snapshot.inputs) }),
-            None => json!({ "unavailable": "snapshot" }),
-        };
-        runs.insert(id, compared);
-    }
+    let runs = snapshots.scan(
+        run_folders(&directory.join("runs"))?,
+        display_status,
+        |path, id, snapshots, status| {
+            // A run can be removed meanwhile. The listing reports a damaged status.
+            let Ok(status) = status else {
+                return Ok(None);
+            };
+            if status
+                .circuit
+                .as_deref()
+                .is_some_and(|name| name != circuit)
+            {
+                return Ok(None);
+            }
+            let compared = match snapshots.read(path, &status) {
+                Some(snapshot) => json!({ "changes": current.changes_since(&snapshot.inputs) }),
+                None => json!({ "unavailable": "snapshot" }),
+            };
+            Ok(Some((id, compared)))
+        },
+    )?;
+    let runs: serde_json::Map<_, _> = runs.into_iter().collect();
     Ok(ok(json!({
         "revision": document.revision(),
         "simulationRevision": document.simulation_revision(),
