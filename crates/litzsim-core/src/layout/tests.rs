@@ -257,6 +257,26 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
         ("+-", "round", vec![[0, -32], [0, 32]]),
         ("+++", "round", vec![[0, -32], [-32, 0], [0, 32]]),
         ("3", "round", vec![[0, -32], [-32, 0], [0, 32]]),
+        // An even number of rectangular slots leaves the output row free.
+        ("+-", "rectangular", vec![[-32, -32], [-32, 32]]),
+        ("+++", "rectangular", vec![[-32, -32], [-32, 0], [-32, 32]]),
+        (
+            "++--",
+            "rectangular",
+            vec![[-32, -64], [-32, -32], [-32, 32], [-32, 64]],
+        ),
+        (
+            "+++---",
+            "rectangular",
+            vec![
+                [-32, -96],
+                [-32, -64],
+                [-32, -32],
+                [-32, 32],
+                [-32, 64],
+                [-32, 96],
+            ],
+        ),
         (
             "++|--",
             "rectangular",
@@ -302,7 +322,7 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 #[test]
 fn product_slots_and_operator_marks_follow_the_inputs() {
     let mut circuit = json!({
-        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"MUL": {"type": "multiply", "parameters": {}}},
         "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
     });
@@ -567,8 +587,17 @@ fn every_library_symbol_keeps_the_design_rules() {
         } else {
             max[1]
         };
+        // The comparator's triangle needs one more grid unit on the right.
+        let output = if symbol.kind == PartKind::Comparator {
+            2 * GRID_PITCH
+        } else {
+            GRID_PITCH
+        };
         assert!(
-            min[0] >= -48 && min[1] >= -vertical_limit && max[0] <= 48 && bottom <= vertical_limit,
+            min[0] >= -48
+                && min[1] >= -vertical_limit
+                && max[0] <= output.max(48)
+                && bottom <= vertical_limit,
             "{kind}: {:?}",
             symbol.bounds
         );
@@ -586,6 +615,8 @@ fn every_library_symbol_keeps_the_design_rules() {
             } else if phase_pwm {
                 assert_eq!(x.abs(), GRID_PITCH, "{kind}: {:?}", pin.at);
                 assert!((GRID_PITCH..=2 * GRID_PITCH).contains(&y.abs()));
+            } else if id.ends_with(".out") && x == output {
+                assert_eq!(y, 0, "{kind}: output row");
             } else {
                 assert_eq!(x.abs().max(y.abs()), GRID_PITCH, "{kind}: {:?}", pin.at);
             }
@@ -617,7 +648,7 @@ fn every_library_symbol_keeps_the_design_rules() {
                 Some("input") if !power => {
                     assert!(x < 0 || y != 0, "{kind}: input at {:?}", pin.at)
                 }
-                Some("output") if !power => assert_eq!(x, GRID_PITCH, "{kind}: output"),
+                Some("output") if !power => assert_eq!(x, output, "{kind}: output"),
                 _ => {}
             }
         }
@@ -625,6 +656,47 @@ fn every_library_symbol_keeps_the_design_rules() {
         for (i, a) in pins.iter().enumerate() {
             for b in &pins[i + 1..] {
                 assert_ne!(a.at, b.at, "{kind}");
+            }
+        }
+    }
+}
+
+/// Transformer leads run along the edge of the symbol, so a wire between two
+/// terminals on that edge has to go around instead of over them.
+#[test]
+fn wires_never_run_over_transformer_leads() {
+    let mut circuit = json!({
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "parts": {"T": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}}},
+        "nets": {}, "layout": {}
+    });
+    let pins = PartKind::IdealTransformer.definition().pins;
+    for (i, a) in pins.iter().enumerate() {
+        for b in &pins[i + 1..] {
+            circuit["nets"] = json!({"n": [format!("T.{a}"), format!("T.{b}")]});
+            for rotation in [0, 90, 180, 270] {
+                for mirror in [None, Some("horizontal"), Some("vertical")] {
+                    let mut place = json!({"x": 0, "y": 0, "rotation": rotation});
+                    if let Some(mirror) = mirror {
+                        place["mirror"] = json!(mirror);
+                    }
+                    circuit["layout"]["T"] = place;
+                    let document = document(&circuit);
+                    let drawing = layout(&document);
+                    let case = format!("{a}-{b} {rotation} {mirror:?}");
+                    assert!(drawing.issues.is_empty(), "{case}: {:?}", drawing.issues);
+                    assert!(!drawing.segments.is_empty(), "{case}");
+                    let symbol = &drawing.symbols[0];
+                    for pin in drawing.pins.values() {
+                        let toward = lead_direction(symbol, pin.at);
+                        let inner = [0, 1].map(|k| pin.at[k] - toward[k].signum());
+                        for segment in &drawing.segments {
+                            let wire = Rect::between(segment.from, segment.to);
+                            let over = wire.intersection(Rect::point(inner));
+                            assert!(over.is_none(), "{case}: {:?}", pin.at);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2537,7 +2609,7 @@ fn default_parameters(kind: &str) -> Value {
 }
 
 /// Every kind of the library with its default parameters, then the variants that draw
-/// other signs and leads: a rectangular sum, divisions, three inputs and an angle output.
+/// other signs and leads: rectangular sums, divisions, three inputs and an angle output.
 fn library_samples() -> Vec<(&'static str, Value)> {
     let mut samples: Vec<_> = crate::circuit::PART_KINDS
         .iter()
@@ -2551,6 +2623,7 @@ fn library_samples() -> Vec<(&'static str, Value)> {
             "sum",
             json!({"inputs": "++|--", "iconShape": "rectangular"}),
         ),
+        ("sum", json!({"inputs": "+-", "iconShape": "rectangular"})),
         ("sum", json!({"inputs": "+-+", "iconShape": "round"})),
         (
             "multiply",
@@ -2567,7 +2640,7 @@ fn library_samples() -> Vec<(&'static str, Value)> {
 }
 
 /// Terminals are what wires and files refer to, so a change of a symbol must not move
-/// them. The table is the layout of every kind before the symbols of #1035.
+/// them. v29 moved only the output of the comparator.
 #[test]
 fn terminals_stay_on_their_grid_points_in_every_orientation() {
     let table: Value = serde_json::from_str(include_str!(

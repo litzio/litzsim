@@ -1,7 +1,7 @@
 use super::clock_ref;
 use super::connections::{label_name, read_text};
 use super::library::unlimited;
-use super::migration::OldProducts;
+use super::migration::{OldProducts, ends_at_moved};
 use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
@@ -390,8 +390,9 @@ struct FragmentPart {
 
 impl Fragment {
     /// v4 numbers the inputs of multiply blocks. Earlier fragments can hold the
-    /// separate multiply and divide blocks of a v27 circuit.
-    const VERSION: u32 = 4;
+    /// separate multiply and divide blocks of a v27 circuit. v5 has the terminals
+    /// of a v29 circuit.
+    const VERSION: u32 = 5;
 
     /// Label the file the parts were copied from, so that pasting them in
     /// another file cannot follow an unrelated PWM of the same name.
@@ -420,7 +421,7 @@ impl Fragment {
         let supported = match self.version {
             1 => self.routes.is_empty() && self.partial_nets.is_empty() && self.origin.is_none(),
             2 => self.origin.is_none(),
-            3 => true,
+            3 | 4 => true,
             Self::VERSION => return Ok(Cow::Borrowed(self)),
             _ => false,
         };
@@ -432,14 +433,22 @@ impl Fragment {
         }
         let mut fragment = self.clone();
         fragment.version = Self::VERSION;
-        let parts = fragment.parts.iter_mut();
-        let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
-        for terminal in fragment.nets.iter_mut().flatten() {
-            old.rename(terminal)?;
+        if self.version < 4 {
+            let parts = fragment.parts.iter_mut();
+            let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
+            for terminal in fragment.nets.iter_mut().flatten() {
+                old.rename(terminal)?;
+            }
+            for route in fragment.routes.values_mut() {
+                old.rename_keys(&mut route.pins)?;
+            }
         }
-        for route in fragment.routes.values_mut() {
-            old.rename_keys(&mut route.pins)?;
-        }
+        let Self { parts, routes, .. } = &mut fragment;
+        routes.retain(|_, tree| {
+            !ends_at_moved(tree.pins.keys(), |id| {
+                parts.get(id).map(|entry| &entry.part)
+            })
+        });
         Ok(Cow::Owned(fragment))
     }
 

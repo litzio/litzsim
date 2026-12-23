@@ -1,3 +1,4 @@
+use super::input_list::InputList;
 use super::subcircuit::in_definition;
 use super::{Candidates, Circuit, Error, FILE_VERSION, Part, PartKind, Point, input_list};
 use serde::Deserialize;
@@ -27,7 +28,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=27 => {
+            17..=28 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -47,6 +48,9 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v26 -> v27 keeps every clock reference on its own sheet.
                 // v27 -> v28 merges multiply and divide. Document::read converts
                 // the parsed parts together with every reference to their pins.
+                // v28 -> v29 moves terminals of comparators and even sums.
+                // Document::read returns the fixed routes on them to automatic
+                // wiring once the parts are valid. Nothing else changes.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);
@@ -168,4 +172,45 @@ fn merge_sheet<'a>(
         old.rename_keys(pins)?;
     }
     Ok(())
+}
+
+/// Whether v29 moved this terminal: the output of a comparator, and the lower
+/// inputs of a rectangular sum with an even number of slots.
+fn terminal_moved(part: &Part, pin: &str) -> bool {
+    let Some(kind) = part.kind.known() else {
+        return false;
+    };
+    match kind {
+        PartKind::Comparator => pin == "out",
+        PartKind::Sum => InputList::read(kind, kind.as_str(), &part.parameters).is_ok_and(|list| {
+            let index = pin.strip_prefix("in").and_then(|n| n.parse::<usize>().ok());
+            let port = index.and_then(|n| list.ports().nth(n.checked_sub(1)?));
+            list.splits_sum() && port.is_some_and(|(_, [_, row])| row > 0)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a fixed route with these terminals ends where v29 moved one. It has
+/// to end at its terminals, so it goes back to automatic wiring.
+pub(super) fn ends_at_moved<'a>(
+    mut terminals: impl Iterator<Item = &'a String>,
+    part: impl Fn(&str) -> Option<&'a Part>,
+) -> bool {
+    terminals.any(|terminal| {
+        let end = terminal.split_once('.');
+        end.is_some_and(|(id, pin)| part(id).is_some_and(|part| terminal_moved(part, pin)))
+    })
+}
+
+impl Circuit {
+    /// v28 -> v29 on the top-level sheet and every definition, used or not.
+    /// Nets name their terminals, so they and every placement stay as they are.
+    pub(super) fn free_moved_terminals(&mut self) {
+        let definitions = self.subcircuits.values_mut();
+        let sheets = definitions.map(|definition| (&definition.parts, &mut definition.routes));
+        for (parts, routes) in std::iter::once((&self.parts, &mut self.routes)).chain(sheets) {
+            routes.retain(|_, tree| !ends_at_moved(tree.pins.keys(), |id| parts.get(id)));
+        }
+    }
 }

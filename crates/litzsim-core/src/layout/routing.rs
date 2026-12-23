@@ -349,7 +349,12 @@ impl Board<'_, '_> {
             obstacle.terminal_face_is_clear
                 && (a[normal] == obstacle.bounds.min[normal]
                     || a[normal] == obstacle.bounds.max[normal])
-                && owns_pin(tip)
+                && (owns_pin(tip)
+                    || obstacle.split_input_face
+                        && self.pins.iter().any(|(at, pins)| {
+                            at[normal] == a[normal]
+                                && pins.iter().any(|(_, pin)| pin.part_id == part)
+                        }))
         })
     }
 

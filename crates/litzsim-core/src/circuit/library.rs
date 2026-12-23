@@ -488,7 +488,8 @@ impl PartKind {
             PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
             DigitalPwm => &[[-1, 0], [1, -1], [1, 1]],
             Carrier => &[[1, 0]],
-            Comparator | Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
+            Comparator => &[[-1, -1], [-1, 1], [2, 0]],
+            Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
             // The inside of the definition lies on the terminal side.
             Port | InputPort => &[[1, 0]],
             OutputPort => &[[-1, 0]],

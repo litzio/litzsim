@@ -108,6 +108,11 @@ impl InputList {
         }
     }
 
+    /// A rectangular sum that keeps the output row free since v29.
+    pub(crate) fn splits_sum(&self) -> bool {
+        !self.product && !self.round && self.slots.len().is_multiple_of(2)
+    }
+
     pub(crate) fn rows(&self) -> i32 {
         self.slots.len() as i32
     }
@@ -129,12 +134,8 @@ impl InputList {
                             let distance = unit * radius;
                             (distance.abs() + 1e-10).round().copysign(distance) as i32
                         })
-                    } else if self.product {
-                        // Two inputs keep the output row free, like the other
-                        // two-input blocks.
-                        stacked
                     } else {
-                        [-1, index as i32 - (self.slots.len() / 2) as i32]
+                        stacked
                     };
                     (slot, offset)
                 })
