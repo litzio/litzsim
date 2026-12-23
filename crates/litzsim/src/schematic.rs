@@ -1,8 +1,11 @@
 //! Standalone light-paper rendering of the same scene as plugin/schematic.jsx.
-use crate::svg::{self, FONT, escape};
+use crate::svg::{self, FONT, base64, escape};
 use litzsim_core::{
     circuit::PartState,
-    layout::{Label, LabelKind, Layout, Rect, Segment, Stroke, Symbol},
+    layout::{
+        Label, LabelAlign, LabelKind, Layout, Rect, Segment, Stroke, Symbol,
+        text::{FONT_FAMILY, FONT_WOFF2},
+    },
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,10 +29,15 @@ pub fn export(layout: &Layout<'_>, out: &Path, issues: bool) -> Result<Value, Va
     let [x, y] = bounds.min.map(|n| n - 32);
     let width = bounds.max[0] + 32 - x;
     let height = bounds.max[1] + 32 - y;
+    // The picture carries its own letters: the font the core measured the label boxes with.
+    // A viewer that ignores it falls back to the installed fonts, where `cv08` asks Pretendard
+    // for the same capital I. No contextual forms, as on the screen: a name reads as typed.
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{x} {y} {width} {height}" font-family="{FONT}" text-anchor="middle" dominant-baseline="central">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{x} {y} {width} {height}" font-family="'{FONT_FAMILY}', {FONT}" text-anchor="middle" dominant-baseline="central">
+<style>@font-face{{font-family:"{FONT_FAMILY}";font-weight:400 700;src:url("data:font/woff2;base64,{}") format("woff2")}}text{{font-feature-settings:"cv08";font-variant-ligatures:no-contextual}}</style>
 <rect x="{x}" y="{y}" width="{width}" height="{height}" fill="white"/>
-"#
+"#,
+        base64(FONT_WOFF2)
     );
     draw(&mut svg, layout, issues).expect("writing to a String");
     svg.push_str("</svg>\n");
@@ -201,7 +209,7 @@ fn symbol(svg: &mut String, symbol: &Symbol<'_>, ink: &str) -> fmt::Result {
     if let Some(mark) = &symbol.meter_mark {
         let [x, y] = mark.at;
         // A block's mark is as large as a terminal name, below the part's own name.
-        let size = if symbol.bypass_line.is_some() { 10 } else { 13 };
+        let size = if symbol.bypass_line.is_some() { 10 } else { 14 };
         writeln!(
             svg,
             r#"<text x="{x}" y="{y}" font-size="{size}" fill="{INK}" stroke="none">{}</text>"#,
@@ -213,26 +221,22 @@ fn symbol(svg: &mut String, symbol: &Symbol<'_>, ink: &str) -> fmt::Result {
 
 fn label(svg: &mut String, label: &Label<'_>, ink: &str) -> fmt::Result {
     let Rect { min, max } = label.bounds;
-    let [x, y] = [0, 1].map(|i| (min[i] + max[i]) as f64 / 2.0);
+    let [center, y] = [0, 1].map(|i| (min[i] + max[i]) as f64 / 2.0);
     let metrics = label.metrics;
-    let weight = if metrics.bold { 700 } else { 400 };
-    let axis = usize::from(label.rotation.is_some());
-    let room = max[axis] - min[axis] - 2 * metrics.padding;
+    // The glyphs keep their own widths. Text beside a part starts from the edge that faces
+    // it, so a name and its value line up even where another font draws them.
+    let (x, anchor) = match label.align {
+        Some(LabelAlign::Start) => ((min[0] + metrics.padding) as f64, r#" text-anchor="start""#),
+        Some(LabelAlign::End) => ((max[0] - metrics.padding) as f64, r#" text-anchor="end""#),
+        None => (center, ""),
+    };
     write!(
         svg,
-        r#"<text x="{x}" y="{y}" font-size="{}" font-weight="{weight}" fill="{ink}""#,
-        metrics.font_size
+        r#"<text x="{x}" y="{y}" font-size="{}" font-weight="{}" fill="{ink}"{anchor}"#,
+        metrics.font_size, metrics.font_weight
     )?;
     if let Some(angle) = label.rotation {
         write!(svg, r#" transform="rotate({angle} {x} {y})""#)?;
-    }
-    // Standalone SVG has no DOM measurement pass. Fit the run to the core's inner box.
-    // One glyph fits its box as it is, and stretching it would only make it look bold.
-    if label.text.chars().count() > 1 {
-        write!(
-            svg,
-            r#" textLength="{room}" lengthAdjust="spacingAndGlyphs""#
-        )?;
     }
     writeln!(svg, ">{}</text>", escape(&label.text))
 }

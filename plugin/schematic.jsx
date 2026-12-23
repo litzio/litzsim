@@ -3,6 +3,7 @@ import { AcMarkers } from "./ac-markers.jsx";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
 import { PORT_TYPES } from "./field-edits.js";
+import { SCHEMATIC_FONT } from "./vendor/litzsim-schematic-sans/font.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
 // These two values are the documented exception to Litzio color tokens.
@@ -22,8 +23,17 @@ const INACTIVE_INK = "#707882";
 export const QUIET_INK = "#333a44";
 // The body of a port, which sets it apart from a net label. A paper token keeps its light value in both themes.
 const TINT = "var(--id-color-border-subtle-paper, #e7eaf0)";
-// Labels use the Litzio body face; the core sizes each label box (docs/layout.md).
-const SANS = { fontFamily: "var(--font-family-sans)" };
+// Labels use Pretendard, whose glyph widths the core sizes each label box with (docs/layout.md).
+// The sheet brings the file the core measured: the pieces Litzio loads its Pretendard in have
+// no µ or −, and letters in different pieces (a letter and `_`) are drawn without their kerning.
+// Other characters, such as Hangul, still come from the Litzio body face. No contextual forms:
+// they would draw `1x2` as 1×2, and a name reads as typed.
+const FAMILY = "LitzSim Schematic Sans";
+const SANS = { fontFamily: `"${FAMILY}", var(--font-family-sans)`, fontVariantLigatures: "no-contextual" };
+// One copy for the document: the circuit and waveform screens each load this module.
+if (![...document.fonts].some(face => face.family.replaceAll('"', "") === FAMILY)) {
+  document.fonts.add(new FontFace(FAMILY, `url(${SCHEMATIC_FONT})`, { weight: "400 700" }));
+}
 
 const join = points => points.map(([x, y]) => `${x},${y}`).join(" ");
 
@@ -67,20 +77,21 @@ function Symbol({ symbol, tagInk }) {
       <polyline points={join([arrow.head[0], arrow.to, arrow.head[1]])} />
     </g>}
     {mark && <text x={mark.at[0]} y={mark.at[1]}
-      fontSize={symbol.bypassLine ? 10 : 13} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
+      fontSize={symbol.bypassLine ? 10 : 14} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
   </g>;
 }
 
+/** The glyphs keep their own widths. Text beside a part starts from the edge of its box that faces the part. */
 function Label({ label, tagInk }) {
   const { min, max } = label.bounds;
-  const { fontSize, bold, padding } = label.metrics;
-  const [x, y] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2];
-  const axis = label.rotation ? 1 : 0;
+  const { fontSize, fontWeight, padding } = label.metrics;
+  const y = (min[1] + max[1]) / 2;
+  const x = label.align === "start" ? min[0] + padding : label.align === "end" ? max[0] - padding : (min[0] + max[0]) / 2;
   const quiet = label.kind === "value" || label.kind === "terminal";
   return <text x={x} y={y} fontSize={fontSize}
     transform={label.rotation ? `rotate(${label.rotation} ${x} ${y})` : undefined}
-    fontWeight={bold ? 700 : 400} textAnchor="middle" dominantBaseline="central"
-    fill={tagInk ?? (quiet ? QUIET_INK : INK)} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
+    fontWeight={fontWeight} textAnchor={label.align ?? "middle"} dominantBaseline="central"
+    fill={tagInk ?? (quiet ? QUIET_INK : INK)} stroke="none" data-label={label.id}>{label.text}</text>;
 }
 
 /** The box around a symbol and its labels. */
@@ -114,21 +125,6 @@ export function SymbolThumbnail({ preview: { symbol, labels } }) {
     <Symbol symbol={symbol} />
     {labels.filter(label => label.kind !== "terminal").map(label => <Label key={label.id} label={label} />)}
   </svg>;
-}
-
-/** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
-function fitLabels(group) {
-  const labels = [...group.querySelectorAll("text[data-room]")];
-  for (const text of labels) {
-    text.removeAttribute("textLength");
-    text.removeAttribute("lengthAdjust");
-  }
-  // Batch layout reads so fitting one label never forces the next to reflow.
-  const wide = labels.filter(text => text.getComputedTextLength() > Number(text.dataset.room));
-  for (const text of wide) {
-    text.setAttribute("textLength", text.dataset.room);
-    text.setAttribute("lengthAdjust", "spacingAndGlyphs");
-  }
 }
 
 const boxProps = ({ min, max }, pad = 0) => ({
@@ -171,18 +167,9 @@ export function Schematic({
   onPointerStart, onClick,
 }) {
   const gridId = `litzsim-grid-${React.useId()}`;
-  const labels = React.useRef(null);
   const states = new Map(layout.symbols.filter(s => s.state).map(s => [s.id, s.state]));
   // Wire edits can change the route without changing any symbol or label.
   const labelKey = React.useMemo(() => JSON.stringify(layout.labels), [layout.labels]);
-  React.useLayoutEffect(() => {
-    const group = labels.current;
-    if (!group) return undefined;
-    fitLabels(group);
-    let live = true;
-    if (document.fonts?.status === "loading") document.fonts.ready.then(() => { if (live) fitLabels(group); });
-    return () => { live = false; };
-  }, [labelKey, showNames, showValues, zoom]);
   const blocked = check && !check.ok;
   const area = check?.sceneArea;
   const cross = area && area.min.map((n, i) => (n + area.max[i]) / 2);
@@ -238,7 +225,7 @@ export function Schematic({
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
-    <g ref={labels} style={SANS} pointerEvents="none">
+    <g style={SANS} pointerEvents="none">
       {texts}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">

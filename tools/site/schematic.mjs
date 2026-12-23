@@ -69,8 +69,9 @@ export function schematicSvg(layout, { title, labels = true, pad = 24 } = {}) {
   const texts = labels ? layout.labels.map(label => {
     const { min, max } = label.bounds;
     const [x, y] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2];
+    const { fontSize, fontWeight } = label.metrics;
     const turn = label.rotation ? ` transform="rotate(${label.rotation} ${x} ${y})"` : "";
-    return `<text class="l ${label.kind}"${order(min[0])} x="${round(x)}" y="${round(y)}" font-size="${label.metrics.fontSize}"${label.metrics.bold ? ' font-weight="700"' : ""}${turn}>${escape(label.text)}</text>`;
+    return `<text class="l ${label.kind}"${order(min[0])} x="${round(x)}" y="${round(y)}" font-size="${fontSize}"${fontWeight === 400 ? "" : ` font-weight="${fontWeight}"`}${turn}>${escape(label.text)}</text>`;
   }) : [];
 
   // Colors default to a mid tone that reads on light and dark pages when the file is shown as

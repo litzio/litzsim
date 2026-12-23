@@ -1,6 +1,6 @@
 use super::{
-    Arrow, GRID_PITCH, Issue, Label, LabelKind, LabelMetrics, MeterMark, Obstacle, Pin, Point,
-    Rect, Stroke, Symbol, Target, add, lead_direction, scene,
+    Arrow, GRID_PITCH, Issue, Label, LabelAlign, LabelKind, LabelMetrics, MeterMark, Obstacle, Pin,
+    Point, Rect, Stroke, Symbol, Target, add, lead_direction, scene, text,
 };
 use crate::circuit::{
     Block, InputList, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, TURNS_RATIO,
@@ -199,7 +199,7 @@ fn block_strokes(block: &Block) -> Vec<Stroke> {
 /// the lead clearance that `place_labels` keeps free.
 fn block_terminal_anchor(block: &Block, [x, y]: LocalPoint, name: &str) -> LocalPoint {
     let pitch = GRID_PITCH as i32;
-    let half_text = (8 * name.chars().count() as i32 + 4) / 2;
+    let half_text = (label_width(LabelKind::Terminal, name) / 2) as i32;
     let tip = [x * pitch, y * pitch];
     if x.abs() > block.half[0] {
         [tip[0] + x.signum() * (4 + half_text), tip[1] - 14]
@@ -848,6 +848,34 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
     Some(format_quantity(number(key)? * scale, unit))
 }
 
+/// The letters of each kind of label (docs/layout.md).
+fn label_metrics(kind: LabelKind) -> LabelMetrics {
+    let (line_height, font_size, font_weight) = match kind {
+        LabelKind::Id => (18, 16, 600),
+        LabelKind::Value | LabelKind::Terminal => (15, 14, 400),
+        LabelKind::Polarity => (22, 20, 700),
+    };
+    LabelMetrics {
+        line_height,
+        font_size,
+        font_weight,
+        padding: 2,
+    }
+}
+
+/// The box width of a label: the width of its glyphs and the padding on both sides. The glyphs
+/// round up to an even number of units, so a box centered on a whole coordinate keeps whole edges.
+fn label_width(kind: LabelKind, text: &str) -> i64 {
+    let metrics = label_metrics(kind);
+    let glyphs = text::width(text, metrics.font_size, metrics.font_weight);
+    2 * (glyphs / 2.0).ceil() as i64 + 2 * metrics.padding
+}
+
+/// The room a subcircuit block keeps beside a terminal for its name.
+pub(crate) fn terminal_name_room(name: &str) -> i64 {
+    label_width(LabelKind::Terminal, name) + 8
+}
+
 fn caption<'a>(
     part_id: &'a str,
     kind: LabelKind,
@@ -855,22 +883,15 @@ fn caption<'a>(
     pin: Option<&str>,
     anchor: Point,
 ) -> Label<'a> {
-    let (role, advance, line_height, font_size, bold) = match kind {
-        LabelKind::Id => ("id", 10, 18, 16, true),
-        LabelKind::Value => ("value", 8, 15, 13, false),
-        LabelKind::Terminal => ("terminal", 8, 15, 13, false),
-        LabelKind::Polarity => ("polarity", 14, 22, 20, true),
+    let role = match kind {
+        LabelKind::Id => "id",
+        LabelKind::Value => "value",
+        LabelKind::Terminal => "terminal",
+        LabelKind::Polarity => "polarity",
     };
-    let padding = 2;
-    let metrics = LabelMetrics {
-        advance,
-        line_height,
-        font_size,
-        padding,
-        bold,
-    };
-    let width = advance * text.chars().count() as i64 + 2 * padding;
-    let height = line_height + 2 * padding;
+    let metrics = label_metrics(kind);
+    let width = label_width(kind, &text);
+    let height = metrics.line_height + 2 * metrics.padding;
     let min = add(anchor, [-width / 2, -height / 2]);
     Label {
         id: match pin {
@@ -883,6 +904,7 @@ fn caption<'a>(
         text,
         bounds: Rect::between(min, add(min, [width, height])),
         metrics,
+        align: None,
         rotation: None,
     }
 }
@@ -1056,13 +1078,26 @@ pub(super) fn geometry<'a>(
     };
     let mut strokes = if let Some(block) = part.block {
         for pin in &block.pins {
-            labels.push(caption(
+            let anchor = at(block_terminal_anchor(block, pin.offset, &pin.name));
+            let mut label = caption(
                 id,
                 LabelKind::Terminal,
                 pin.name.clone(),
                 Some(&pin.name),
-                at(block_terminal_anchor(block, pin.offset, &pin.name)),
-            ));
+                anchor,
+            );
+            // A name that runs away from its terminal keeps the end beside the terminal.
+            let tip = at(pin.offset.map(|n| n * GRID_PITCH as i32));
+            let run = anchor[0] - tip[0];
+            let half = (label.bounds.max[0] - label.bounds.min[0]) / 2;
+            if run.abs() == 4 + half {
+                label.align = Some(if run > 0 {
+                    LabelAlign::Start
+                } else {
+                    LabelAlign::End
+                });
+            }
+            labels.push(label);
         }
         block_strokes(block)
     } else if kind == Label {
@@ -1211,11 +1246,13 @@ pub(super) fn geometry<'a>(
     if kind == IdealTransformer {
         for &pin in definition.pins {
             let [x, y] = offset(pin);
-            // Leave the outward path of each lead clear in both orientations.
+            let half = (label_width(LabelKind::Terminal, pin) / 2) as i32;
+            // Leave the outward path of each lead clear in both orientations: the name ends
+            // 3 units short of its terminal's column, or starts 4 units past it.
             let anchor = if transformer_side_leads {
-                [x.signum() * 19, y.signum() * 43]
+                [x.signum() * (29 - half), y.signum() * 43]
             } else {
-                [x.signum() * 46, y.signum() * 18]
+                [x.signum() * (36 + half), y.signum() * 18]
             };
             labels.push(caption(
                 id,
@@ -1272,10 +1309,11 @@ pub(super) fn geometry<'a>(
         // vertical one, across from the part name in every orientation.
         let tip = at(offset("in"));
         let [dx, dy] = [0, 1].map(|axis| (tip[axis] - center[axis]).signum());
+        // Clear of the symbol's own box, so the unit stands here whatever its width.
         let anchor = if dy == 0 {
-            [dx * 34, 13]
+            [dx * 32, 29]
         } else {
-            [-18, dy * 33]
+            [-34, dy * 32]
         };
         labels.push(caption(
             id,
@@ -1362,40 +1400,44 @@ pub(super) fn geometry<'a>(
     }
     let [left, right, top, bottom] = used;
     let id_text = if kind == Ground { "GND" } else { id };
-    let width = 10 * id_text.len() as i64 + 4;
+    let width = label_width(LabelKind::Id, id_text);
     // A hidden value frees its place, as if the part had no value.
     let value = part.show_value.then(|| value_text(&part)).flatten();
     let value_width = value
         .as_ref()
-        .map_or(0, |value| 8 * value.chars().count() as i64 + 4);
+        .map_or(0, |value| label_width(LabelKind::Value, value));
     // The name and the value read as one block. With the top and the bottom free the
     // symbol sits between them; otherwise they stack on the first free side, and when
-    // every side is taken they stand in a corner beside a lead.
+    // every side is taken they stand in a corner beside a lead. Stacked beside the part,
+    // both start from the edge that faces it.
     let stacked = |x: i64, toward: i64, name_y: i64, value_y: i64| {
         (
             [x + toward * width / 2, name_y],
             [x + toward * value_width / 2, value_y],
+            Some(if toward > 0 {
+                LabelAlign::Start
+            } else {
+                LabelAlign::End
+            }),
         )
     };
-    let (id_pos, value_pos) = if kind == Nmos {
+    let (id_pos, value_pos, align) = if kind == Nmos {
         let [x, y] = placement.orient([1, 0]);
         let (x, y) = (i64::from(x), i64::from(y));
         if x == 0 {
             // The value stacks beyond the name on the side away from the gate.
-            (add(center, [0, y * 48]), add(center, [0, y * 68]))
+            (add(center, [0, y * 48]), add(center, [0, y * 68]), None)
         } else if value.is_some() {
-            (
-                add(center, [x * (40 + width / 2), -11]),
-                add(center, [x * (40 + value_width / 2), 12]),
-            )
+            stacked(center[0] + x * 40, x, center[1] - 11, center[1] + 12)
         } else {
-            (add(center, [x * (40 + width / 2), 0]), center)
+            stacked(center[0] + x * 40, x, center[1], center[1])
         }
     } else if !top && !bottom {
         let terminal_gap = if kind == IdealTransformer { 18 } else { 0 };
         (
             [center[0], bounds.min[1] - 14 - terminal_gap],
             [center[0], bounds.max[1] + 13 + terminal_gap],
+            None,
         )
     } else if !right {
         stacked(bounds.max[0] + 5, 1, center[1] - 11, center[1] + 12)
@@ -1403,13 +1445,13 @@ pub(super) fn geometry<'a>(
         stacked(bounds.min[0] - 5, -1, center[1] - 11, center[1] + 12)
     } else if !bottom {
         let y = bounds.max[1] + 13;
-        ([center[0], y], [center[0], y + 22])
+        ([center[0], y], [center[0], y + 22], None)
     } else if !top {
         let y = bounds.min[1] - 14;
         if value.is_some() {
-            ([center[0], y - 22], [center[0], y])
+            ([center[0], y - 22], [center[0], y], None)
         } else {
-            ([center[0], y], center)
+            ([center[0], y], center, None)
         }
     } else {
         // In a corner past the upper lead, on the side away from the polarity marks.
@@ -1428,10 +1470,14 @@ pub(super) fn geometry<'a>(
         }
     };
     if kind != Label && !named_port && part.show_name {
-        labels.push(caption(id, LabelKind::Id, id_text.into(), None, id_pos));
+        let mut label = caption(id, LabelKind::Id, id_text.into(), None, id_pos);
+        label.align = align;
+        labels.push(label);
     }
     if let Some(value) = value {
-        labels.push(caption(id, LabelKind::Value, value, None, value_pos));
+        let mut label = caption(id, LabelKind::Value, value, None, value_pos);
+        label.align = align;
+        labels.push(label);
     }
 
     let bypass_line = part.bypass_pins.map(|pins| pins.map(|pin| at(offset(pin))));

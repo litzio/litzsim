@@ -46,10 +46,12 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
 
     let mut value: Value = serde_json::from_slice(example).unwrap();
     for (rotation, mirror, at, text_rotation, text, width) in [
-        (0, None, [224, 0], None, "Step", 44),
-        (90, None, [192, -32], Some(-90), "긴 라벨 A", 64),
-        (180, Some("horizontal"), [224, -64], None, "Step", 44),
-        (270, Some("vertical"), [256, -32], Some(-90), "Step", 44),
+        // Semibold 16: Step is 35.2 units of glyphs. Hangul is outside the measured font, so
+        // each syllable counts one em beside two spaces and an A.
+        (0, None, [224, 0], None, "Step", 40),
+        (90, None, [192, -32], Some(-90), "긴 라벨 A", 72),
+        (180, Some("horizontal"), [224, -64], None, "Step", 40),
+        (270, Some("vertical"), [256, -32], Some(-90), "Step", 40),
     ] {
         let mut placement = json!({"x": 7, "y": -1, "rotation": rotation});
         if let Some(mirror) = mirror {
@@ -1047,9 +1049,12 @@ fn check_geometry(document: &Document, result: &Layout<'_>) {
                 "{wire:?} hits {label:?}"
             );
             let metrics = label.metrics;
-            assert_eq!(
-                label.bounds.max[0] - label.bounds.min[0],
-                metrics.advance * label.text.chars().count() as i64 + 2 * metrics.padding
+            // The box is as wide as the glyphs of its text, to the next even unit.
+            let glyphs = text::width(&label.text, metrics.font_size, metrics.font_weight);
+            let room = label.bounds.max[0] - label.bounds.min[0] - 2 * metrics.padding;
+            assert!(
+                room % 2 == 0 && glyphs <= room as f64 && room as f64 - glyphs < 2.0,
+                "{label:?}: {glyphs}"
             );
             assert_eq!(
                 label.bounds.max[1] - label.bounds.min[1],
@@ -1969,7 +1974,8 @@ fn ground_id_labels_share_text_and_width_without_losing_part_identity() {
         assert_eq!(label.part_id, id);
         assert!(matches!(label.kind, LabelKind::Id));
         assert_eq!(label.text, "GND");
-        assert_eq!(label.bounds.max[0] - label.bounds.min[0], 34);
+        // GND in semibold 16 is 34.1 units of glyphs, whatever the part is called.
+        assert_eq!(label.bounds.max[0] - label.bounds.min[0], 40);
         assert_eq!(result.pins[&format!("{id}.ref")].part_id, id);
     }
 }

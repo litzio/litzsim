@@ -39,7 +39,6 @@
   "plugin/rules.js": {"lifecycle/setTimeout": 5, "litzio": 2},
   "plugin/run-progress.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
   "plugin/run-table.jsx": {"lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
-  "plugin/schematic.jsx": {"lifecycle/useLayoutEffect": 1},
   "plugin/source-preview.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 1, "lifecycle/useLayoutEffect": 1},
   "plugin/start-screen.jsx": {"lifecycle/useEffect": 4, "lifecycle/useLayoutEffect": 2},
   "plugin/step-screen.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 5, "lifecycle/useLayoutEffect": 1},
