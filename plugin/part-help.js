@@ -9,9 +9,12 @@ import { timingLabel } from "./rules.js";
 import { UNIT_LABELS } from "./value-fields.js";
 
 const CONTROL_GUIDE = "docs/guide/control.md";
+const FILE_GUIDE = "docs/guide/file-format.md";
+const SUBCIRCUIT_GUIDE = "docs/guide/editor.md#서브회로로-조립하고-편집하기";
 const ALIGNMENT = CHOICES.alignment[1];
 const ALIGNMENT_LEAD = `${CHOICES.alignment[0]}은 θ = 0에서 a축과 겹치는 축입니다. a축은 α축과 같습니다.`;
 const [ZERO_PIN, { off: ZERO_HIDDEN }] = CHOICES.zeroSequence;
+const [THETA, { zeroToTwoPi: THETA_TURN, minusPiToPi: THETA_HALF_TURNS }] = CHOICES.thetaOutput;
 const [, { clamp: CLAMP, wrap: WRAP }] = CHOICES.limitMode;
 const FOLLOWS_SAMPLING = "입력이 샘플링된 신호면 그 시점마다, 아니면 매 해석 스텝에 계산합니다. 갱신 시점에서 바꿀 수 있습니다. 매 스텝이 아니면 첫 갱신 전에는 0을 출력하고, 첫 갱신부터 한 주기만큼 적분합니다.";
 const UPDATES_SEPARATELY = "갱신 시점을 따로 정하면 갱신할 때만 값이 바뀌고, 첫 갱신 전에는 0입니다.";
@@ -19,9 +22,207 @@ const UPDATES_SEPARATELY = "갱신 시점을 따로 정하면 갱신할 때만 �
 const NUMBERED = "in1, in2, …";
 const DEGREES = "도(°)로 된 각도는 π/180을 곱해 넣으세요.";
 
+// The core records every two-terminal part as the voltage from p to n and the current entering p.
+const POLARITY = "전압은 n을 기준으로 한 p의 값이고, 전류는 p에서 n으로 흐를 때 양수입니다.";
+const SOURCE_CURRENT = "전류는 전원 안에서 p에서 n으로 흐를 때 양수로 기록합니다. p에서 부하로 나가는 전류는 음수입니다.";
+const COMMAND_TIMING = "시각 0의 지령은 처음부터 적용합니다. 그 뒤 계단 지령, PWM, 비교기, 샘플러의 변화는 바뀐 시각에 반영하고, 센서의 변화와 시계 없이 계산하는 PI·적분기·전달함수의 변화는 다음 해석 스텝에 걸쳐 직선으로 반영합니다. 다만 계단 변화가 분자와 분모의 차수가 같은 전달함수를 거쳐 바로 전달되는 몫은 같은 시각에 반영합니다.";
+const SERIES_METER = [
+  "p에서 n으로 흐르는 전류가 양수입니다.",
+  "측정할 가지에 직렬로 연결합니다. 두 점에 병렬로 연결하면 그 사이가 단락됩니다.",
+];
+const PORT_PLACE = `포트의 이름이 블록의 단자 이름이 됩니다. ${CHOICES.side[0]}은 단자가 놓일 변입니다. 왼쪽과 오른쪽 변의 단자는 위에서 아래로, 위와 아래 변의 단자는 왼쪽에서 오른쪽으로, 이 도면에 놓인 위치 순서대로 늘어섭니다.`;
+
 const aligned = (...lines) => String.raw`\begin{aligned}${lines.join(String.raw`\\`)}\end{aligned}`;
 
 export const PART_HELP = {
+  dc: {
+    summary: "일정한 전압을 내는 전원입니다.",
+    formula: [["Rᵢ는 내부 저항", String.raw`v_p-v_n=V+R_i\,i_{p\to n}`]],
+    pins: { p: "+ 단자", n: "− 단자" },
+    notes: [SOURCE_CURRENT],
+  },
+  sine: {
+    summary: "진폭과 주파수가 일정한 사인파 전압을 내는 전원입니다.",
+    formula: [["내부 저항이 0일 때, φ는 초기 위상(°)", String.raw`v_p-v_n=V_{\mathrm{pk}}\sin\!\bigl(2\pi ft+\tfrac{\pi}{180}\varphi\bigr)`]],
+    pins: { p: "+ 단자", n: "− 단자", theta: "사인 함수 안의 각도" },
+    notes: [
+      "진폭은 피크값이며 실효값의 √2배입니다.",
+      "초기 위상이 양수이면 파형이 그만큼 앞섭니다. 90°이면 코사인 파형입니다.",
+      `theta는 ${THETA_TURN} 또는 ${THETA_HALF_TURNS}에서 상한에 닿으면 하한으로 돌아가며, 파크 변환의 theta에 바로 연결할 수 있습니다. ${THETA}에서 범위를 고르면 단자가 나타납니다.`,
+      SOURCE_CURRENT,
+    ],
+    guide: `${FILE_GUIDE}#직류사인-전압원`,
+  },
+  signalVoltage: {
+    summary: "입력 신호에 이득을 곱한 전압을 내는 전원입니다.",
+    formula: [String.raw`v_p-v_n=K\times\mathrm{in}`],
+    pins: { p: "+ 단자", n: "− 단자", in: "전압 지령" },
+    notes: [
+      COMMAND_TIMING,
+      "내부 저항이 없습니다. ESR이 0인 커패시터에 직결하면 지령이 뛸 때의 전류 피크가 해석 간격에 따라 달라집니다.",
+      SOURCE_CURRENT,
+    ],
+    guide: `${CONTROL_GUIDE}#신호-입력-전원`,
+  },
+  signalCurrent: {
+    summary: "입력 신호에 이득을 곱한 전류를 p에서 n으로 흘리는 전원입니다.",
+    formula: [String.raw`i_{p\to n}=K\times\mathrm{in}`],
+    pins: { p: "양의 전류가 전원으로 들어가는 쪽", n: "양의 전류가 전원에서 나오는 쪽", in: "전류 지령" },
+    notes: [
+      "기호의 화살표가 양의 방향입니다. K × in이 양수일 때 부하에 전류를 공급하려면 n을 부하의 + 쪽에 연결하세요.",
+      COMMAND_TIMING,
+      "인덕터와 직렬로 연결하면 지령이 뛸 때의 전압 피크가 해석 간격에 따라 달라집니다.",
+    ],
+    guide: `${CONTROL_GUIDE}#신호-입력-전원`,
+  },
+  ground: {
+    summary: "모든 노드 전압의 기준이 되는 0 V입니다.",
+    pins: { ref: "0 V로 둘 노드" },
+    notes: [
+      "접지는 몇 개를 놓아도 한 노드입니다. 서브회로 안의 접지도 바깥 접지와 이어집니다.",
+      "전기 회로를 실행하려면 접지가 하나 이상 있어야 합니다.",
+    ],
+  },
+  resistor: {
+    summary: "전류에 비례하는 전압이 걸리는 소자입니다.",
+    formula: [String.raw`v_p-v_n=R\,i_{p\to n}`],
+    pins: { p: "+ 기준", n: "− 기준" },
+  },
+  variableResistor: {
+    summary: "입력 신호의 값을 저항으로 쓰는 소자입니다.",
+    formula: [String.raw`v_p-v_n=r\,i_{p\to n}`],
+    pins: { p: "+ 기준", n: "− 기준", r: "저항값" },
+    notes: [
+      "r은 시각 0부터 해석 스텝의 경계마다 읽어 다음 경계까지 유지합니다. 스텝 중간에 바뀐 계단 지령은 다음 경계에서 반영합니다.",
+      "r이 0 이하가 되면 실행이 멈춥니다. 그럴 수 있는 지령에는 하한이 0보다 큰 리미터를 거치게 하세요.",
+    ],
+  },
+  inductor: {
+    summary: "전류의 변화율에 비례하는 유도 전압이 생기는 소자입니다.",
+    formula: [["i는 p에서 n으로 흐르는 전류", String.raw`v_p-v_n=L\,\dfrac{di}{dt}+\mathrm{DCR}\,i`]],
+    pins: { p: "+ 기준", n: "− 기준" },
+    notes: ["초기 전류는 시각 0에 흐르는 전류이며 p에서 n으로 흐를 때 양수입니다. 전류원과 직렬이면 초기 전류 대신 전류원의 전류가 처음부터 흐릅니다."],
+    guide: `${FILE_GUIDE}#인덕터와-커패시터`,
+  },
+  capacitor: {
+    summary: "커패시턴스에 걸린 전압의 변화율에 비례하는 전류가 흐르는 소자입니다.",
+    formula: [["i는 p에서 n으로 흐르는 전류", aligned(String.raw`v_p-v_n&=v_C+\mathrm{ESR}\,i`, String.raw`i&=C\,\tfrac{dv_C}{dt}`)]],
+    pins: { p: "+ 기준", n: "− 기준" },
+    notes: [
+      "초기 전압은 시각 0에 ESR을 제외한 커패시턴스에 걸린 전압이며 p 쪽이 +입니다.",
+      "내부 저항이 0인 전압원에 직결하면 소자 전압이 처음부터 전압원과 같고, 전압원과 커패시턴스의 전압차를 ESR(기본 1\u00a0µΩ)로 나눈 돌입 전류가 흐릅니다. ESR이 0이면 피크가 해석 간격에 따라 달라집니다. 실제 피크를 보려면 회로의 직렬 저항을 넣으세요.",
+    ],
+    guide: `${FILE_GUIDE}#인덕터와-커패시터`,
+  },
+  idealTransformer: {
+    summary: "두 권선의 전압과 전류를 권수비 n(1차 ÷ 2차)으로 바꾸고 양쪽을 절연합니다.",
+    lead: "v는 점이 있는 단자의 전압에서 반대쪽 단자의 전압을 뺀 값, i는 점으로 들어가는 전류입니다.",
+    formula: [aligned(String.raw`v_1&=n\,v_2`, String.raw`i_2&=-n\,i_1`)],
+    pins: { p1: "1차 권선의 점", n1: "1차 권선의 반대쪽", p2: "2차 권선의 점", n2: "2차 권선의 반대쪽" },
+    notes: [
+      "1차의 점으로 들어간 전류는 2차의 점에서 나옵니다. 극성을 바꾸려면 한 권선의 두 배선을 맞바꾸세요.",
+      "자화 인덕턴스와 누설 인덕턴스가 없어 직류도 그대로 변환합니다. 자화 인덕턴스는 한 권선에 병렬로, 누설 인덕턴스는 권선에 직렬로 인덕터를 연결해 만듭니다.",
+      "내부 저항이 0인 전압원은 권선에 바로 병렬로 연결할 수 없습니다. 직류·사인 전압원은 내부 저항을 0보다 크게 하고, 신호 입력 전압원은 저항을 직렬로 연결하세요.",
+      "2차에 접지가 없어도 됩니다. 이때 2차 전압은 노드 전압계 대신 전압계로 잽니다.",
+    ],
+    guide: `${FILE_GUIDE}#이상-변압기`,
+  },
+  diode: {
+    summary: "애노드에서 캐소드 방향으로만 도통하는 소자입니다.",
+    formula: [
+      ["도통", String.raw`v_a-v_k=V_f+R_{\mathrm{on}}\,i_{a\to k}`],
+      ["차단", String.raw`v_a-v_k=10\,\mathrm{M\Omega}\times i_{a\to k}`],
+    ],
+    pins: { a: "애노드", k: "캐소드" },
+    notes: [
+      "a의 전압이 k보다 순방향 전압을 넘게 높으면 켜지고, a에서 k로 흐르던 전류가 0보다 작아지면 꺼집니다.",
+      "도통 저항이 0이면 10 µΩ으로 계산합니다.",
+      "역회복과 접합 용량은 계산하지 않습니다.",
+    ],
+    guide: `${FILE_GUIDE}#mosfet과-다이오드`,
+  },
+  nmos: {
+    summary: "게이트 신호로 켜고 끄는 스위치입니다. s에서 d로 향하는 바디 다이오드가 들어 있습니다.",
+    formula: [
+      ["채널이나 바디 다이오드가 도통", String.raw`v_d-v_s=R_{\mathrm{on}}\,i_{d\to s}`],
+      ["차단", String.raw`v_d-v_s=10\,\mathrm{M\Omega}\times i_{d\to s}`],
+    ],
+    pins: { d: "드레인", s: "소스", g: "1이면 켜짐, 0이면 꺼짐" },
+    notes: [
+      "켜진 채널에는 양방향으로 전류가 흐릅니다. 꺼져 있어도 s의 전압이 d보다 높으면 바디 다이오드로 흐릅니다.",
+      "바디 다이오드의 순방향 전압은 0 V이고 저항은 채널과 같습니다. 도통 저항이 0이면 10 µΩ으로 계산합니다.",
+      "g에는 PWM 블록이나 비교기의 출력, 또는 그 출력을 뒤집은 NOT만 연결합니다. 다른 신호는 비교기를 거쳐 연결하세요.",
+      "기록한 전류는 바디 다이오드의 전류도 포함하며, d에서 s로 흐를 때 양수입니다.",
+    ],
+    guide: `${FILE_GUIDE}#mosfet과-다이오드`,
+  },
+  timedSwitch: {
+    summary: "정한 시각에 한 번 닫히거나 열리는 스위치입니다.",
+    pins: { p: "+ 기준", n: "− 기준" },
+    notes: [
+      "초기 닫힘이 0이면 열려 있다가 전환 시각부터 닫히고, 1이면 닫혀 있다가 전환 시각부터 열립니다. 전환 시각이 0이면 처음부터 바뀐 상태입니다.",
+      "닫히면 10 µΩ, 열리면 10 MΩ인 저항으로 계산합니다. 닫히면 양방향으로 흐릅니다.",
+      "흐르던 인덕터 전류를 끊으면 그 전류가 10 MΩ에 흘러 매우 큰 전압이 생깁니다. 전류가 흐를 다른 길을 두세요.",
+      POLARITY,
+    ],
+    guide: `${CONTROL_GUIDE}#시간-제어-스위치`,
+  },
+  voltmeter: {
+    summary: "두 점 사이의 전압을 기록합니다.",
+    formula: [String.raw`v=v_p-v_n`],
+    pins: { p: "+ 측정점", n: "− 측정점" },
+    notes: ["측정할 두 점에 병렬로 연결합니다. 전압계에는 전류가 흐르지 않습니다."],
+  },
+  ammeter: {
+    summary: "지나가는 전류를 기록합니다.",
+    pins: { p: "전류가 들어오는 쪽", n: "전류가 나가는 쪽" },
+    notes: SERIES_METER,
+  },
+  voltageProbe: {
+    summary: "접지를 기준으로 한 노드의 전압을 기록합니다.",
+    pins: { p: "측정할 노드나 신호선" },
+    notes: [
+      "신호선에 연결하면 그 신호의 값을 기록합니다.",
+      "변압기의 2차처럼 접지와 이어지지 않은 곳에는 쓸 수 없습니다. 그곳에서는 전압계로 두 점 사이를 재세요.",
+    ],
+  },
+  label: {
+    summary: "이름이 같은 라벨끼리 선 없이 연결합니다.",
+    pins: { p: "이름을 붙일 선" },
+    notes: [
+      "대소문자와 앞뒤 공백은 구별하지 않습니다.",
+      "서브회로 안의 라벨은 그 블록 안에서만 이어집니다. 블록 안팎은 포트로 연결하세요.",
+    ],
+  },
+  port: {
+    summary: "서브회로 블록에 전기 단자를 만듭니다.",
+    pins: { p: "블록 단자와 이어질 노드" },
+    notes: [PORT_PLACE, "블록을 쓰는 도면에서 이 단자를 연결해야 실행할 수 있습니다."],
+    guide: SUBCIRCUIT_GUIDE,
+  },
+  inputPort: {
+    summary: "서브회로 블록에 신호 입력 단자를 만듭니다.",
+    pins: { p: "블록 밖에서 들어온 신호" },
+    notes: [PORT_PLACE, "안에서 이 신호를 쓰면, 블록을 쓰는 도면에서 단자에 신호를 연결해야 실행할 수 있습니다."],
+    guide: SUBCIRCUIT_GUIDE,
+  },
+  outputPort: {
+    summary: "서브회로 블록에 신호 출력 단자를 만듭니다.",
+    pins: { p: "블록 밖으로 내보낼 신호" },
+    notes: [PORT_PLACE, "블록을 쓰는 도면에서 단자를 비워 두어도 됩니다."],
+    guide: SUBCIRCUIT_GUIDE,
+  },
+  // Its terminals belong to the definition, so the core lists none for the type.
+  subcircuit: {
+    summary: "따로 그려 둔 회로를 블록 하나로 씁니다. 단자는 그 회로에 놓은 포트입니다.",
+    pins: {},
+    notes: [
+      "같은 정의를 쓰는 블록은 내부가 같습니다. 정의를 고치면 모두 바뀌고, 이 블록만 고치려면 먼저 링크를 끊으세요.",
+      "속성의 값은 정의의 변수를 이 블록에서만 바꿉니다. 비워 두면 정의의 값을 씁니다.",
+      "블록을 더블클릭하면 내부가 열립니다. 내부 소자의 파형은 그 소자에서 기록을 켜면 남습니다.",
+    ],
+    guide: SUBCIRCUIT_GUIDE,
+  },
   voltageSensor: {
     summary: "두 점 사이의 전압에 이득을 곱해 신호로 내보냅니다.",
     formula: [String.raw`\mathrm{out}=K\times(v_p-v_n)`],
@@ -32,10 +233,7 @@ export const PART_HELP = {
     summary: "지나가는 전류에 이득을 곱해 신호로 내보냅니다.",
     formula: [String.raw`\mathrm{out}=K\times i_{p\to n}`],
     pins: { p: "전류가 들어오는 쪽", n: "전류가 나가는 쪽", out: "전류 × 이득 K" },
-    notes: [
-      "p에서 n으로 흐르는 전류가 양수입니다.",
-      "측정할 가지에 직렬로 연결합니다. 두 점에 병렬로 연결하면 그 사이가 단락됩니다.",
-    ],
+    notes: SERIES_METER,
   },
   constant: {
     summary: "항상 같은 지령값을 출력합니다.",

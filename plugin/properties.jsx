@@ -573,9 +573,7 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
         <span style={{ fontSize: "var(--font-size-sm)", color: labelCount === 1 ? "var(--id-color-warning)" : undefined }}>
           같은 라벨: {labelCount}개
         </span>
-      </> : part.type === "ground" ? (
-        <span>기준 접지 (0 V · 모든 접지 기호는 같은 기준 노드로 연결됩니다)</span>
-      ) : <NameField ui={ui} id={selectedId} scope={nameScope} disabled={busy} onRename={rename} />}
+      </> : part.type !== "ground" && <NameField ui={ui} id={selectedId} scope={nameScope} disabled={busy} onRename={rename} />}
       {part.type !== "label" && <label style={styles.fact}>
         <span>이름 표시</span>
         <input type="checkbox" checked={part.showName !== false} disabled={busy}
