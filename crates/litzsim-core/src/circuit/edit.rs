@@ -390,8 +390,9 @@ struct FragmentPart {
 
 impl Fragment {
     /// v4 numbers the inputs of multiply blocks. Earlier fragments can hold the
-    /// separate multiply and divide blocks of a v27 circuit.
-    const VERSION: u32 = 4;
+    /// separate multiply and divide blocks of a v27 circuit. v5 has the terminals
+    /// of a v29 circuit.
+    const VERSION: u32 = 5;
 
     /// Label the file the parts were copied from, so that pasting them in
     /// another file cannot follow an unrelated PWM of the same name.
@@ -420,7 +421,7 @@ impl Fragment {
         let supported = match self.version {
             1 => self.routes.is_empty() && self.partial_nets.is_empty() && self.origin.is_none(),
             2 => self.origin.is_none(),
-            3 => true,
+            3 | 4 => true,
             Self::VERSION => return Ok(Cow::Borrowed(self)),
             _ => false,
         };
@@ -432,6 +433,9 @@ impl Fragment {
         }
         let mut fragment = self.clone();
         fragment.version = Self::VERSION;
+        if self.version == 4 {
+            return Ok(Cow::Owned(fragment));
+        }
         let parts = fragment.parts.iter_mut();
         let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
         for terminal in fragment.nets.iter_mut().flatten() {
@@ -2100,6 +2104,7 @@ impl Circuit {
         index: usize,
         notices: &mut Vec<Notice>,
     ) -> Result<Vec<String>, Error> {
+        let terminals_moved = fragment.version < Fragment::VERSION;
         let fragment = &*fragment.upgraded()?;
         let left = fragment.parts.values().map(|part| part.placement.x).min();
         let top = fragment.parts.values().map(|part| part.placement.y).min();
@@ -2219,10 +2224,37 @@ impl Circuit {
                 .expect("pasted part")
                 .normalize_parameters();
         }
+        if terminals_moved {
+            self.fit_pasted(ids.values())?;
+        }
         if !fragment.routes.is_empty() {
             self.normalize_sheet()?;
         }
         Ok(ids.into_values().collect())
+    }
+
+    /// Fit the wires of an older fragment as a sheet of its own. The parts
+    /// that were already here stay where they are.
+    fn fit_pasted<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<(), Error> {
+        let mut pasted = self.clone();
+        let ids: BTreeSet<_> = ids.collect();
+        pasted.parts.retain(|id, _| ids.contains(id));
+        pasted.layout.retain(|id, _| ids.contains(id));
+        pasted.nets.retain(|_, pins| {
+            pins.iter().all(|pin| {
+                pin.split_once('.')
+                    .is_some_and(|(id, _)| pasted.parts.contains_key(id))
+            })
+        });
+        pasted.routes.retain(|net, _| pasted.nets.contains_key(net));
+        let nets: Vec<_> = pasted.nets.keys().cloned().collect();
+        pasted.fit_sheet()?;
+        self.layout.extend(pasted.layout);
+        for net in nets {
+            self.routes.remove(&net);
+        }
+        self.routes.extend(pasted.routes);
+        Ok(())
     }
 
     /// A fragment keeps following the PWMs outside it only on the sheet it
@@ -2434,6 +2466,14 @@ fn transfer_parameter(id: &str, part: &Part, key: &str, value: &Value) -> Result
     }
     revised.normalize_parameters();
     Ok(revised)
+}
+
+impl Circuit {
+    /// This sheet alone as a drawing, with the values its captions show.
+    fn drawing(&self) -> Document {
+        let draft = Document(self.clone(), None);
+        routing_view(&draft, &draft, &BTreeMap::new())
+    }
 }
 
 fn routing_view(draft: &Document, original: &Document, origins: &BTreeMap<&str, &str>) -> Document {

@@ -701,6 +701,7 @@ test("every searchable library tile uses the same geometry as placing that part"
     assert.equal(lead?.points.length, 2, `${name} has a direct input lead`);
     assert.equal(lead.points[1][1], y);
   }
+  assert.deepEqual(comparator.layout.pins["CMP1.out"].at, [64, 0]);
   const control = libraryCategories(layout).find(group => group.id === "control");
   assert.ok(["carrier", "comparator"].every(type => control.parts.some(part => part.type === type)));
   const carrier = await apply(blank, [{ op: "add", type: "carrier", grid: [0, 0] }]);

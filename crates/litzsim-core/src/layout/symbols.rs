@@ -212,29 +212,20 @@ fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
             radius,
             filled: false,
         }]
-    } else if list.product {
+    } else {
         // The outline of the other operation blocks, including the blank slots.
         let height = (list.rows() / 2 * pitch + 10).max(16);
-        vec![line(&[
+        let mut body = vec![line(&[
             [-20, -height],
             [20, -height],
             [20, height],
             [-20, height],
             [-20, -height],
-        ])]
-    } else {
-        let top = -(list.rows() / 2) * pitch - 12;
-        let bottom = top + (list.rows() - 1) * pitch + 24;
-        vec![
-            line(&[
-                [-20, top],
-                [20, top],
-                [20, bottom],
-                [-20, bottom],
-                [-20, top],
-            ]),
-            line(&[[9, -9], [-5, -9], [3, 0], [-5, 9], [9, 9]]),
-        ]
+        ])];
+        if !list.product {
+            body.push(line(&[[9, -9], [-5, -9], [3, 0], [-5, 9], [9, 9]]));
+        }
+        body
     };
     // One × in the middle reads best while every input multiplies.
     let marked = !list.product || list.operators().any(|operator| operator == b'/');
@@ -344,13 +335,13 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
     use PartKind::*;
     match kind {
         Comparator => vec![
-            line(&[[-19, -44], [22, 0], [-19, 44], [-19, -44]]),
-            line(&[[-32, -32], [-19, -32]]),
-            line(&[[-32, 32], [-19, 32]]),
-            line(&[[22, 0], [32, 0]]),
-            line(&[[-16, -27], [-8, -27]]),
-            line(&[[-12, -31], [-12, -23]]),
-            line(&[[-16, 27], [-8, 27]]),
+            line(&[[-20, -40], [52, 0], [-20, 40], [-20, -40]]),
+            line(&[[-32, -32], [-20, -32]]),
+            line(&[[-32, 32], [-20, 32]]),
+            line(&[[52, 0], [64, 0]]),
+            line(&[[-15, -26], [-7, -26]]),
+            line(&[[-11, -30], [-11, -22]]),
+            line(&[[-15, 26], [-7, 26]]),
         ],
         Resistor => vec![line(&[
             [-32, 0],

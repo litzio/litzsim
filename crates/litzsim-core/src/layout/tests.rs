@@ -246,6 +246,26 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
         ("+-", "round", vec![[0, -32], [0, 32]]),
         ("+++", "round", vec![[0, -32], [-32, 0], [0, 32]]),
         ("3", "round", vec![[0, -32], [-32, 0], [0, 32]]),
+        // An even number of rectangular slots leaves the output row free.
+        ("+-", "rectangular", vec![[-32, -32], [-32, 32]]),
+        ("+++", "rectangular", vec![[-32, -32], [-32, 0], [-32, 32]]),
+        (
+            "++--",
+            "rectangular",
+            vec![[-32, -64], [-32, -32], [-32, 32], [-32, 64]],
+        ),
+        (
+            "+++---",
+            "rectangular",
+            vec![
+                [-32, -96],
+                [-32, -64],
+                [-32, -32],
+                [-32, 32],
+                [-32, 64],
+                [-32, 96],
+            ],
+        ),
         (
             "++|--",
             "rectangular",
@@ -291,7 +311,7 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 #[test]
 fn product_slots_and_operator_marks_follow_the_inputs() {
     let mut circuit = json!({
-        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"MUL": {"type": "multiply", "parameters": {}}},
         "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
     });
@@ -556,8 +576,17 @@ fn every_library_symbol_keeps_the_design_rules() {
         } else {
             max[1]
         };
+        // The comparator's triangle needs one more grid unit on the right.
+        let output = if symbol.kind == PartKind::Comparator {
+            2 * GRID_PITCH
+        } else {
+            GRID_PITCH
+        };
         assert!(
-            min[0] >= -48 && min[1] >= -vertical_limit && max[0] <= 48 && bottom <= vertical_limit,
+            min[0] >= -48
+                && min[1] >= -vertical_limit
+                && max[0] <= output.max(48)
+                && bottom <= vertical_limit,
             "{kind}: {:?}",
             symbol.bounds
         );
@@ -575,6 +604,8 @@ fn every_library_symbol_keeps_the_design_rules() {
             } else if phase_pwm {
                 assert_eq!(x.abs(), GRID_PITCH, "{kind}: {:?}", pin.at);
                 assert!((GRID_PITCH..=2 * GRID_PITCH).contains(&y.abs()));
+            } else if id.ends_with(".out") && x == output {
+                assert_eq!(y, 0, "{kind}: output row");
             } else {
                 assert_eq!(x.abs().max(y.abs()), GRID_PITCH, "{kind}: {:?}", pin.at);
             }
@@ -606,7 +637,7 @@ fn every_library_symbol_keeps_the_design_rules() {
                 Some("input") if !power => {
                     assert!(x < 0 || y != 0, "{kind}: input at {:?}", pin.at)
                 }
-                Some("output") if !power => assert_eq!(x, GRID_PITCH, "{kind}: output"),
+                Some("output") if !power => assert_eq!(x, output, "{kind}: output"),
                 _ => {}
             }
         }

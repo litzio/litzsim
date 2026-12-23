@@ -24,7 +24,7 @@ fn operations(value: Value) -> Vec<Operation> {
 /// One product block fed by a constant per input.
 fn product(inputs: &str, shape: &str, values: &[f64]) -> Value {
     let mut value = json!({
-        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"P": {"type": "multiply", "record": {"output": true},
             "parameters": {"inputs": inputs, "iconShape": shape}}},
         "nets": {}, "layout": {}
@@ -98,7 +98,7 @@ fn v27_multiply_and_divide_open_as_one_block_on_every_sheet() {
     assert_eq!(version, Some(27));
     // Write every reference out: top level, both used definitions, the unused
     // one, required bends and the pins of a fixed route.
-    let mut expected = PRODUCTS_V27.replacen(r#""version": 27"#, r#""version": 28"#, 1);
+    let mut expected = PRODUCTS_V27.replacen(r#""version": 27"#, r#""version": 29"#, 1);
     for (old, new, count) in [
         (
             r#""type": "multiply", "parameters": {}"#,
@@ -204,7 +204,7 @@ fn shape_changes_the_drawing_but_not_the_simulation() {
 #[test]
 fn fragments_copied_before_v28_paste_with_todays_names() {
     let target = read(&json!({
-        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {}, "nets": {}, "layout": {}
     }));
     // Copied by 0.14.0: C1 feeds both inputs of DIV1 through a fixed route.
@@ -256,14 +256,16 @@ fn fragments_copied_before_v28_paste_with_todays_names() {
     let again = paste(&serde_json::to_value(&fragment).unwrap()).unwrap();
     assert_eq!(stored(&again.document)["nets"], value["nets"]);
     let mut current = old;
-    current["version"] = json!(4);
-    assert!(paste(&current).is_err());
+    for version in [4, 5] {
+        current["version"] = json!(version);
+        assert!(paste(&current).is_err());
+    }
 }
 
 #[test]
 fn adding_a_block_takes_its_first_operators() {
     let blank = read(&json!({
-        "version": 28, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 29, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {}, "nets": {}, "layout": {}
     }));
     let add = |op: Value| apply(&blank, &blank.revision(), &operations(json!([op])));

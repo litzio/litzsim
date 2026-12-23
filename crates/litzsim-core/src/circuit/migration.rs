@@ -27,7 +27,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=27 => {
+            17..=28 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -47,6 +47,8 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v26 -> v27 keeps every clock reference on its own sheet.
                 // v27 -> v28 merges multiply and divide. Document::read converts
                 // the parsed parts together with every reference to their pins.
+                // v28 -> v29 moves terminals of comparators and even sums.
+                // Document::read fits placements and wires once parts are valid.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);

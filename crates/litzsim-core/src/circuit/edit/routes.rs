@@ -1,10 +1,10 @@
 use super::{
-    BTreeMap, BTreeSet, Circuit, Document, Error, Operation, Part, Serialize, in_definition,
-    is_port,
+    BTreeMap, BTreeSet, Circuit, Document, Error, Operation, Part, Placement, Serialize,
+    in_definition, is_port,
 };
-use crate::circuit::PartKind;
 use crate::circuit::variables::pointer_token;
-use crate::layout::{self, Point, Rect, RouteTree, Wires};
+use crate::circuit::{PartKind, pin_positions};
+use crate::layout::{self, Point, Rect, RouteTree, Segment, Wires};
 
 fn net_path(net: &str) -> String {
     format!("/nets/{}", pointer_token(net))
@@ -18,22 +18,17 @@ impl Circuit {
     pub(in crate::circuit) fn normalize_routes(&mut self) -> Result<(), Error> {
         self.normalize_sheet()?;
         for (name, def) in &mut self.subcircuits {
-            normalize(
-                &def.parts,
-                &def.layout,
-                &def.nets,
-                def.bends.as_ref(),
-                &mut def.routes,
-            )
-            .map_err(|e| in_definition(e, name))?;
+            let positions = pin_positions(&def.parts, &def.layout);
+            normalize(&positions, &def.nets, def.bends.as_ref(), &mut def.routes)
+                .map_err(|e| in_definition(e, name))?;
         }
         Ok(())
     }
 
     pub(super) fn normalize_sheet(&mut self) -> Result<(), Error> {
+        let positions = pin_positions(&self.parts, &self.layout);
         normalize(
-            &self.parts,
-            &self.layout,
+            &positions,
             &self.nets,
             self.bends.as_ref(),
             &mut self.routes,
@@ -42,8 +37,7 @@ impl Circuit {
 }
 
 fn normalize(
-    parts: &BTreeMap<String, Part>,
-    placements: &BTreeMap<String, super::Placement>,
+    positions: &BTreeMap<String, Point>,
     nets: &BTreeMap<String, Vec<String>>,
     bends: Option<&BTreeMap<String, crate::circuit::Point>>,
     routes: &mut BTreeMap<String, RouteTree>,
@@ -51,7 +45,6 @@ fn normalize(
     if routes.is_empty() {
         return Ok(());
     }
-    let positions = crate::circuit::pin_positions(parts, placements);
     for (net, tree) in routes {
         let pins = nets.get(net).ok_or_else(|| missing(net, path(net)))?;
         if let Some(pin) = pins
@@ -65,10 +58,297 @@ fn normalize(
             );
         }
         *tree = tree
-            .normalized(net, pins, &positions)
+            .normalized(net, pins, positions)
             .map_err(|e| e.at("invalidRoute", path(net)))?;
     }
     Ok(())
+}
+
+// v28 -> v29: the comparator's output moved one grid unit away from its center,
+// and so did the lower inputs of a rectangular sum with an even number of slots.
+//
+// Nets name their terminals, so connections and results never depend on this.
+// Fixed routes and bends hold grid points, and the longer part can reach into
+// its neighbors. A sheet keeps every placement where that leaves it as clean
+// as before. Otherwise one grid line is inserted where the part grew.
+
+/// Coordinates at or beyond `at` on `axis` move one grid unit up.
+type Line = (usize, i32);
+
+struct Grown {
+    id: String,
+    /// Direction in which the part grew, on the sheet.
+    step: [i32; 2],
+    line: Line,
+}
+
+impl Grown {
+    fn find(sheet: &Circuit) -> Vec<Self> {
+        let grown = |(id, part): (&String, &Part)| {
+            // The new line lies just after `gap`, along the part's own axis.
+            let (local, gap) = match part.input_list() {
+                _ if part.kind() == PartKind::Comparator => ([1, 0], 0),
+                Some(list) if !list.product && !list.round && list.rows() % 2 == 0 => ([0, 1], -1),
+                _ => return None,
+            };
+            let place = sheet.layout.get(id).copied().unwrap_or_default();
+            let step = place.orient(local);
+            let axis = usize::from(step[0] == 0);
+            let center = [place.x, place.y][axis];
+            let line = if step[axis] > 0 {
+                center.saturating_add(gap + 1)
+            } else {
+                center.saturating_sub(gap)
+            };
+            Some(Self {
+                id: id.clone(),
+                step,
+                line: (axis, line),
+            })
+        };
+        sheet.parts.iter().filter_map(grown).collect()
+    }
+
+    /// Where v28 had each terminal of the sheet.
+    fn old_positions(sheet: &Circuit, grown: &[Self]) -> BTreeMap<String, Point> {
+        let mut positions = pin_positions(&sheet.parts, &sheet.layout);
+        for part in grown {
+            let place = sheet.layout.get(&part.id).copied().unwrap_or_default();
+            let center = [place.x, place.y].map(i64::from);
+            let step = part.step.map(i64::from);
+            for (pin, _, _) in sheet.parts[&part.id].pins() {
+                let at = positions.get_mut(&format!("{}.{pin}", part.id)).unwrap();
+                if (0..2).any(|k| (at[k] - center[k]) * step[k] > 0) {
+                    *at = [at[0] - step[0], at[1] - step[1]];
+                }
+            }
+        }
+        positions
+    }
+}
+
+/// The sheet of `drawing` with its wires fitted to today's terminals.
+fn fit_terminals(
+    drawing: &Document,
+    grown: &[Grown],
+    old: &BTreeMap<String, Point>,
+) -> Result<Circuit, Error> {
+    // Opening a file has to stay quick, and each try draws the whole sheet. One
+    // that needs more tries keeps lines it might do without.
+    let mut tries = (2000 / drawing.0.parts.len().max(1)).min(100);
+    let mut lines = BTreeSet::new();
+    let (mut best, mut problems) = fit(drawing, grown, old, &lines)?;
+    // First make room for the parts that grew, then around the parts whose
+    // wires are still stuck.
+    for around_stuck in [false, true] {
+        if problems == (0, 0) {
+            break;
+        }
+        let mut wider = lines.clone();
+        if around_stuck {
+            for issue in &layout::layout(&best)?.issues {
+                for target in &issue.targets {
+                    let part = target.id.split('.').next().unwrap_or_default();
+                    let pins = format!("{part}.");
+                    let ends = || old.iter().filter(|(pin, _)| pin.starts_with(&pins));
+                    for axis in 0..2 {
+                        let first = ends().map(|(_, at)| at[axis]).min();
+                        let after = ends().map(|(_, at)| at[axis] + 1).max();
+                        let ends = [first, after].into_iter().flatten();
+                        wider.extend(ends.filter_map(|at| Some((axis, i32::try_from(at).ok()?))));
+                    }
+                }
+            }
+        } else {
+            let placed = |part: &&Grown| drawing.0.layout.contains_key(&part.id);
+            wider.extend(grown.iter().filter(placed).map(|part| part.line));
+        }
+        let (sheet, left) = fit(drawing, grown, old, &wider)?;
+        if left >= problems {
+            continue;
+        }
+        // Two parts facing each other may both need room, so start from every
+        // line and drop those that solve nothing, many at a time.
+        (best, problems) = (sheet, left);
+        let mut groups = vec![wider.difference(&lines).copied().collect::<Vec<_>>()];
+        lines = wider;
+        while let Some(group) = groups.pop() {
+            if tries == 0 {
+                break;
+            }
+            tries -= 1;
+            let fewer = lines.iter().filter(|line| !group.contains(line));
+            let fewer = fewer.copied().collect();
+            let (sheet, left) = fit(drawing, grown, old, &fewer)?;
+            if left <= problems {
+                (best, problems, lines) = (sheet, left, fewer);
+            } else if group.len() > 1 {
+                let (a, b) = group.split_at(group.len() / 2);
+                groups.extend([a.to_vec(), b.to_vec()]);
+            }
+        }
+    }
+    Ok(best.0)
+}
+
+/// Overlaps, then everything else the drawing reports or gave up.
+type Problems = (usize, usize);
+
+/// The sheet with `lines` inserted and its wires fitted to the terminals, and
+/// the problems in its drawing.
+fn fit(
+    drawing: &Document,
+    grown: &[Grown],
+    old: &BTreeMap<String, Point>,
+    lines: &BTreeSet<Line>,
+) -> Result<(Document, Problems), Error> {
+    let moved = |axis: usize, at: i64| {
+        let before = |&&(k, line): &&Line| k == axis && i64::from(line) <= at;
+        at + lines.iter().filter(before).count() as i64
+    };
+    let shifted = |at: Point| [moved(0, at[0]), moved(1, at[1])];
+    let mut next = drawing.clone();
+    let sheet = &mut next.0;
+    let is_label = |id: &String| {
+        sheet
+            .parts
+            .get(id)
+            .is_some_and(|p| p.kind() == PartKind::Label)
+    };
+    let (labels, parts): (Vec<_>, Vec<_>) = sheet.layout.keys().cloned().partition(is_label);
+    for id in &parts {
+        let place = sheet.layout.get_mut(id).unwrap();
+        let mut at = shifted([place.x, place.y].map(i64::from));
+        // The part itself stays before its own line, or after it when turned.
+        if let Some(part) = grown.iter().find(|part| part.id == *id)
+            && lines.contains(&part.line)
+        {
+            let (axis, line) = part.line;
+            let center = i64::from([place.x, place.y][axis]);
+            at[axis] += i64::from(part.step[axis] < 0) - i64::from(i64::from(line) <= center);
+        }
+        let [x, y] = at.map(|n| i32::try_from(n).ok());
+        let (Some(x), Some(y)) = (x, y) else {
+            return Ok((next, (usize::MAX, 0)));
+        };
+        *place = Placement { x, y, ..*place };
+    }
+    // A label put right on a part's terminal stays on it.
+    let placed = pin_positions(&sheet.parts, &sheet.layout);
+    let part_pins = || {
+        placed
+            .iter()
+            .filter(|(pin, _)| !labels.iter().any(|id| **pin == format!("{id}.p")))
+    };
+    let carried: BTreeMap<_, _> = part_pins().map(|(pin, at)| (old[pin], *at)).collect();
+    for id in &labels {
+        let from = old[&format!("{id}.p")];
+        let to = carried.get(&from).copied().unwrap_or_else(|| shifted(from));
+        let place = sheet.layout.get_mut(id).unwrap();
+        let [x, y] = [0, 1].map(|k| i64::from([place.x, place.y][k]) + to[k] - from[k]);
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return Ok((next, (usize::MAX, 0)));
+        };
+        *place = Placement { x, y, ..*place };
+    }
+    let positions = pin_positions(&sheet.parts, &sheet.layout);
+    for (pin, bend) in sheet.bends.iter_mut().flatten() {
+        let mut at = shifted([bend.x, bend.y].map(i64::from));
+        if let Some(&from) = old.get(pin) {
+            // Keep the first leg straight when it leaves across the step.
+            let from = shifted(from);
+            for k in 0..2 {
+                if at[k] == from[k] {
+                    at[k] = positions[pin][k];
+                }
+            }
+        }
+        let [x, y] = at.map(|n| i32::try_from(n).ok());
+        let (Some(x), Some(y)) = (x, y) else {
+            return Ok((next, (usize::MAX, 0)));
+        };
+        (bend.x, bend.y) = (x, y);
+    }
+
+    let mut pending = Vec::new();
+    for (net, mut tree) in std::mem::take(&mut sheet.routes) {
+        tree.points.iter_mut().for_each(|at| *at = shifted(*at));
+        let mut wires = Wires::from(&tree);
+        if wires.slide(&positions)
+            && let Ok(tree) = wires.finish(&net, &sheet.nets[&net], &positions)
+        {
+            sheet.routes.extend(tree.map(|tree| (net, tree)));
+        } else {
+            pending.push((net, tree));
+        }
+    }
+    let mut released = 0;
+    while let Some((net, tree)) = pending.pop() {
+        match reroute_end(&next, &net, &tree, &positions, &pending) {
+            Ok(tree) => next.0.routes.extend(tree.map(|tree| (net, tree))),
+            // The connection stays. Only the drawn path becomes automatic.
+            Err(_) => released += 1,
+        }
+    }
+    let issues = layout::layout(&next)?.issues;
+    let overlaps = issues.iter().filter(|i| i.code == "overlap").count();
+    Ok((next, (overlaps, issues.len() - overlaps + released)))
+}
+
+fn reroute_end(
+    sheet: &Document,
+    net: &str,
+    tree: &RouteTree,
+    positions: &BTreeMap<String, Point>,
+    waiting: &[(String, RouteTree)],
+) -> Result<Option<RouteTree>, Error> {
+    // Leave room for the parts of other wires that are still to be placed.
+    let reserved: Vec<_> = waiting
+        .iter()
+        .flat_map(|(net_id, tree)| {
+            let edges = Wires::from(tree).stationary(positions).edges;
+            edges.into_iter().map(move |[from, to]| Segment {
+                from,
+                to,
+                net_id,
+                terminals: ["", ""],
+            })
+        })
+        .collect();
+    let mut wires = Wires::from(tree);
+    wires.relocate(sheet, net, positions, &mut BTreeSet::new(), &[], &reserved)?;
+    wires.finish(net, &sheet.0.nets[net], positions)
+}
+
+impl Circuit {
+    /// v28 -> v29: fit the top-level sheet and every definition, used or not,
+    /// to the terminals that moved. Returns whether a sheet had such a part.
+    pub(in crate::circuit) fn fit_moved_terminals(&mut self) -> Result<bool, Error> {
+        let mut changed = self.fit_sheet()?;
+        let names: Vec<_> = self.subcircuits.keys().cloned().collect();
+        for name in names {
+            let mut body = self.body(&name)?;
+            if body.fit_sheet().map_err(|e| in_definition(e, &name))? {
+                self.store_body(&name, body);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn fit_sheet(&mut self) -> Result<bool, Error> {
+        let grown = Grown::find(self);
+        if grown.is_empty() {
+            return Ok(false);
+        }
+        let old = Grown::old_positions(self, &grown);
+        normalize(&old, &self.nets, self.bends.as_ref(), &mut self.routes)?;
+        let fitted = fit_terminals(&self.drawing(), &grown, &old)?;
+        self.layout = fitted.layout;
+        self.bends = fitted.bends;
+        self.routes = fitted.routes;
+        Ok(true)
+    }
 }
 
 impl Circuit {
@@ -773,7 +1053,7 @@ pub(super) fn adapt(
             direct(before, after, net_id, op, rerouted)
         }
         Disconnect { .. } | Delete { .. } | RemoveBranch { .. } | InsertInBranch { .. } => {
-            let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+            let positions = pin_positions(&after.0.parts, &after.0.layout);
             for (old, tree) in &before.0.routes {
                 if before.0.nets.get(old) == after.0.nets.get(old) {
                     continue;
@@ -890,7 +1170,7 @@ fn relocate(
     omitted: &BTreeSet<String>,
 ) -> Result<(), Error> {
     use Operation::*;
-    let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+    let positions = pin_positions(&after.0.parts, &after.0.layout);
     let mut partial = Vec::new();
     // Port renames have already updated the keys on the old geometry.
     let renamed = op.is_none().then(|| after.0.routes.clone());
@@ -1052,7 +1332,7 @@ fn direct(
             ..
         } => {
             select(&drawing, net, segment)?;
-            let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+            let positions = pin_positions(&after.0.parts, &after.0.layout);
             let mut candidate = [segment.from, segment.to];
             let axis = usize::from(segment.from[1] == segment.to[1]);
             for point in &mut candidate {
@@ -1244,7 +1524,7 @@ fn join(
             .join(other, after, &net, &drawing.jumps, false)
             .map_err(|e| failed(e, fixed))?;
     }
-    let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+    let positions = pin_positions(&after.0.parts, &after.0.layout);
     if let Some(t) = wires
         .finish(&net, &after.0.nets[&net], &positions)
         .map_err(|e| failed(e, fixed))?
@@ -1272,7 +1552,7 @@ pub(super) fn rebuild(
     rerouted: &mut BTreeSet<String>,
     omitted: &BTreeSet<String>,
 ) -> Result<(), Error> {
-    let positions = crate::circuit::pin_positions(&sheet.0.parts, &sheet.0.layout);
+    let positions = pin_positions(&sheet.0.parts, &sheet.0.layout);
     for tree in std::mem::take(&mut sheet.0.routes).values() {
         pieces.push(Wires::from(tree));
     }

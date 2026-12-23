@@ -91,7 +91,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 28;
+const FILE_VERSION: i32 = 29;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1106,6 +1106,12 @@ impl Document {
             .as_ref()
             .map_or(&circuit, |(numeric, _)| numeric)
             .validate()?;
+        if upgraded_from.is_some_and(|version| version < 29) {
+            circuit.normalize();
+            if circuit.fit_moved_terminals()? {
+                projection = circuit.resolve()?;
+            }
+        }
         circuit.normalize_routes()?;
         if let Some((numeric, _)) = &mut projection {
             numeric.normalize_routes()?;

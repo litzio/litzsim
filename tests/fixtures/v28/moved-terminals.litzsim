@@ -1,0 +1,73 @@
+{
+  "version": 28,
+  "subcircuits": {
+    "Spare": {
+      "parts": {
+        "CMP1": {"type": "comparator", "parameters": {}},
+        "G1": {"type": "gain", "parameters": {"gain": 1}},
+        "CMP2": {"type": "comparator", "parameters": {}},
+        "K1": {"type": "constant", "parameters": {"value": 1}},
+        "G2": {"type": "gain", "parameters": {"gain": 1}}
+      },
+      "nets": {"pass": ["K1.out", "G2.in"]},
+      "layout": {
+        "CMP1": {"x": 0, "y": 0},
+        "G1": {"x": 3, "y": 0},
+        "CMP2": {"x": 0, "y": 10},
+        "K1": {"x": 1, "y": 6},
+        "G2": {"x": 4, "y": 14}
+      },
+      "routes": {"pass": {"points": [[2, 6], [2, 14], [3, 14]], "edges": [[0, 1], [1, 2]], "pins": {"K1.out": 0, "G2.in": 2}}}
+    },
+    "Used": {
+      "parts": {
+        "K1": {"type": "constant", "parameters": {"value": 1}},
+        "G1": {"type": "gain", "parameters": {"gain": 1}},
+        "SUM1": {"type": "sum", "parameters": {"inputs": "++--", "iconShape": "rectangular"}}
+      },
+      "nets": {"u": ["K1.out", "SUM1.in1", "SUM1.in2", "SUM1.in3", "SUM1.in4"], "w": ["SUM1.out", "G1.in"]},
+      "layout": {"K1": {"x": 0, "y": 0}, "SUM1": {"x": 6, "y": 2}, "G1": {"x": 12, "y": 2}},
+      "routes": {
+        "u": {
+          "points": [[1, 0], [3, 0], [5, 0], [3, 1], [5, 1], [3, 2], [5, 2], [3, 3], [5, 3]],
+          "edges": [[0, 1], [1, 2], [1, 3], [3, 4], [3, 5], [5, 6], [5, 7], [7, 8]],
+          "pins": {"K1.out": 0, "SUM1.in1": 2, "SUM1.in2": 4, "SUM1.in3": 6, "SUM1.in4": 8}
+        }
+      }
+    }
+  },
+  "parts": {
+    "K1": {"type": "constant", "parameters": {"value": 1}},
+    "SUM1": {"type": "sum", "parameters": {"inputs": "+-", "iconShape": "rectangular"}},
+    "CMP1": {"type": "comparator", "parameters": {}},
+    "G1": {"type": "gain", "parameters": {"gain": 1}},
+    "CMP2": {"type": "comparator", "parameters": {}},
+    "L1": {"type": "label", "parameters": {"text": "gate"}},
+    "CMP3": {"type": "comparator", "parameters": {}},
+    "G2": {"type": "gain", "parameters": {"gain": 1}},
+    "X1": {"type": "subcircuit", "definition": "Used", "parameters": {}}
+  },
+  "nets": {
+    "one": ["K1.out", "SUM1.in2"],
+    "drive": ["CMP1.out", "G1.in"],
+    "tag": ["CMP2.out", "L1.p"],
+    "bent": ["CMP3.out", "G2.in"]
+  },
+  "layout": {
+    "K1": {"x": 0, "y": 10},
+    "SUM1": {"x": 6, "y": 8},
+    "CMP1": {"x": 6, "y": 2},
+    "G1": {"x": 12, "y": 4},
+    "CMP2": {"x": 16, "y": 10, "rotation": 90},
+    "L1": {"x": 17, "y": 11, "rotation": 90},
+    "CMP3": {"x": 24, "y": 2},
+    "G2": {"x": 30, "y": 5},
+    "X1": {"x": 24, "y": 12}
+  },
+  "bends": {"CMP3.out": {"x": 25, "y": 5}},
+  "routes": {
+    "one": {"points": [[1, 10], [3, 10], [3, 8], [5, 8]], "edges": [[0, 1], [1, 2], [2, 3]], "pins": {"K1.out": 0, "SUM1.in2": 3}},
+    "drive": {"points": [[7, 2], [9, 2], [9, 4], [11, 4]], "edges": [[0, 1], [1, 2], [2, 3]], "pins": {"CMP1.out": 0, "G1.in": 3}}
+  },
+  "simulation": {"timeStep_s": 1e-05, "stopTime_s": 0.0001}
+}

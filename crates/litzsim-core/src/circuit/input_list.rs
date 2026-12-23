@@ -129,12 +129,8 @@ impl InputList {
                             let distance = unit * radius;
                             (distance.abs() + 1e-10).round().copysign(distance) as i32
                         })
-                    } else if self.product {
-                        // Two inputs keep the output row free, like the other
-                        // two-input blocks.
-                        stacked
                     } else {
-                        [-1, index as i32 - (self.slots.len() / 2) as i32]
+                        stacked
                     };
                     (slot, offset)
                 })

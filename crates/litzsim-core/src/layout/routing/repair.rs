@@ -283,6 +283,57 @@ impl Wires {
         .in_scene(Rect::point(end)))
     }
 
+    /// Move each terminal to its position by carrying along the wires that
+    /// leave it across the step, up to the next corner. The rest of the tree
+    /// keeps its points. Returns false where that would drag a terminal.
+    pub fn slide(&mut self, positions: &BTreeMap<String, Point>) -> bool {
+        for k in 0..2 {
+            // The foremost terminal goes first, out of the way of the others.
+            while let Some((step, from)) = self
+                .pins
+                .iter()
+                .map(|(pin, at)| (positions[pin][k] * GRID_PITCH - at[k], *at))
+                .filter(|(step, _)| *step != 0)
+                .max_by_key(|(step, at)| at[k] * step.signum())
+            {
+                let mut carried = BTreeSet::from([from]);
+                loop {
+                    let count = carried.len();
+                    for &[a, b] in &self.edges {
+                        if a[k] == b[k] && (carried.contains(&a) || carried.contains(&b)) {
+                            carried.extend([a, b]);
+                        }
+                    }
+                    if carried.len() == count {
+                        break;
+                    }
+                }
+                let moved = |mut at: Point| {
+                    if carried.contains(&at) {
+                        at[k] += step;
+                    }
+                    at
+                };
+                if self.pins.iter().any(|(pin, at)| {
+                    carried.contains(at) && moved(*at)[k] != positions[pin][k] * GRID_PITCH
+                }) {
+                    return false;
+                }
+                for edge in &mut self.edges {
+                    let [a, b] = *edge;
+                    *edge = edge.map(moved);
+                    // A wire shorter than the step would double back.
+                    if (edge[0][k] - edge[1][k]) * (a[k] - b[k]) < 0 {
+                        return false;
+                    }
+                }
+                self.edges.retain(|[a, b]| a != b);
+                self.pins.values_mut().for_each(|at| *at = moved(*at));
+            }
+        }
+        true
+    }
+
     pub fn relocate(
         &mut self,
         document: &Document,
