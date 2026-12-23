@@ -13,7 +13,8 @@ const ALIGNMENT = CHOICES.alignment[1];
 const ALIGNMENT_LEAD = `${CHOICES.alignment[0]}은 θ = 0에서 a축과 겹치는 축입니다. a축은 α축과 같습니다.`;
 const [ZERO_PIN, { off: ZERO_HIDDEN }] = CHOICES.zeroSequence;
 const [, { clamp: CLAMP, wrap: WRAP }] = CHOICES.limitMode;
-const FOLLOWS_SAMPLING = "입력이 샘플링된 신호면 그 시점마다, 아니면 매 해석 스텝에 계산합니다. 갱신 시점에서 바꿀 수 있습니다.";
+const FOLLOWS_SAMPLING = "입력이 샘플링된 신호면 그 시점마다, 아니면 매 해석 스텝에 계산합니다. 갱신 시점에서 바꿀 수 있습니다. 매 스텝이 아니면 첫 갱신 전에는 0을 출력하고, 첫 갱신부터 한 주기만큼 적분합니다.";
+const UPDATES_SEPARATELY = "갱신 시점을 따로 정하면 갱신할 때만 값이 바뀌고, 첫 갱신 전에는 0입니다.";
 // One line for in1, in2 and so on: the settings decide how many there are.
 const NUMBERED = "in1, in2, …";
 const DEGREES = "도(°)로 된 각도는 π/180을 곱해 넣으세요.";
@@ -43,13 +44,13 @@ export const PART_HELP = {
   step: {
     summary: "전환 시각에 값이 한 번 바뀌는 지령입니다.",
     pins: { out: "전환 시각 전에는 전환 전 값, 그 시각부터 전환 후 값" },
-    notes: ["갱신 시점을 따로 정하면 전환 시각이나 그 뒤의 첫 갱신에서 바뀝니다."],
+    notes: [UPDATES_SEPARATELY],
   },
   ramp: {
     summary: "0에서 시작해 일정한 기울기로 변하다가 최종값에서 멈추는 지령입니다.",
     formula: [["시작 시각 t₀부터 최종값에 닿을 때까지 (k는 기울기)", String.raw`\mathrm{out}=k\,(t-t_0)`]],
     pins: { out: "지령값" },
-    notes: ["시작 시각 전에는 0입니다. 다른 값에서 시작하려면 상수 지령을 더하세요."],
+    notes: ["시작 시각 전에는 0입니다. 다른 값에서 시작하려면 상수 지령을 더하세요.", UPDATES_SEPARATELY],
   },
   acInjection: {
     summary: "AC 스윕에서 사인파를 더할 자리입니다. 평소에는 입력을 그대로 내보냅니다.",
@@ -79,7 +80,7 @@ export const PART_HELP = {
     pins: { [NUMBERED]: "입력 연산의 ×나 ÷를 차례로 적용할 값", out: "계산 결과" },
     notes: [
       "입력 연산에 적은 *와 /마다 입력이 하나씩 생기고, in1부터 순서대로 계산합니다. |는 단자가 없는 빈 자리입니다.",
-      "첫 글자가 /이면 1 ÷ in1에서 시작합니다.",
+      "빈 자리를 빼고 첫 연산이 /이면 1 ÷ in1에서 시작합니다.",
       "나누는 값이 정확히 0이면 그 값을 1e-8로 바꿔 계산합니다.",
     ],
     guide: `${CONTROL_GUIDE}#곱셈나눗셈`,
@@ -165,7 +166,7 @@ export const PART_HELP = {
   },
   integrator: {
     summary: "초기값에서 시작해 입력을 시간으로 적분합니다.",
-    lead: "h는 직전 계산부터의 시간 간격입니다. 아래는 한계에 닿지 않을 때의 식입니다.",
+    lead: "h는 방금 끝난 해석 스텝의 길이이고, 갱신 시점이 정해져 있으면 한 주기입니다. 아래는 한계에 닿지 않을 때의 식입니다.",
     formula: [
       ["일반 계산", String.raw`\mathrm{out}_k=\mathrm{out}_{k-1}+h\,\mathrm{in}_k`],
       ["샘플러 없이 제어 블록끼리 되먹일 때", String.raw`\mathrm{out}_k=\mathrm{out}_{k-1}+\tfrac{h}{2}(\mathrm{in}_{k-1}+\mathrm{in}_k)`],
@@ -181,7 +182,7 @@ export const PART_HELP = {
   },
   pi: {
     summary: "오차에 비례하는 값과 오차를 적분한 값을 더해 출력합니다.",
-    formula: [["하한과 상한에 닿지 않을 때", String.raw`\mathrm{out}=K_p\,\mathrm{in}+I_0+K_i\!\int_0^t\!\mathrm{in}\,dt`]],
+    formula: [["하한과 상한에 닿지 않을 때의 연속시간 식", String.raw`\mathrm{out}=K_p\,\mathrm{in}+I_0+K_i\!\int_0^t\!\mathrm{in}\,dt`]],
     pins: { in: "오차 (지령 − 측정값)", out: "제어 출력" },
     notes: [
       "I₀는 초기 적분값입니다. Ki의 단위는 1/s이며 샘플 주기를 곱하지 않은 값을 넣습니다.",
@@ -193,7 +194,7 @@ export const PART_HELP = {
   },
   transferFunction: {
     summary: "s의 분수식으로 쓴 연속 전달함수를 입력에 적용합니다.",
-    formula: [["초기 상태가 0일 때, m ≤ n ≤ 8", String.raw`\dfrac{\mathrm{out}(s)}{\mathrm{in}(s)}=\dfrac{b_m s^m+\cdots+b_0}{a_n s^n+\cdots+a_0}`]],
+    formula: [["초기 상태가 0일 때 (1 ≤ n ≤ 8, m ≤ n)", String.raw`\dfrac{\mathrm{out}(s)}{\mathrm{in}(s)}=\dfrac{b_m s^m+\cdots+b_0}{a_n s^n+\cdots+a_0}`]],
     pins: { in: "입력 신호", out: "응답" },
     notes: [
       "샘플러 뒤에 놓아도 매 해석 스텝에 계산합니다. 그 뒤의 PI와 적분기도 샘플링 시점을 따르지 않습니다.",
@@ -206,7 +207,7 @@ export const PART_HELP = {
   limiter: {
     summary: "입력이 하한보다 작으면 하한을, 상한보다 크면 상한을 출력합니다.",
     pins: { in: "제한할 값", out: "제한한 값" },
-    notes: ["한쪽만 제한하려면 나머지 하한에 -inf, 상한에 inf를 넣으세요."],
+    notes: ["상한만 쓰려면 하한에 -inf를, 하한만 쓰려면 상한에 inf를 넣으세요."],
   },
   sampler: {
     summary: "샘플링 시점마다 입력을 읽고 다음 샘플까지 유지합니다.",
@@ -233,8 +234,8 @@ export const PART_HELP = {
   },
   digitalPwm: {
     summary: "디지털 제어기처럼 샘플링과 계산 지연을 거친 듀티로 한 레그의 두 게이트를 만듭니다.",
-    lead: "SOC에서 표본을 잡고, ISR 지연 뒤 duty를 읽어, 섀도 로드 시점에 듀티 D로 반영합니다.",
-    formula: [["gateA를 켜는 구간 (데드타임 적용 전, n번째 주기)", String.raw`|t-nT|<\tfrac{D}{2}T,\quad T=1/f`]],
+    lead: `SOC에서 표본을 잡고, ISR 지연 뒤 duty를 읽어, 섀도 로드 시점에 듀티 D로 반영합니다. 로드 시점이 ${CHOICES.shadowLoad[1].both}이면 앞뒤 반주기의 D가 다를 수 있습니다.`,
+    formula: [["gateA를 켜는 구간 (데드타임 적용 전, n번째 주기)", String.raw`-\tfrac{D}{2}T\le t-nT<\tfrac{D}{2}T,\ \ T=\tfrac{1}{f}`]],
     pins: { duty: "듀티 지령 (0 ~ 1로 제한)", gateA: "카운터 0을 중심으로 켜는 게이트", gateB: "gateA의 반대쪽" },
     notes: [
       "여러 일이 같은 시각에 겹치면 SOC → ISR → 섀도 로드 → 게이트 순서로 처리합니다.",
