@@ -96,7 +96,8 @@ impl TransformOutput {
 
 #[derive(Clone)]
 pub(super) enum Equation {
-    Sensor(RecordQuantity, f64),
+    /// Quantity, gain and device index bound before the run.
+    Sensor(RecordQuantity, f64, usize),
     Constant(f64),
     Step {
         at: f64,
@@ -208,8 +209,8 @@ impl Equation {
                     signed,
                 }
             }
-            VoltageSensor => Self::Sensor(RecordQuantity::Voltage, param("gain")),
-            CurrentSensor => Self::Sensor(RecordQuantity::Current, param("gain")),
+            VoltageSensor => Self::Sensor(RecordQuantity::Voltage, param("gain"), usize::MAX),
+            CurrentSensor => Self::Sensor(RecordQuantity::Current, param("gain"), usize::MAX),
             Constant => Self::Constant(param("value")),
             Step => {
                 let at = param("stepTime_s");
@@ -776,6 +777,8 @@ enum LocalClock {
     Periodic {
         clock: TickClock,
         tick: u64,
+        // Every step reads this time, but only a tick changes it.
+        next: f64,
     },
     PwmCenter {
         pwm: String,
@@ -788,7 +791,11 @@ enum LocalClock {
 impl LocalClock {
     fn new(document: &Document, timing: &SampleTiming) -> Result<Self, Error> {
         Ok(match schedule(document, timing)? {
-            Schedule::Periodic(clock) => Self::Periodic { clock, tick: 0 },
+            Schedule::Periodic(clock) => Self::Periodic {
+                clock,
+                tick: 0,
+                next: clock.time(0),
+            },
             Schedule::PwmCenter { pwm, on, period } => Self::PwmCenter {
                 pwm,
                 on,
@@ -815,14 +822,16 @@ impl LocalClock {
 
     fn next(&self) -> f64 {
         match *self {
-            Self::Periodic { clock, tick } => clock.time(tick),
-            Self::PwmCenter { next, .. } => next,
+            Self::Periodic { next, .. } | Self::PwmCenter { next, .. } => next,
         }
     }
 
     fn advance(&mut self) {
         match self {
-            Self::Periodic { tick, .. } => *tick += 1,
+            Self::Periodic { clock, tick, next } => {
+                *tick += 1;
+                *next = clock.time(*tick);
+            }
             Self::PwmCenter { next, .. } => *next = f64::INFINITY,
         }
     }
@@ -903,7 +912,6 @@ struct Block<'a> {
     /// Output name in the recorded channel `<id>_<name>`.
     name: &'static str,
     equation: Equation,
-    sensor_device: usize,
     inputs: Vec<usize>,
     deferred: bool,
     clock: Option<LocalClock>,
@@ -1267,7 +1275,6 @@ impl<'a> Control<'a> {
                 id,
                 name,
                 equation,
-                sensor_device: usize::MAX,
                 inputs,
                 deferred: false,
                 clock: None,
@@ -1296,7 +1303,6 @@ impl<'a> Control<'a> {
                 id,
                 name,
                 equation,
-                sensor_device: usize::MAX,
                 inputs,
                 deferred: part.kind() == PartKind::PhaseShiftPwm,
                 clock: None,
@@ -1683,7 +1689,7 @@ impl<'a> Control<'a> {
             values[index] = not(values[blocks[index].inputs[0]]);
         }
         let late_affected = vec![false; blocks.len()];
-        let order = order
+        let mut order: Vec<_> = order
             .into_iter()
             .filter_map(|index| match feedback_of[index] {
                 Some(component) => {
@@ -1720,6 +1726,11 @@ impl<'a> Control<'a> {
                             | Equation::Pi { .. }
                             | Equation::TransferFunction(_)
                     ));
+        }
+        // Held outputs are set outside evaluate. Only signal sources need
+        // them in the order, to propagate jumps in stepped_values.
+        if !power_inputs.values().any(|(pin, _)| *pin == "in") {
+            order.retain(|&i| i >= blocks.len() || !blocks[i].held);
         }
         let mut clocked_blocks = [Vec::new(), Vec::new()];
         let mut discontinuous_sources = Vec::new();
@@ -1798,8 +1809,8 @@ impl<'a> Control<'a> {
 
     pub(super) fn bind_sensor_devices(&mut self, devices: &[super::Device<'_>]) {
         for block in &mut self.blocks {
-            if matches!(block.equation, Equation::Sensor(..)) {
-                block.sensor_device = devices
+            if let Equation::Sensor(_, _, device) = &mut block.equation {
+                *device = devices
                     .binary_search_by_key(&block.id, |device| device.id)
                     .expect("sensor has an electrical device");
             }
@@ -2262,9 +2273,7 @@ impl<'a> Control<'a> {
                 let driver = self.blocks[sampler.index].inputs[0];
                 let source = &self.blocks[driver];
                 let value = match source.equation {
-                    Equation::Sensor(quantity, gain) => {
-                        sense(source.sensor_device, quantity) * gain
-                    }
+                    Equation::Sensor(quantity, gain, device) => sense(device, quantity) * gain,
                     _ if sampler.evaluated && boundary_input.is_none() => {
                         self.scratch.value(time, driver, self.values[driver])
                     }
@@ -2619,9 +2628,7 @@ impl<'a> Control<'a> {
                 trial.values[index]
             } else {
                 match &mut block.equation {
-                    Equation::Sensor(quantity, gain) => {
-                        sense(block.sensor_device, *quantity) * *gain
-                    }
+                    Equation::Sensor(quantity, gain, device) => sense(*device, *quantity) * *gain,
                     Equation::Constant(_)
                     | Equation::Step { .. }
                     | Equation::Ramp { .. }
