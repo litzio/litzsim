@@ -997,7 +997,7 @@ struct Request<'a> {
     #[serde(rename = "fundamentalFrequency_Hz")]
     fundamental_frequency: Option<f64>,
     pixels: Option<u32>,
-    /// A subcircuit definition for inspect, layout and apply.
+    /// A subcircuit definition for inspection, editing or the restored layout.
     #[serde(rename = "in")]
     scope: Option<String>,
 }
@@ -1092,6 +1092,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             "inspect"
                 | "layout"
                 | "apply"
+                | "undo"
+                | "redo"
                 | "preview"
                 | "tuningPreview"
                 | "copy"
@@ -1234,11 +1236,12 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 circuit::redo(&current, before, after, &next)
             }
             .map_err(core_error)?;
-            let layout = litzsim_core::layout::layout(&restored.document).map_err(core_error)?;
-            Ok(
-                json!({ "ok": true, "document": restored.document, "receipt": restored.receipt, "layout": layout,
+            with_layout(&restored.document, scope, |layout| {
+                Ok(
+                    json!({ "ok": true, "document": restored.document, "receipt": restored.receipt, "layout": layout,
                     "simulationRevision": layout.simulation_revision }),
-            )
+                )
+            })
         }
         "layout" => match (request.file, request.document) {
             (Some(file), None) => {

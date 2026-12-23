@@ -216,11 +216,18 @@ test("a definition edit keeps the file revision across the editor's JSON round t
   assert.equal(edited.document.subcircuits.CurrentLoop.variables.Kp, 0.008);
   assert.equal(edited.document.subcircuits.PfcControl.parts[id].parameters.Kp, 0.01);
   const restored = await call("undo", {
+    in: sheet.scope,
     document: edited.document, expectedAfter: edited.receipt.afterRevision,
     previous: created.document, expectedBefore: edited.receipt.beforeRevision,
   });
   assert.equal(restored.receipt.beforeRevision, edited.receipt.afterRevision);
   assert.deepEqual(restored.document, created.document);
+  assert.deepEqual(restored.layout, created.layout);
+  const redone = await call("redo", {
+    in: sheet.scope, document: restored.document, expectedBefore: edited.receipt.beforeRevision,
+    next: edited.document, expectedAfter: edited.receipt.afterRevision,
+  });
+  assert.deepEqual(redone.layout, edited.layout);
   assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1`).id, "PI1");
   assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1_out`), null);
 });
