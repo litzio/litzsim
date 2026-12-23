@@ -181,7 +181,17 @@ impl Board<'_, '_> {
                 (goal, across)
             })
             .collect();
-        if goals.is_empty() {
+        // Nor can a goal that no free point beside it may step onto, as
+        // when parts box a terminal in. An optional search still spends
+        // its allowance there, so later comparisons try what they did.
+        let enters = |&(goal, _): &(Point, _)| {
+            goal == start
+                || self.grid.neighbors(goal).any(|from| {
+                    (from == start || !avoid.contains(&from) && self.allows_node(net, from, false))
+                        && self.allows_edge(from, goal, Axis::between(from, goal))
+                })
+        };
+        if goals.is_empty() || !self.optional && !goals.iter().any(enters) {
             return None;
         }
         let goal_at = |point: Point| {
@@ -601,6 +611,8 @@ pub(super) fn route<'a>(
             board.place(net, route, jumps);
         }
     }
+    #[cfg(test)]
+    EXPANDED.set(board.expanded.get());
     let mut bend_count = 0;
     for (net, (ids, route)) in routes {
         if route.attached.len() < ids.len() {
@@ -651,6 +663,8 @@ enum Rails<'a> {
 thread_local! {
     // Rail orders grown for comparison on this thread.
     pub(super) static RAIL_CANDIDATES: Cell<usize> = const { Cell::new(0) };
+    // Search states expanded by the last sheet routed on this thread.
+    pub(super) static EXPANDED: Cell<usize> = const { Cell::new(0) };
 }
 
 // Also returns the pass to compare with when a net failed after a choice

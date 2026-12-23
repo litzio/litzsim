@@ -1130,6 +1130,39 @@ fn a_long_power_net_grows_no_extra_rail_candidate() {
     assert_eq!([3, 16, 32].map(candidates), [1, 0, 0]);
 }
 
+#[test]
+fn a_terminal_boxed_in_by_parts_fails_without_searching() {
+    let searched = |parts: &[&str]| {
+        let part = |id: &&str| {
+            let part = if id.starts_with('C') {
+                json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}})
+            } else {
+                json!({"type":"resistor","parameters":{"resistance_ohm":1}})
+            };
+            (id.to_string(), part)
+        };
+        let places = json!({
+            "CZ": {"x":0,"y":3}, "CU": {"x":0,"y":0}, "RL": {"x":-2,"y":2},
+            "RR": {"x":2,"y":2}, "CF": {"x":6,"y":3}
+        });
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts.iter().map(part).collect::<serde_json::Map<_, _>>(),
+            "nets": {"Z": ["CZ.p", "CF.p"]},
+            "layout": parts.iter().map(|id| (id.to_string(), places[id].clone()))
+                .collect::<serde_json::Map<_, _>>()
+        }));
+        let result = layout(&document);
+        (result.issues.len(), routing::EXPANDED.get())
+    };
+    // A capacitor above and a resistor on either side leave no way onto
+    // the upper terminal of CZ. No redraw can connect it, so none searches.
+    assert_eq!(searched(&["CZ", "CU", "RL", "RR", "CF"]), (1, 0));
+    let (issues, expanded) = searched(&["CZ", "CU", "RL", "CF"]);
+    assert_eq!(issues, 0);
+    assert!(expanded > 0);
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
