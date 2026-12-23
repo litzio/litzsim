@@ -83,7 +83,9 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 응답의 `file`은 출력 경로, `width`와 `height`는 픽셀 크기(장면 1단위가 1픽셀), `bytes`는 파일 크기입니다. `revision`은 `--in`을 써도 회로 파일 전체를 기준으로 합니다. `warnings`에는 상자 표시 여부와 관계없이 `layout`의 `labelWarnings`와 `issues`를 순서대로 담습니다.
 
-글꼴은 Pretendard Variable, Pretendard, Noto Sans KR, 맑은 고딕(Malgun Gothic), Segoe UI, sans-serif 순으로 찾습니다. SVG는 라벨의 글자 폭을 코어가 정한 상자 안쪽 너비에 맞춥니다. 화면은 긴 글자만 줄이므로 짧은 표기는 SVG에서 더 넓게 보일 수 있습니다. 글꼴을 내장하지 않아 다른 PC에서 같은 글리프가 표시된다고 보장하지 않습니다.
+그림에는 도면에 쓰는 글자만 남긴 Pretendard가 `LitzSim Schematic Sans`라는 이름으로 들어 있습니다. 브라우저처럼 SVG 안의 글꼴을 읽는 프로그램에서는 글꼴이 없는 PC에서도 편집 화면과 같은 글자 모양과 폭으로 보입니다. 이름과 값은 글자 폭 그대로 쓰며 상자에 맞춰 늘이거나 누르지 않습니다. 내장 글꼴 때문에 그림 한 장이 약 17 KB 커집니다.
+
+내장 글꼴을 읽지 않는 프로그램은 Pretendard Variable, Pretendard, Noto Sans KR, 맑은 고딕(Malgun Gothic), Segoe UI, sans-serif 순으로 설치된 글꼴을 찾습니다. 한글처럼 내장 글꼴에 없는 글자도 이 순서로 찾습니다. 이때는 글자 폭이 달라 이름이 상자보다 조금 길거나 짧게 보일 수 있습니다. 글꼴의 라이선스 고지는 배포 묶음의 `vendor/litzsim-schematic-sans/NOTICE.txt`에 있습니다.
 
 ### 편집 연산
 

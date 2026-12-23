@@ -127,6 +127,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let bin = output.join("bin");
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(output.join("vendor/katex"))?;
+    fs::create_dir_all(output.join("vendor/litzsim-schematic-sans"))?;
     let mut files = copy_examples(&root.join("examples"), &output.join("examples"))?;
     for file in [
         manifest,
@@ -179,6 +180,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "vendor/katex/katex.min.cjs",
         "vendor/katex/katex.css",
         "vendor/katex/LICENSE",
+        "vendor/litzsim-schematic-sans/font.js",
         "schematic.jsx",
         "subcircuits.js",
         "subcircuit-view.jsx",
@@ -193,6 +195,14 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         files.push(file.to_owned());
     }
     fs::copy(executable, bin.join("litzsim.exe"))?;
+    // The executable writes this font into the schematics it exports and the editor draws the
+    // sheet with it. Its license travels with it.
+    let notice = "vendor/litzsim-schematic-sans/NOTICE.txt";
+    fs::copy(
+        root.join("crates/litzsim-core/src/layout/text/NOTICE.txt"),
+        output.join(notice),
+    )?;
+    files.push(notice.to_owned());
     if zip {
         files.push("bin/litzsim.exe".to_owned());
         write_zip(&output, &version, &files)?;

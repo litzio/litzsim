@@ -982,7 +982,7 @@ fn clear_spots(circuit: &Circuit, block: &str) -> (Option<Placement>, Vec<Placem
     let mut margin = [pitch / 2, pitch / 2, pitch, pitch / 2];
     for (pin, at) in positions.iter().filter(|(pin, _)| pin.starts_with(&prefix)) {
         let [x, y] = [at[0] - i64::from(origin.x), at[1] - i64::from(origin.y)];
-        let text = 8 * pin[prefix.len()..].chars().count() as i64 + 12;
+        let text = layout::terminal_name_room(&pin[prefix.len()..]);
         let (side, room) = if x.abs() > half_width.into() {
             (usize::from(x > 0), pitch.max(text))
         } else {

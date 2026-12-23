@@ -1162,10 +1162,11 @@ fn schematic_replaces_complete_svg_and_preserves_previous_export_on_failure() {
     c["parts"] = json!({
         "T":{"type":"label","parameters":{"text":"전류 <script>&\"'"}},
         "S":{"type":"sin","parameters":{},"state":"bypassed"},
-        "G":{"type":"ground","parameters":{},"state":"disabled"}
+        "G":{"type":"ground","parameters":{},"state":"disabled"},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":2.2e-5,"initialVoltage_V":0.0}}
     });
     c["layout"] = json!({"S":{"x":-2,"y":0,"rotation":90,"mirror":"vertical"},
-                         "T":{"x":2,"y":0},"G":{"x":-2,"y":0}});
+                         "T":{"x":2,"y":0},"G":{"x":-2,"y":0},"C":{"x":8,"y":0}});
     save(&c);
     let result = folder.run(&["schematic", file, out], true);
     let svg = fs::read_to_string(&path).unwrap();
@@ -1181,6 +1182,20 @@ fn schematic_replaces_complete_svg_and_preserves_previous_export_on_failure() {
     assert_eq!(result["warnings"], json!(warnings));
     assert!(svg.contains("전류 &lt;script&gt;&amp;&quot;&apos;"));
     assert!(!svg.contains("<script") && !svg.contains("href="));
+    // The picture carries the font the boxes were measured with, ahead of the installed ones.
+    assert!(svg.contains(r#"font-family="'LitzSim Schematic Sans', 'Pretendard Variable', "#));
+    assert!(svg.contains(
+        r#"@font-face{font-family:"LitzSim Schematic Sans";font-weight:400 700;src:url("data:font/woff2;base64,d09GMg"#
+    ));
+    // No text is stretched or squeezed into its box, and a name and its value beside a part
+    // start from the same edge.
+    assert!(!svg.contains("textLength") && !svg.contains("lengthAdjust"));
+    let start = |text: &str| {
+        let end = format!(r#" text-anchor="start">{text}</text>"#);
+        let line = svg.lines().find(|line| line.ends_with(&end)).unwrap();
+        line.split('"').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(start("C"), start("22 µF"));
     assert!(svg.contains(r#"stroke-dasharray="4 3""#) && svg.contains(r#"r="4.5""#));
     let boxes = r#"stroke-dasharray="3 3""#;
     assert!(!svg.contains(boxes));

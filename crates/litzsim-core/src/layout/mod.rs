@@ -1,6 +1,7 @@
 mod quality;
 mod routing;
 mod symbols;
+pub mod text;
 
 use crate::circuit::timing::{Update, inherited_clocks};
 use crate::circuit::{
@@ -13,6 +14,7 @@ pub(crate) use routing::junction::junction_routes;
 pub(crate) use routing::repair::Wires;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use symbols::terminal_name_room;
 
 pub const GRID_PITCH: i64 = 32;
 pub const JUMP_RADIUS: i64 = 8;
@@ -231,8 +233,19 @@ pub struct Label<'a> {
     pub text: String,
     pub bounds: Rect,
     pub metrics: LabelMetrics,
+    /// The side of the box the text starts from. Centered text has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<LabelAlign>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<i32>,
+}
+
+/// The edge that stays put beside a part, whatever font draws the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelAlign {
+    Start,
+    End,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -247,11 +260,10 @@ pub enum LabelKind {
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LabelMetrics {
-    pub advance: i64,
     pub line_height: i64,
     pub font_size: i64,
+    pub font_weight: u16,
     pub padding: i64,
-    pub bold: bool,
 }
 
 #[derive(Debug, Serialize)]

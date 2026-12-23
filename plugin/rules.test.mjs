@@ -2618,3 +2618,9 @@ test("a storage reply that arrives after the user started working does not rearr
 
 // The Litzio screen channel as its contract describes it: a message reaches the other
 // subscribed screens only, and a screen that subscribes later gets nothing of the past.
+
+test("the sheet draws with the font the core measured", async () => {
+  const { SCHEMATIC_FONT } = await import("./vendor/litzsim-schematic-sans/font.js");
+  const font = readFileSync(path.join(import.meta.dirname, "../crates/litzsim-core/src/layout/text/litzsim-schematic-sans.woff2"));
+  assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
+});
