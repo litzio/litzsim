@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { call, root } from "./fixtures.mjs";
 import { PART_HELP, helpPins, tileTitle } from "./part-help.js";
+import katex from "./vendor/katex/katex.min.cjs";
 
 // Kinds whose help is still to be written (#1025). Remove a kind when its help is added.
 const NOT_WRITTEN = [
@@ -21,12 +22,16 @@ test("every core part and terminal has help or is listed as not written", async 
   for (const { type, pins } of parts.filter(part => written.includes(part.type))) {
     const help = PART_HELP[type];
     assert.deepEqual(Object.keys(help.pins).sort(), pins.map(pin => pin.name).sort(), `${type} terminals`);
-    for (const text of [help.summary, ...help.formula, ...help.notes, ...Object.values(help.pins)]) assert.ok(text.trim(), type);
+    const { lead = help.summary, formula = [], notes = [] } = help;
+    for (const text of [help.summary, lead, ...formula.flat(), ...notes, ...Object.values(help.pins)]) assert.ok(text.trim(), type);
+    for (const latex of formula.map(item => [item].flat().at(-1))) {
+      assert.match(katex.renderToString(latex, { throwOnError: true, strict: "error" }), /<math /, `${type}: MathML for screen readers`);
+    }
   }
 });
 
 test("each guide link names a heading of an existing guide", () => {
-  for (const [type, { guide }] of Object.entries(PART_HELP)) {
+  for (const [type, { guide }] of Object.entries(PART_HELP).filter(([, help]) => help.guide)) {
     const [file, anchor] = guide.split("#");
     // GitHub drops punctuation and turns spaces into hyphens.
     const anchors = [...readFileSync(root + file, "utf8").matchAll(/^#+ (.+?)\r?$/gm)]
@@ -43,6 +48,25 @@ test("help and the library tooltip show the core's units and terminal directions
     [["입력", ["frequency Hz", "phase °"]], ["출력", ["gateA", "gateB", "gateC", "gateD"]]]);
   assert.deepEqual(shown("atan2"), [["입력", ["y", "x"]], ["출력", ["out rad"]]]);
   const title = tileTitle({ type: "sin", label: "사인 (sin)" }, catalog.sin);
-  assert.match(title, /^사인 \(sin\)\n입력 각도의 사인을 출력합니다\.\n입력 in: 각도, 단위 rad\n.*배치$/);
+  assert.match(title, /^사인 \(sin\)\n입력 각도의 사인을 출력합니다\.\n입력 in: 각도 \[rad\]\n.*배치$/);
   assert.equal(tileTitle({ type: "resistor", label: "저항" }, catalog.resistor), "저항 — 누르면 빈 자리에, 끌면 놓은 자리에 배치");
+});
+
+test("every core terminal falls in a named group and a conditional one says when it is there", async () => {
+  const { parts } = await call("parts");
+  const groups = Object.fromEntries(parts.map(part => [part.type, helpPins({ pins: {} }, part)]));
+  for (const { type, pins } of parts) {
+    assert.ok(groups[type].every(([, list]) => list.length), `${type}: empty group`);
+    const listed = groups[type].flatMap(([, list]) => list);
+    assert.deepEqual(listed.map(pin => pin.name).sort(), pins.map(pin => pin.name).sort(), type);
+    for (const { name, enabledWhen } of pins) {
+      const { condition } = listed.find(pin => pin.name === name);
+      if (enabledWhen) assert.match(condition, /때$/, `${type}.${name}`);
+      else assert.equal(condition, undefined, `${type}.${name}`);
+    }
+  }
+  const names = type => groups[type].map(([label, list]) => [label, ...list.map(pin => pin.name)]);
+  assert.deepEqual(names("nmos"), [["전기 단자", "d", "s"], ["입력", "g"]]);
+  assert.deepEqual(names("currentSensor"), [["전기 단자", "p", "n"], ["출력", "out"]]);
+  assert.deepEqual(names("resistor"), [["전기 단자", "p", "n"]]);
 });

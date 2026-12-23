@@ -395,6 +395,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   // The core's part list by type: which parts can be bypassed, and what clearing each value does.
   const [catalog, setCatalog] = useState(null);
   const [helpOpen, setHelpOpen] = useState(null);
+  const [helpTarget, setHelpTarget] = useState(null);
+  const propertiesEdge = useRef(null);
   const common = useMemo(() => commonValueFields(sheet, selected.parts, catalog), [sheet, selected.parts, catalog]);
   const extraction = useMemo(() => sheet && extractionTargets(sheet, selected.parts, common), [sheet, selected.parts, common]);
   const [marquee, setMarquee] = useState(null);
@@ -2703,16 +2705,21 @@ export function Editor({ ui, adapter, fileOpen }) {
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
+  const helpInfo = type => partHelp(type) ? ownEntry(catalog, type) : undefined;
   function renderLibraryTile(part) {
     const tile = <PartTile part={part} preview={previews[part.type]} style={styles.libraryTile}
       data-library={part.type} data-definition={part.definition}
       title={tileTitle(part, ownEntry(catalog, part.type))}
       onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
       onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), part.definition); }} />;
-    return part.definition ? <ui.ContextMenu trigger={tile} actions={[
+    const actions = part.definition ? [
       { id: "remove-definition", label: "정의 삭제", icon: null, danger: true, disabled: busy,
         run: () => removeDefinition(part.definition) },
-    ]} /> : tile;
+    ] : helpInfo(part.type) ? [
+      { id: "help", label: "도움말", icon: <Icon name="help" size={16} />, run: () => setHelpOpen({ type: part.type, scope: sheet.scope, side: "right",
+        anchor: leftPanelRef.current?.querySelector(`[data-library="${CSS.escape(part.type)}"]`) }) },
+    ] : [];
+    return actions.length ? <ui.ContextMenu trigger={tile} actions={actions} /> : tile;
   }
 
   function renderLibraryGroup(group, nested = false) {
@@ -2774,10 +2781,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "expand-block", label: "펼치기", icon: null, group: "subcircuit", disabled: busy || Boolean(expandReason), disabledReason: expandReason,
       run: () => edit([{ op: "expandSubcircuit", id: selectedId }], { review: confirmShortedSources }) },
   ] : [];
-  const helpInfo = selection && partHelp(selection.type) ? ownEntry(catalog, selection.type) : undefined;
-  const openHelp = anchor => setHelpOpen({ id: selectedId, type: selection.type, scope: sheet.scope, anchor });
+  const selectionHelp = Boolean(selection && helpInfo(selection.type));
+  // Without an anchor of its own, the help stays clear of the part drawn on the sheet.
+  const openHelp = anchor => setHelpOpen({ id: selectedId, type: selection.type, scope: sheet.scope, side: "left", anchor });
   // Whatever deselects or replaces the part ends its help, so it cannot come back on a later selection.
-  if (helpOpen && !(helpInfo && helpOpen.id === selectedId && helpOpen.type === selection.type && helpOpen.scope === sheet.scope)) setHelpOpen(null);
+  // The help of a library tile ends with the library view.
+  if (helpOpen && !(helpOpen.scope === sheet.scope && (helpOpen.id
+    ? helpOpen.id === selectedId && helpOpen.type === selection.type : leftView === "library"))) setHelpOpen(null);
   const menu = [
     ...acDrawing.actions,
     ...mapMenu.actions,
@@ -2803,8 +2813,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(anchorId)}"]`);
         if (anchor) setExtractEdit({ ...extraction, anchor, anchorId, sheet });
       } },
-    { id: "help", label: "도움말", icon: <Icon name="help" size={16} />, group: "help", visible: Boolean(helpInfo),
-      run: () => openHelp(svgRef.current?.querySelector(`[data-part="${CSS.escape(selectedId)}"]`)) },
+    { id: "help", label: "도움말", icon: <Icon name="help" size={16} />, group: "help", visible: selectionHelp, run: () => openHelp() },
     { id: "auto-route", label: "이 네트 자동 배선으로 되돌리기", icon: null, group: "route", visible: Boolean(wire), disabled: busy,
       run: () => { setMenuWire(null); edit([{ op: "clearNetRoute", netId: wire.netId }]); } },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, group: "delete", danger: true, visible: selectedCount > 0, disabled: busy, run: () => { setMenuWire(null); edit(deleteSelection(selected)); } },
@@ -2959,6 +2968,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   limitedIds={limitedSymbols(limitedBlocks(limitedRun).filter(item => limitsOpen || item.untilEnd), sheet.trail)}
+                  helpId={helpOpen && !helpOpen.anchor ? helpOpen.id : undefined} helpRef={setHelpTarget}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} showValues={showValues} marquee={marquee}
@@ -3007,6 +3017,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
           </div>
+          {/* The help opens beside this edge, so it covers no property. */}
+          {propertiesOpen && <span ref={propertiesEdge} aria-hidden="true" style={{ flex: "none", width: 0, height: 0 }} />}
           {propertiesOpen && <aside aria-label="속성" data-panel="properties"
             style={sweepPanel && sweepWide ? { display: "none" } : styles.panel}>
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
@@ -3020,7 +3032,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                 detail: wire ? wire.terminals.join(" – ")
                   : ["소자 " + selected.parts.length, "도선 " + selected.wires.length].join(" · "),
               } : null}
-              onHide={() => togglePanel("properties")} onHelp={helpInfo && openHelp} helpOpen={Boolean(helpOpen)}
+              onHide={() => togglePanel("properties")} onHelp={selectionHelp ? () => openHelp(propertiesEdge.current) : undefined} helpOpen={Boolean(helpOpen?.id)}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editValue={editValue}
               editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />}
@@ -3071,7 +3083,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       anchor={sheet.document.parts[extractEdit.anchorId] ? extractEdit.anchor : scrollRef.current}
       stale={extractEdit.sheet !== sheet} apply={(field, name) => editExtraction(extractEdit, field, name)}
       close={restoreFocus => closeExtraction(extractEdit, restoreFocus)} />}
-    {helpOpen && helpInfo && <PartHelpPopover ui={ui} anchor={helpOpen.anchor} type={helpOpen.type} info={helpInfo}
+    {helpOpen && <PartHelpPopover ui={ui} anchor={helpOpen.anchor ?? helpTarget} side={helpOpen.side} type={helpOpen.type}
+      info={helpInfo(helpOpen.type)} preview={previews[helpOpen.type]}
       onClose={() => setHelpOpen(null)} />}
     {partEdit && <PartValuePopover session={partEdit}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}

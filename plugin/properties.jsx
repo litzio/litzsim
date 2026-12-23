@@ -470,7 +470,7 @@ function HelpButton({ open, onOpen }) {
   const closing = React.useRef(false);
   return <button type="button" style={{ ...styles.iconButton, marginInlineEnd: "auto" }} aria-label="도움말" title="도움말"
     aria-haspopup="dialog" aria-expanded={open} onPointerDown={() => { closing.current = open; }}
-    onClick={event => { if (!event.detail || !closing.current) onOpen(event.currentTarget); }}><Icon name="help" size={16} /></button>;
+    onClick={event => { if (!event.detail || !closing.current) onOpen(); }}><Icon name="help" size={16} /></button>;
 }
 
 export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, catalog, stepGuidance, instances, onNewInput, onHelp, helpOpen }) {
