@@ -13,12 +13,7 @@ export async function run(page, work, log, expect) {
   const value = name => panel.getByRole("textbox", { name: name + " 수식 또는 값", exact: true });
   const file = join(work, "buck-s-variables.litzsim");
   const saved = name => String(JSON.parse(readFileSync(file, "utf8")).variables[name]);
-  // The former table shows every variable at once.
-  const pick = async name => {
-    const row = panel.locator(`[data-variable-row="${name}"]`);
-    if (await row.count()) await row.click();
-    else await value(name).click();
-  };
+  const pick = name => panel.locator(`[data-variable-row="${name}"]`).click();
   const problems = [];
   const check = async (label, action) => {
     try { await action(); log("ok " + label); } catch (error) { problems.push(label); log(`NG ${label}: ${error.message.split("\n").slice(0, 4).join(" ")}`); }
@@ -76,16 +71,20 @@ export async function run(page, work, log, expect) {
     const held = await holdOperation(page, "apply", expect);
     await value("Kp").press("Enter");
     await held(() => value("Kp").fill("0.1"));
-    await expect(circuit.locator('[data-variable-row="Kp"], tr:has([aria-label="Kp 이름"])').first(), "앞선 값 적용").toContainText("90 m");
     await expect(value("Kp"), "새로 친 값").toHaveValue("0.1");
     await save();
     await expect.poll(() => saved("Kp")).toBe("0.1");
+    await button(circuit, "되돌리기").click();
+    await expect(value("Kp"), "앞서 적용된 값").toHaveValue("0.09");
+    await button(circuit, "다시 실행").click();
+    await expect(value("Kp")).toHaveValue("0.1");
   });
 
   await check("이름과 값을 함께 고친 뒤 보기 전환", async () => {
     await pick("Ki");
     await value("Ki").fill("70");
     await button(panel, "넓게 보기").click();
+    await button(panel, "Ki 이름 바꾸기").click();
     await panel.getByRole("textbox", { name: "Ki 이름", exact: true }).fill("Kint");
     await button(panel, "왼쪽에 보기").click();
     await save();
@@ -201,7 +200,6 @@ export async function run(page, work, log, expect) {
 
   await check("이름과 값을 친 새 변수도 저장하고 닫기", async () => {
     await open();
-    await button(panel, "새 변수").click();
     await newName.fill("gain");
     await expect(unsaved, "이름만 친 새 변수").toHaveCount(0);
     await newValue.fill("2*Kp");

@@ -437,6 +437,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const leftPanelId = React.useId();
   const [variablesWide, setVariablesWide] = useState(false);
   const [variableSelection, setVariableSelection] = useState(undefined);
+  const [variableReturn, setVariableReturn] = useState(null);
   const [widthPreview, setWidthPreview] = useState(null);
   const [variableDrafts, setShownVariableDrafts] = useState(() => new Map());
   // Commands read the drafts right after an edit, before the next render.
@@ -1684,10 +1685,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function returnToVariable(name, field) {
-    setVariableSelection(name);
+    // The new variable has its own fields, so the selected one stays.
+    if (name !== undefined) setVariableSelection(name);
     updatePanels(() => ({ leftView: "variables" }));
-    setReturning({ find: () => screenRoot.current?.querySelector("[data-left-view='variables']")
-      ?.querySelector(field === "review" ? "[data-variable-review]" : `[data-variable-editor] [data-variable-field="${field}"]`) });
+    setVariableReturn({ name, field });
   }
 
   function returnToField(info) {
@@ -2919,6 +2920,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             <VariablePanel key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               panels={panels} updatePanels={updatePanels} selection={variableSelection} setSelection={setVariableSelection}
+              returning={variableReturn} returned={() => setVariableReturn(null)}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} edits={variableEdits} jumpToPart={jumpToPart} />
           </section>}
