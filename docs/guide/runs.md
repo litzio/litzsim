@@ -23,6 +23,8 @@ Windows에서는 계산 스레드의 CPU 우선순위를 낮추고 상태 조회
 `runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
 
+Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교체가 일시적으로 거부될 수 있습니다. 이때 최대 4회 다시 시도하며, 그동안 해당 실행의 상태 조회나 중지 요청이 잠시 늦어질 수 있습니다.
+
 ```powershell
 Copy-Item examples/buck-probe.litzsim buck-probe.litzsim
 $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
