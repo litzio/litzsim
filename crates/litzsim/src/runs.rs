@@ -791,9 +791,10 @@ fn kept(path: &Path) -> bool {
 /// Removes the circuit's oldest runs to meet the count and size limits, which
 /// leave out runs the user keeps. The caller holds the admission lock, as pinning
 /// and naming do, so a run cannot gain a mark during the pass. The new run and
-/// runs in progress count but stay. Locked runs and `*.deleting` folders are
-/// retried at later admissions and completions. Runs without a recorded circuit
-/// are never removed here.
+/// runs in progress count but stay. A run whose status lock another owner holds
+/// is left out of the pass without waiting. It, folders in use and `*.deleting`
+/// folders are retried at later admissions and completions. Runs without a
+/// recorded circuit are never removed here.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
     prune_except(root, circuit, current_id, max_bytes, |_, _| false)
 }
@@ -827,8 +828,9 @@ fn prune_except(
         if id == current_id || !valid_run_id(&id) || kept(&path) {
             continue;
         }
-        // Runs of other circuit files may be publishing their status meanwhile.
-        let Ok(status) = read_status(&path) else {
+        // A finishing run prunes with its own status locked, and the owner of
+        // another run's lock may be stalled. Leave a locked run to a later pass.
+        let Ok(Some(status)) = try_read_status(&path) else {
             continue;
         };
         if status.circuit.as_deref() == Some(circuit) {
@@ -1993,6 +1995,16 @@ fn read_status(path: &Path) -> Result<Status, Value> {
     read_json(&path.join(STATUS)).map_err(io_error)
 }
 
+/// The run's status, or `None` without waiting if its status lock is held.
+fn try_read_status(path: &Path) -> Result<Option<Status>, Value> {
+    let control = control_file(path)?;
+    match control.try_lock() {
+        Ok(()) => read_json(&path.join(STATUS)).map(Some).map_err(io_error),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(io_error(err)),
+    }
+}
+
 fn stop_request(path: &Path) -> Result<Status, Value> {
     stop_running(path, false)
 }
@@ -2008,12 +2020,16 @@ fn stop_running(path: &Path, owner_closed: bool) -> Result<Status, Value> {
     Ok(status)
 }
 
-fn control(path: &Path) -> Result<File, Value> {
-    let file = OpenOptions::new()
+fn control_file(path: &Path) -> Result<File, Value> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .open(path.join(CONTROL))
-        .map_err(io_error)?;
+        .map_err(io_error)
+}
+
+fn control(path: &Path) -> Result<File, Value> {
+    let file = control_file(path)?;
     #[cfg(test)]
     if let Some(on_wait) = ON_STATUS_WAIT.take() {
         assert!(matches!(file.try_lock(), Err(TryLockError::WouldBlock)));
@@ -2130,6 +2146,16 @@ mod tests {
             assert!(old.is_dir() && newer.is_dir());
             drop(reader);
         }
+        // A stalled process holds the oldest run's status lock. The pass leaves
+        // that run without waiting for the lock, and the next pass removes it.
+        let stalled = control(&old).unwrap();
+        ON_STATUS_WAIT.set(Some(Box::new(|| {
+            panic!("pruning waited for a status lock")
+        })));
+        assert!(prune(&root, circuit, &current_id, cap).is_empty());
+        assert!(ON_STATUS_WAIT.take().is_some());
+        assert!(old.is_dir() && newer.is_dir());
+        drop(stalled);
         assert_eq!(prune(&root, circuit, &current_id, cap), [old_id]);
         assert!(!old.exists() && newer.is_dir());
 
