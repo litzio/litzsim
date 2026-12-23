@@ -1,11 +1,46 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { button, start, submit } from "../ui-actions.mjs";
+import { GRID } from "../../plugin/rules.js";
 
 export const feature = "서브회로 진단 뒤 선택과 도선 삭제";
 export const expected = "진단 뒤 원래 선택만 회전하고 도선을 지우면 고른 가지만 사라진다";
 export const files = ["plugin/editor.jsx", "plugin/schematic.jsx", "plugin/subcircuit-view.jsx"];
 
+const cli = resolve(import.meta.dirname, "../../target/plugin/litzsim/bin/litzsim.exe");
+const drawing = file => JSON.parse(execFileSync(cli, ["layout", file, "--json"], { encoding: "utf8", maxBuffer: 1 << 26 }));
+
+/** Fix the nets of these terminals to the wires that are drawn now. */
+function fixWires(file, terminals) {
+  const circuit = JSON.parse(readFileSync(file, "utf8"));
+  const { segments, pins } = drawing(file);
+  circuit.routes ??= {};
+  for (const terminal of terminals) {
+    const net = pins[terminal].netId;
+    const points = [];
+    const index = scene => {
+      const [x, y] = scene.map(value => value / GRID);
+      const found = points.findIndex(point => point[0] === x && point[1] === y);
+      return found < 0 ? points.push([x, y]) - 1 : found;
+    };
+    circuit.routes[net] = {
+      points,
+      edges: segments.filter(segment => segment.netId === net).map(({ from, to }) => [index(from), index(to)]),
+      pins: Object.fromEntries(circuit.nets[net].map(pin => [pin, index(pins[pin].at)])),
+    };
+  }
+  writeFileSync(file, JSON.stringify(circuit, null, 2));
+}
+
 export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "디지털 PWM 동기 벅 컨버터 사본 만들기");
+  // The core joins the two "load" nets with a wire when it finds a way, which depends on where the
+  // parts stand. It never joins two fixed wires, so fix both: the refusal below then holds
+  // wherever the example places its parts.
+  const file = join(work, "digital-pwm-buck.litzsim");
+  fixWires(file, ["Tag_load_1.p", "Tag_load_2.p"]);
+  await canvas.locator(`[data-revision="${drawing(file).revision}"]`).waitFor();
   const branch = '[data-segment][data-net="feedback"]';
   const parts = async () => canvas.locator("[data-part]").evaluateAll(nodes => nodes.map(node => node.dataset.part));
 
