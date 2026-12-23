@@ -72,16 +72,19 @@ pub(super) fn save_with_canonicalize(
     save_bytes(path, &document.to_bytes(), mode, canonicalize, true)
 }
 
-/// Restore a validated snapshot, preserving its bytes in the current format.
+/// Restore a snapshot. One in the current format keeps its bytes. An older one
+/// is saved as the document it opens as, because upgrading its bytes alone
+/// doesn't convert the parts that [`Document`] converts after parsing.
 pub fn save_snapshot(
     path: &Path,
     bytes: &[u8],
     expected_disk_revision: &str,
 ) -> Result<String, Error> {
-    let (bytes, _) = super::migration::upgrade(bytes)?;
+    let (document, upgraded_from) = Document::from_bytes_with_version(bytes)?;
+    let upgraded = upgraded_from.map(|_| document.to_bytes());
     save_bytes(
         path,
-        &bytes,
+        upgraded.as_deref().unwrap_or(bytes),
         SaveMode::Replace {
             expected_disk_revision,
         },

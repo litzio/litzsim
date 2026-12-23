@@ -1925,6 +1925,22 @@ fn replacement_succeeds_after_a_reader_releases_its_handle() {
     assert!(!staged.0.exists());
 }
 
+#[test]
+fn an_unreadable_snapshot_leaves_the_file_unchanged() {
+    let folder = SaveTestDirectory::new("unreadable-snapshot");
+    let path = folder.0.join("circuit.litzsim");
+    fs::write(&path, RC).unwrap();
+    let divide = include_str!("../../../../tests/fixtures/v27/divide.litzsim");
+    for snapshot in [
+        divide.replacen("DIV1.den", "DIV1.b", 1),
+        divide.replacen("\"version\": 27", "\"version\": 28", 1),
+    ] {
+        let error = save_snapshot(&path, snapshot.as_bytes(), &revision(RC)).unwrap_err();
+        assert_eq!(error.code, "invalidCircuit");
+        assert_eq!(fs::read(&path).unwrap(), RC);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_replacement_checks_for_changes_before_retrying() {

@@ -2378,6 +2378,87 @@ fn timed_switch_edit_saves_and_undo_restores_the_original_circuit() {
 }
 
 #[test]
+fn undo_and_redo_restore_snapshots_of_an_older_version() {
+    use std::fs;
+
+    let folder = TestDirectory::new("old-snapshot");
+    let file = "circuit.litzsim";
+    let path = folder.0.join(file);
+    let before = include_str!("../../../tests/fixtures/v27/divide.litzsim");
+    let after = before.replacen("{\"value\": 1}", "{\"value\": 2}", 1);
+    assert_ne!(before, after);
+    fs::write(&path, before).unwrap();
+    fs::write(folder.0.join("before.litzsim"), before).unwrap();
+    fs::write(folder.0.join("after.litzsim"), after).unwrap();
+    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let original = inspect();
+    assert_eq!(original["upgradedFromVersion"], 27);
+    let revision = original["revision"].as_str().unwrap();
+    fs::write(
+        folder.0.join("ops.json"),
+        r#"[{"op":"setParameter","id":"NUM","key":"value","value":2}]"#,
+    )
+    .unwrap();
+    let edited = folder.run(
+        &["apply", file, "--expect", revision, "--ops", "ops.json"],
+        true,
+    );
+    let edited_revision = edited["receipt"]["afterRevision"].as_str().unwrap();
+    let saved = fs::read(&path).unwrap();
+    let undo = |snapshot, ok| {
+        let args = [
+            "undo",
+            file,
+            "--expect",
+            edited_revision,
+            "--before",
+            revision,
+            "--previous",
+            snapshot,
+        ];
+        folder.run(&args, ok)
+    };
+
+    // A snapshot that cannot be read leaves the circuit alone.
+    fs::write(
+        folder.0.join("broken.litzsim"),
+        before.replacen("DIV1.den", "DIV1.b", 1),
+    )
+    .unwrap();
+    assert_eq!(
+        undo("broken.litzsim", false)["error"]["code"],
+        "invalidCircuit"
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+
+    undo("before.litzsim", true);
+    let undone = inspect();
+    assert_eq!(undone["upgradedFromVersion"], Value::Null);
+    assert_eq!(undone["revision"], revision);
+    assert_eq!(undone["document"], original["document"]);
+
+    let args = [
+        "redo",
+        file,
+        "--expect",
+        revision,
+        "--after",
+        edited_revision,
+        "--next",
+        "after.litzsim",
+    ];
+    folder.run(&args, true);
+    assert_eq!(inspect()["document"], edited["document"]);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+
+    // A snapshot of the current version keeps its own formatting.
+    let compact = serde_json::to_vec(&original["document"]).unwrap();
+    fs::write(folder.0.join("compact.litzsim"), &compact).unwrap();
+    undo("compact.litzsim", true);
+    assert_eq!(fs::read(&path).unwrap(), compact);
+}
+
+#[test]
 fn sum_port_edits_save_and_restore_current_format() {
     use std::fs;
 
