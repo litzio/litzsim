@@ -14,6 +14,7 @@ fn line(points: &[LocalPoint]) -> Stroke {
     Stroke::Polyline {
         points: points.to_vec(),
         width: None,
+        tint: false,
     }
 }
 
@@ -44,9 +45,38 @@ fn integral(placement: Placement, wraps: bool, bypassed: bool) -> Vec<Stroke> {
         strokes.push(Stroke::Polyline {
             points: teeth.map(|[x, y]| [a * x + b * y, c * x + d * y]).to_vec(),
             width: Some(1),
+            tint: false,
         });
     }
     strokes
+}
+
+/// Local points of a glyph that stays upright on the sheet: `points` are sheet offsets
+/// from the local point `center`, and the result undoes the placement.
+fn upright(placement: Placement, center: LocalPoint, points: &[LocalPoint]) -> Vec<LocalPoint> {
+    let [[a, b], [c, d]] = [[1, 0], [0, 1]].map(|axis| placement.orient(axis));
+    points
+        .iter()
+        .map(|[x, y]| [center[0] + a * x + b * y, center[1] + c * x + d * y])
+        .collect()
+}
+
+/// A filled arrowhead on a lead, flying from `from` and drawn up to `target`.
+/// The outline is two units wide, so the drawn head is 7 long and 7 wide. It ends
+/// short of the circle that marks an open terminal at the tip of a 12-unit lead.
+fn arrowhead(target: LocalPoint, from: LocalPoint) -> Stroke {
+    let [dx, dy] = [target[0] - from[0], target[1] - from[1]].map(f64::from);
+    let length = dx.hypot(dy);
+    let (ux, uy) = (dx / length, dy / length);
+    let at = |along: f64, across: f64| {
+        [
+            (f64::from(target[0]) - ux * along - uy * across).round() as i32,
+            (f64::from(target[1]) - uy * along + ux * across).round() as i32,
+        ]
+    };
+    Stroke::FilledTriangle {
+        points: [at(6.0, 2.0), at(2.0, 0.0), at(6.0, -2.0)],
+    }
 }
 
 /// A diode pointing up, centered on `[x, 0]`, `2 * half` tall.
@@ -195,7 +225,7 @@ fn control_block(
         .zip(definition.pin_offsets)
         .filter(|&(&pin, _)| pin != "zero" || zero)
         .map(|(_, &offset)| offset);
-    let half_width = if kind == PartKind::Atan2 { 24 } else { 20 };
+    let half_width = if kind == PartKind::Atan2 { 22 } else { 20 };
     let mut body = control_outline(leads, definition.pin_offsets.iter().copied(), half_width);
     body.extend(marks);
     body
@@ -205,7 +235,8 @@ fn control_block(
 fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
     let pitch = GRID_PITCH as i32;
     let column = list.output_column();
-    let radius = column * pitch - if column == 1 { 10 } else { 24 };
+    // The circle of the sources and sensors, on the 12-unit lead of every block.
+    let radius = column * pitch - if column == 1 { 12 } else { 24 };
     let mut strokes = if list.round {
         vec![Stroke::Circle {
             center: [0, 0],
@@ -223,7 +254,9 @@ fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
             [-20, -height],
         ])];
         if !list.product {
-            body.push(line(&[[9, -9], [-5, -9], [3, 0], [-5, 9], [9, 9]]));
+            // The Σ stands upright in the middle of the body, clear of the signs.
+            let sigma = [[6, -8], [-6, -8], [1, 0], [-6, 8], [6, 8]];
+            body.push(line(&upright(placement, [6, 0], &sigma)));
         }
         body
     };
@@ -268,14 +301,17 @@ fn cross([x, y]: LocalPoint, half: i32) -> [Stroke; 2] {
 }
 
 fn operator_strokes(operator: u8, [x, y]: LocalPoint, placement: Placement) -> Vec<Stroke> {
-    let minus = line(&[[x - 4, y], [x + 4, y]]);
+    // A quarter turn would stand a − or a ÷ on its end.
+    let [dx, dy] = placement.orient([1, 0]).map(i32::abs);
+    let minus = line(&[[x - 4 * dx, y - 4 * dy], [x + 4 * dx, y + 4 * dy]]);
     match operator {
-        b'+' => vec![minus, line(&[[x, y - 4], [x, y + 4]])],
+        b'+' => vec![
+            minus,
+            line(&[[x - 4 * dy, y - 4 * dx], [x + 4 * dy, y + 4 * dx]]),
+        ],
         b'-' => vec![minus],
         b'*' => cross([x, y], 3).into(),
         _ => {
-            // A quarter turn would stand the sign on its end.
-            let [dx, dy] = placement.orient([1, 0]).map(i32::abs);
             let dot = |side: i32| Stroke::Circle {
                 center: [x + side * dy * 5, y + side * dx * 5],
                 radius: 1,
@@ -288,21 +324,6 @@ fn operator_strokes(operator: u8, [x, y]: LocalPoint, placement: Placement) -> V
             ]
         }
     }
-}
-
-fn output_tip([column, row]: LocalPoint) -> Stroke {
-    let x = column.signum();
-    let y = if x == 0 { row.signum() } else { 0 };
-    let at = [
-        column * GRID_PITCH as i32 - x * 3,
-        row * GRID_PITCH as i32 - y * 3,
-    ];
-    let back = [at[0] - x * 6, at[1] - y * 6];
-    line(&[
-        [back[0] - y * 4, back[1] + x * 4],
-        at,
-        [back[0] + y * 4, back[1] - x * 4],
-    ])
 }
 
 fn transformer_strokes() -> Vec<Stroke> {
@@ -339,9 +360,6 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             line(&[[-32, -32], [-20, -32]]),
             line(&[[-32, 32], [-20, 32]]),
             line(&[[52, 0], [64, 0]]),
-            line(&[[-15, -26], [-7, -26]]),
-            line(&[[-11, -30], [-11, -22]]),
-            line(&[[-15, 26], [-7, 26]]),
         ],
         Resistor => vec![line(&[
             [-32, 0],
@@ -357,8 +375,10 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
         ])],
         VariableResistor => {
             let mut body = strokes(Resistor, false);
-            body.push(line(&[[0, -32], [0, -20], [-14, -20], [12, 12]]));
-            body.push(line(&[[3, 8], [12, 12], [10, 2]]));
+            // The control input ends in the arrowhead of every signal input,
+            // stopping short of the zigzag like a wiper.
+            body.push(line(&[[0, -32], [0, -21]]));
+            body.push(arrowhead([0, -13], [0, -32]));
             body
         }
         Inductor => {
@@ -433,42 +453,6 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
         Step => control_block(kind, zero, [line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])]),
         // No upper flat, so the ramp does not read as the limiter.
         Ramp => control_block(kind, zero, [line(&[[-12, 8], [-6, 8], [10, -8]])]),
-        Pwm | DutyPwm => control_block(
-            kind,
-            zero,
-            [line(&[
-                [-13, 6],
-                [-7, 6],
-                [-7, -6],
-                [7, -6],
-                [7, 6],
-                [13, 6],
-            ])],
-        ),
-        // Gate A's pulse beside its output and gate B's complement below.
-        DigitalPwm => control_block(
-            kind,
-            zero,
-            [
-                line(&[
-                    [-12, -26],
-                    [-6, -26],
-                    [-6, -38],
-                    [4, -38],
-                    [4, -26],
-                    [12, -26],
-                ]),
-                line(&[[-12, 26], [-8, 26], [-8, 38], [6, 38], [6, 26], [12, 26]]),
-            ],
-        ),
-        PhaseShiftPwm => control_block(
-            kind,
-            zero,
-            [
-                line(&[[-13, -6], [-8, -6], [-8, -16], [4, -16], [4, -6], [13, -6]]),
-                line(&[[-13, 16], [-4, 16], [-4, 6], [8, 6], [8, 16], [13, 16]]),
-            ],
-        ),
         Sampler => control_block(
             kind,
             zero,
@@ -481,10 +465,11 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 [12, -8],
             ])],
         ),
+        // As wide as every block, on the same 12-unit leads.
         Gain => vec![
-            line(&[[-22, -22], [22, 0], [-22, 22], [-22, -22]]),
-            line(&[[-32, 0], [-22, 0]]),
-            line(&[[22, 0], [32, 0]]),
+            line(&[[-20, -22], [20, 0], [-20, 22], [-20, -22]]),
+            line(&[[-32, 0], [-20, 0]]),
+            line(&[[20, 0], [32, 0]]),
         ],
         Limiter => control_block(kind, zero, [line(&[[-12, 7], [-6, 7], [6, -7], [12, -7]])]),
         // A logic buffer with the inversion bubble at its output.
@@ -500,9 +485,11 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 },
             ],
         ),
-        Carrier | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
-        | DqToAlphaBeta | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Sin
-        | Cos => control_block(kind, zero, []),
+        Carrier | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Multiply | Atan2 | Sum
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Integrator | Pi
+        | MathFunction | TransferFunction | AcInjection | Sin | Cos => {
+            control_block(kind, zero, [])
+        }
         Ammeter => vec![
             Stroke::Circle {
                 center: [0, 0],
@@ -528,13 +515,7 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 line(&[[0, 20], [0, 32]]),
                 line(&[[-32, 0], [-20, 0]]),
             ];
-            if kind == SignalVoltage {
-                strokes.extend([
-                    line(&[[-4, -7], [4, -7]]),
-                    line(&[[0, -11], [0, -3]]),
-                    line(&[[-4, 7], [4, 7]]),
-                ]);
-            } else {
+            if kind == SignalCurrent {
                 strokes.extend([
                     line(&[[0, -10], [0, 10]]),
                     Stroke::FilledTriangle {
@@ -544,27 +525,6 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
-        // A connector inside a subcircuit definition; its lead points inward.
-        Port => vec![
-            line(&[
-                [-14, 0],
-                [-8, -8],
-                [8, -8],
-                [14, 0],
-                [8, 8],
-                [-8, 8],
-                [-14, 0],
-            ]),
-            line(&[[14, 0], [32, 0]]),
-        ],
-        InputPort => vec![
-            line(&[[-14, -8], [4, -8], [12, 0], [4, 8], [-14, 8], [-14, -8]]),
-            line(&[[12, 0], [32, 0]]),
-        ],
-        OutputPort => vec![
-            line(&[[-12, -8], [6, -8], [14, 0], [6, 8], [-12, 8], [-12, -8]]),
-            line(&[[-32, 0], [-12, 0]]),
-        ],
         Voltmeter | Sine => {
             let mut strokes = vec![
                 Stroke::Circle {
@@ -589,7 +549,9 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
-        Label | Subcircuit => unreachable!("label and block geometry handled separately"),
+        Label | Port | InputPort | OutputPort | Subcircuit => {
+            unreachable!("tag and block geometry handled separately")
+        }
     }
 }
 
@@ -638,15 +600,19 @@ pub(super) fn ink_bounds(
     placement: Placement,
     input_list: Option<&InputList>,
     math_input_count: Option<usize>,
-    label_text: Option<&str>,
+    tag_text: Option<&str>,
     zero: bool,
     block: Option<&Block>,
 ) -> impl Iterator<Item = Rect> {
     let center = scene([placement.x.into(), placement.y.into()]);
     let strokes = if let Some(block) = block {
         block_strokes(block)
-    } else if let Some(text) = label_text {
-        vec![net_label_tag("", text, placement, center).0]
+    } else if let Some(text) = tag_text {
+        if kind == PartKind::Label {
+            vec![net_label_tag("", text, placement, center).0]
+        } else {
+            port_tag(text, kind, placement, center).0
+        }
     } else if let Some(count) = math_input_count {
         math_strokes(count)
     } else {
@@ -657,8 +623,6 @@ pub(super) fn ink_bounds(
     };
     strokes
         .into_iter()
-        .chain(input_list.map(|list| output_tip([list.output_column(), 0])))
-        .chain(math_input_count.map(|_| output_tip([1, 0])))
         .map(move |stroke| transform_bounds(local_bounds(&stroke), placement, center))
 }
 
@@ -960,28 +924,63 @@ fn net_label_tag<'a>(
     (outline, label)
 }
 
-/// The chevron sits eight units inside the nearest edge, even for a mirrored block.
-/// Keep the left, right, top, bottom tie order at corners.
-pub(super) fn block_arrow(bounds: Rect, [x, y]: Point, direction: &str) -> [Point; 3] {
-    let (_, [dx, dy]) = [
-        (x - bounds.min[0], [1, 0]),
-        (bounds.max[0] - x, [-1, 0]),
-        (y - bounds.min[1], [0, 1]),
-        (bounds.max[1] - y, [0, -1]),
-    ]
-    .into_iter()
-    .min_by_key(|&(distance, _)| distance)
-    .unwrap();
-    let center = [x + 8 * dx, y + 8 * dy];
-    let sign = if direction == "output" { -1 } else { 1 };
-    [[-3, -4], [3, 0], [-3, 4]]
-        .map(|[u, v]| add(center, [sign * (u * dx - v * dy), sign * (u * dy + v * dx)]))
+/// A subcircuit connector with its name inside, in the letters of a net label. The body
+/// grows away from the terminal and is tinted, which tells it from a net label: a pentagon
+/// pointing along the signal for an input or output and a hexagon for an electrical port.
+fn port_tag<'a>(
+    id: &'a str,
+    kind: PartKind,
+    placement: Placement,
+    center: Point,
+) -> (Vec<Stroke>, Label<'a>) {
+    let mut label = caption(id, LabelKind::Id, id.into(), None, [0, 0]);
+    let width = (label.bounds.max[0] - label.bounds.min[0]) as i32;
+    let height = (label.bounds.max[1] - label.bounds.min[1]) as i32;
+    let margin = 4;
+    // Lower than a net label, so ports on neighboring grid rows stay apart.
+    let half = 13;
+    let pitch = GRID_PITCH as i32;
+    // Along the body from the end nearest the terminal, 12 units from it like a block.
+    let toward = if kind == PartKind::OutputPort { -1 } else { 1 };
+    let x = |along: i32| toward * (pitch - 12 - along);
+    let pointed_near = kind != PartKind::OutputPort;
+    let pointed_far = kind != PartKind::InputPort;
+    let near = if pointed_near { 8 } else { 0 };
+    let text_start = near + margin;
+    let text_end = text_start + width;
+    let far = text_end + margin;
+    let mut outline = Vec::new();
+    if pointed_near {
+        outline.push([x(0), 0]);
+    }
+    outline.extend([[x(near), -half], [x(far), -half]]);
+    if pointed_far {
+        outline.push([x(far + 8), 0]);
+    }
+    outline.extend([[x(far), half], [x(near), half]]);
+    outline.push(outline[0]);
+    label.bounds = transform_bounds(
+        Rect::between(
+            [i64::from(x(text_start)), i64::from(-height / 2)],
+            [i64::from(x(text_end)), i64::from(height / 2)],
+        ),
+        placement,
+        center,
+    );
+    if placement.orient([1, 0])[0] == 0 {
+        label.rotation = Some(-90);
+    }
+    let body = Stroke::Polyline {
+        points: outline,
+        width: None,
+        tint: true,
+    };
+    (vec![body, line(&[[x(0), 0], [toward * pitch, 0]])], label)
 }
 
 pub(super) fn geometry<'a>(
     part: LayoutPart<'a>,
     measurement: Option<&Measurement>,
-    connected: impl Fn(&str) -> bool,
 ) -> (Symbol<'a>, Vec<Label<'a>>) {
     use PartKind::*;
     let LayoutPart {
@@ -1003,8 +1002,59 @@ pub(super) fn geometry<'a>(
     };
     let zero = zero_pin_enabled(part.parameters);
     let theta = theta_output_enabled(part.parameters);
+    let quarter = placement.rotation.unwrap_or_default() % 180 != 0;
+    let named_port = matches!(kind, Port | InputPort | OutputPort);
     let mut labels = Vec::new();
-    let (mut strokes, output_tips): (_, Vec<(&str, Stroke)>) = if let Some(block) = part.block {
+    // Every terminal as its grid offset, kind and the side its lead leaves on.
+    let pins: Vec<(LocalPoint, PinKind, LocalPoint)> = if let Some(block) = part.block {
+        block
+            .pins
+            .iter()
+            .map(|pin| {
+                let [x, y] = pin.offset;
+                let side = if x.abs() > block.half[0] {
+                    [x.signum(), 0]
+                } else {
+                    [0, y.signum()]
+                };
+                (pin.offset, pin.kind, side)
+            })
+            .collect()
+    } else {
+        let listed: Vec<(LocalPoint, PinKind)> = if let Some(list) = &part.input_list {
+            list.ports()
+                .map(|(_, offset)| (offset, PinKind::SignalInput))
+                .chain([([list.output_column(), 0], PinKind::SignalOutput)])
+                .collect()
+        } else if let Some(count) = part.math_input_count {
+            math_block::input_offsets(count)
+                .map(|offset| (offset, PinKind::SignalInput))
+                .chain([([1, 0], PinKind::SignalOutput)])
+                .collect()
+        } else {
+            definition
+                .pins
+                .iter()
+                .zip(definition.pin_offsets)
+                .filter(|&(&pin, _)| {
+                    (pin != "zero" || zero) && (pin != "theta" || kind != Sine || theta)
+                })
+                .map(|(&pin, &offset)| (offset, definition.pin_kind(pin)))
+                .collect()
+        };
+        listed
+            .into_iter()
+            .map(|([x, y], pin_kind)| {
+                let side = if x != 0 {
+                    [x.signum(), 0]
+                } else {
+                    [0, y.signum()]
+                };
+                ([x, y], pin_kind, side)
+            })
+            .collect()
+    };
+    let mut strokes = if let Some(block) = part.block {
         for pin in &block.pins {
             labels.push(caption(
                 id,
@@ -1014,48 +1064,38 @@ pub(super) fn geometry<'a>(
                 at(block_terminal_anchor(block, pin.offset, &pin.name)),
             ));
         }
-        let tips = block
-            .pins
-            .iter()
-            .filter(|pin| pin.kind == PinKind::SignalOutput)
-            .map(|pin| (pin.name.as_str(), output_tip(pin.offset)))
-            .collect();
-        (block_strokes(block), tips)
+        block_strokes(block)
     } else if kind == Label {
         let text = part.parameters["text"].as_str().expect("validated label");
         let (outline, label) = net_label_tag(id, text, placement, center);
         labels.push(label);
-        (vec![outline], Vec::new())
+        vec![outline]
+    } else if named_port {
+        let (outline, label) = port_tag(id, kind, placement, center);
+        labels.push(label);
+        outline
     } else if let Some(list) = &part.input_list {
-        (
-            input_list_strokes(list, placement),
-            vec![("out", output_tip([list.output_column(), 0]))],
-        )
+        input_list_strokes(list, placement)
     } else if let Some(count) = part.math_input_count {
-        (math_strokes(count), vec![("out", output_tip([1, 0]))])
+        math_strokes(count)
     } else {
-        let output_tips = definition
-            .pins
-            .iter()
-            .zip(definition.pin_offsets)
-            .filter(|&(&pin, _)| {
-                definition.pin_kind(pin) == PinKind::SignalOutput
-                    && (pin != "zero" || zero)
-                    && (pin != "theta" || theta)
-            })
-            .map(|(&pin, &offset)| (pin, output_tip(offset)))
-            .collect();
-        (strokes(kind, zero), output_tips)
+        strokes(kind, zero)
     };
     if theta {
         let [x, y] = offset("theta");
         strokes.push(line(&[[20, 0], [x, y]]));
+        // Past the tip of its own lead: above a level lead and right of an upright one.
+        let beside = if placement.orient([1, 0])[1] == 0 {
+            [0, -14]
+        } else {
+            [10, 0]
+        };
         labels.push(caption(
             id,
             LabelKind::Terminal,
             "θ".into(),
             Some("theta"),
-            at([x, y - 14]),
+            add(at([x + 10, y]), beside),
         ));
     }
     if kind == Carrier {
@@ -1065,6 +1105,39 @@ pub(super) fn geometry<'a>(
             line(&[[-14, 7], [-7, -7], [0, 7], [7, -7], [14, 7]])
         });
     }
+    // Signs and waveforms stand upright like text: a turned block keeps a level − and
+    // a pulse that still rises. Each sign stays beside its own terminal.
+    match kind {
+        Comparator => {
+            strokes.extend(operator_strokes(b'+', [-11, -26], placement));
+            strokes.extend(operator_strokes(b'-', [-11, 26], placement));
+        }
+        SignalVoltage => {
+            strokes.extend(operator_strokes(b'+', [0, -7], placement));
+            strokes.extend(operator_strokes(b'-', [0, 7], placement));
+        }
+        Pwm | DutyPwm => {
+            // The body is narrower across a quarter turn, so the flats shorten there.
+            let end = if quarter { 11 } else { 13 };
+            let pulse = [[-end, 6], [-7, 6], [-7, -6], [7, -6], [7, 6], [end, 6]];
+            strokes.push(line(&upright(placement, [0, 0], &pulse)));
+        }
+        PhaseShiftPwm => {
+            let first = [[-13, -6], [-8, -6], [-8, -16], [4, -16], [4, -6], [13, -6]];
+            let second = [[-13, 16], [-4, 16], [-4, 6], [8, 6], [8, 16], [13, 16]];
+            strokes.push(line(&upright(placement, [0, 0], &first)));
+            strokes.push(line(&upright(placement, [0, 0], &second)));
+        }
+        _ => {}
+    }
+    if kind == DigitalPwm {
+        // Each gate row reads pulse, name, lead. Gate A's pulse and gate B's wider
+        // complement stay upright, so a turned block does not swap their look.
+        let pulse = [[-6, 6], [-3, 6], [-3, -6], [3, -6], [3, 6], [6, 6]];
+        let complement = [[-6, -6], [-4, -6], [-4, 6], [4, 6], [4, -6], [6, -6]];
+        strokes.push(line(&upright(placement, [-6, -31], &pulse)));
+        strokes.push(line(&upright(placement, [-6, 31], &complement)));
+    }
     if kind == Integrator {
         strokes.extend(integral(
             placement,
@@ -1072,19 +1145,39 @@ pub(super) fn geometry<'a>(
             part.bypass_pins.is_some(),
         ));
     }
+    // One arrowhead where the lead of each signal input meets the body. The gate
+    // keeps the standard transistor symbol, and the variable resistor draws its own.
+    if !matches!(kind, Nmos | VariableResistor) {
+        let pitch = GRID_PITCH as i32;
+        let heads: Vec<Stroke> = pins
+            .iter()
+            .filter(|&&(_, pin_kind, _)| pin_kind == PinKind::SignalInput)
+            .filter_map(|&([x, y], _, _)| {
+                let tip = [x * pitch, y * pitch];
+                let edge = strokes.iter().find_map(|stroke| match stroke {
+                    Stroke::Polyline { points, .. } if points.len() == 2 => {
+                        if points[1] == tip {
+                            Some(points[0])
+                        } else if points[0] == tip {
+                            Some(points[1])
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                })?;
+                Some(arrowhead(edge, tip))
+            })
+            .collect();
+        strokes.extend(heads);
+    }
     // Keep the full symbol footprint for routing and label placement.
     let local = strokes
         .iter()
-        .chain(output_tips.iter().map(|(_, tip)| tip))
         .map(local_bounds)
         .reduce(Rect::union)
         .unwrap();
     let bounds = transform_bounds(local, placement, center);
-    strokes.extend(
-        output_tips
-            .into_iter()
-            .filter_map(|(pin, tip)| (!connected(pin)).then_some(tip)),
-    );
 
     if kind == Nmos {
         for (pin, mark, delta) in [
@@ -1133,56 +1226,46 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if kind == PhaseShiftPwm {
-        for (&pin, mark) in definition.pins.iter().zip(["f", "φ", "A", "B", "C", "D"]) {
-            let [x, y] = offset(pin);
-            labels.push(caption(
-                id,
-                LabelKind::Terminal,
-                mark.into(),
-                Some(pin),
-                at([x.signum() * 44, y + y.signum() * 13]),
-            ));
-        }
-    }
-    if kind == Atan2 {
-        for (pin, y) in [("y", -45), ("x", 45)] {
-            labels.push(caption(
-                id,
-                LabelKind::Terminal,
-                pin.into(),
-                Some(pin),
-                at([-32, y]),
-            ));
-        }
-    }
-    if matches!(
-        kind,
-        AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
-    ) {
-        for &pin in definition.pins.iter().filter(|&&pin| pin != "zero" || zero) {
-            let [x, y] = offset(pin);
-            let mark = match pin {
-                "alpha" => "α",
-                "beta" => "β",
-                "theta" => "θ",
-                "zero" => "0",
-                _ => pin,
-            };
-            // Keep the upright label clear of the lead axis in every orientation.
-            let anchor = if x == 0 {
-                [14, y + 12]
+    // Terminal names of a rectangular block stand inside the body, on the row of
+    // their own lead. The θ under a Park block has no row and stands beside its lead.
+    let marks: &[&str] = match kind {
+        PhaseShiftPwm => &["f", "φ", "A", "B", "C", "D"],
+        DigitalPwm => &["", "A", "B"],
+        Atan2 => &["y", "x", ""],
+        AbcToAlphaBeta => &["a", "b", "c", "α", "β", "0"],
+        AlphaBetaToAbc => &["α", "β", "0", "a", "b", "c"],
+        AlphaBetaToDq => &["α", "β", "θ", "d", "q"],
+        DqToAlphaBeta => &["d", "q", "θ", "α", "β"],
+        _ => &[],
+    };
+    let half_width = if kind == Atan2 { 22 } else { 20 };
+    for ((&pin, &[x, y]), &mark) in definition
+        .pins
+        .iter()
+        .zip(definition.pin_offsets)
+        .zip(marks)
+        .filter(|((pin, _), mark)| !mark.is_empty() && (**pin != "zero" || zero))
+    {
+        let pitch = GRID_PITCH as i32;
+        let anchor = if x == 0 {
+            // Right of an upright lead and above a level one.
+            let beside = if placement.orient([0, 1])[0] == 0 {
+                [10, 0]
             } else {
-                [x.signum() * 44, y + if y < 0 { -13 } else { 13 }]
+                [0, -11]
             };
-            labels.push(caption(
-                id,
-                LabelKind::Terminal,
-                mark.into(),
-                Some(pin),
-                at(anchor),
-            ));
-        }
+            add(at([0, y * pitch - 11]), beside)
+        } else {
+            // Lowercase letters sit low in their box, so the box rises to center them on the row.
+            add(at([x.signum() * (half_width - 9), y * pitch]), [0, -2])
+        };
+        labels.push(caption(
+            id,
+            LabelKind::Terminal,
+            mark.into(),
+            Some(pin),
+            anchor,
+        ));
     }
     if matches!(kind, Sin | Cos) {
         // The angle unit beside the input: below a horizontal lead and left of a
@@ -1204,8 +1287,6 @@ pub(super) fn geometry<'a>(
     }
     let mut current_arrow = None;
     let mark = match kind {
-        InputPort => Some("I"),
-        OutputPort => Some("O"),
         Pi => Some("PI"),
         Gain => Some("K"),
         TransferFunction => Some("TF"),
@@ -1214,14 +1295,12 @@ pub(super) fn geometry<'a>(
         Sin => Some("sin"),
         Cos => Some("cos"),
         Atan2 => Some("atan2"),
-        AbcToAlphaBeta | DqToAlphaBeta => Some("→αβ"),
-        AlphaBetaToAbc => Some("→abc"),
-        AlphaBetaToDq => Some("→dq"),
         Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Integrator | Multiply | Sum | Sampler | Limiter | Not | Port | Subcircuit => None,
+        | Integrator | Multiply | Sum | Sampler | Limiter | Not | Port | InputPort | OutputPort
+        | Subcircuit | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
         at: if kind == Gain { at([-8, 0]) } else { center },
@@ -1267,28 +1346,40 @@ pub(super) fn geometry<'a>(
         }
     }
 
-    let horizontal_at_zero = match kind {
-        Resistor | VariableResistor | Inductor | IdealTransformer | Ammeter | CurrentSensor
-        | Subcircuit => true,
-        // A disabled voltage sensor loses its measurement and uses the block label position.
-        Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
-        | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
-        | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-        | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => measurement.is_none(),
-        Dc | Sine | SignalVoltage | SignalCurrent | Capacitor | Ground | Diode | Nmos
-        | TimedSwitch | Voltmeter | VoltageProbe | Label | Port | InputPort | OutputPort => false,
-    };
-    let horizontal = horizontal_at_zero ^ (placement.rotation.unwrap_or_default() % 180 != 0);
+    // The sides of the symbol, on the sheet, that a terminal or a polarity mark uses.
+    let mut used = [false; 4];
+    let polarity = measurement
+        .filter(|measurement| measurement.quantity != "current" && measurement.to_pin.is_some())
+        .map(|_| [-1, 0]);
+    for side in pins.iter().map(|&(_, _, side)| side).chain(polarity) {
+        let index = match placement.orient(side) {
+            [-1, 0] => 0,
+            [1, 0] => 1,
+            [0, -1] => 2,
+            _ => 3,
+        };
+        used[index] = true;
+    }
+    let [left, right, top, bottom] = used;
     let id_text = if kind == Ground { "GND" } else { id };
     let width = 10 * id_text.len() as i64 + 4;
     // A hidden value frees its place, as if the part had no value.
     let value = part.show_value.then(|| value_text(&part)).flatten();
+    let value_width = value
+        .as_ref()
+        .map_or(0, |value| 8 * value.chars().count() as i64 + 4);
+    // The name and the value read as one block. With the top and the bottom free the
+    // symbol sits between them; otherwise they stack on the first free side, and when
+    // every side is taken they stand in a corner beside a lead.
+    let stacked = |x: i64, toward: i64, name_y: i64, value_y: i64| {
+        (
+            [x + toward * width / 2, name_y],
+            [x + toward * value_width / 2, value_y],
+        )
+    };
     let (id_pos, value_pos) = if kind == Nmos {
         let [x, y] = placement.orient([1, 0]);
         let (x, y) = (i64::from(x), i64::from(y));
-        let value_width = value
-            .as_ref()
-            .map_or(0, |value| 8 * value.chars().count() as i64 + 4);
         if x == 0 {
             // The value stacks beyond the name on the side away from the gate.
             (add(center, [0, y * 48]), add(center, [0, y * 68]))
@@ -1300,26 +1391,43 @@ pub(super) fn geometry<'a>(
         } else {
             (add(center, [x * (40 + width / 2), 0]), center)
         }
-    } else if horizontal {
-        let terminal_gap = if transformer_side_leads { 18 } else { 0 };
-        let above = [center[0], bounds.min[1] - 14 - terminal_gap];
-        let below = [center[0], bounds.max[1] + 13 + terminal_gap];
-        // A signal terminal occupies the top of these two series parts.
-        if matches!(kind, VariableResistor | CurrentSensor) {
-            (below, above)
+    } else if !top && !bottom {
+        let terminal_gap = if kind == IdealTransformer { 18 } else { 0 };
+        (
+            [center[0], bounds.min[1] - 14 - terminal_gap],
+            [center[0], bounds.max[1] + 13 + terminal_gap],
+        )
+    } else if !right {
+        stacked(bounds.max[0] + 5, 1, center[1] - 11, center[1] + 12)
+    } else if !left {
+        stacked(bounds.min[0] - 5, -1, center[1] - 11, center[1] + 12)
+    } else if !bottom {
+        let y = bounds.max[1] + 13;
+        ([center[0], y], [center[0], y + 22])
+    } else if !top {
+        let y = bounds.min[1] - 14;
+        if value.is_some() {
+            ([center[0], y - 22], [center[0], y])
         } else {
-            (above, below)
+            ([center[0], y], center)
         }
     } else {
-        let value_width = value
-            .as_ref()
-            .map_or(0, |value| 8 * value.chars().count() as i64 + 4);
-        (
-            [bounds.max[0] + 5 + width / 2, center[1] - 11],
-            [bounds.max[0] + 5 + value_width / 2, center[1] + 12],
-        )
+        // In a corner past the upper lead, on the side away from the polarity marks.
+        // Under polarity marks the corner past the lower lead takes it.
+        let marks = polarity.map(|side| placement.orient(side));
+        let toward = if marks == Some([1, 0]) { -1 } else { 1 };
+        let x = center[0] + toward * 8;
+        if marks == Some([0, -1]) {
+            let y = bounds.max[1] + 15;
+            stacked(x, toward, y, y + 23)
+        } else if value.is_some() {
+            let y = bounds.min[1] - 14;
+            stacked(x, toward, y - 23, y)
+        } else {
+            stacked(x, toward, bounds.min[1] - 14, center[1])
+        }
     };
-    if kind != Label && part.show_name {
+    if kind != Label && !named_port && part.show_name {
         labels.push(caption(id, LabelKind::Id, id_text.into(), None, id_pos));
     }
     if let Some(value) = value {
@@ -1389,65 +1497,90 @@ pub(super) fn place_labels<'a>(
             )
         })
         .collect();
-    captions
-        .into_iter()
-        .map(|mut label| {
-            let owner = owners[label.part_id];
-            if owner.kind == PartKind::Label {
-                // The enclosing tag is already an obstacle, and its text is fixed.
-                return label;
-            }
-            let terminal = label.terminal_id.as_ref().map(|id| &pins[id]);
-            let clear_of_obstacles = |bounds: Rect| {
-                obstacles
-                    .iter()
-                    .all(|obstacle| bounds.intersection(obstacle.bounds).is_none())
-            };
-            let chosen = label_candidates(label.bounds, owner.bounds).find(|&bounds| {
-                let near_terminal = terminal.is_none_or(|pin| {
-                    if matches!(label.kind, LabelKind::Polarity) {
-                        let origin = owner.center;
-                        let axis = usize::from(pin.at[1] != origin[1]);
-                        let clear_rail = if pin.at[axis] < origin[axis] {
-                            bounds.min[axis] > pin.at[axis]
-                        } else {
-                            bounds.max[axis] < pin.at[axis]
-                        };
-                        if !clear_rail {
-                            return false;
-                        }
-                    }
-                    let center = [0, 1].map(|axis| (bounds.min[axis] + bounds.max[axis]) / 2);
-                    let distance =
-                        |at: Point| (at[0] - center[0]).abs() + (at[1] - center[1]).abs();
-                    pins.values()
-                        .filter(|other| other.part_id == pin.part_id)
-                        .all(|other| distance(pin.at) <= distance(other.at))
-                });
-                near_terminal
-                    && clear_of_obstacles(bounds)
-                    && reserved
-                        .iter()
-                        .all(|wire| bounds.intersection(*wire).is_none())
-                    && pin_clearance
-                        .iter()
-                        .all(|&(_, pin)| bounds.intersection(pin).is_none())
-            });
-            if let Some(bounds) = chosen {
-                label.bounds = bounds;
-            } else if clear_of_obstacles(label.bounds) {
-                // Box overlaps are reported by layout(); a blocked lead can
-                // also be the only reason no candidate fits.
-                for &(id, clearance) in &pin_clearance {
-                    if let Some(area) = label.bounds.intersection(clearance) {
-                        issues.push(Issue {
-                            code: "overlap",
-                            targets: [Target::new("label", &label.id), Target::new("pin", id)],
-                            area,
-                        });
+    let mut placed: Vec<Label<'a>> = Vec::with_capacity(captions.len());
+    let mut captions = captions.into_iter().peekable();
+    while let Some(mut label) = captions.next() {
+        let owner = owners[label.part_id];
+        if owner.kind == PartKind::Label {
+            // The enclosing tag is already an obstacle, and its text is fixed.
+            placed.push(label);
+            continue;
+        }
+        let middle = [0, 1].map(|axis| (label.bounds.min[axis] + label.bounds.max[axis]) / 2);
+        if owner.bounds.intersection(Rect::point(middle)).is_some() {
+            // A terminal name inside its own symbol is part of the drawing.
+            placed.push(label);
+            continue;
+        }
+        // A value stacked with its name moves with it, so the two stay one block.
+        let mut partner = captions.next_if(|next| {
+            matches!(label.kind, LabelKind::Id)
+                && matches!(next.kind, LabelKind::Value)
+                && next.part_id == label.part_id
+                && owner
+                    .bounds
+                    .intersection(label.bounds.union(next.bounds))
+                    .is_none()
+        });
+        let own = label.bounds;
+        let whole = partner
+            .as_ref()
+            .map_or(own, |partner| own.union(partner.bounds));
+        let terminal = label.terminal_id.as_ref().map(|id| &pins[id]);
+        let clear_of_obstacles = |bounds: Rect| {
+            obstacles
+                .iter()
+                .all(|obstacle| bounds.intersection(obstacle.bounds).is_none())
+        };
+        let chosen = label_candidates(whole, owner.bounds).find(|&bounds| {
+            let near_terminal = terminal.is_none_or(|pin| {
+                if matches!(label.kind, LabelKind::Polarity) {
+                    let origin = owner.center;
+                    let axis = usize::from(pin.at[1] != origin[1]);
+                    let clear_rail = if pin.at[axis] < origin[axis] {
+                        bounds.min[axis] > pin.at[axis]
+                    } else {
+                        bounds.max[axis] < pin.at[axis]
+                    };
+                    if !clear_rail {
+                        return false;
                     }
                 }
+                let center = [0, 1].map(|axis| (bounds.min[axis] + bounds.max[axis]) / 2);
+                let distance = |at: Point| (at[0] - center[0]).abs() + (at[1] - center[1]).abs();
+                pins.values()
+                    .filter(|other| other.part_id == pin.part_id)
+                    .all(|other| distance(pin.at) <= distance(other.at))
+            });
+            near_terminal
+                && clear_of_obstacles(bounds)
+                && reserved
+                    .iter()
+                    .all(|wire| bounds.intersection(*wire).is_none())
+                && pin_clearance
+                    .iter()
+                    .all(|&(_, pin)| bounds.intersection(pin).is_none())
+        });
+        if let Some(bounds) = chosen {
+            let shift = [bounds.min[0] - whole.min[0], bounds.min[1] - whole.min[1]];
+            for moved in std::iter::once(&mut label).chain(partner.as_mut()) {
+                moved.bounds =
+                    Rect::between(add(moved.bounds.min, shift), add(moved.bounds.max, shift));
             }
+        } else if clear_of_obstacles(whole) {
+            // Box overlaps are reported by layout(); a blocked lead can
+            // also be the only reason no candidate fits.
+            for &(id, clearance) in &pin_clearance {
+                if let Some(area) = whole.intersection(clearance) {
+                    issues.push(Issue {
+                        code: "overlap",
+                        targets: [Target::new("label", &label.id), Target::new("pin", id)],
+                        area,
+                    });
+                }
+            }
+        }
+        for label in std::iter::once(label).chain(partner) {
             obstacles.push(Obstacle {
                 target: Target::new("label", &label.id),
                 bounds: label.bounds,
@@ -1455,9 +1588,10 @@ pub(super) fn place_labels<'a>(
                 terminal_face_is_clear: false,
                 split_input_face: false,
             });
-            label
-        })
-        .collect()
+            placed.push(label);
+        }
+    }
+    placed
 }
 
 fn label_candidates(preferred: Rect, owner: Rect) -> impl Iterator<Item = Rect> {

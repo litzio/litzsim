@@ -175,8 +175,11 @@ fn net_label_tag_is_symmetric_about_its_terminal_in_every_orientation() {
     }
 }
 
+/// Before #1035 an open signal output grew an arrow tip that a wire hid again. A signal's
+/// direction is now told by the arrowhead at each input alone, so a part draws the same
+/// symbol whether its output is wired, open or alone on its net.
 #[test]
-fn connected_signal_outputs_hide_only_the_tip() {
+fn signal_outputs_draw_the_same_symbol_wired_or_open() {
     let original: Value = serde_json::from_slice(include_bytes!(
         "../../../../examples/control-signals.litzsim"
     ))
@@ -195,22 +198,30 @@ fn connected_signal_outputs_hide_only_the_tip() {
         for (wired, unwired) in connected.symbols.iter().zip(&detached.symbols) {
             assert_eq!(wired.id, unwired.id);
             assert_eq!(wired.bounds, unwired.bounds);
-            let mut expected = serde_json::to_value(&wired.strokes).unwrap();
-            if wired.id == part {
-                expected.as_array_mut().unwrap().push(
-                    serde_json::to_value(Stroke::Polyline {
-                        points: vec![[23, 4], [29, 0], [23, -4]],
-                        width: None,
-                    })
-                    .unwrap(),
-                );
-            }
             assert_eq!(
-                expected,
+                serde_json::to_value(&wired.strokes).unwrap(),
                 serde_json::to_value(&unwired.strokes).unwrap(),
-                "{part}"
+                "{part}: {}",
+                wired.id
             );
         }
+        // The open output has no head of its own: every head is at an input.
+        let open = detached
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == part)
+            .unwrap();
+        let heads = open
+            .strokes
+            .iter()
+            .filter(|stroke| matches!(stroke, Stroke::FilledTriangle { .. }))
+            .count();
+        let inputs = detached
+            .pins
+            .values()
+            .filter(|pin| pin.part_id == part && pin.signal_direction == Some("input"))
+            .count();
+        assert_eq!(heads, inputs, "{part}");
         assert_eq!(
             serde_json::to_value(
                 connected
@@ -1991,8 +2002,12 @@ fn reports_label_overlap_when_all_nearby_positions_are_occupied() {
     }));
 }
 
+/// A voltage sensor has a terminal on three sides and its polarity marks on the fourth.
+/// Before #1035 the name stood past the tip of the output lead, where the output wire
+/// leaves. It now takes the corner past the upper lead on the side away from the marks,
+/// and the free side where the marks were when the part is disabled.
 #[test]
-fn voltage_sensor_name_moves_above_the_symbol_when_disabled() {
+fn voltage_sensor_name_keeps_clear_of_its_leads_and_polarity_marks() {
     let mut fixture = json!({
         "version": 23, "nets": {}, "layout": {"A":{"x":2,"y":3}},
         "simulation": {"timeStep_s":1e-6,"stopTime_s":0.001},
@@ -2004,16 +2019,36 @@ fn voltage_sensor_name_moves_above_the_symbol_when_disabled() {
         }
         let doc = document(&fixture);
         let result = layout(&doc);
-        let body = result.symbols[0].bounds;
+        let symbol = &result.symbols[0];
+        let body = symbol.bounds;
         let name = result
             .labels
             .iter()
             .find(|label| matches!(label.kind, LabelKind::Id))
             .unwrap();
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        let marks: Vec<_> = result
+            .labels
+            .iter()
+            .filter(|label| matches!(label.kind, LabelKind::Polarity))
+            .collect();
         if disabled {
-            assert!(name.bounds.max[1] < body.min[1]);
+            // Left of the body, level with it, where the polarity marks stood.
+            assert!(marks.is_empty());
+            assert!(name.bounds.max[0] < body.min[0]);
+            assert!(name.bounds.min[1] >= body.min[1] && name.bounds.max[1] <= body.max[1]);
         } else {
-            assert!(name.bounds.min[0] > body.max[0]);
+            // Above the body and right of the upper lead, so no wire leaves through it.
+            assert_eq!(marks.len(), 2);
+            assert!(name.bounds.max[1] < body.min[1]);
+            assert!(name.bounds.min[0] > symbol.center[0]);
+            assert!(marks.iter().all(|mark| mark.bounds.max[0] < body.min[0]));
+        }
+        // Clear of the path of a wire that leaves any terminal along its lead.
+        for pin in result.pins.values() {
+            let [dx, dy] = lead_direction(symbol, pin.at);
+            let path = Rect::between(pin.at, add(pin.at, [dx * 4, dy * 4]));
+            assert_eq!(name.bounds.intersection(path), None, "{:?}", pin.at);
         }
     }
 }
@@ -2385,7 +2420,8 @@ fn gain_mark_follows_the_input_side_of_the_triangle() {
             };
             assert_eq!(
                 points.as_slice(),
-                &[[-22, -22], [22, 0], [-22, 22], [-22, -22]]
+                // As wide as the 40-unit body of every block (#1035); 44 before.
+                &[[-20, -22], [20, 0], [-20, 22], [-20, -22]]
             );
             let mark = symbol.meter_mark.as_ref().unwrap();
             assert_eq!(mark.text, "K");
@@ -2533,5 +2569,434 @@ fn control_value_labels_show_each_blocks_distinguishing_values() {
         ("LIM", "[0.1, 0.9]"),
     ] {
         assert_eq!(value_label(&drawing, id), Some(expected), "{id}");
+    }
+}
+
+/// The four turns and the two mirrors of a part at the origin.
+fn orientations() -> Vec<Value> {
+    let mut placements = Vec::new();
+    for rotation in [0, 90, 180, 270] {
+        for mirror in [None, Some("horizontal"), Some("vertical")] {
+            let mut placement = json!({"x": 0, "y": 0, "rotation": rotation});
+            if let Some(axis) = mirror {
+                placement["mirror"] = json!(axis);
+            }
+            placements.push(placement);
+        }
+    }
+    placements
+}
+
+/// One library part alone on its sheet. A port lives in a definition, so its sheet is
+/// that definition.
+fn library_sample(id: &str, kind: &str, mut part: Value, placement: &Value) -> Document {
+    part["type"] = json!(kind);
+    let mut file = json!(Document::new());
+    let parts = json!({ id: part });
+    let layout = json!({ id: placement });
+    if matches!(kind, "port" | "inputPort" | "outputPort") {
+        file["subcircuits"] = json!({"Stage": {"parts": parts, "nets": {}, "layout": layout}});
+        document(&file).scoped("Stage").unwrap()
+    } else {
+        file["parts"] = parts;
+        file["layout"] = layout;
+        document(&file)
+    }
+}
+
+fn default_parameters(kind: &str) -> Value {
+    json!(crate::circuit::part_info(kind).unwrap())["defaultParameters"].clone()
+}
+
+/// Every kind of the library with its default parameters, then the variants that draw
+/// other signs and leads: rectangular sums, divisions, three inputs and an angle output.
+fn library_samples() -> Vec<(&'static str, Value)> {
+    let mut samples: Vec<_> = crate::circuit::PART_KINDS
+        .iter()
+        .filter(|kind| **kind != "subcircuit")
+        .map(|&kind| (kind, default_parameters(kind)))
+        .collect();
+    let mut sine = default_parameters("sine");
+    sine["thetaOutput"] = json!("zeroToTwoPi");
+    samples.extend([
+        (
+            "sum",
+            json!({"inputs": "++|--", "iconShape": "rectangular"}),
+        ),
+        ("sum", json!({"inputs": "+-", "iconShape": "rectangular"})),
+        ("sum", json!({"inputs": "+-+", "iconShape": "round"})),
+        (
+            "multiply",
+            json!({"inputs": "*/", "iconShape": "rectangular"}),
+        ),
+        ("multiply", json!({"inputs": "|*/", "iconShape": "round"})),
+        (
+            "mathFunction",
+            json!({"expression": "x1+x2+x3", "inputCount": 3}),
+        ),
+        ("sine", sine),
+    ]);
+    samples
+}
+
+/// Terminals are what wires and files refer to, so a change of a symbol must not move
+/// them. v29 moved only the output of the comparator.
+#[test]
+fn terminals_stay_on_their_grid_points_in_every_orientation() {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/layout/terminal-offsets.json"
+    ))
+    .unwrap();
+    let kinds = crate::circuit::PART_KINDS;
+    assert_eq!(table.as_object().unwrap().len(), kinds.len() - 1);
+    for &kind in kinds.iter().filter(|kind| **kind != "subcircuit") {
+        for placement in orientations() {
+            let sample = library_sample(
+                "P",
+                kind,
+                json!({"parameters": default_parameters(kind)}),
+                &placement,
+            );
+            let turn = sample.layout_parts().next().unwrap().placement;
+            let expected: BTreeMap<String, Point> = table[kind]
+                .as_object()
+                .unwrap_or_else(|| panic!("{kind}: no recorded terminals"))
+                .iter()
+                .map(|(pin, at)| {
+                    let local = [0, 1].map(|axis| at[axis].as_i64().unwrap() as i32);
+                    (format!("P.{pin}"), turn.orient(local).map(i64::from))
+                })
+                .collect();
+            let drawn: BTreeMap<String, Point> = layout(&sample)
+                .pins
+                .iter()
+                .map(|(id, pin)| (id.clone(), pin.at))
+                .collect();
+            assert_eq!(drawn, expected, "{kind} {placement}");
+        }
+    }
+}
+
+/// A polyline as offsets from its first point, read from its lower end.
+fn shape(mut points: Vec<[i32; 2]>) -> Vec<[i32; 2]> {
+    if points.last() < points.first() {
+        points.reverse();
+    }
+    let [x, y] = points[0];
+    points.iter().map(|at| [at[0] - x, at[1] - y]).collect()
+}
+
+/// The marks of a symbol that read like text, as they stand on the sheet however the
+/// part is placed. Every kind is listed, so a new part has to say what it draws.
+fn upright_marks(part: &crate::circuit::LayoutPart<'_>) -> Vec<Vec<[i32; 2]>> {
+    use PartKind::*;
+    let bar = vec![[0, 0], [8, 0]];
+    let post = vec![[0, 0], [0, 8]];
+    let quarter = part.placement.rotation.unwrap_or_default() % 180 != 0;
+    match part.kind {
+        // A + over a −, each beside its own terminal.
+        Comparator | SignalVoltage => vec![bar.clone(), post, bar],
+        Sum | Multiply => {
+            let list = part.input_list.as_ref().expect("input list");
+            let mut marks = Vec::new();
+            if !list.round && !list.product {
+                marks.push(shape(vec![[6, -8], [-6, -8], [1, 0], [-6, 8], [6, 8]]));
+            }
+            for operator in list.operators() {
+                match operator {
+                    b'+' => marks.extend([bar.clone(), post.clone()]),
+                    // The bar of a − and of a ÷.
+                    b'-' | b'/' => marks.push(bar.clone()),
+                    // A × looks the same after every turn.
+                    _ => {}
+                }
+            }
+            marks
+        }
+        Pwm | DutyPwm => {
+            // The flats shorten where the body is narrower across a quarter turn.
+            let end = if quarter { 11 } else { 13 };
+            vec![shape(vec![
+                [-end, 6],
+                [-7, 6],
+                [-7, -6],
+                [7, -6],
+                [7, 6],
+                [end, 6],
+            ])]
+        }
+        PhaseShiftPwm => vec![
+            shape(vec![
+                [-13, -6],
+                [-8, -6],
+                [-8, -16],
+                [4, -16],
+                [4, -6],
+                [13, -6],
+            ]),
+            shape(vec![
+                [-13, 16],
+                [-4, 16],
+                [-4, 6],
+                [8, 6],
+                [8, 16],
+                [13, 16],
+            ]),
+        ],
+        DigitalPwm => vec![
+            shape(vec![[-6, 6], [-3, 6], [-3, -6], [3, -6], [3, 6], [6, 6]]),
+            shape(vec![[-6, -6], [-4, -6], [-4, 6], [4, 6], [4, -6], [6, -6]]),
+        ],
+        // The ∫ is drawn with curves: `integrator_strokes_stay_upright_in_every_orientation`.
+        Integrator => vec![],
+        // The picture of a device or of a waveform turns with the part it draws, and the
+        // letters of the other blocks are text, which the next test checks.
+        Dc | Sine | SignalCurrent | Resistor | VariableResistor | Inductor | Capacitor
+        | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier | Voltmeter
+        | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step
+        | Ramp | Sampler | Limiter | Not | Port | InputPort | OutputPort | Subcircuit | Gain
+        | Pi | TransferFunction | AcInjection | MathFunction | Sin | Cos | Atan2
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => vec![],
+    }
+}
+
+#[test]
+fn letters_and_signs_stand_upright_in_every_orientation() {
+    for (kind, parameters) in library_samples() {
+        for placement in orientations() {
+            let case = format!("{kind} {parameters} {placement}");
+            let sample = library_sample("P", kind, json!({"parameters": parameters}), &placement);
+            let drawing = layout(&sample);
+            let part = sample.layout_parts().next().unwrap();
+            // Text is level. Only the name inside a net label or a port follows a body
+            // that a quarter turn stands on its end, and then reads upward.
+            let tag = matches!(
+                part.kind,
+                PartKind::Label | PartKind::Port | PartKind::InputPort | PartKind::OutputPort
+            );
+            let quarter = part.placement.orient([1, 0])[0] == 0;
+            for label in &drawing.labels {
+                assert_eq!(
+                    label.rotation,
+                    (tag && quarter).then_some(-90),
+                    "{case}: {}",
+                    label.text
+                );
+            }
+            // Each sign is drawn once, as it stands on an unturned part.
+            let drawn: Vec<_> = drawing.symbols[0]
+                .strokes
+                .iter()
+                .filter_map(|stroke| match stroke {
+                    Stroke::Polyline { points, .. } => Some(shape(
+                        points.iter().map(|&at| part.placement.orient(at)).collect(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let expected = upright_marks(&part);
+            for mark in &expected {
+                let count =
+                    |shapes: &[Vec<[i32; 2]>]| shapes.iter().filter(|shape| *shape == mark).count();
+                assert_eq!(count(&drawn), count(&expected), "{case}: {mark:?}");
+            }
+        }
+    }
+}
+
+/// The filled heads that lie on the lead between a terminal and `end`, as sets of corners.
+fn heads_on(symbol: &Symbol<'_>, tip: [i32; 2], end: [i32; 2]) -> Vec<BTreeSet<[i32; 2]>> {
+    let reach = Rect::between(tip.map(i64::from), end.map(i64::from));
+    let reach = Rect::between(add(reach.min, [-2; 2]), add(reach.max, [2; 2]));
+    symbol
+        .strokes
+        .iter()
+        .filter_map(|stroke| match stroke {
+            Stroke::FilledTriangle { points } => Some(points),
+            _ => None,
+        })
+        .filter(|points| {
+            points
+                .iter()
+                .all(|at| reach.intersection(Rect::point(at.map(i64::from))).is_some())
+        })
+        .map(|points| points.iter().copied().collect())
+        .collect()
+}
+
+/// A signal's direction is drawn once: a head where the lead of each input meets the
+/// body, pointing into it, and nothing on an output. `symbol` is unturned.
+fn check_arrowheads(drawing: &Layout<'_>, symbol: &Symbol<'_>, case: &str) {
+    assert_eq!((symbol.rotation, symbol.mirror), (0, None), "{case}");
+    for (id, pin) in drawing
+        .pins
+        .iter()
+        .filter(|(_, pin)| pin.part_id == symbol.id)
+    {
+        let Some(direction) = pin.signal_direction else {
+            continue;
+        };
+        let tip = [0, 1].map(|axis| (pin.at[axis] - symbol.center[axis]) as i32);
+        let lead = symbol
+            .strokes
+            .iter()
+            .find_map(|stroke| match stroke {
+                Stroke::Polyline { points, .. } if points.len() == 2 && points.contains(&tip) => {
+                    points.iter().copied().find(|at| *at != tip)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{case}: {id} has no straight lead"));
+        // The wiper of a variable resistor stops short of the zigzag, past its lead.
+        let end = if symbol.kind == PartKind::VariableResistor {
+            [0, -13]
+        } else {
+            lead
+        };
+        let heads = heads_on(symbol, tip, end);
+        // The gate keeps the standard transistor symbol.
+        if direction == "output" || symbol.kind == PartKind::Nmos {
+            assert!(heads.is_empty(), "{case}: {id} {heads:?}");
+            continue;
+        }
+        let along = [0, 1].map(|axis| (end[axis] - tip[axis]).signum());
+        let across = [along[1], along[0]];
+        let at = |back: i32, side: i32| {
+            [0, 1].map(|axis| end[axis] - along[axis] * back + across[axis] * side)
+        };
+        // Seven long and seven wide once the two-unit line is drawn around it.
+        let head = BTreeSet::from([at(2, 0), at(6, 2), at(6, -2)]);
+        assert_eq!(heads, [head], "{case}: {id}");
+    }
+}
+
+#[test]
+fn each_signal_input_has_one_arrowhead_and_no_output_has_one() {
+    let unturned = json!({"x": 0, "y": 0});
+    for (kind, parameters) in library_samples() {
+        let sample = library_sample("P", kind, json!({"parameters": parameters}), &unturned);
+        let drawing = layout(&sample);
+        let case = format!("{kind} {parameters}");
+        check_arrowheads(&drawing, &drawing.symbols[0], &case);
+        // Turning a part turns its heads with the leads and adds none.
+        let heads = |drawing: &Layout<'_>| {
+            let strokes = drawing.symbols[0].strokes.iter();
+            strokes
+                .filter(|stroke| matches!(stroke, Stroke::FilledTriangle { .. }))
+                .count()
+        };
+        for placement in orientations() {
+            let turned = library_sample("P", kind, json!({"parameters": parameters}), &placement);
+            assert_eq!(
+                heads(&layout(&turned)),
+                heads(&drawing),
+                "{case} {placement}"
+            );
+        }
+    }
+    // A subcircuit block draws the same heads on the terminals of its definition.
+    let system: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/pfc-cllc-system.litzsim"
+    ))
+    .unwrap();
+    let stage = document(&system).scoped("PFC").unwrap();
+    let drawing = layout(&stage);
+    let block = drawing
+        .symbols
+        .iter()
+        .find(|symbol| symbol.id == "X1")
+        .unwrap();
+    let directions: BTreeSet<_> = drawing
+        .pins
+        .values()
+        .filter(|pin| pin.part_id == "X1")
+        .filter_map(|pin| pin.signal_direction)
+        .collect();
+    assert_eq!(directions, BTreeSet::from(["input", "output"]));
+    check_arrowheads(&drawing, block, "PFC/X1");
+}
+
+/// A port carries its name inside its body like a net label, so the body grows with the
+/// name, away from the terminal. The name is the symbol: `showName` does not hide it.
+#[test]
+fn a_port_body_encloses_its_name_in_every_orientation() {
+    for kind in ["port", "inputPort", "outputPort"] {
+        for name in ["P", "Vbus_sense_filtered_2"] {
+            for placement in orientations() {
+                let case = format!("{kind} {name} {placement}");
+                let part = json!({"parameters": default_parameters(kind), "showName": false});
+                let sample = library_sample(name, kind, part, &placement);
+                let drawing = layout(&sample);
+                assert!(drawing.issues.is_empty(), "{case}: {:?}", drawing.issues);
+                let symbol = &drawing.symbols[0];
+                let [label] = drawing.labels.as_slice() else {
+                    panic!("{case}: {:?}", drawing.labels);
+                };
+                assert!(matches!(label.kind, LabelKind::Id), "{case}");
+                assert_eq!(label.text, name, "{case}");
+                assert_eq!(symbol.meter_mark.as_ref().map(|mark| &mark.text), None);
+                // The tinted outline is the body: 26 high, with a four-unit margin at each end of the text.
+                let turn = sample.layout_parts().next().unwrap().placement;
+                let bodies: Vec<_> = symbol
+                    .strokes
+                    .iter()
+                    .filter_map(|stroke| match stroke {
+                        Stroke::Polyline {
+                            points, tint: true, ..
+                        } => Some(points),
+                        _ => None,
+                    })
+                    .collect();
+                let [outline] = bodies.as_slice() else {
+                    panic!("{case}: one tinted body");
+                };
+                assert_eq!(outline.first(), outline.last(), "{case}: closed");
+                let body = outline
+                    .iter()
+                    .map(|&at| Rect::point(turn.orient(at).map(i64::from)))
+                    .reduce(Rect::union)
+                    .unwrap();
+                let along = usize::from(label.rotation.is_some());
+                assert_eq!(body.max[1 - along] - body.min[1 - along], 26, "{case}");
+                // Pointed ends take eight units each beyond the text and its margin.
+                let text = label.bounds.max[along] - label.bounds.min[along];
+                let points = if kind == "port" { 16 } else { 8 };
+                assert_eq!(
+                    body.max[along] - body.min[along],
+                    text + 8 + points,
+                    "{case}"
+                );
+                assert_eq!(
+                    body.intersection(label.bounds),
+                    Some(label.bounds),
+                    "{case}"
+                );
+                // The text box is 22 high, so two units remain above and below it.
+                for (axis, room) in [(along, 4), (1 - along, 2)] {
+                    assert!(label.bounds.min[axis] - body.min[axis] >= room, "{case}");
+                    assert!(body.max[axis] - label.bounds.max[axis] >= room, "{case}");
+                }
+                // The terminal stays one grid pitch from the center, 12 units off the body.
+                let pin = drawing.pins[&format!("{name}.p")].at;
+                assert_eq!(pin[0].abs() + pin[1].abs(), GRID_PITCH, "{case}");
+                let gap =
+                    [0, 1].map(|axis| (body.min[axis] - pin[axis]).max(pin[axis] - body.max[axis]));
+                assert_eq!(gap[along], 12, "{case}");
+                // Edits that keep symbols apart see the same box as the drawing.
+                let part = sample.layout_parts().next().unwrap();
+                let edited = symbols::ink_bounds(
+                    part.kind,
+                    part.placement,
+                    None,
+                    None,
+                    tag_text(part.kind, part.id, part.parameters),
+                    false,
+                    None,
+                )
+                .reduce(Rect::union)
+                .unwrap();
+                assert_eq!(edited, symbol.bounds, "{case}");
+            }
+        }
     }
 }

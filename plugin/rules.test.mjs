@@ -53,18 +53,36 @@ test("subcircuit actions present current block and port state and use paths retu
   const stage = await call("layout", { document, in: "PFC" });
   const off = await call("apply", { document, in: "PFC", expectedRevision: opened.revision,
     ops: [{ op: "setState", id: "X1", state: "disabled" }] });
-  for (const pin of ["X1.CS1", "X1.Cmp1H"]) {
-    const { at: [x, y], blockArrow } = stage.pins[pin];
-    const dx = pin === "X1.CS1" ? 8 : -8;
-    assert.deepEqual(blockArrow, [[x + dx - 3, y - 4], [x + dx + 3, y], [x + dx - 3, y + 4]]);
-    assert.equal(off.layout.pins[pin].blockArrow, undefined);
+  // A signal input ends in one filled head where its lead meets the body, and an output has none.
+  // The head is a stroke of the symbol, so a disabled block keeps it and dims with the rest.
+  const heads = (layout, pin) => {
+    const symbol = layout.symbols.find(symbol => symbol.id === "X1");
+    const tip = layout.pins[pin].at.map((n, axis) => n - symbol.center[axis]);
+    const lead = symbol.strokes.find(({ kind, points }) => kind === "polyline" && points.length === 2 && points.some(at => String(at) === String(tip)));
+    const [x, y] = lead.points.find(at => String(at) !== String(tip));
+    const span = [Math.min(x, tip[0]) - 2, Math.max(x, tip[0]) + 2];
+    return [[x, y], symbol.strokes.filter(({ kind, points }) => kind === "filledTriangle"
+      && points.every(at => at[0] >= span[0] && at[0] <= span[1] && Math.abs(at[1] - y) <= 2))];
+  };
+  for (const layout of [stage, off.layout]) {
+    const [[x, y], input] = heads(layout, "X1.CS1");
+    assert.deepEqual(input.map(head => head.points), [[[x - 6, y + 2], [x - 2, y], [x - 6, y - 2]]]);
+    assert.deepEqual(heads(layout, "X1.Cmp1H")[1], []);
+    assert.equal(layout.pins["X1.CS1"].blockArrow, undefined);
   }
   assert.equal(off.layout.symbols.find(s => s.id === "X1").state, "disabled");
 
+  // A port carries its name inside a tinted body instead of an I or O beside a separate name.
   const control = await call("layout", { document, in: "PfcControl" });
-  for (const [id, text] of [["CS1", "I"], ["Cmp1H", "O"]]) {
+  for (const id of ["CS1", "Cmp1H"]) {
     const symbol = control.symbols.find(symbol => symbol.id === id);
-    assert.deepEqual(symbol.meterMark, { at: symbol.center, text });
+    const names = control.labels.filter(label => label.partId === id);
+    assert.equal(symbol.meterMark, undefined);
+    assert.deepEqual(names.map(label => [label.kind, label.text]), [["id", id]]);
+    assert.equal(symbol.strokes.filter(stroke => stroke.tint).length, 1);
+    for (const axis of [0, 1]) {
+      assert.ok(symbol.bounds.min[axis] <= names[0].bounds.min[axis] && names[0].bounds.max[axis] <= symbol.bounds.max[axis], id);
+    }
   }
 
   for (const [name, label] of [["CLLC", "X2"], ["PfcControl", "PFC/X1"]]) {

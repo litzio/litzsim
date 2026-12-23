@@ -8,7 +8,7 @@ import {
 } from "./rules.js";
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
-import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
+import { clearedValue, fieldKeys, valueDraft, partFieldOwner, PORT_TYPES } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
@@ -574,7 +574,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
           같은 라벨: {labelCount}개
         </span>
       </> : part.type !== "ground" && <NameField ui={ui} id={selectedId} scope={nameScope} disabled={busy} onRename={rename} />}
-      {part.type !== "label" && <label style={styles.fact}>
+      {/* A net label and a port show their name inside the body, so it has no switch. */}
+      {part.type !== "label" && !PORT_TYPES.includes(part.type) && <label style={styles.fact}>
         <span>이름 표시</span>
         <input type="checkbox" checked={part.showName !== false} disabled={busy}
           onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
