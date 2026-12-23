@@ -52,10 +52,10 @@ export async function run(page, work, log, expect, evidence) {
   await expect(menuHelp, "도움말이 없는 타일의 메뉴").toHaveCount(0);
   log("ok tile");
 
-  await place("이득", "GAIN1");
+  await place("저항 R", "R1");
   await expect(button(panel, "삭제")).toBeVisible();
   await expect(question, "도움말이 없는 블록의 단추").toHaveCount(0);
-  await part("GAIN1").click({ button: "right" });
+  await part("R1").click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "삭제 (Delete)" })).toBeVisible();
   await expect(menuHelp, "도움말이 없는 블록의 메뉴").toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -92,7 +92,7 @@ export async function run(page, work, log, expect, evidence) {
 
   await question.click();
   await expect(help).toBeVisible();
-  await part("GAIN1").click();
+  await part("R1").click();
   await expect(help, "다른 소자 선택").toHaveCount(0);
   await part("SIN1").click();
   await expect(question).toBeVisible();
@@ -166,6 +166,19 @@ export async function run(page, work, log, expect, evidence) {
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
 
+  // The longest of the control blocks still fit without scrolling.
+  for (const [name, id, type] of [["전류 센서", "CS1", "currentSensor"], ["곱셈", "MUL1", "multiply"], ["적분기", "INT1", "integrator"],
+    ["PI 제어기", "PI1", "pi"], ["전달함수", "TF1", "transferFunction"], ["디지털 PWM", "DPWM1", "digitalPwm"]]) {
+    await place(name, id);
+    await question.click();
+    await expect(help).toHaveAttribute("data-part-help", type);
+    await besidePanel(type);
+    await page.keyboard.press("Escape");
+    await expect(help).toHaveCount(0);
+  }
+  await part("AB2DQ1").click();
+  log("ok control blocks");
+
   await button(page, "색상 모드: 라이트").click();
   await question.click();
   await besidePanel("park-dark");
@@ -182,5 +195,5 @@ export async function run(page, work, log, expect, evidence) {
     if (await theme.getAttribute("aria-label") !== "색상 모드: 라이트") await theme.click();
     await expect(theme).toHaveAccessibleName("색상 모드: 라이트", { timeout: 500 });
   }).toPass();
-  return "SIN1·PSPWM1·AB2DQ1 도움말 확인";
+  return "SIN1·PSPWM1·AB2DQ1과 제어 블록 6종 도움말 확인";
 }

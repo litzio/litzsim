@@ -7,11 +7,9 @@ import katex from "./vendor/katex/katex.min.cjs";
 
 // Kinds whose help is still to be written (#1025). Remove a kind when its help is added.
 const NOT_WRITTEN = [
-  "abcToAlphaBeta", "acInjection", "alphaBetaToAbc", "ammeter", "capacitor", "carrier", "comparator", "constant",
-  "currentSensor", "dc", "digitalPwm", "diode", "dutyPwm", "gain", "ground", "idealTransformer",
-  "inductor", "inputPort", "integrator", "label", "limiter", "mathFunction", "multiply", "nmos", "not", "outputPort",
-  "pi", "port", "pwm", "ramp", "resistor", "sampler", "signalCurrent", "signalVoltage", "sine", "step", "subcircuit",
-  "sum", "timedSwitch", "transferFunction", "variableResistor", "voltageProbe", "voltageSensor", "voltmeter",
+  "ammeter", "capacitor", "dc", "diode", "ground", "idealTransformer", "inductor", "inputPort", "label", "nmos",
+  "outputPort", "port", "resistor", "signalCurrent", "signalVoltage", "sine", "subcircuit", "timedSwitch",
+  "variableResistor", "voltageProbe", "voltmeter",
 ];
 
 test("every core part and terminal has help or is listed as not written", async () => {
@@ -19,9 +17,11 @@ test("every core part and terminal has help or is listed as not written", async 
   const written = Object.keys(PART_HELP);
   assert.deepEqual(written.filter(type => NOT_WRITTEN.includes(type)), [], "help exists, so remove it from NOT_WRITTEN");
   assert.deepEqual([...written, ...NOT_WRITTEN].sort(), parts.map(part => part.type).sort());
-  for (const { type, pins } of parts.filter(part => written.includes(part.type))) {
+  for (const info of parts.filter(part => written.includes(part.type))) {
+    const { type } = info;
     const help = PART_HELP[type];
-    assert.deepEqual(Object.keys(help.pins).sort(), pins.map(pin => pin.name).sort(), `${type} terminals`);
+    const shown = helpPins(help, info).flatMap(([, pins]) => pins.map(pin => pin.name));
+    assert.deepEqual(Object.keys(help.pins).sort(), shown.sort(), `${type} terminals`);
     const { lead = help.summary, formula = [], notes = [] } = help;
     for (const text of [help.summary, lead, ...formula.flat(), ...notes, ...Object.values(help.pins)]) assert.ok(text.trim(), type);
     for (const latex of formula.map(item => [item].flat().at(-1))) {
@@ -47,6 +47,9 @@ test("help and the library tooltip show the core's units and terminal directions
   assert.deepEqual(shown("phaseShiftPwm"),
     [["입력", ["frequency Hz", "phase °"]], ["출력", ["gateA", "gateB", "gateC", "gateD"]]]);
   assert.deepEqual(shown("atan2"), [["입력", ["y", "x"]], ["출력", ["out rad"]]]);
+  for (const type of ["sum", "multiply", "mathFunction"]) {
+    assert.deepEqual(shown(type), [["입력", ["in1, in2, …"]], ["출력", ["out"]]], `${type}: one line for its inputs`);
+  }
   const title = tileTitle({ type: "sin", label: "사인 (sin)" }, catalog.sin);
   assert.match(title, /^사인 \(sin\)\n입력 각도의 사인을 출력합니다\.\n입력 in: 각도 \[rad\]\n.*배치$/);
   assert.equal(tileTitle({ type: "resistor", label: "저항" }, catalog.resistor), "저항 — 누르면 빈 자리에, 끌면 놓은 자리에 배치");
