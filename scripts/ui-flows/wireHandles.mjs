@@ -4,7 +4,7 @@ import { button, start } from "../ui-actions.mjs";
 import { GRID } from "../../plugin/rules.js";
 
 export const feature = "RC 도선 가지 선택과 꺾은 배선";
-export const expected = "손잡이로 고른 가지만 지우고 같은 격자에서 분기점과 직선 사이를 오갈 때 미리보기와 클릭이 일치한다";
+export const expected = "분기점을 한 칸 옮기고 되돌릴 수 있으며, 고른 가지만 지우고 같은 격자에서 분기점과 직선 사이를 오갈 때 미리보기와 클릭이 일치한다";
 export const files = ["plugin/editor.jsx", "plugin/schematic.jsx", "plugin/rules.js", "plugin/edit-preview.js"];
 
 export async function run(page, work, log, expect) {
@@ -31,6 +31,20 @@ export async function run(page, work, log, expect) {
   };
   const wiring = canvas.locator("[data-wiring]");
   await left();
+  const junction = canvas.locator('[data-handle="junction"]');
+  const drawing = canvas.locator("svg[data-revision]");
+  const before = await drawing.getAttribute("data-revision");
+  await page.mouse.move(...await point(4, 3));
+  await page.mouse.down();
+  await page.mouse.move(...await point(5, 3));
+  await page.mouse.up();
+  await expect(drawing).not.toHaveAttribute("data-revision", before);
+  await left();
+  await expect(junction, "놓은 분기점").toHaveAttribute("cx", String(5 * GRID));
+  await canvas.press("Control+z");
+  await expect(drawing).toHaveAttribute("data-revision", before);
+  await left();
+  await expect(junction, "되돌린 분기점").toHaveAttribute("cx", String(4 * GRID));
   await click(10, 3);
   await expect(selected).toHaveAttribute("data-terminals", /VC\.n/);
   await canvas.press("Delete");

@@ -304,8 +304,8 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `prepareSubcircuitImport` | 대상 `file`과 현재 `document`, `sourceFile`, 정의 이름 `name`, 선택 `replace`. 기록된 출처를 다시 가져올 때는 `replace: true`와 함께 `sourceFile`을 생략합니다. 응답의 `operation`을 `apply`에 넘기면 대상을 갱신합니다. |
 | `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`·`documentId`·`clocks`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
-| `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |
-| `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서) |
+| `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서), 선택 `in`(복원한 문서에서 도면을 받을 서브회로 정의 이름) |
+| `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서), 선택 `in`(복원한 문서에서 도면을 받을 서브회로 정의 이름) |
 | `preview` | `file` 또는 `document`, `expectedRevision`, `ops`(`setVariable`과 `setParameter` 초안) |
 | `labelRenameMerges` | `document`, 기준 라벨 `partId`, 새 이름 `text`. 새 이름으로 다른 라벨 그룹에 합류하는지 `merges`로 반환합니다. |
 | `save` | `file`, `document`, 기존 파일의 `expectedDiskRevision`. revision을 생략하면 신규 저장을 요청합니다. |

@@ -1,7 +1,7 @@
 //! Exact handles on the current drawing. Work on a detached tree so that
 //! normal routing sees only the other fixed nets as obstacles.
 use super::{
-    Axis, Board, Cost, Document, GRID_PITCH, Point, Rect, RouteTree,
+    Axis, Board, Cost, Document, GRID_PITCH, Point, Rect, RouteTree, distance, estimate,
     repair::{Wires, board_for},
 };
 use crate::circuit::Error;
@@ -114,7 +114,7 @@ impl Wires {
 }
 
 // At most four destinations. Try each ordering with distinct departures.
-// Prune a partial assignment only when its accumulated cost already loses.
+// Keep ties: the normalized points and edges decide between equal costs.
 struct JunctionSearch<'a, 'b, 'c> {
     board: &'a Board<'b, 'c>,
     net: &'a str,
@@ -144,9 +144,23 @@ impl JunctionSearch<'_, '_, '_> {
         }
         for i in 0..goals.len() {
             let goal = goals.remove(i);
+            // Even without obstacles or lead penalties the other legs must
+            // reach their destinations. Include that lower bound before A*.
+            let rest = goals.iter().fold(cost, |(b, t, d), &other| {
+                let (bends, turns, length) = estimate((self.at, None), None, other, [false; 2]);
+                (b + bends, t + turns, d + length)
+            });
             for first in self.board.grid.neighbors(self.at) {
                 if first != goal && avoid.contains(&first) {
                     continue;
+                }
+                if let Some((limit, _)) = &self.best {
+                    let axis = Axis::between(self.at, first);
+                    let (b, t, d) = estimate((first, Some(axis)), None, goal, [false; 2]);
+                    let length = rest.2 + distance(self.at, first) + d;
+                    if (rest.0 + b, rest.1 + t, length) > *limit {
+                        continue;
+                    }
                 }
                 let Some((leg, path)) = self.board.search(
                     self.net,

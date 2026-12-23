@@ -1378,12 +1378,15 @@ export function Editor({ ui, adapter, fileOpen }) {
       const undoing = operation === "undo";
       const last = (undoing ? undoable : redoable).at(-1);
       if (!last) return;
+      // A restored snapshot can shorten the open path. Ask for the sheet that will be visible.
+      const trail = subcircuitTrail(undoing ? last.previous : last.next, current.trail.map(({ id }) => id));
       const response = await adapter.call(operation, {
+        in: trail.at(-1)?.definition,
         document: current.rootDocument, expectedAfter: last.receipt.afterRevision,
         expectedBefore: last.receipt.beforeRevision,
         ...(undoing ? { previous: last.previous } : { next: last.next }),
       });
-      const next = await restoreSheet(response.document, current, response.layout);
+      const next = editorSheet(response.document, response.layout, trail);
       const nextHistory = undoing ? undoable.slice(0, -1) : [...undoable, last];
       const nextRedo = undoing ? [...redoable, last] : redoable.slice(0, -1);
       followVariableRename(next, last.scope, last.variableRename, undoing);
