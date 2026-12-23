@@ -75,6 +75,13 @@ fn storage_slope(d: &Device, storage: Storage, x: &[f64]) -> f64 {
     conjugate / storage.scale
 }
 
+fn euler_history(d: &Device, storage: Storage, first: f64, x: &[f64]) -> f64 {
+    match storage.variable {
+        Variable::Current => x[d.branch()],
+        Variable::Voltage => storage.state + first * storage_slope(d, storage, x),
+    }
+}
+
 fn bdf2_history(d: &Device, storage: Storage, half: f64, x: &[f64]) -> f64 {
     let reached = match storage.variable {
         Variable::Current => x[d.branch()],
@@ -529,7 +536,13 @@ impl Rows {
         self.stage_x.copy_from_slice(&self.x);
         self.stage_end = Some(stage.time);
         if uniform {
-            return self.bdf2_stage(devices, sample, first, cacheable, control);
+            return self.second_stage::<true>(devices, sample, first, cacheable, control);
+        }
+        // During a full restart the two BE stages also share a matrix
+        // if their widths are bit-identical. Keep the general solve for
+        // mixed restarts and unequal halves (including underflow).
+        if fraction == 0.5 && first == h - first && !cacheable {
+            return self.second_stage::<false>(devices, sample, first, false, control);
         }
         for &i in &self.storage_devices {
             let d = &devices[i];
@@ -537,10 +550,7 @@ impl Rows {
             self.companions[i] = Some(if self.companions[i].unwrap().trapezoidal {
                 Companion::euler(bdf2_history(d, storage, first * 0.5, &self.x), first * 0.5)
             } else {
-                let reached = match storage.variable {
-                    Variable::Current => self.x[d.branch()],
-                    Variable::Voltage => storage.state + first * storage_slope(d, storage, &self.x),
-                };
+                let reached = euler_history(d, storage, first, &self.x);
                 Companion::euler(reached, h - first)
             });
         }
@@ -582,9 +592,9 @@ impl Rows {
         Ok(())
     }
 
-    /// The TR stage left the DC inputs and the factorization for this width
+    /// The first stage left the DC inputs and the factorization for this width
     /// in place. Overwrite only the time-dependent inputs and storage history.
-    fn bdf2_stage(
+    fn second_stage<const BDF2: bool>(
         &mut self,
         devices: &[Device],
         sample: Sample,
@@ -601,12 +611,16 @@ impl Rows {
         for &i in &self.time_sources {
             rhs.stamp(&devices[i], sample, &self.source_values)?;
         }
-        let width = first * 0.5;
+        let width = if BDF2 { first * 0.5 } else { first };
         let stage = Sample { h: width, ..sample };
         for &i in &self.storage_devices {
             let d = &devices[i];
             let mut storage = d.storage().unwrap();
-            storage.state = bdf2_history(d, storage, width, &self.x);
+            storage.state = if BDF2 {
+                bdf2_history(d, storage, width, &self.x)
+            } else {
+                euler_history(d, storage, first, &self.x)
+            };
             storage.slope = None;
             constitutive::assemble_storage(&mut rhs, d, storage, stage);
             self.history[i] = (storage.state, width);
@@ -1832,6 +1846,39 @@ mod tests {
             ),
         ];
         let mut rows = Rows::new(2, 0.25, &devices);
+        // Rejected probes may change the factor scratch, but the selected
+        // short restart must leave the same stages and history as a fresh solve.
+        let mut solved_at = None;
+        for at in [0.125, 0.0625, 0.1875, 0.125] {
+            rows.solve_trial(
+                &devices,
+                Sample::step(at, 0.),
+                IntegrationMethod::Trapezoidal,
+                None,
+                &mut solved_at,
+            )
+            .unwrap();
+        }
+        let mut fresh = Rows::new(2, 0.125, &devices);
+        fresh
+            .solve(
+                &devices,
+                Sample::step(0.125, 0.),
+                IntegrationMethod::Trapezoidal,
+                None,
+            )
+            .unwrap();
+        let bits = |r: &Rows| {
+            r.stage_x
+                .iter()
+                .chain(&r.x)
+                .copied()
+                .chain([r.history[1].0, r.history[1].1])
+                .map(f64::to_bits)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&rows), bits(&fresh));
+
         let z: f64 = -0.25;
         let a = 1. - std::f64::consts::FRAC_1_SQRT_2;
         // Without a slope the first step restarts with two half-step BE stages.
@@ -1883,16 +1930,7 @@ mod tests {
                 .unwrap();
             }
             assert_eq!(!rows.stamp_matrix, hit);
-            let bits = |run: &Rows| {
-                run.stage_x
-                    .iter()
-                    .chain(&run.x)
-                    .map(|x| x.to_bits())
-                    .collect::<Vec<_>>()
-            };
             assert_eq!(bits(&rows), bits(&fresh));
-            assert_eq!(rows.history[1].0.to_bits(), fresh.history[1].0.to_bits());
-            assert_eq!(rows.history[1].1.to_bits(), fresh.history[1].1.to_bits());
             rows.commit(&mut devices);
         }
     }
