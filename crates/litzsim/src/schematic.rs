@@ -2,7 +2,7 @@
 use crate::svg::{self, FONT, escape};
 use litzsim_core::{
     circuit::PartState,
-    layout::{Label, Layout, Rect, Segment, Stroke, Symbol},
+    layout::{Label, LabelKind, Layout, Rect, Segment, Stroke, Symbol},
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,10 @@ const INK: &str = "#000";
 const SIGNAL: &str = "#315fd4";
 const WARNING: &str = "#875717";
 const INACTIVE: &str = "#707882";
+/// The light fill of a port's body, which sets it apart from a net label.
+const TINT: &str = "#e7eaf0";
+/// Values and terminal names, quieter than the black of part names.
+const QUIET: &str = "#333a44";
 
 pub fn export(layout: &Layout<'_>, out: &Path, issues: bool) -> Result<Value, Value> {
     let Some(bounds) = bounds(layout, issues) else {
@@ -80,8 +84,15 @@ fn points<T: Display>(points: &[[T; 2]]) -> String {
 
 fn stroke(svg: &mut String, stroke: &Stroke) -> fmt::Result {
     match stroke {
-        Stroke::Polyline { points: p, width } => {
+        Stroke::Polyline {
+            points: p,
+            width,
+            tint,
+        } => {
             write!(svg, r#"<polyline points="{}""#, points(p))?;
+            if *tint {
+                write!(svg, r#" fill="{TINT}""#)?;
+            }
             if let Some(width) = width {
                 write!(svg, r#" stroke-width="{width}""#)?;
             }
@@ -189,7 +200,8 @@ fn symbol(svg: &mut String, symbol: &Symbol<'_>, ink: &str) -> fmt::Result {
     }
     if let Some(mark) = &symbol.meter_mark {
         let [x, y] = mark.at;
-        let size = if symbol.bypass_line.is_some() { 10 } else { 14 };
+        // A block's mark is as large as a terminal name, below the part's own name.
+        let size = if symbol.bypass_line.is_some() { 10 } else { 13 };
         writeln!(
             svg,
             r#"<text x="{x}" y="{y}" font-size="{size}" fill="{INK}" stroke="none">{}</text>"#,
@@ -215,11 +227,14 @@ fn label(svg: &mut String, label: &Label<'_>, ink: &str) -> fmt::Result {
         write!(svg, r#" transform="rotate({angle} {x} {y})""#)?;
     }
     // Standalone SVG has no DOM measurement pass. Fit the run to the core's inner box.
-    writeln!(
-        svg,
-        r#" textLength="{room}" lengthAdjust="spacingAndGlyphs">{}</text>"#,
-        escape(&label.text)
-    )
+    // One glyph fits its box as it is, and stretching it would only make it look bold.
+    if label.text.chars().count() > 1 {
+        write!(
+            svg,
+            r#" textLength="{room}" lengthAdjust="spacingAndGlyphs""#
+        )?;
+    }
+    writeln!(svg, ">{}</text>", escape(&label.text))
 }
 
 fn draw(svg: &mut String, layout: &Layout<'_>, issues: bool) -> fmt::Result {
@@ -261,15 +276,10 @@ fn draw(svg: &mut String, layout: &Layout<'_>, issues: bool) -> fmt::Result {
         };
         writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="3.5" fill="{ink}"/>"#)?;
     }
-    for arrow in layout.pins.values().filter_map(|pin| pin.block_arrow) {
-        writeln!(
-            svg,
-            r#"<polyline points="{}" stroke="{SIGNAL}" stroke-width="1.5" fill="none"/>"#,
-            points(&arrow)
-        )?;
-    }
     for item in &layout.labels {
-        label(svg, item, label_inks[item.part_id])?;
+        let ink = label_inks[item.part_id];
+        let secondary = matches!(item.kind, LabelKind::Value | LabelKind::Terminal);
+        label(svg, item, if secondary && ink == INK { QUIET } else { ink })?;
     }
     for pin in layout.pins.values() {
         let [x, y] = pin.at;
