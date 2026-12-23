@@ -1219,8 +1219,8 @@ fn finish_run(
     exit: Result<Option<ExitStatus>, Value>,
     max_bytes: u64,
 ) -> Result<(), Value> {
-    // Take the locks in the same order as admission. Keep the status locked
-    // through pruning so readers that see completion can refresh the history.
+    // Take the locks in admission order. A single-run status query waits for
+    // pruning, but listings and comparisons can see completion before it ends.
     let admission = admission_lock(root).ok();
     let (status, _control) = publish_run(path, exit)?;
     if admission.is_some()
@@ -1985,11 +1985,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
                     return Ok(status);
                 }
                 clear_dead_reservation(root, circuit, reservation, wait)?;
-                return if wait {
-                    read_status(path)
-                } else {
-                    display_status(path)
-                };
+                return published_status(path);
             }
             Some(lock)
         }

@@ -443,8 +443,8 @@ fn print_summary(table: &Value) {
     }
 }
 
-// The run is still private to this point. Never restart a stopped run or
-// expose a completed status with an earlier waveform and a later window.
+// Never restart a stopped run or expose a completed status with an earlier
+// waveform and a later window.
 fn restart(
     path: &Path,
     doc: &Document,
@@ -474,9 +474,9 @@ fn restart(
     status.output_start = doc.output_start_s();
     status.simulated_time = 0.;
     status.written_time = None;
-    // The control lock covers status readers until commit or rollback. Save
-    // the revision-checked snapshot last so only the two small JSON files
-    // can need restoring, and a locked case file changes nothing.
+    // Listings and comparisons can read the new status before the snapshot
+    // matches it. Save the revision-checked snapshot last so only the two
+    // small JSON files can need restoring, and a locked case file changes nothing.
     let files = [
         (
             "case.json",

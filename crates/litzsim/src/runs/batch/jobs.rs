@@ -3,8 +3,6 @@ use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except,
 };
-#[cfg(test)]
-use crate::runs::read_status;
 use crate::runs::{Response, compute, display_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -590,7 +588,7 @@ impl<K> Drop for Jobs<K> {
 
 #[cfg(test)]
 fn check_admission_wait(finishing: bool) {
-    use crate::runs::{self, SaveMode, circuit};
+    use crate::runs::{self, SaveMode, circuit, read_status};
     if !runs::save_test::run_in_isolated_process() {
         return;
     }
@@ -666,7 +664,7 @@ fn status_and_stop_during_prune_wait_see_the_finished_row() {
 #[test]
 fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
     use super::sweep;
-    use crate::runs::{self, State as RunState, sweeps};
+    use crate::runs::{self, State as RunState, read_status, sweeps};
 
     if !runs::save_test::run_in_isolated_process() {
         return;
@@ -777,7 +775,7 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
 
 #[test]
 fn resident_common_stop_checks_candidates_before_their_admission() {
-    use crate::runs::{SaveMode, State as RunState, circuit, save_test};
+    use crate::runs::{SaveMode, State as RunState, circuit, read_status, save_test};
     if !save_test::run_in_isolated_process() {
         return;
     }
