@@ -1,4 +1,6 @@
+use super::findings::{self, Finding};
 use super::{GRID_PITCH, Layout, Rect, Segment};
+use crate::circuit::Document;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -13,6 +15,7 @@ pub struct LayoutQuality<'a> {
     pub overlap_count: usize,
     pub wire_through_symbol_count: usize,
     pub label_candidates: Vec<LabelCandidate<'a>>,
+    pub findings: Vec<Finding<'a>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,7 +27,11 @@ pub struct LabelCandidate<'a> {
 }
 
 impl<'a> LayoutQuality<'a> {
-    pub(super) fn summarize(layout: &Layout<'a>, bend_count: usize) -> Self {
+    pub(super) fn summarize(
+        document: &'a Document,
+        layout: &Layout<'a>,
+        bend_count: usize,
+    ) -> Self {
         let mut nets: BTreeMap<_, (usize, u64)> = BTreeMap::new();
         let mut wire_length_grid = 0;
         let mut wire_through_symbol_count = 0;
@@ -83,6 +90,7 @@ impl<'a> LayoutQuality<'a> {
                 .count(),
             wire_through_symbol_count,
             label_candidates,
+            findings: findings::find(document, layout),
         }
     }
 }
