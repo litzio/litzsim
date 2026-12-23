@@ -648,8 +648,8 @@ impl Rows {
         width: f64,
         control: Option<&Control>,
     ) -> Result<(), StageError> {
-        for (companion, d) in self.companions.iter_mut().zip(devices) {
-            *companion = d.storage().map(|s| Companion::euler(s.state, width));
+        for &i in &self.storage_devices {
+            self.companions[i] = Some(Companion::euler(devices[i].storage().unwrap().state, width));
         }
         // The companion width is independent of the source side. Preserve
         // the advancing endpoint inputs when testing a trial in an interval.
@@ -731,6 +731,16 @@ impl Rows {
             &mut self.factors
         };
         let cached = cacheable.then(|| cache.find(&self.key)).flatten();
+        // A cached singular instant has no solution to apply. Only signal
+        // sources can report an input error before the matrix diagnosis.
+        if instant
+            && self.sources.is_empty()
+            && let Some(index) = cached
+            && let Err(column) = cache.entries[index].1
+        {
+            cache.recent = index;
+            return Err(StageError::Singular(column, sample));
+        }
         let short_tr = UNIFORM_TR
             && !cacheable
             && self.x.len() <= SHORT_TR_MAX_DIMENSION
@@ -763,14 +773,16 @@ impl Rows {
                 .expect("compiled source inputs")
                 .source_endpoint(sample.time, &mut self.source_values)?;
         }
-        let rhs_only = UNIFORM_TR && !self.stamp_matrix;
+        // An instant uses BE storage and may read right-side inputs, so
+        // keep its companion and signal handling even on an RHS-only hit.
+        let rhs_only = (UNIFORM_TR || instant) && !self.stamp_matrix;
         let count = if rhs_only {
             self.rhs_devices.len()
         } else {
             devices.len()
         };
         for index in 0..count {
-            if rhs_only {
+            if UNIFORM_TR && rhs_only {
                 RhsOnly(&mut self.b).stamp(
                     &devices[self.rhs_devices[index]],
                     sample,
@@ -778,7 +790,11 @@ impl Rows {
                 )?;
                 continue;
             }
-            let i = index;
+            let i = if rhs_only {
+                self.rhs_devices[index]
+            } else {
+                index
+            };
             let d = &devices[i];
             let companion = self.companions[i];
             if let Kind::SignalSource {
@@ -894,7 +910,8 @@ impl Rows {
             }
         }
         .map_err(|&column| StageError::Singular(column, sample))?;
-        let ok = if UNIFORM_TR {
+        // Pinning can supply nonzero values outside the usual RHS rows.
+        let ok = if UNIFORM_TR || !cacheable || (instant && !pinned) {
             factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x)
         } else {
             factors.apply(&self.b, &mut self.x)
@@ -1901,6 +1918,19 @@ mod tests {
         // Both restart stages share one factorization, and both TR-BDF2
         // stages share another.
         assert_eq!(rows.factors.entries.len(), 2);
+
+        // A pinned node is outside rhs_rows. Even on an instant cache
+        // hit it must take the new left limit, not zero or the old value.
+        let blocks = Blocks::new(&devices, 2);
+        let dirty = vec![false; blocks.count];
+        for left in [[2., -1.], [1., -0.5]] {
+            rows.pin(&blocks, &dirty, &left);
+            rows.solve_instant(&devices, Sample::step(1., 1.), 0., None)
+                .map_err(|error| error.report(&devices))
+                .unwrap();
+            assert_eq!(rows.x, left);
+        }
+        assert_eq!(rows.instant_factors.entries.len(), 1);
 
         // Revisit short TR widths after the history has changed. A different
         // resistance or even an adjacent width must not select the old matrix.
