@@ -2103,7 +2103,7 @@ fn write_status(path: &Path, value: &Status) -> io::Result<()> {
 fn replace_json(path: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
     let staged = path.join(format!("{name}.tmp"));
     let result = fs::write(&staged, serde_json::to_vec(value)?)
-        .and_then(|()| fs::rename(&staged, path.join(name)));
+        .and_then(|()| rename_staged(&staged, &path.join(name)));
     if result.is_err() {
         let _ = fs::remove_file(staged);
     }
@@ -2425,7 +2425,24 @@ mod tests {
         // Contention can also start between the first read and recovery.
         let previous = published_status(&gone).unwrap();
         progress.simulated_time = 0.5;
+        #[cfg(windows)]
+        let reader = {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            // Briefly deny replacement, as a reader on a share can do.
+            let handle = OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 2)
+                .open(gone.join(STATUS))
+                .unwrap();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(5));
+                drop(handle);
+            })
+        };
         write_status(&gone, &progress).unwrap();
+        #[cfg(windows)]
+        reader.join().unwrap();
         let latest = recover_status(&gone, previous, false).unwrap();
         assert!(latest.state == State::Running);
         assert_eq!(latest.simulated_time, 0.5);
