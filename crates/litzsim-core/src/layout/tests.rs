@@ -1048,6 +1048,88 @@ fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
     );
 }
 
+#[test]
+fn a_rail_never_costs_a_net_that_the_narrower_passes_connect() {
+    let connects = |parts: &[&str], nets: Value, places: Value| {
+        let parts: serde_json::Map<_, _> = parts
+            .iter()
+            .map(|&id| {
+                let part = if id.starts_with('C') {
+                    json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}})
+                } else {
+                    json!({"type":"resistor","parameters":{"resistance_ohm":1}})
+                };
+                (id.to_owned(), part)
+            })
+            .collect();
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": nets, "layout": places
+        }));
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        check_geometry(&document, &result);
+    };
+    // The row above C8 is the only way out for its lower terminal. The
+    // rail of the first net stays off it.
+    connects(
+        &["C6", "C7", "C8", "C9"],
+        json!({
+            "A": ["C6.p", "C7.p", "C8.p", "C9.p"],
+            "B": ["C6.n", "C7.n", "C8.n", "C9.n"]
+        }),
+        json!({
+            "C6": {"x":0,"y":4}, "C7": {"x":3,"y":3,"rotation":90},
+            "C8": {"x":6,"y":4,"rotation":180}, "C9": {"x":8,"y":3}
+        }),
+    );
+    // The rail of the three-terminal net N0 closes off N3, and so does
+    // drawing every net in sheet order. Only the rails every net compares
+    // connect all three, so that drawing is compared as well.
+    connects(
+        &["R0", "C1", "C2", "C3", "C4", "C6", "R7"],
+        json!({
+            "N0": ["R0.n", "C2.n", "C6.p"],
+            "N1": ["R0.p", "C3.n", "C4.p", "C3.p"],
+            "N3": ["C2.p", "R7.p"]
+        }),
+        json!({
+            "R0": {"x":6,"y":7}, "C1": {"x":6,"y":5}, "C2": {"x":1,"y":0},
+            "C3": {"x":9,"y":0,"rotation":270}, "C4": {"x":10,"y":3,"rotation":180},
+            "C6": {"x":4,"y":6,"rotation":180}, "R7": {"x":13,"y":4}
+        }),
+    );
+}
+
+#[test]
+fn a_long_power_net_grows_no_extra_rail_candidate() {
+    let candidates = |count: i64| {
+        let capacitor =
+            json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}});
+        let mut parts = json!({"R": {"type":"resistor","parameters":{"resistance_ohm":1}}});
+        let mut places = json!({"R": {"x": 3 * count, "y": 4}});
+        let mut terminals = vec![json!("R.p")];
+        for i in 1..count {
+            parts[format!("C{i}")] = capacitor.clone();
+            places[format!("C{i}")] = json!({"x": 3 * i, "y": -i});
+            terminals.push(json!(format!("C{i}.n")));
+        }
+        let document = document(&json!({
+            "version": 29, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "parts": parts, "nets": {"return": terminals}, "layout": places
+        }));
+        routing::RAIL_CANDIDATES.set(0);
+        let result = layout(&document);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        assert_eq!(result.segments.len() as i64, 2 * (count - 1));
+        routing::RAIL_CANDIDATES.get()
+    };
+    // A staircase of capacitors down to a series resistor shares no row or
+    // column. Growing its rail order would search toward every point of a
+    // long rail; only the three-terminal net compares one.
+    assert_eq!([3, 16, 32].map(candidates), [1, 0, 0]);
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
