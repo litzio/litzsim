@@ -341,7 +341,7 @@ impl Factors {
             self.solve::<false, false>(rhs);
             // A non-finite intermediate survives to the result. Repeat with
             // the omitted terms so 0 * Inf and 0 * NaN still propagate.
-            if rhs.iter().all(|value| value.is_finite()) {
+            if rhs.iter().fold(true, |ok, value| ok & value.is_finite()) {
                 return true;
             }
             if self.skip_zeros {
@@ -352,7 +352,7 @@ impl Factors {
             }
             return false;
         }
-        rhs.iter().all(|value| value.is_finite())
+        rhs.iter().fold(true, |ok, value| ok & value.is_finite())
     }
 
     /// Only the listed rows can contain values other than positive zero.
@@ -371,7 +371,7 @@ impl Factors {
             return self.apply(input, rhs);
         }
         self.solve::<false, true>(rhs);
-        if rhs.iter().all(|value| value.is_finite()) {
+        if rhs.iter().fold(true, |ok, value| ok & value.is_finite()) {
             return true;
         }
         // Use the normal fallback to restore the omitted zero terms.
