@@ -25,12 +25,12 @@ const DEGREES = "도(°)로 된 각도는 π/180을 곱해 넣으세요.";
 // The core records every two-terminal part as the voltage from p to n and the current entering p.
 const POLARITY = "전압은 n을 기준으로 한 p의 값이고, 전류는 p에서 n으로 흐를 때 양수입니다.";
 const SOURCE_CURRENT = "전류는 전원 안에서 p에서 n으로 흐를 때 양수로 기록합니다. p에서 부하로 나가는 전류는 음수입니다.";
-const COMMAND_TIMING = "시각 0의 지령은 처음부터 적용합니다. 그 뒤 계단 지령, PWM, 비교기, 샘플러의 변화는 바뀐 시각에 반영하고, 센서의 변화와 시계 없이 계산하는 PI·적분기·전달함수의 변화는 다음 해석 스텝에 걸쳐 직선으로 반영합니다.";
+const COMMAND_TIMING = "시각 0의 지령은 처음부터 적용합니다. 그 뒤 계단 지령, PWM, 비교기, 샘플러의 변화는 바뀐 시각에 반영하고, 센서의 변화와 시계 없이 계산하는 PI·적분기·전달함수의 변화는 다음 해석 스텝에 걸쳐 직선으로 반영합니다. 다만 분자와 분모의 차수가 같은 전달함수가 입력을 바로 전달하는 몫은 입력과 같은 시각에 반영합니다.";
 const SERIES_METER = [
   "p에서 n으로 흐르는 전류가 양수입니다.",
   "측정할 가지에 직렬로 연결합니다. 두 점에 병렬로 연결하면 그 사이가 단락됩니다.",
 ];
-const PORT_PLACE = `포트의 이름이 블록의 단자 이름이 됩니다. ${CHOICES.side[0]}은 단자가 놓일 변이고, 같은 변의 단자는 이 도면에 놓인 위치 순서로 늘어섭니다.`;
+const PORT_PLACE = `포트의 이름이 블록의 단자 이름이 됩니다. ${CHOICES.side[0]}은 단자가 놓일 변입니다. 왼쪽과 오른쪽 변의 단자는 위에서 아래로, 위와 아래 변의 단자는 왼쪽에서 오른쪽으로, 이 도면에 놓인 위치 순서대로 늘어섭니다.`;
 
 const aligned = (...lines) => String.raw`\begin{aligned}${lines.join(String.raw`\\`)}\end{aligned}`;
 
@@ -48,7 +48,7 @@ export const PART_HELP = {
     notes: [
       "진폭은 피크값이며 실효값의 √2배입니다.",
       "초기 위상이 양수이면 파형이 그만큼 앞섭니다. 90°이면 코사인 파형입니다.",
-      `theta는 ${THETA_TURN} 또는 ${THETA_HALF_TURNS}에서 위 끝에 닿으면 아래 끝으로 돌아가며, 파크 변환의 theta에 바로 연결할 수 있습니다. ${THETA}에서 범위를 고르면 단자가 나타납니다.`,
+      `theta는 ${THETA_TURN} 또는 ${THETA_HALF_TURNS}에서 상한에 닿으면 하한으로 돌아가며, 파크 변환의 theta에 바로 연결할 수 있습니다. ${THETA}에서 범위를 고르면 단자가 나타납니다.`,
       SOURCE_CURRENT,
     ],
     guide: `${FILE_GUIDE}#직류사인-전압원`,
@@ -59,7 +59,7 @@ export const PART_HELP = {
     pins: { p: "+ 단자", n: "− 단자", in: "전압 지령" },
     notes: [
       COMMAND_TIMING,
-      "내부 저항이 없습니다. 커패시터에 직결하면 지령이 뛸 때의 전류 피크가 해석 간격에 따라 달라집니다.",
+      "내부 저항이 없습니다. ESR이 0인 커패시터에 직결하면 지령이 뛸 때의 전류 피크가 해석 간격에 따라 달라집니다.",
       SOURCE_CURRENT,
     ],
     guide: `${CONTROL_GUIDE}#신호-입력-전원`,
@@ -67,9 +67,9 @@ export const PART_HELP = {
   signalCurrent: {
     summary: "입력 신호에 이득을 곱한 전류를 p에서 n으로 흘리는 전원입니다.",
     formula: [String.raw`i_{p\to n}=K\times\mathrm{in}`],
-    pins: { p: "전류가 전원으로 들어가는 쪽", n: "전류가 전원에서 나오는 쪽", in: "전류 지령" },
+    pins: { p: "양의 전류가 전원으로 들어가는 쪽", n: "양의 전류가 전원에서 나오는 쪽", in: "전류 지령" },
     notes: [
-      "기호의 화살표가 양의 방향입니다. 양의 지령으로 부하에 전류를 공급하려면 n을 부하의 + 쪽에 연결하세요.",
+      "기호의 화살표가 양의 방향입니다. K × in이 양수일 때 부하에 전류를 공급하려면 n을 부하의 + 쪽에 연결하세요.",
       COMMAND_TIMING,
       "인덕터와 직렬로 연결하면 지령이 뛸 때의 전압 피크가 해석 간격에 따라 달라집니다.",
     ],
@@ -98,25 +98,25 @@ export const PART_HELP = {
     ],
   },
   inductor: {
-    summary: "전류의 변화에 비례하는 전압이 걸리는 소자입니다.",
+    summary: "전류의 변화율에 비례하는 전압이 걸리는 소자입니다.",
     formula: [["i는 p에서 n으로 흐르는 전류", String.raw`v_p-v_n=L\,\dfrac{di}{dt}+\mathrm{DCR}\,i`]],
     pins: { p: "+ 기준", n: "− 기준" },
-    notes: ["초기 전류는 시각 0에 흐르는 전류이며 p에서 n으로 흐를 때 양수입니다. 전류원과 직렬이면 처음부터 전류원의 값으로 바뀝니다."],
+    notes: ["초기 전류는 시각 0에 흐르는 전류이며 p에서 n으로 흐를 때 양수입니다. 전류원과 직렬이면 초기 전류 대신 전류원의 전류가 처음부터 흐릅니다."],
     guide: `${FILE_GUIDE}#인덕터와-커패시터`,
   },
   capacitor: {
-    summary: "전압의 변화에 비례하는 전류가 흐르는 소자입니다.",
+    summary: "전압의 변화율에 비례하는 전류가 흐르는 소자입니다.",
     formula: [["i는 p에서 n으로 흐르는 전류", aligned(String.raw`v_p-v_n&=v_C+\mathrm{ESR}\,i`, String.raw`i&=C\,\tfrac{dv_C}{dt}`)]],
     pins: { p: "+ 기준", n: "− 기준" },
     notes: [
       "초기 전압은 시각 0에 ESR을 제외한 커패시턴스에 걸린 전압이며 p 쪽이 +입니다.",
-      "내부 저항이 0인 전압원에 직결하면 소자 전압이 처음부터 전압원과 같고, 돌입 전류의 피크가 ESR과 해석 간격에 따라 달라집니다. 피크를 보려면 실제 회로의 직렬 저항을 넣으세요.",
+      "내부 저항이 0인 전압원에 직결하면 소자 전압이 처음부터 전압원과 같고, 전압원과 커패시턴스의 전압차를 ESR(기본 1 µΩ)로 나눈 돌입 전류가 흐릅니다. ESR이 0이면 피크가 해석 간격에 따라 달라집니다. 실제 피크를 보려면 회로의 직렬 저항을 넣으세요.",
     ],
     guide: `${FILE_GUIDE}#인덕터와-커패시터`,
   },
   idealTransformer: {
-    summary: "두 권선의 전압과 전류를 권수비 n으로 바꾸고 양쪽을 절연합니다.",
-    lead: "v는 점이 있는 단자에서 없는 단자를 뺀 전압, i는 점으로 들어가는 전류입니다.",
+    summary: "두 권선의 전압과 전류를 권수비 n(1차 ÷ 2차)으로 바꾸고 양쪽을 절연합니다.",
+    lead: "v는 점이 있는 단자의 전압에서 반대쪽 단자의 전압을 뺀 값, i는 점으로 들어가는 전류입니다.",
     formula: [aligned(String.raw`v_1&=n\,v_2`, String.raw`i_2&=-n\,i_1`)],
     pins: { p1: "1차 권선의 점", n1: "1차 권선의 반대쪽", p2: "2차 권선의 점", n2: "2차 권선의 반대쪽" },
     notes: [
@@ -128,7 +128,7 @@ export const PART_HELP = {
     guide: `${FILE_GUIDE}#이상-변압기`,
   },
   diode: {
-    summary: "애노드에서 캐소드로만 전류를 흘리는 소자입니다.",
+    summary: "애노드에서 캐소드 방향으로만 도통하는 소자입니다.",
     formula: [
       ["도통", String.raw`v_a-v_k=V_f+R_{\mathrm{on}}\,i_{a\to k}`],
       ["차단", String.raw`v_a-v_k=10\,\mathrm{M\Omega}\times i_{a\to k}`],
