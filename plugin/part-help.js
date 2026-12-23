@@ -234,8 +234,9 @@ export const PART_HELP = {
   },
   digitalPwm: {
     summary: "디지털 제어기처럼 샘플링과 계산 지연을 거친 듀티로 한 레그의 두 게이트를 만듭니다.",
-    lead: `SOC에서 표본을 잡고, ISR 지연 뒤 duty를 읽어, 섀도 로드 시점에 듀티 D로 반영합니다. 로드 시점이 ${CHOICES.shadowLoad[1].both}이면 앞뒤 반주기의 D가 다를 수 있습니다.`,
-    formula: [["gateA를 켜는 구간 (데드타임 적용 전, n번째 주기)", String.raw`-\tfrac{D}{2}T\le t-nT<\tfrac{D}{2}T,\ \ T=\tfrac{1}{f}`]],
+    lead: "SOC에서 표본을 잡고, ISR 지연 뒤 duty를 읽어, 섀도 로드 시점에 반영합니다. D₋와 D₊는 카운터가 0이 되는 시각 nT 직전과 직후의 듀티이며, ZERO에서 로드하지 않으면 서로 같습니다.",
+    // Regular subscript signs are too thin to see at this size.
+    formula: [["gateA를 켜는 구간 (데드타임 적용 전, n번째 주기)", String.raw`-\tfrac{1}{2}D_{\boldsymbol{-}}T\le t-nT<\tfrac{1}{2}D_{\boldsymbol{+}}T,\ T=\tfrac{1}{f}`]],
     pins: { duty: "듀티 지령 (0 ~ 1로 제한)", gateA: "카운터 0을 중심으로 켜는 게이트", gateB: "gateA의 반대쪽" },
     notes: [
       "여러 일이 같은 시각에 겹치면 SOC → ISR → 섀도 로드 → 게이트 순서로 처리합니다.",
