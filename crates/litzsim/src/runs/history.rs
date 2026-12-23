@@ -27,6 +27,7 @@ struct Entry {
 }
 
 pub(super) struct Snapshot {
+    pub(super) disk_revision: String,
     revision: String,
     inputs: RunInputs,
     channel_paths: Option<BTreeMap<String, String>>,
@@ -43,6 +44,7 @@ impl Snapshot {
             return None;
         }
         Some(Self {
+            disk_revision: opened.disk_revision,
             inputs: opened.document.run_inputs(),
             channel_paths: opened.document.recorded_channel_paths().ok(),
             revision: opened.revision,
@@ -186,7 +188,7 @@ impl Snapshots {
         });
     }
 
-    fn get(&self, path: &Path) -> Option<&Snapshot> {
+    pub(super) fn get(&self, path: &Path) -> Option<&Snapshot> {
         self.0.get(path)?.snapshot.as_deref()
     }
 }
