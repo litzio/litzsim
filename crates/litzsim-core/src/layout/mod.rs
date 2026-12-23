@@ -289,7 +289,7 @@ fn lead_direction(symbol: &Symbol<'_>, pin: Point) -> Point {
 struct Obstacle<'a> {
     target: Target,
     bounds: Rect,
-    symbol: Option<(&'a str, Point)>,
+    symbol: Option<&'a str>,
     terminal_face_is_clear: bool,
 }
 
@@ -395,7 +395,7 @@ fn prepare<'a>(
         .map(|symbol| Obstacle {
             target: Target::new("symbol", symbol.id),
             bounds: symbol.bounds,
-            symbol: Some((symbol.id, symbol.center)),
+            symbol: Some(symbol.id),
             terminal_face_is_clear: symbol.kind != PartKind::Label,
         })
         .collect();
