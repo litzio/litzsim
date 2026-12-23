@@ -43,7 +43,6 @@ export async function run(page, work, log, expect) {
   // Each sends one edit. `wrong` makes the real core refuse it.
   const send = {
     async 추가(wrong) {
-      await button(panel, "새 변수").click();
       await newName.fill("gain");
       await newValue.fill(wrong ? "1+" : "2*Kp");
       await newValue.press("Enter");
@@ -55,6 +54,7 @@ export async function run(page, work, log, expect) {
     },
     async 이름(wrong) {
       await pick("Ki");
+      await button(panel, "Ki 이름 바꾸기").press("Enter");
       const field = panel.getByRole("textbox", { name: "Ki 이름", exact: true });
       await field.fill(wrong ? "Kp" : "Kint");
       await field.press("Enter");
@@ -65,7 +65,6 @@ export async function run(page, work, log, expect) {
       await button(panel, name + " 삭제").press("Enter");
     },
     async 붙여넣기() {
-      await button(panel, "새 변수").click();
       await newName.evaluate(element => {
         const clipboardData = new DataTransfer();
         clipboardData.setData("text/plain", "pa = 1\npb = 2");
@@ -285,7 +284,6 @@ export async function run(page, work, log, expect) {
   await check("추가 수락 전 AC 스윕", async () => {
     await show("변수");
     const applying = await holdOperation(page, "apply", expect);
-    await button(panel, "새 변수").click();
     await newName.fill("late");
     await newValue.fill("3*Kp");
     await newValue.press("Enter");
@@ -308,7 +306,8 @@ export async function run(page, work, log, expect) {
     await pick("Kp");
     await submit(value("Kp"), "0.02");
     // The wire menu belongs to the circuit it was opened on.
-    await expect(panel.locator('[data-variable-row="Kp"]')).toContainText("20 m");
+    await expect(value("Kp")).toHaveValue("0.02");
+    await expect(value("Kp")).not.toHaveAttribute("data-circuit-draft");
     await prepareAc();
     await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "10000");
     await show("변수");
@@ -344,7 +343,6 @@ export async function run(page, work, log, expect) {
     await acCircuit();
     await button(circuit, "저장").click();
     await expect(unsaved).toHaveCount(0);
-    await button(panel, "새 변수").click();
     await newName.fill("later");
     await newValue.fill("4*Kp");
     const applying = await holdOperation(page, "apply", expect);

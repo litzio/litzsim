@@ -19,40 +19,15 @@ const spread = { ...line, justifyContent: "space-between" };
 const stack = { display: "grid", gap: "var(--space-1)", minWidth: 0 };
 const mono = { fontFamily: "var(--font-family-mono)" };
 const oneLine = { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
-const selectedStyle = { background: "var(--id-color-surface-selected)", color: "var(--id-color-text-selected)" };
+// Buttons in the one line below a number.
+const small = { height: 22, paddingInline: "var(--space-1)", fontSize: "var(--font-size-xs)" };
 const cell = { padding: "var(--space-1) var(--space-2)", borderBottom: border };
+/** A single number, so the row's value cell can hold its whole source. */
+const isPlainNumber = variable => variable.kind === "number" && !isFormula(variable);
 const GROUP_LABELS = { number: "숫자", transfer: "s-수식" };
 
 /** Drafts survive these controls, so leaving a field for them does not apply it. */
 const keepDraft = target => target?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize]");
-
-function VariableName({ ui, name, variable, disabled, submit: submitDraft, drafts, changeDraft }) {
-  const { rename = name, renameError, pending: edits } = drafts.get(name) ?? {};
-  const pending = !!edits?.some(({ field }) => field === "name");
-  const errorId = React.useId();
-  const editing = React.useRef(false);
-
-  function update(value) {
-    editing.current = value !== name;
-    changeDraft(name, variable, previous => ({ ...previous, rename: value, renameError: null }));
-  }
-
-  function submit() {
-    editing.current = false;
-    submitDraft(name, "name");
-  }
-
-  return <>
-    <ui.Input compact aria-label={name + " 이름"} title="Enter로 이름 바꾸기, Esc로 취소" value={rename} style={mono}
-      aria-invalid={!!renameError} aria-describedby={renameError ? errorId : undefined}
-      data-variable-field="name" data-variable-name={name} data-circuit-draft={rename !== name || undefined}
-      readOnly={disabled || pending} spellCheck={false} autoComplete="off"
-      onChange={event => update(event.target.value)}
-      onBlur={event => { if (editing.current && !keepDraft(event.relatedTarget)) submit(); }}
-      onKeyDown={pending ? undefined : fieldKeys(submit, () => update(name))} />
-    {renameError && <span role="alert" id={errorId} style={errorStyle}>{renameError}</span>}
-  </>;
-}
 
 function TransferResult({ ui, variable, variables, names, updatePanels }) {
   const html = React.useMemo(() => {
@@ -65,7 +40,7 @@ function TransferResult({ ui, variable, variables, names, updatePanels }) {
       <span style={muted}>분모 {variable.order}차</span>
       <div role="group" aria-label="s-수식 보기" style={{ ...line, gap: 0 }}>
         {[false, true].map(value => <ui.Button key={String(value)} type="button" variant="ghost" size="sm"
-          aria-pressed={names === value} style={{ ...muted, ...(names === value && selectedStyle) }}
+          aria-pressed={names === value} style={{ ...muted, ...(names === value && { background: "var(--id-color-surface)", color: "var(--id-color-text-selected)" }) }}
           onClick={() => updatePanels(() => ({ showVariableNames: value }))}>{value ? "변수명" : "숫자"}</ui.Button>)}
       </div>
     </div>
@@ -85,22 +60,31 @@ function VariableUses({ ui, paths, jumpToPart, select }) {
       const label = key ? [target, PARAMETER_LABELS[key] ?? key].join(" · ") : target;
       const open = section === "parts" ? () => jumpToPart(target) : section === "variables" ? () => select(target) : null;
       return <li key={path} style={{ minWidth: 0 }} title={open ? undefined : path}>{open ? <ui.Button type="button" size="sm" variant="ghost"
-        title={section === "parts" ? `${label} · 회로도에서 고르기` : `${label} 변수 고르기`} style={{ paddingInline: 0, maxWidth: "100%" }}
+        title={section === "parts" ? `${label} · 회로도에서 고르기` : `${label} 변수 고르기`} style={{ ...small, paddingInline: 0, maxWidth: "100%" }}
         onClick={open}><span style={oneLine}>{label}</span></ui.Button> : <span style={muted}>{path}</span>}</li>;
     })}
   </ul>;
 }
 
-/** Adds a variable, or edits the selected one. The panel and the wide table share it. */
+/**
+ * The fields of the variable being added, or of the selected row inside its grid. A number stays in
+ * the row's value cell. The field moves below, as the same element, once it needs the full width.
+ */
 function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, edits,
-  drafts, changeDraft, jumpToPart, select, revealAdded, focusField, paste }) {
+  drafts, changeDraft, jumpToPart, select, revealAdded, focusField, paste, leave, remove }) {
   const adding = name === undefined;
   const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
-  const { newName = "", draft = source, attempted = false, failure, previewFailure, notice } = drafts.get(name) ?? {};
+  const { newName = "", draft = source, attempted = false, failure, previewFailure, notice,
+    rename = name, renameError, pending } = drafts.get(name) ?? {};
   const root = React.useRef(null);
+  const nameInput = React.useRef(null);
   const editedSinceFocus = React.useRef(false);
+  const nameEditedSinceFocus = React.useRef(false);
   const nameErrorId = React.useId();
+  const [renaming, setRenaming] = React.useState(false);
+  const [usesOpen, setUsesOpen] = React.useState(false);
+  const [opened, setOpened] = React.useState(false);
   const changed = draft !== source;
   const intent = variableEdit(variables, name, newName, draft);
   const preview = useEditPreview(context, intent.op ? [intent.op] : null);
@@ -115,14 +99,27 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   const problem = failure?.action === "edit" ? failure.problem
     : previewError ?? (previewFailure?.revision === context.revision ? previewFailure.problem : null);
   const nameRefused = adding && refusedName(problem);
-  const nameError = nameRefused ? variableNameProblem(problem) : (newName.trim() || attempted) && intent.nameError;
-  const valueProblem = problem && !nameRefused ? formulaProblem(problem, draft, name ?? newName.trim())
+  const nameError = !adding ? renameError
+    : nameRefused ? variableNameProblem(problem) : (newName.trim() || attempted) && intent.nameError;
+  const refusedValue = problem && !nameRefused ? formulaProblem(problem, draft, name ?? newName.trim())
     : attempted && intent.valueError ? { message: intent.valueError } : null;
+  // A half-typed formula is no error yet, so it does not move the field.
+  const needsRoom = !(adding || isPlainNumber(variable)) || draft.includes("\n") || (attempted && !!refusedValue);
+  const inline = !needsRoom && !opened;
+  const valueProblem = inline ? null : refusedValue;
   const candidates = React.useMemo(() => formulaCandidates(variables, name ?? newName.trim(), catalog),
     [variables, name, newName, catalog]);
   const previewed = ownEntry(preview?.response?.variables, intent.op?.name);
   const shown = previewed ?? (!changed ? variable : null);
   const field = selector => root.current?.querySelector(`[data-variable-field="${selector}"]`);
+
+  // Once moved, the field stays below until its text is applied or given up.
+  React.useLayoutEffect(() => { if (!changed) setOpened(false); }, [changed, source]);
+  React.useLayoutEffect(() => {
+    if (opened) return;
+    const { scrollWidth, clientWidth } = field("value");
+    if (needsRoom ? changed : scrollWidth > clientWidth) setOpened(true);
+  });
 
   function updateInput(key, value) {
     changeDraft(name, variable, previous => ({
@@ -146,7 +143,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     }
     // The core can store a number differently from its text. Select the text it settled on.
     const input = field("value");
-    if (document.activeElement === input && input.selectionEnd - input.selectionStart === input.value.length) focusField("value");
+    if (input && document.activeElement === input && input.selectionEnd - input.selectionStart === input.value.length) focusField("value");
   }
 
   // The fields empty as soon as they are submitted so the next name can be typed while the edit
@@ -155,8 +152,8 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     const nameField = field("name");
     const outcome = edits.add();
     nameField.focus();
-    const { problem, refused, variables: result } = await outcome;
-    if (!problem) return revealAdded([op.name], result);
+    const { problem, refused } = await outcome;
+    if (!problem) return revealAdded([op.name]);
     if (refused.returned && document.activeElement === nameField && problem.reason !== "duplicateVariable" && !refusedName(problem)) {
       field("value").focus();
     }
@@ -177,52 +174,107 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     if (!adding && !valueProblem) event.currentTarget.select();
   }
 
-  const valueKeys = adding ? addVariableKeys(commitValue, cancel, !!(newName.trim() || draft.trim())) : fieldKeys(enterValue, cancel);
-  const deleteFailed = failure?.action === "delete" && failure.problem;
-  const uses = deleteFailed?.uses ?? variable?.uses;
-  const footer = !adding && <>
-    <div style={spread}>
-      <span style={muted}>{wide ? "" : `사용처 ${uses.length}`}</span>
-      <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 삭제"} disabled={disabled}
-        style={{ color: "var(--id-color-danger)" }} onClick={() => edits.remove(name)}>삭제</ui.Button>
-    </div>
-    {deleteFailed && <span role="alert" style={errorStyle}>{deleteFailed.reason === "inUse"
-      ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)}</span>}
-    {!wide && uses.length > 0 && <div style={{ maxHeight: "6rem", overflow: "auto" }}>
-      <VariableUses ui={ui} paths={uses} jumpToPart={jumpToPart} select={select} /></div>}
-  </>;
+  function updateName(value) {
+    nameEditedSinceFocus.current = value !== name;
+    changeDraft(name, variable, previous => ({ ...previous, rename: value, renameError: null }));
+  }
 
-  return <section ref={root} aria-label={adding ? "새 변수" : name + " 편집"} data-variable-editor="" onPaste={disabled ? undefined : paste}
-    style={wide ? { ...stack, gridTemplateColumns: "minmax(7rem, 24%) minmax(0, 1fr)", alignItems: "start", gap: "var(--space-2)" } : stack}>
-    <div style={stack}>
-      {adding ? <ui.Input compact aria-label="새 변수 이름" placeholder="새 변수 이름" style={newName ? mono : undefined} data-variable-field="name"
-        aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
-        value={newName} readOnly={disabled} spellCheck={false} autoComplete="off" data-circuit-draft={!!newName || undefined}
+  function closeName(refocus) {
+    setRenaming(false);
+    if (refocus) focusField("value");
+  }
+
+  async function submitName(refocus) {
+    nameEditedSinceFocus.current = false;
+    const outcome = edits.submit(name, "name");
+    if (!outcome) return closeName(refocus && !renameError);
+    const { problem } = await outcome;
+    if (!problem) closeName(document.activeElement === nameInput.current);
+  }
+
+  const valueKeys = adding ? addVariableKeys(commitValue, cancel, !!(newName.trim() || draft.trim())) : fieldKeys(enterValue, cancel);
+  const namePending = !!pending?.some(({ field }) => field === "name");
+  const nameField = { compact: true, spellCheck: false, autoComplete: "off", "data-variable-field": "name",
+    "aria-invalid": !!nameError, "aria-describedby": nameError ? nameErrorId : undefined };
+  const below = { gridColumn: "1 / -1", minWidth: 0 };
+  const alert = { ...errorStyle, ...below };
+  const value = <FormulaEditor ui={ui} value={draft} candidates={candidates} problem={valueProblem} maxLines={wide ? 12 : 8}
+    height={!inline ? undefined : adding || wide ? 28 : 23} pending={preview?.pending}
+    boxStyle={!inline ? { ...below, marginBlock: adding ? 0 : "var(--space-1)" } : adding ? undefined : { gridColumn: 2, gridRow: 1 }}
+    textAlign={inline && !adding && !wide ? "end" : undefined}
+    aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"} placeholder={adding ? "수식/값" : undefined}
+    title="Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소 · Ctrl+Space 이름·함수"
+    data-variable-name={name} data-circuit-draft={changed || undefined} readOnly={disabled}
+    onChange={value => { editedSinceFocus.current = true; updateInput("draft", value); }}
+    onFocus={() => { editedSinceFocus.current = false; }}
+    onBlur={adding ? undefined : event => {
+      if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) leave(commitValue);
+    }}
+    onKeyDown={valueKeys}>
+    {adding && inline ? null : shown?.kind === "transfer" ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
+      names={panels.showVariableNames} updatePanels={updatePanels} />
+      : changed && !valueProblem && (!inline || isFormula({ kind: "number", source: draft })) && <div style={line}>
+        <span style={muted}>미리보기</span>
+        <span style={{ fontVariantNumeric: "tabular-nums" }}>{variableResult(shown)}</span>
+      </div>}
+  </FormulaEditor>;
+
+  if (adding) return <section ref={root} aria-label="새 변수" data-variable-add="" onPaste={disabled ? undefined : paste}
+    style={{ display: "grid", flex: "none", alignItems: "center", gap: "var(--space-1)", fontSize: "var(--font-size-sm)",
+      gridTemplateColumns: `minmax(0, ${wide ? "24%" : "2fr"}) auto minmax(0, ${wide ? "1fr" : "3fr"})` }}>
+    <div style={inline ? { minWidth: 0 } : below}>
+      <ui.Input {...nameField} aria-label="새 변수 이름" placeholder="+ 새 이름" style={newName ? mono : undefined}
+        value={newName} readOnly={disabled} data-circuit-draft={!!newName || undefined}
         onChange={event => updateInput("newName", event.target.value)}
         onKeyDown={addVariableKeys(() => focusField("value"), cancel)} />
-        : <VariableName {...{ ui, name, variable, disabled, drafts, changeDraft }} submit={edits.submit} />}
-      {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
     </div>
-    <FormulaEditor ui={ui} value={draft} candidates={candidates} problem={valueProblem} listAbove={!wide} maxLines={wide ? 12 : 8}
-      aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"} placeholder={adding ? "수식/값" : undefined}
-      data-variable-name={name} data-circuit-draft={changed || undefined} readOnly={disabled}
-      onChange={value => { editedSinceFocus.current = true; updateInput("draft", value); }}
-      onFocus={() => { editedSinceFocus.current = false; }}
-      onBlur={adding ? undefined : event => {
-        if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) commitValue();
-      }}
-      onKeyDown={valueKeys}>
-      {notice && <span role="alert" style={errorStyle}>{notice}</span>}
-      {shown?.kind === "transfer" ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
-        names={panels.showVariableNames} updatePanels={updatePanels} />
-        : !valueProblem && <div style={{ ...line, fontSize: "var(--font-size-sm)" }}>
-          <span style={muted}>{previewed ? "미리보기" : "계산 결과 (SI)"}</span>
-          <span style={{ fontVariantNumeric: "tabular-nums" }}>{variableResult(shown)}</span>
-        </div>}
-      <span style={muted}>Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소 · Ctrl+Space 이름·함수</span>
-      {footer}
-    </FormulaEditor>
+    {inline && <span aria-hidden="true" style={{ ...muted, ...mono }}>=</span>}
+    {value}
+    {nameError && <span role="alert" id={nameErrorId} style={alert}>{nameError}</span>}
+    {notice && <span role="alert" style={alert}>{notice}</span>}
   </section>;
+
+  const nameShown = renaming || namePending || rename !== name || !!renameError;
+  const deleteFailed = failure?.action === "delete" && failure.problem;
+  const uses = deleteFailed?.uses ?? variable.uses;
+  const listed = !wide && uses.length > 1 && (usesOpen || !!deleteFailed);
+  const usesList = <VariableUses ui={ui} paths={uses} jumpToPart={jumpToPart} select={select} />;
+  return <>
+    <div role="gridcell" style={{ minWidth: 0 }}>{nameShown
+      ? <ui.Input {...nameField} ref={nameInput} aria-label={name + " 이름"} title="Enter로 이름 바꾸기, Esc로 취소" value={rename}
+        style={{ ...mono, height: 23, paddingInline: "var(--space-1)" }}
+        data-variable-name={name} data-circuit-draft={rename !== name || undefined} readOnly={disabled || namePending}
+        onChange={event => updateName(event.target.value)}
+        onBlur={event => {
+          if (keepDraft(event.relatedTarget)) return;
+          if (nameEditedSinceFocus.current) leave(() => submitName(false));
+          else if (!renameError) closeName(false);
+        }}
+        onKeyDown={namePending ? undefined : fieldKeys(() => submitName(true), () => { updateName(name); closeName(true); })} />
+      : <RowName name={name} variable={variable} selected />}</div>
+    <div role="gridcell" ref={root} onPaste={disabled ? undefined : paste} style={{ display: "contents" }}>
+      {wide && !inline && <SourceText source={source} />}
+      {value}
+      {(wide || !inline) && <Result variable={variable} wide={wide} />}
+      {nameError && <span role="alert" id={nameErrorId} style={alert}>{nameError}</span>}
+      {deleteFailed && <span role="alert" style={alert}>{deleteFailed.reason === "inUse"
+        ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)}</span>}
+      <div style={{ ...spread, ...below }}>
+        {wide ? <span /> : uses.length > 1 ? <ui.Button type="button" size="sm" variant="ghost" aria-expanded={listed} style={small}
+          onClick={() => setUsesOpen(open => !open)}><Icon name={listed ? "unfolded" : "folded"} size={12} />사용처 {uses.length}</ui.Button>
+          : <div style={{ ...line, ...muted, gap: "var(--space-1)" }}><span style={{ flex: "none" }}>사용처{uses.length ? "" : " 0"}</span>
+            {uses.length > 0 && usesList}</div>}
+        <div style={{ ...line, gap: 0, flex: "none" }}>
+          <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 이름 바꾸기"} disabled={disabled} style={small}
+            onClick={() => { setRenaming(true); focusField("name"); }}>이름 바꾸기</ui.Button>
+          <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 삭제"} disabled={disabled}
+            style={{ ...small, color: "var(--id-color-danger)" }} onClick={() => remove(name)}>삭제</ui.Button>
+        </div>
+      </div>
+      {listed && <div style={{ ...below, maxHeight: "6rem", overflow: "auto" }}>{usesList}</div>}
+    </div>
+    {wide && <div role="gridcell" style={{ gridColumn: 4, gridRow: 1, minWidth: 0 }}><VariableUses ui={ui} paths={variable.uses} jumpToPart={jumpToPart} select={select} /></div>}
+  </>;
 }
 
 function PasteReview({ ui, context, variables, rows, disabled, apply, close }) {
@@ -279,43 +331,39 @@ function PasteReview({ ui, context, variables, rows, disabled, apply, close }) {
   </section>;
 }
 
-function rowStyle({ selected, relation, added }) {
-  return {
-    cursor: "default",
-    ...(relation && { background: "color-mix(in srgb, var(--id-color-interaction) 10%, transparent)" }),
-    ...(selected && selectedStyle),
-    ...(added && { boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" }),
-  };
-}
-
-function RowName({ name, variable, relation, state }) {
-  return <span style={line}>
-    <span style={{ ...mono, ...oneLine }} title={name}>{name}</span>
+function RowName({ name, variable, relation, state, selected }) {
+  return <span style={{ ...line, ...(selected && { color: "var(--id-color-text-selected)" }) }} data-variable-head="">
+    <span style={{ ...mono, ...oneLine, ...(selected && { fontWeight: "bold" }) }} title={name}>{name}</span>
     {isFormula(variable) && <span title="수식" aria-label="수식" style={{ ...muted, ...mono, fontStyle: "italic", flex: "none" }}>fx</span>}
     {relation && <span style={{ ...muted, flex: "none", color: "var(--id-color-interaction)" }}>{relation}</span>}
     {state && <span style={{ ...muted, flex: "none", color: state === "오류" ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>{state}</span>}
   </span>;
 }
 
-// Typing changes only the editor below. Rows keep their props, so a long list is not drawn again.
-const VariableRow = React.memo(function VariableRow(props) {
-  const { name, variable, selected, tabbable, added } = props;
-  return <div role="option" aria-selected={selected} tabIndex={tabbable ? 0 : -1} data-variable-row={name} data-variable-added={added || undefined}
-    style={{ ...spread, padding: "2px var(--space-2)", fontSize: "var(--font-size-sm)", ...rowStyle(props) }}>
-    <RowName {...props} />
-    <span style={{ flex: "none", maxWidth: "50%", ...oneLine, fontVariantNumeric: "tabular-nums" }}>{variableResult(variable)}</span>
-  </div>;
-});
+const SourceText = ({ source }) => <span title={source} data-variable-head="" style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono }}>{source}</span>;
 
-const WideVariableRow = React.memo(function WideVariableRow(props) {
-  const { ui, name, variable, selected, tabbable, added, jumpToPart, select } = props;
-  return <tr aria-selected={selected} tabIndex={tabbable ? 0 : -1} data-variable-row={name} data-variable-added={added || undefined}
-    style={{ fontSize: "var(--font-size-sm)", ...rowStyle(props) }}>
-    <td style={cell}><RowName {...props} /></td>
-    <td style={{ ...cell, ...oneLine, ...mono }} title={String(variable.source)}>{String(variable.source)}</td>
-    <td style={{ ...cell, textAlign: "end", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{variableResult(variable)}</td>
-    <td style={cell}><VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} /></td>
-  </tr>;
+const Result = ({ variable, wide }) => <span data-variable-head=""
+  style={{ gridColumn: wide ? 3 : 2, gridRow: 1, textAlign: "end", ...oneLine, fontVariantNumeric: "tabular-nums" }}>{variableResult(variable)}</span>;
+
+const WIDE_COLUMNS = "24% minmax(0, 1fr) 7.5rem 28%";
+
+// Typing changes only the selected row. The others keep their props, so a long list is not drawn again.
+const VariableRow = React.memo(function VariableRow({ ui, wide, name, variable, relation, state, tabbable, added, editor, jumpToPart, select }) {
+  return <div role="row" aria-selected={!!editor} tabIndex={tabbable ? 0 : -1} data-variable-row={name} data-variable-added={added || undefined}
+    style={{ display: "grid", alignItems: "center", columnGap: "var(--space-2)", fontSize: "var(--font-size-sm)", cursor: "default",
+      gridTemplateColumns: wide ? WIDE_COLUMNS : editor && isPlainNumber(variable) ? "minmax(0, 9fr) minmax(0, 11fr)" : "minmax(0, 1fr) fit-content(50%)",
+      padding: `${wide ? "var(--space-1)" : editor ? "1px" : "2px"} var(--space-2)`, ...(wide && { borderBottom: border }),
+      ...(editor && { background: "var(--id-color-surface-selected)" }),
+      ...(added && { boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" }) }}>
+    {editor ?? <>
+      <div role="gridcell" style={{ minWidth: 0 }}><RowName {...{ name, variable, relation, state }} /></div>
+      <div role="gridcell" style={{ display: "contents" }}>
+        {wide && <SourceText source={String(variable.source)} />}
+        <Result variable={variable} wide={wide} />
+      </div>
+      {wide && <div role="gridcell" style={{ minWidth: 0 }}><VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} /></div>}
+    </>}
+  </div>;
 });
 
 function GroupToggle({ ui, kind, count, open, searching, updatePanels }) {
@@ -336,21 +384,22 @@ function useLatest(run) {
 }
 
 export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, edits,
-  jumpToPart, drafts, changeDraft, selection, setSelection }) {
+  jumpToPart, drafts, changeDraft, selection, setSelection, returning, returned }) {
   const variables = sheet.layout.variables;
   const name = ownEntry(variables, selection) ? selection : undefined;
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const root = React.useRef(null);
+  const list = React.useRef(null);
+  const press = React.useRef(null);
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const [catalog, setCatalog] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [added, setAdded] = React.useState([]);
   // Rows waiting for review stay with the new variable's draft, so a refusal finds them after a view change.
-  const { pasted, newName, draft } = drafts.get(undefined) ?? {};
+  const { pasted } = drafts.get(undefined) ?? {};
   const setPasted = rows => changeDraft(undefined, undefined, previous => ({ ...previous, pasted: rows ?? undefined }));
-  const unfinished = !!name && !!(newName || draft);
-  // What the next render shows and focuses, once its rows and fields exist.
-  const [target, setTarget] = React.useState({ focus: name ? "value" : "name" });
+  // What the next render shows and focuses, once its rows and fields exist. Without a row it is the new variable's field.
+  const [target, setTarget] = React.useState({ row: name, focus: name ? "value" : "name" });
   const related = React.useMemo(() => name ? relatedVariables(variables, name) : new Map(), [variables, name]);
   const groups = React.useMemo(() => variableGroups(variables, query), [variables, query]);
   const searching = !!query.trim();
@@ -366,38 +415,41 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
 
   React.useLayoutEffect(() => {
     if (!target) return;
-    const row = name => root.current.querySelector(`[data-variable-row="${CSS.escape(name)}"]`);
-    if (target.row) row(target.row)?.scrollIntoView({ block: "nearest" });
-    const field = target.focus === "row" ? row(target.row) : target.focus === "review" ? root.current.querySelector("[data-variable-review]")
-      : target.focus && root.current.querySelector(`[data-variable-editor] [data-variable-field="${target.focus}"]`);
-    field?.focus({ preventScroll: !wide });
-    field?.select?.();
-    setTarget(null);
-  }, [target]);
-
-  const select = useLatest((next, focus = "value") => {
-    setPasted(null);
-    setSelection(next);
-    const kind = ownEntry(variables, next)?.kind;
-    if (kind && !visible.includes(next)) {
-      setQuery("");
-      updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
+    const { focus, top, caret, ifLost } = target;
+    // A renamed row is still the selected one.
+    const at = target.selected ? name : target.row;
+    const kind = ownEntry(variables, at)?.kind;
+    if (kind && !visible.includes(at)) {
+      // A search or a folded group hides it. Show the row first.
+      if (!groups.some(({ names }) => names.includes(at))) setQuery("");
+      return updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => id !== kind) }));
     }
-    setTarget({ row: next, focus });
+    setTarget(null);
+    if (ifLost && document.activeElement !== document.body) return;
+    const row = at === undefined ? undefined : list.current.querySelector(`[data-variable-row="${CSS.escape(at)}"]`);
+    // The previous row closing above must not move the row away from the pointer.
+    if (row && top !== undefined) list.current.scrollTop += row.getBoundingClientRect().top - top;
+    row?.scrollIntoView({ block: "nearest" });
+    const field = focus === "row" ? row : focus === "review" ? root.current.querySelector("[data-variable-review]")
+      : focus && (at === undefined ? root.current.querySelector("[data-variable-add]") : row)?.querySelector(`[data-variable-field="${focus}"]`);
+    field?.focus({ preventScroll: !wide });
+    if (!caret) field?.select?.();
+  }, [target, visible]);
+
+  React.useEffect(() => {
+    if (!returning) return;
+    setTarget({ row: returning.name, focus: returning.field, caret: true });
+    returned();
+  }, [returning]);
+
+  const select = useLatest((next, focus = "value", top) => {
+    setSelection(next);
+    setTarget({ row: next, focus, top });
   });
   const jump = useLatest(jumpToPart);
 
-  function startAdding() {
-    setPasted(null);
-    setSelection(undefined);
-    setTarget({ focus: "name" });
-  }
-
   // Show where the new rows went without taking focus from the next name.
-  function revealAdded(names, result) {
-    const kinds = names.map(name => ownEntry(result, name)?.kind);
-    updatePanels(view => ({ collapsedVariables: view.collapsedVariables.filter(id => !kinds.includes(id)) }));
-    setQuery("");
+  function revealAdded(names) {
     setAdded(names);
     setTarget({ row: names[0] });
   }
@@ -414,10 +466,29 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   async function applyPaste(ops) {
     const result = await edits.paste(pasted, ops);
     if (!result || result.problem) return;
-    const names = ops.map(op => op.name);
-    startAdding();
-    revealAdded(names, result.variables);
-    setTarget({ row: names[0], focus: "name" });
+    revealAdded(ops.map(op => op.name));
+    root.current?.querySelector('[data-variable-add] [data-variable-field="name"]').focus();
+  }
+
+  // The row goes with its focus. Hand that to the next one, so the keyboard goes on from there.
+  async function remove(name) {
+    const at = visible.indexOf(name);
+    const row = visible[at + 1] ?? visible[at - 1];
+    const result = await edits.remove(name);
+    if (result && !result.problem) setTarget({ row, focus: row ? "row" : "name", ifLost: true });
+  }
+
+  // The outcome of a field left by this press can move the rows. Send it on release, or the click would miss.
+  function holdEdits(event) {
+    const held = press.current = [];
+    const view = event.currentTarget.ownerDocument.defaultView;
+    const ends = ["pointerup", "pointercancel"];
+    const release = () => {
+      for (const type of ends) view.removeEventListener(type, release, true);
+      if (press.current === held) press.current = null;
+      for (const submit of held) submit();
+    };
+    for (const type of ends) view.addEventListener(type, release, true);
   }
 
   function onListKey(event) {
@@ -430,75 +501,59 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     if (next !== undefined) select(next, step ? "row" : "value");
   }
 
-  function onListClick(event) {
-    const row = event.target.closest("[data-variable-row]");
-    if (row && !event.target.closest("button")) select(row.dataset.variableRow);
+  function onListClick({ target }) {
+    const row = target.closest("[data-variable-row]");
+    const at = row?.dataset.variableRow;
+    // Around the selected row's fields only its name and result go back to the value.
+    if (!row || target.closest("button") || (at === name && !target.closest("[data-variable-head]"))) return;
+    select(at, "value", row.getBoundingClientRect().top);
   }
 
   const draftState = name => {
     const draft = drafts.get(name);
     return !draft ? undefined : draft.failure?.action === "edit" || draft.renameError ? "오류" : draft.failure ? undefined : "입력 중";
   };
-  const rowProps = row => ({ name: row, variable: variables[row], selected: row === name, tabbable: row === tabbable,
-    relation: related.get(row), added: added.includes(row), state: row === name ? undefined : draftState(row) });
-  const editor = <VariableEditor key={name === undefined ? "new" : "edit-" + (keys.get(name) ?? name)}
-    {...{ ui, wide, panels, updatePanels, context, catalog, variables, name, disabled, edits, drafts, changeDraft,
-      jumpToPart, select, revealAdded, paste }} focusField={focus => setTarget({ focus })} />;
-  const review = pasted && <PasteReview {...{ ui, context, variables, disabled }} rows={pasted} apply={applyPaste}
-    close={() => { setPasted(null); setTarget({ focus: name ? "value" : "name" }); }} />;
-  const toggle = ({ kind, names }) => <GroupToggle {...{ ui, kind, searching, updatePanels }} open={isOpen(kind)} count={names.length} />;
-  const empty = !groups.length && <p style={{ ...muted, margin: "var(--space-2)" }}>{searching ? "맞는 변수가 없습니다."
-    : "아래에 이름과 값을 입력하세요. ‘이름 = 수식’ 여러 줄을 붙여넣을 수도 있습니다."}</p>;
-  const list = { flex: 1, minHeight: "4rem", overflow: "auto", border, borderRadius: "var(--id-radius-sm)" };
+  const editing = { ui, wide, panels, updatePanels, context, catalog, variables, disabled, edits, drafts, changeDraft,
+    jumpToPart: jump, select, revealAdded, paste, remove, leave: submit => press.current ? press.current.push(submit) : submit() };
+  const renderRow = row => <VariableRow key={keys.get(row) ?? row} {...{ ui, wide, select }} jumpToPart={jump} name={row} variable={variables[row]}
+    tabbable={row === tabbable} relation={related.get(row)} added={added.includes(row)} state={row === name ? undefined : draftState(row)}
+    editor={row === name ? <VariableEditor {...editing} name={name} focusField={focus => setTarget({ selected: true, focus })} /> : undefined} />;
 
-  return <div ref={root} style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", flex: 1, minHeight: 0, containerType: "size" }}>
+  return <div ref={root} onPointerDownCapture={holdEdits}
+    style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", flex: 1, minHeight: 0 }}>
     <style>{katexCss}</style>
     <div style={spread}>
       <h3 style={{ margin: 0, whiteSpace: "nowrap" }}>변수 <span style={{ ...muted, fontWeight: "normal" }}>{Object.keys(variables).length}</span></h3>
-      <div style={{ ...line, gap: 0 }}>
-        <ui.Button type="button" size="sm" variant="ghost" aria-pressed={!name && !pasted} disabled={disabled}
-          title={unfinished ? "입력하던 새 변수로 돌아가기" : undefined} onClick={startAdding}>
-          새 변수{unfinished ? " •" : ""}</ui.Button>
-        <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
-          onClick={() => { togglePlacement(); setTarget({ row: name, focus: name ? "value" : "name" }); }}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
-      </div>
+      <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
+        onClick={() => { togglePlacement(); setTarget({ row: name, focus: name ? "value" : "name" }); }}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
     </div>
-    <ui.Input compact aria-label="변수 찾기" placeholder="찾기 · Enter로 값 고치기" style={{ flex: "none" }} value={query} spellCheck={false} autoComplete="off"
-      onFocus={event => event.currentTarget.select()} onPaste={disabled ? undefined : paste}
-      onChange={event => setQuery(event.target.value)}
-      onKeyDown={fieldKeys(() => {
-        if (!groups.length) return;
-        select(groups[0].names[0]);
-        setQuery("");
-      }, () => setQuery(""))} />
-    {wide ? <div style={list} onClick={onListClick} onKeyDown={onListKey}>
-      <table aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
-        <colgroup><col style={{ width: "24%" }} /><col /><col style={{ width: "7.5rem" }} /><col style={{ width: "28%" }} /></colgroup>
-        <thead style={{ position: "sticky", top: 0, zIndex: 1, background: "var(--id-color-surface-subtle)" }}><tr>
-          {["이름", "수식/값", "계산 결과 (SI)", "사용처"].map((label, index) =>
-            <th key={label} scope="col" style={{ ...cell, fontSize: "var(--font-size-sm)", whiteSpace: "nowrap", textAlign: index === 2 ? "end" : "start" }}>{label}</th>)}
-        </tr></thead>
-        <tbody>
-          {groups.flatMap(group => [
-            grouped && <tr key={"group-" + group.kind}><td colSpan={4} style={{ padding: 0 }}>{toggle(group)}</td></tr>,
-            ...(isOpen(group.kind) ? group.names.flatMap(row => [
-              <WideVariableRow key={keys.get(row) ?? row} {...rowProps(row)} ui={ui} jumpToPart={jump} select={select} />,
-              row === name && !pasted && <tr key={"editor-" + (keys.get(row) ?? row)}>
-                <td colSpan={4} style={{ ...cell, padding: "var(--space-2)", background: "var(--id-color-surface-subtle)" }}>{editor}</td></tr>,
-            ]) : []),
-          ])}
-        </tbody>
-      </table>
-      {empty}
-    </div> : <div role="group" aria-label="회로 변수" style={list} onClick={onListClick} onKeyDown={onListKey}>
-      {groups.map(group => <React.Fragment key={group.kind}>
-        {grouped && toggle(group)}
-        {isOpen(group.kind) && <div role="listbox" aria-label={GROUP_LABELS[group.kind] + " 변수"}>
-          {group.names.map(row => <VariableRow key={keys.get(row) ?? row} {...rowProps(row)} />)}
-        </div>}
-      </React.Fragment>)}
-      {empty}
-    </div>}
-    {review || ((!wide || !visible.includes(name)) && <div style={{ flex: "none", minWidth: 0 }}>{editor}</div>)}
+    <div style={{ position: "relative", flex: "none" }}>
+      <span style={{ ...muted, position: "absolute", insetBlock: 0, left: "var(--space-2)", display: "flex", alignItems: "center", pointerEvents: "none" }}>
+        <Icon name="search" size={14} /></span>
+      <ui.Input compact aria-label="변수 찾기" placeholder="찾기 · Enter로 값 고치기" style={{ paddingInlineStart: "calc(var(--space-3) + 14px)" }}
+        value={query} spellCheck={false} autoComplete="off"
+        onFocus={event => event.currentTarget.select()} onPaste={disabled ? undefined : paste}
+        onChange={event => setQuery(event.target.value)}
+        onKeyDown={fieldKeys(() => { if (groups.length) select(groups[0].names[0]); }, () => setQuery(""))} />
+    </div>
+    <VariableEditor {...editing} focusField={focus => setTarget({ focus })} />
+    {pasted && <PasteReview {...{ ui, context, variables, disabled }} rows={pasted} apply={applyPaste}
+      close={() => { setPasted(null); setTarget({ focus: "name" }); }} />}
+    <div ref={list} role="grid" aria-label="회로 변수" onClick={onListClick} onKeyDown={onListKey}
+      style={{ flex: 1, minHeight: "4rem", overflow: "auto", border, borderRadius: "var(--id-radius-sm)" }}>
+      {wide && <div role="row" style={{ display: "grid", gridTemplateColumns: WIDE_COLUMNS, columnGap: "var(--space-2)", position: "sticky", top: 0, zIndex: 2,
+        padding: "var(--space-1) var(--space-2)", borderBottom: border, background: "var(--id-color-surface-subtle)", fontSize: "var(--font-size-sm)", fontWeight: "bold" }}>
+        {["이름", "수식/값", "계산 결과 (SI)", "사용처"].map((label, index) =>
+          <span key={label} role="columnheader" style={{ whiteSpace: "nowrap", textAlign: index === 2 ? "end" : "start" }}>{label}</span>)}
+      </div>}
+      {/* One flat list. A row that changes its group keeps its field and focus. */}
+      {groups.flatMap(({ kind, names }) => [
+        grouped && <div key={"group-" + kind} role="row"><div role="gridcell"><GroupToggle {...{ ui, kind, searching, updatePanels }}
+          open={isOpen(kind)} count={names.length} /></div></div>,
+        ...(isOpen(kind) ? names.map(renderRow) : []),
+      ])}
+      {!groups.length && <p style={{ ...muted, margin: "var(--space-2)" }}>{searching ? "맞는 변수가 없습니다."
+        : "위에 이름과 값을 입력하세요. ‘이름 = 수식’ 여러 줄을 붙여넣을 수도 있습니다."}</p>}
+    </div>
   </div>;
 }
