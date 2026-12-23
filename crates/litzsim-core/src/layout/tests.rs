@@ -3006,3 +3006,84 @@ fn a_port_body_encloses_its_name_in_every_orientation() {
         }
     }
 }
+
+#[test]
+fn findings_name_the_terminals_and_measure_of_each_kind() {
+    let mut file: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/obc-fast.litzsim")).unwrap();
+    let sheet = &mut file["subcircuits"]["CLLC"];
+    // Let the bus rail follow its port off the level of the parts.
+    sheet["routes"].as_object_mut().unwrap().remove("net1");
+    let place = &mut sheet["layout"];
+    place["bus"]["y"] = json!(2);
+    place["TagCS"]["x"] = json!(44);
+    place["Tagfb"]["x"] = json!(1);
+    place["Tagfb"].as_object_mut().unwrap().remove("mirror");
+    place["DeltaHz"]["y"] = json!(12);
+    place["Tagfreq"]["y"] = json!(11);
+    let sheet = document(&file).scoped("CLLC").unwrap();
+    assert_eq!(
+        json!(layout(&sheet).quality.findings),
+        json!([
+            {"code":"jog","netId":"DeltaHzDrive","pins":["DeltaHz.out","FreqPath.in"],"offsetGrid":1},
+            {"code":"railStep","netId":"net1","pins":["bus.p","Input.p"],"offsetGrid":2},
+            {"code":"farApart","netId":"net21","pins":["CS.out","TagCS.p"],"lengthGrid":12},
+            {"code":"labelDetour","netId":"net24","pins":["Tagfb.p","AVG.in"],"bendCount":4},
+        ])
+    );
+}
+
+/// Every drawing the plugin ships follows the placement rules. The drawings
+/// still to be rearranged (#1043) may not get worse; remove them once clean.
+#[test]
+fn examples_follow_the_placement_rules() {
+    let known = BTreeMap::from([
+        ("buck-ac-sweep", 3),
+        ("buck-analog-pi", 1),
+        ("buck-s-variables", 1),
+        ("buck-transfer-function", 1),
+        ("buck-voltage-loop", 2),
+        ("clarke-park", 7),
+        ("cllc-stage/CLLC", 2),
+        ("cllc-switch/CLLC", 2),
+        ("clllc-current-loop", 2),
+        ("control-signals", 2),
+        ("control-signals-labels", 1),
+        ("integrator-oscillator", 2),
+        ("obc-switch/CLLC", 2),
+        ("obc-switch/PFC", 18),
+        ("pfc", 2),
+        ("pfc-cllc-system/CLLC", 2),
+        ("pfc-dq-average", 3),
+        ("pfc-dq-switch", 3),
+        ("pfc-dq-switch/PFC", 18),
+        ("sogi-pll", 11),
+        ("synchronous-buck", 1),
+        ("three-phase-dq", 1),
+    ]);
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let mut worse = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "litzsim")
+        {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let file = Document::from_bytes(&bytes).unwrap();
+        let definitions = file.circuit().subcircuits.keys();
+        let sheets = std::iter::once((name.to_owned(), None))
+            .chain(definitions.map(|id| (format!("{name}/{id}"), Some(id))));
+        for (sheet, id) in sheets {
+            let scoped = id.map(|id| file.scoped(id).unwrap());
+            let findings = layout(scoped.as_ref().unwrap_or(&file)).quality.findings;
+            if findings.len() > known.get(sheet.as_str()).copied().unwrap_or(0) {
+                worse.push(format!("{sheet} {}: {}", findings.len(), json!(findings)));
+            }
+        }
+    }
+    assert!(worse.is_empty(), "{}", worse.join("\n"));
+}

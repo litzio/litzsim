@@ -76,7 +76,11 @@ Each group contains at least two labels. The field is omitted when no groups exi
 After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
 netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
 Review labelCandidates for net IDs ranked by crossings, then grid length. In circuits with
-multiple power stages or control loops, use this list to find long signals between blocks.",
+multiple power stages or control loops, use this list to find long signals between blocks.
+Fix each entry in findings by moving, rotating or mirroring parts, then read it again until it is empty:
+farApart (lengthGrid) is a straight signal longer than it needs to be, labelDetour (bendCount) a wire
+that bends around to its label, jog (offsetGrid) a signal bent by a 1-2 grid offset and railStep
+(offsetGrid) a power rail that changes rows by 1-2 grid. pins names the terminals at both ends.",
     ),
     (
         "schematic",
