@@ -16,8 +16,8 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
     let example = include_bytes!("../../../../examples/control-signals-labels.litzsim");
     let original = Document::from_bytes(example).unwrap();
     let drawing = layout(&original);
-    assert_eq!(drawing.pins["STEP_FROM.p"].at, [256, 0]);
-    assert_eq!(drawing.pins["STEP_TO.p"].at, [224, 64]);
+    assert_eq!(drawing.pins["STEP_FROM.p"].at, [160, -64]);
+    assert_eq!(drawing.pins["STEP_TO.p"].at, [160, 32]);
     assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
     for (net, from, to) in [
         ("step", "STEP1.out", "STEP_FROM.p"),
@@ -1370,7 +1370,7 @@ fn examples_are_connected_clear_and_deterministic() {
                 let [x, y] = pin.at;
                 assert!(
                     result.segments.iter().any(|wire| {
-                        wire.net_id == "theta"
+                        Some(wire.net_id) == pin.net_id
                             && [wire.from, wire.to].contains(&pin.at)
                             && wire.from[0] == x
                             && wire.to[0] == x
@@ -1427,44 +1427,85 @@ fn automatic_tee_taps_a_horizontal_bridge_leg_between_the_switches() {
 
 #[test]
 fn automatic_tees_keep_the_pfc_stems_straight() {
-    let mut fixture: Value =
+    let mut power: Value =
         serde_json::from_slice(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
-    let stems = [
+    let legs = [("sw1", "L1.n"), ("sw2", "L2.n")];
+    for (net, _) in legs {
+        power["routes"].as_object_mut().unwrap().remove(net);
+    }
+    // Pairs of comparators that share both inputs, as in the control of a PFC stage.
+    let mut control = json!({
+        "version":29, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{
+            "Vac":{"type":"label","parameters":{"text":"vac"}},
+            "Zero":{"type":"constant","parameters":{"value":0}}
+        },
+        "layout":{"Vac":{"x":32,"y":23,"mirror":"horizontal"},"Zero":{"x":38,"y":24}},
+        "nets":{
+            "pol":["Cmp3H.minus","Cmp3L.plus","Vac.p"],
+            "zero":["Zero.out","Cmp3H.plus","Cmp3L.minus"]
+        }
+    });
+    for (phase, y) in [(1, 33), (2, 42), (3, 24)] {
+        for (side, row) in [("H", y - 2), ("L", y + 2)] {
+            let id = format!("Cmp{phase}{side}");
+            control["parts"][&id] = json!({"type":"comparator","parameters":{}});
+            control["layout"][&id] = json!({"x":43,"y":row});
+            if phase == 3 {
+                control["layout"][&id]["mirror"] = json!("vertical");
+            }
+        }
+        if phase == 3 {
+            continue;
+        }
+        let [duty, carrier] = [format!("Duty{phase}"), format!("Car{phase}")];
+        control["parts"][&duty] =
+            json!({"type":"sum","parameters":{"inputs":"++-","iconShape":"round"}});
+        control["parts"][&carrier] = json!({"type":"carrier","parameters":{
+            "amplitude_pp":1,"frequency_Hz":62500,"offset":0.5,"phase_deg":0,"waveform":1}});
+        control["layout"][&duty] = json!({"x":25,"y":y});
+        control["layout"][&carrier] = json!({"x":38,"y":y});
+        let [high, low] = ["H", "L"].map(|side| format!("Cmp{phase}{side}"));
+        control["nets"][&duty] = json!([
+            format!("{duty}.out"),
+            format!("{high}.plus"),
+            format!("{low}.minus")
+        ]);
+        control["nets"][&carrier] = json!([
+            format!("{carrier}.out"),
+            format!("{high}.minus"),
+            format!("{low}.plus")
+        ]);
+    }
+    let gates = [
         ("Duty1", "Duty1.out"),
         ("Duty2", "Duty2.out"),
-        ("car1", "Car1.out"),
-        ("car2", "Car2.out"),
-        ("pol_4", "Tag_vac_4.p"),
+        ("Car1", "Car1.out"),
+        ("Car2", "Car2.out"),
+        ("pol", "Vac.p"),
         ("zero", "Zero.out"),
-        ("sw1", "L1.n"),
-        ("sw2", "L2.n"),
     ];
-    for (net, _) in stems {
-        fixture["routes"].as_object_mut().unwrap().remove(net);
-    }
-    let doc = document(&fixture);
-    let drawing = layout(&doc);
-    assert!(drawing.issues.is_empty());
-    check_geometry(&doc, &drawing);
-    for (net, stem) in stems {
-        let tee = drawing.junctions.iter().find(|j| j.net_id == net).unwrap();
-        let pin = drawing.pins[stem].at;
-        assert_eq!(pin[1], tee.at[1], "{net}");
-        let wires: Vec<_> = drawing
-            .segments
-            .iter()
-            .filter(|s| s.net_id == net)
-            .collect();
-        assert!(
-            wires
+    for (fixture, stems, count) in [(control, &gates[..], 5), (power, &legs, 3)] {
+        let doc = document(&fixture);
+        let drawing = layout(&doc);
+        assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+        check_geometry(&doc, &drawing);
+        for &(net, stem) in stems {
+            let tee = drawing.junctions.iter().find(|j| j.net_id == net).unwrap();
+            let pin = drawing.pins[stem].at;
+            assert_eq!(pin[1], tee.at[1], "{net}");
+            let wires: Vec<_> = drawing
+                .segments
                 .iter()
-                .any(|s| Rect::between(s.from, s.to) == Rect::between(pin, tee.at))
-        );
-        assert_eq!(
-            wires.len(),
-            if net.starts_with("sw") { 3 } else { 5 },
-            "{net}"
-        );
+                .filter(|s| s.net_id == net)
+                .collect();
+            assert!(
+                wires
+                    .iter()
+                    .any(|s| Rect::between(s.from, s.to) == Rect::between(pin, tee.at))
+            );
+            assert_eq!(wires.len(), count, "{net}");
+        }
     }
 }
 
@@ -1509,15 +1550,15 @@ fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
     fixture.as_object_mut().unwrap().remove("routes");
     let doc = document(&fixture);
     for (id, x, net, pins, column) in [
-        ("QAh", 14, "qAh", ["QAh.s", "Dah.n"], 12),
-        ("QBh", 24, "qBh", ["QBh.s", "Dbh.n"], 26),
+        ("QAh", 13, "qAh", ["QAh.s", "Dah.n"], 11),
+        ("QBh", 23, "qBh", ["QBh.s", "Dbh.n"], 25),
     ] {
         let moved = apply(
             &doc,
             &doc.revision(),
             &[Operation::Move {
                 id: id.into(),
-                grid: [x, -1],
+                grid: [x, -2],
             }],
         )
         .unwrap()
@@ -1532,8 +1573,8 @@ fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
         let insert = Operation::InsertInBranch {
             kind: "ammeter".into(),
             terminals: pins.map(str::to_owned),
-            from: scene([column, 0]),
-            to: scene([column, 6]),
+            from: scene([column, -1]),
+            to: scene([column, 4]),
         };
         let metered = apply(&moved, &moved.revision(), &[insert])
             .unwrap()
@@ -1669,15 +1710,16 @@ fn fixed_path(points: &[Point], a: &str, b: &str) -> RouteTree {
 #[test]
 fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
     let mut file: Value =
-        serde_json::from_slice(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
-    file.as_object_mut().unwrap().remove("routes");
-    file["bends"] = json!({"Cmp1H.plus":{"x":34,"y":30},"Duty1.out":{"x":34,"y":33}});
+        serde_json::from_slice(include_bytes!("../../../../examples/pfc-stage.litzsim")).unwrap();
+    let sheet = &mut file["subcircuits"]["PfcControl"];
+    sheet["routes"].as_object_mut().unwrap().remove("Duty1");
+    sheet["bends"] = json!({"Cmp1H_inner.plus":{"x":34,"y":30},"Duty1.out":{"x":34,"y":33}});
     let duty = RouteTree {
         points: vec![[34, 30], [42, 30], [26, 33], [34, 33], [34, 36], [42, 36]],
         edges: vec![[0, 1], [0, 3], [2, 3], [3, 4], [4, 5]],
         pins: BTreeMap::from([
-            ("Cmp1H.plus".into(), 1),
-            ("Cmp1L.minus".into(), 5),
+            ("Cmp1H_inner.plus".into(), 1),
+            ("Cmp1L_inner.minus".into(), 5),
             ("Duty1.out".into(), 2),
         ]),
     };
@@ -1695,12 +1737,12 @@ fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
         edges: vec![[1, 4], [0, 4], [7, 6], [5, 0], [0, 3], [7, 2], [2, 5]],
         pins: BTreeMap::from([
             ("Duty1.out".into(), 3),
-            ("Cmp1L.minus".into(), 1),
-            ("Cmp1H.plus".into(), 6),
+            ("Cmp1L_inner.minus".into(), 1),
+            ("Cmp1H_inner.plus".into(), 6),
         ]),
     };
     for tree in [duty.clone(), shuffled] {
-        let doc = document(&file);
+        let doc = document(&file).scoped("PfcControl").unwrap();
         assert_eq!(
             tree.normalized(
                 "Duty1",
@@ -1710,7 +1752,10 @@ fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
             .unwrap(),
             duty
         );
-        let drawing = layout_with_routes(&doc, &BTreeMap::from([("Duty1".into(), tree)])).unwrap();
+        let mut routes: BTreeMap<String, RouteTree> =
+            serde_json::from_value(file["subcircuits"]["PfcControl"]["routes"].clone()).unwrap();
+        routes.insert("Duty1".into(), tree);
+        let drawing = layout_with_routes(&doc, &routes).unwrap();
         assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
         check_geometry(&doc, &drawing);
         let wires: Vec<_> = drawing
@@ -1719,15 +1764,15 @@ fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
             .filter(|s| s.net_id == "Duty1")
             .map(|s| (s.from, s.to, s.terminals))
             .collect();
-        let branch = |a, b, id| (scene(a), scene(b), ["Cmp1H.plus", id]);
+        let branch = |a, b, id| (scene(a), scene(b), ["Cmp1H_inner.plus", id]);
         assert_eq!(
             wires,
             [
-                branch([42, 30], [34, 30], "Cmp1L.minus"),
-                branch([34, 30], [34, 33], "Cmp1L.minus"),
+                branch([42, 30], [34, 30], "Cmp1L_inner.minus"),
+                branch([34, 30], [34, 33], "Cmp1L_inner.minus"),
                 branch([34, 33], [26, 33], "Duty1.out"),
-                branch([34, 33], [34, 36], "Cmp1L.minus"),
-                branch([34, 36], [42, 36], "Cmp1L.minus"),
+                branch([34, 33], [34, 36], "Cmp1L_inner.minus"),
+                branch([34, 36], [42, 36], "Cmp1L_inner.minus"),
             ]
         );
         let junctions: Vec<_> = drawing
@@ -1737,9 +1782,10 @@ fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
             .map(|j| j.at)
             .collect();
         assert_eq!(junctions, [scene([34, 33])]);
-        file["nets"]["Duty1"].as_array_mut().unwrap().reverse();
-        for id in ["Cmp1H.plus", "Duty1.out"] {
-            file["bends"].as_object_mut().unwrap().remove(id);
+        let sheet = &mut file["subcircuits"]["PfcControl"];
+        sheet["nets"]["Duty1"].as_array_mut().unwrap().reverse();
+        for id in ["Cmp1H_inner.plus", "Duty1.out"] {
+            sheet["bends"].as_object_mut().unwrap().remove(id);
         }
     }
 }
@@ -3229,36 +3275,11 @@ fn findings_name_the_terminals_and_measure_of_each_kind() {
     );
 }
 
-/// Every drawing the plugin ships follows the placement rules. The drawings
-/// still to be rearranged (#1043) may not get worse; remove them once clean.
+/// Every drawing the plugin ships follows the placement rules.
 #[test]
 fn examples_follow_the_placement_rules() {
-    let known = BTreeMap::from([
-        ("buck-ac-sweep", 3),
-        ("buck-analog-pi", 1),
-        ("buck-s-variables", 1),
-        ("buck-transfer-function", 1),
-        ("buck-voltage-loop", 2),
-        ("clarke-park", 7),
-        ("cllc-stage/CLLC", 2),
-        ("cllc-switch/CLLC", 2),
-        ("clllc-current-loop", 2),
-        ("control-signals", 2),
-        ("control-signals-labels", 1),
-        ("integrator-oscillator", 2),
-        ("obc-switch/CLLC", 2),
-        ("obc-switch/PFC", 18),
-        ("pfc", 2),
-        ("pfc-cllc-system/CLLC", 2),
-        ("pfc-dq-average", 3),
-        ("pfc-dq-switch", 3),
-        ("pfc-dq-switch/PFC", 18),
-        ("sogi-pll", 11),
-        ("synchronous-buck", 1),
-        ("three-phase-dq", 1),
-    ]);
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
-    let mut worse = Vec::new();
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path
@@ -3276,10 +3297,10 @@ fn examples_follow_the_placement_rules() {
         for (sheet, id) in sheets {
             let scoped = id.map(|id| file.scoped(id).unwrap());
             let findings = layout(scoped.as_ref().unwrap_or(&file)).quality.findings;
-            if findings.len() > known.get(sheet.as_str()).copied().unwrap_or(0) {
-                worse.push(format!("{sheet} {}: {}", findings.len(), json!(findings)));
+            if !findings.is_empty() {
+                found.push(format!("{sheet} {}: {}", findings.len(), json!(findings)));
             }
         }
     }
-    assert!(worse.is_empty(), "{}", worse.join("\n"));
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

@@ -122,13 +122,13 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 ### 네트 경로 고정과 자동 복귀
 
-[PFC 예제](../../examples/pfc.litzsim)의 `Duty1`은 이미 [34,33]에 분기점이 고정돼 있습니다. 자동 배선에서 시작하려면 먼저 아래의 `clearNetRoute`를 적용합니다. 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.out`의 파일 네트 ID와 revision을 확인합니다. 아래 배열을 `ops.json`으로 저장하고 `litzsim apply pfc.litzsim --expect REV --ops ops.json`에서 REV에 그 revision을 넣습니다. 정의 안에서는 `--in NAME`을 붙이고 파일 전체 revision을 씁니다.
+[PFC 서브회로 예제](../../examples/pfc-stage.litzsim)의 정의 `PfcControl`에서 `Duty1`은 이미 [34,33]에 분기점이 고정돼 있습니다. 자동 배선에서 시작하려면 먼저 아래의 `clearNetRoute`를 적용합니다. 사본에서 `litzsim inspect pfc-stage.litzsim --json --in PfcControl --only pinNets`로 `Duty1.out`의 파일 네트 ID와 revision을 확인합니다. 아래 배열을 `ops.json`으로 저장하고 `litzsim apply pfc-stage.litzsim --expect REV --ops ops.json --in PfcControl`에서 REV에 그 revision을 넣습니다. revision은 정의가 아니라 파일 전체의 값입니다. 최상위 네트를 고칠 때는 `--in`을 뺍니다.
 
 ```json
 [{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}]
 ```
 
-세 단자에서 지정한 격자점으로 모이는 T를 만들면 `layout.junctions`의 장면 좌표는 [1088,1056]입니다. 트리 전체를 직접 지정하려면 `junctionGrid` 대신 `"route":{"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}}`를 넣습니다. 처음 고정할 때 그 네트에 연결된 단자들의 경유점만 지웁니다.
+세 단자에서 지정한 격자점으로 모이는 T를 만들면 `layout.junctions`의 장면 좌표는 [1088,1056]입니다. 트리 전체를 직접 지정하려면 `junctionGrid` 대신 `"route":{"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H_inner.plus":1,"Cmp1L_inner.minus":5,"Duty1.out":2}}`를 넣습니다. 처음 고정할 때 그 네트에 연결된 단자들의 경유점만 지웁니다.
 
 `layout.fixedNetIds`에서 고정된 네트를 확인합니다. `receipt.routeChanges`의 각 항목은 범위 `scope`(최상위는 null), `netId`, 전후 상태 `before`와 `after`(`absent`, `auto`, `bends`, `fixed`), 가지를 다시 찾은 단자 `reroutedPins`를 담습니다. 경로만 바꾸면 `receipt.nets`는 비어 있고 단자 연결과 측정 방향은 유지됩니다.
 
@@ -153,17 +153,17 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 ### 분기점과 선분 옮기기
 
-`layout.junctions[].at`은 장면 좌표입니다. 한 칸이 32이므로 [1088,1056]은 격자 [34,33]입니다. 원본 PFC 사본에서 다음 배열로 T점을 오른쪽 한 칸 옮깁니다. 이웃 단자나 다음 분기점까지의 가지만 다시 찾습니다. 단자가 붙은 분기점은 옮길 수 없고 두 분기점을 합칠 수도 없습니다.
+`layout.junctions[].at`은 장면 좌표입니다. 한 칸이 32이므로 [1088,1056]은 격자 [34,33]입니다. 원본 PFC 서브회로 예제의 사본에서 위와 같이 `--in PfcControl`을 붙여 다음 배열로 T점을 오른쪽 한 칸 옮깁니다. 이웃 단자나 다음 분기점까지의 가지만 다시 찾습니다. 단자가 붙은 분기점은 옮길 수 없고 두 분기점을 합칠 수도 없습니다.
 
 ```json
 [{"op":"moveJunction","netId":"Duty1","atGrid":[34,33],"toGrid":[35,33]}]
 ```
 
-별도의 원본 PFC 사본에서 T점 위쪽 세로선만 오른쪽 한 칸 밀려면 다음과 같이 합니다. `segment`에는 연산 직전 `layout.segments`의 해당 항목을 그대로 복사합니다. `from`과 `to`는 장면 좌표 그대로 쓰고 `terminals` 순서도 유지합니다. 안쪽 `netId`는 생략할 수 있습니다.
+별도의 원본 사본에서 T점 위쪽 세로선만 오른쪽 한 칸 밀려면 다음과 같이 합니다. `segment`에는 연산 직전 `layout.segments`의 해당 항목을 그대로 복사합니다. `from`과 `to`는 장면 좌표 그대로 쓰고 `terminals` 순서도 유지합니다. 안쪽 `netId`는 생략할 수 있습니다.
 
 ```json
 [{"op":"dragSegment","netId":"Duty1","deltaGrid":1,
-  "segment":{"terminals":["Cmp1H.plus","Cmp1L.minus"],"from":[1088,960],"to":[1088,1056]}}]
+  "segment":{"terminals":["Cmp1H_inner.plus","Cmp1L_inner.minus"],"from":[1088,960],"to":[1088,1056]}}]
 ```
 
 인접한 선은 늘이거나 줄이고 단자는 원래 자리에 둡니다. 분기점에서 새 끝점까지 같은 네트의 선분이 이미 있으면 그 선을 따라 분기점이 움직입니다. 예를 들어 위 연산에서 `deltaGrid`를 `-1`로 바꾸면 분기점이 [34,33]에서 [33,33]으로 옮겨지고 아래쪽 세로선은 원래 자리에 남습니다. 기존 선이 없는 쪽으로 밀면 원래 분기점에서 새 끝점까지 직각으로 잇습니다. 선이 겹치거나 이웃 가지가 뒤집히는 방향은 거절합니다. 편집 뒤에는 `layout`에서 선분을 다시 고릅니다.

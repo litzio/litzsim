@@ -2143,19 +2143,21 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         // Compare revisions against today's circuit with the legacy drawing.
         let mut reference: Value = serde_json::from_slice(current).unwrap();
         let legacy: Value = serde_json::from_slice(old).unwrap();
-        let restore_bends = |sheet: &mut Value, prior: &Value| {
-            // Fixed routes came with v21.
-            if version < 21 && sheet.as_object_mut().unwrap().remove("routes").is_some() {
-                sheet["bends"] = prior["bends"].clone();
+        let restore_drawing = |sheet: &mut Value, prior: &Value| {
+            for key in ["layout", "bends", "routes"] {
+                sheet.as_object_mut().unwrap().remove(key);
+                if let Some(drawing) = prior.get(key) {
+                    sheet[key] = drawing.clone();
+                }
             }
         };
-        restore_bends(&mut reference, &legacy);
+        restore_drawing(&mut reference, &legacy);
         if let Some(defs) = reference
             .get_mut("subcircuits")
             .and_then(Value::as_object_mut)
         {
             for (name, body) in defs {
-                restore_bends(body, &legacy["subcircuits"][name]);
+                restore_drawing(body, &legacy["subcircuits"][name]);
                 // The v17 CLLC used literal component values. Migration does not
                 // introduce the shared variables in today's example.
                 if let Some(vars) = body.as_object_mut().unwrap().remove("variables") {
@@ -6133,6 +6135,7 @@ fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
     let nets = &mut buck["nets"];
     nets.as_object_mut().unwrap().remove("feedback");
     nets["voltage_sense"] = json!(["VS.out", "ERR.in2"]);
+    nets.as_object_mut().unwrap().remove("voltage_sense_2");
     nets["error"] = json!(["ERR.out", "INJ.in"]);
     nets["injected"] = json!(["INJ.out", "PI.in"]);
     for step in [None, Some(0.0000995)] {
@@ -7099,19 +7102,25 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     use std::fs;
     let folder = TestDirectory::new("junction");
     let mut source: Value =
-        serde_json::from_slice(include_bytes!("../../../examples/pfc.litzsim")).unwrap();
-    source.as_object_mut().unwrap().remove("routes").unwrap();
-    let file = "pfc.litzsim";
+        serde_json::from_slice(include_bytes!("../../../examples/pfc-stage.litzsim")).unwrap();
+    let scope = "PfcControl";
+    let mut routes = source["subcircuits"][scope]["routes"].take();
+    routes.as_object_mut().unwrap().remove("Duty1").unwrap();
+    source["subcircuits"][scope]["routes"] = routes.clone();
+    let file = "pfc-stage.litzsim";
     let path = folder.0.join(file);
     let original = serde_json::to_vec(&source).unwrap();
     fs::write(&path, &original).unwrap();
     fs::write(folder.0.join("before.litzsim"), &original).unwrap();
-    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let inspect = || folder.run(&["inspect", file, "--json", "--in", scope], true);
     let before = inspect();
     let revision = before["revision"].as_str().unwrap();
     let apply = |rev: &str, ops: Value, ok| {
         fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
-        folder.run(&["apply", file, "--expect", rev, "--ops", "ops.json"], ok)
+        let args = [
+            "apply", file, "--expect", rev, "--ops", "ops.json", "--in", scope,
+        ];
+        folder.run(&args, ok)
     };
     let ops = json!([{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}]);
     assert_eq!(
@@ -7127,7 +7136,9 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = json!({"op":"apply","document":source,"expectedRevision":revision,"ops":ops});
+    let request = json!({
+        "op":"apply","document":source,"in":scope,"expectedRevision":revision,"ops":ops
+    });
     writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
@@ -7135,7 +7146,7 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     for field in ["document", "receipt", "layout"] {
         assert_eq!(edited[field], served[field], "{field}");
     }
-    let automatic = folder.run(&["layout", "before.litzsim", "--json"], true);
+    let automatic = folder.run(&["layout", "before.litzsim", "--json", "--in", scope], true);
     let junction = automatic["junctions"]
         .as_array()
         .unwrap()
@@ -7153,20 +7164,26 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
             revision,
             "--ops",
             "move.json",
+            "--in",
+            scope,
         ],
         true,
     );
     assert_eq!(direct, edited);
     fs::write(folder.0.join("before.litzsim"), &original).unwrap();
-    let route = json!({"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}});
-    assert_eq!(edited["document"]["routes"], json!({"Duty1":route}));
+    let route = json!({"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H_inner.plus":1,"Cmp1L_inner.minus":5,"Duty1.out":2}});
+    let mut fixed = routes.clone();
+    fixed["Duty1"] = route;
+    assert_eq!(edited["document"]["subcircuits"][scope]["routes"], fixed);
     assert_eq!(edited["receipt"]["nets"], json!({}));
     assert_eq!(
         edited["receipt"]["routeChanges"],
-        json!([{"scope":null,"netId":"Duty1","before":"auto","after":"fixed","reroutedPins":["Cmp1H.plus","Cmp1L.minus","Duty1.out"]}])
+        json!([{"scope":scope,"netId":"Duty1","before":"auto","after":"fixed","reroutedPins":["Cmp1H_inner.plus","Cmp1L_inner.minus","Duty1.out"]}])
     );
     let layout = &edited["layout"];
-    assert_eq!(layout["fixedNetIds"], json!(["Duty1"]));
+    let net_ids = |routes: &Value| json!(routes.as_object().unwrap().keys().collect::<Vec<_>>());
+    assert_eq!(automatic["fixedNetIds"], net_ids(&routes));
+    assert_eq!(layout["fixedNetIds"], net_ids(&fixed));
     assert_eq!(layout["issues"], json!([]));
     assert!(
         layout["junctions"]
@@ -7195,7 +7212,7 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     let failed = apply(
         rev,
         json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"dragSegment","netId":"Duty1",
-            "segment":{"from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H.plus","Cmp1L.minus"]},
+            "segment":{"from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H_inner.plus","Cmp1L_inner.minus"]},
             "deltaGrid":4}]),
         false,
     );
@@ -7242,8 +7259,8 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     );
     assert_eq!(fs::read(&path).unwrap(), saved);
     let cleared = apply(rev, json!([{"op":"clearNetRoute","netId":"Duty1"}]), true);
-    assert_eq!(cleared["layout"]["fixedNetIds"], json!([]));
-    assert!(cleared["document"].get("routes").is_none());
+    assert_eq!(cleared["layout"]["fixedNetIds"], net_ids(&routes));
+    assert_eq!(cleared["document"]["subcircuits"][scope]["routes"], routes);
     assert_eq!(inspect()["revision"], revision);
 }
 
@@ -7721,6 +7738,10 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     }
     auto["nets"].as_object_mut().unwrap().remove("injected");
     auto["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    auto["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("voltage_sense_2");
     std::fs::write(&file, auto.to_string()).unwrap();
     let plant = sweep(&["--block", "PI", "--output", "VC_V", "--reference", "PI_out"]);
     assert_eq!(plant["settings"]["mode"], "transfer");

@@ -331,7 +331,7 @@ fn assert_same_waveforms(folded: &Document, flat: &Document) {
 }
 
 const PFC_CONTROL: &[&str] = &[
-    "Zero", "Car1", "Cmp1H", "Cmp1L", "Car2", "Cmp2H", "Cmp2L", "Cmp3H", "Cmp3L", "Iref", "Feed",
+    "Zero", "Car1", "Cmp1H", "Not1", "Car2", "Cmp2H", "Not2", "Cmp3H", "Not3", "Iref", "Feed",
     "Error1", "PI1", "Duty1", "Error2", "PI2", "Duty2", "Vset", "Verror", "G",
 ];
 
@@ -493,6 +493,49 @@ fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     let mut flat = fixture("pfc-control-flat.litzsim");
     flat["simulation"]["timeStep_s"] = original["simulation"]["timeStep_s"].clone();
     flat["simulation"]["stopTime_s"] = json!(stop);
+    // The example inverts each upper gate and sums the duty in another terminal order.
+    for phase in 1..=3 {
+        let comparator = format!("X1_Cmp{phase}L_inner");
+        let inverter = format!("X1_Not{phase}_inner");
+        let parts = flat["parts"].as_object_mut().unwrap();
+        parts.remove(&comparator).unwrap();
+        parts.insert(
+            inverter.clone(),
+            json!({"type":"not","parameters":{},"record":{"output":true}}),
+        );
+        flat["layout"].as_object_mut().unwrap().remove(&comparator);
+        let nets = flat["nets"].as_object_mut().unwrap();
+        for pins in nets.values_mut() {
+            let pins = pins.as_array_mut().unwrap();
+            pins.retain(|pin| !pin.as_str().unwrap().starts_with(&comparator));
+        }
+        let mut lower = nets.remove(&format!("Cmp{phase}L")).unwrap();
+        for (pins, terminal) in [
+            (&mut lower, "out"),
+            (&mut nets[&format!("Cmp{phase}H")], "in"),
+        ] {
+            let pins = pins.as_array_mut().unwrap();
+            pins.push(json!(format!("{inverter}.{terminal}")));
+        }
+        nets.insert(format!("Not{phase}"), lower);
+    }
+    for phase in 1..=2 {
+        let duty = format!("X1_Duty{phase}");
+        flat["parts"][&duty]["parameters"]["inputs"] = json!("+-+");
+        for pin in flat["nets"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .flat_map(|pins| pins.as_array_mut().unwrap())
+        {
+            let swapped = match pin.as_str().unwrap().strip_prefix(&duty) {
+                Some(".in2") => "in3",
+                Some(".in3") => "in2",
+                _ => continue,
+            };
+            *pin = json!(format!("{duty}.{swapped}"));
+        }
+    }
     let flat = document(&flat);
     // Keep the independently wired reference. Assert every original ID plus
     // the exact tags and extra wire segments in the labeled drawing.

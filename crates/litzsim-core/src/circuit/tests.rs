@@ -56,7 +56,6 @@ fn simulation_revision_ignores_drawing_edits_but_tracks_run_inputs() {
     let system = include_bytes!("../../../../examples/pfc-cllc-system.litzsim");
     for (path, value) in [
         ("layout/AVG/x", json!(31)),
-        ("routes", json!({})),
         ("parts/AVG/showName", json!(false)),
         ("parts/ERR/parameters/iconShape", json!("rectangular")),
         ("parts/bus/parameters/side", json!("right")),
@@ -64,6 +63,7 @@ fn simulation_revision_ignores_drawing_edits_but_tracks_run_inputs() {
     ] {
         check(system, &format!("/subcircuits/CLLC/{path}"), value, false);
     }
+    check(system, "/subcircuits/PfcControl/routes", json!({}), false);
     check(
         system,
         "/subcircuits/CLLC/parts/AVG/parameters/expression",

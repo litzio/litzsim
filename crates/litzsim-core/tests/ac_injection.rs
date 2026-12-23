@@ -189,6 +189,7 @@ fn recording_preserves_both_pi_and_duty_limits_and_stops_at_shared_inputs() {
     v["nets"]["duty"] = json!(["PI.out", "INJ.in", "OTHER.duty"]);
     v["nets"]["injected"] = json!(["INJ.out", "PWM.duty"]);
     v["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    v["nets"].as_object_mut().unwrap().remove("voltage_sense_2");
     let source = read(&v);
     assert_eq!(injection_reference_hz(&source, "INJ").unwrap(), 10000.);
     assert_eq!(
@@ -663,6 +664,10 @@ fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
     doc["layout"].as_object_mut().unwrap().remove("ZOH_V");
     doc["nets"].as_object_mut().unwrap().remove("feedback");
+    doc["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("voltage_sense_2");
     doc["nets"]["added"] = json!(["AC1.out", "ERR.in2"]);
     doc["parts"]["PI"]["parameters"]["sampleClock"] =
         json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
@@ -1503,7 +1508,7 @@ fn ac_target_reuses_feedback_injection_without_moving_probe() {
     let mut v: Value =
         serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
     v["parts"]["PROBE"] = json!({"type":"voltageProbe","parameters":{}});
-    v["nets"]["voltage_sense"] = json!(["VS.out", "INJ.in", "PROBE.p"]);
+    v["nets"]["voltage_sense"] = json!(["VS.out", "Tag_vout_1.p", "PROBE.p"]);
     let req = target(json!({"blockId":"PI","output":"PROBE"}));
     let plan = prepare(&read(&v), &req, || panic!()).unwrap();
     assert_eq!(plan.selection.site.reused.as_deref(), Some("INJ"));

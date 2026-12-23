@@ -1399,7 +1399,7 @@ test("suggestions never merge two connected nets (review repro: R1 dragged to [1
 
 test("a nearby terminal is suggested by distance and the core validates its net", async () => {
   const opened = await call("inspect", { file: `${root}examples/control-signals.litzsim` });
-  const sheet = await apply(opened, [{ op: "add", type: "constant", grid: [2, 4] }]);
+  const sheet = await apply(opened, [{ op: "add", type: "constant", grid: [1, 3] }]);
   const { a, b, distance } = nearestPair(sheet.layout, "CONST2");
   assert.deepEqual([a, b, distance], ["CONST2.out", "SUM1.in1", 32]);
   const refused = await send("apply", {
@@ -1411,7 +1411,7 @@ test("a nearby terminal is suggested by distance and the core validates its net"
 
   // Moving the same terminal beside an output changes the nearest candidate,
   // even though the core would also refuse that connection.
-  const nearOutput = await apply(opened, [{ op: "add", type: "constant", grid: [0, 1] }]);
+  const nearOutput = await apply(opened, [{ op: "add", type: "constant", grid: [0, 3] }]);
   assert.equal(nearestPair(nearOutput.layout, "CONST2")?.b, "CONST1.out");
 });
 
@@ -1463,8 +1463,9 @@ test("a release joins the pending preview only for the same sheet, scope, revisi
 });
 
 test("route handles keep screen dimensions and reserve only their own hit area for moves", async () => {
-  const pfc = await call("inspect", { file: `${root}examples/pfc.litzsim` });
-  const { layout } = await apply(pfc, [{ op: "moveJunction", netId: "Duty1", atGrid: [34, 33], toGrid: [38, 32] }]);
+  const { document, revision } = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  const { layout } = await call("apply", { document, expectedRevision: revision, in: "PfcControl",
+    ops: [{ op: "moveJunction", netId: "Duty1", atGrid: [34, 33], toGrid: [38, 32] }] });
   const handles = routeHandles(layout, "Duty1");
   const segment = handleAt(handles, [832, 1040], 1);
   const junction = handleAt(handles, [1216, 1024], 1);
@@ -1476,7 +1477,7 @@ test("route handles keep screen dimensions and reserve only their own hit area f
   }
   assert.equal(handleOp(segment, 0, 32), null);
   assert.deepEqual(handleOp(segment, 32, 64), { op: "dragSegment", netId: "Duty1", deltaGrid: 1,
-    segment: { from: [832, 1024], to: [832, 1056], terminals: ["Cmp1H.plus", "Duty1.out"] } });
+    segment: { from: [832, 1024], to: [832, 1056], terminals: ["Cmp1H_inner.plus", "Duty1.out"] } });
   assert.deepEqual(handleOp(junction, -128, 32), { op: "moveJunction", netId: "Duty1", atGrid: [38, 32], toGrid: [34, 33] });
   assert.equal(startsWireDrag([10, 10], [10, 13.99]), false);
   assert.equal(startsWireDrag([10, 10], [10, 14]), true);
@@ -1717,9 +1718,9 @@ test("a refused connection is shown with the core's reason before release and re
   // R1 at [14,4] has electrical terminals R1.p (416,128) and R1.n (480,128).
   const sheet = await apply(opened, [{ op: "add", type: "resistor", grid: [14, 4] }]);
   const source = wireSource(sheet.layout, { pin: "R1.p" });
-  // The `difference2` signal wire runs from SUM2.out (352,64) to GAIN1.in (448,64).
-  const target = wireTarget(sheet.layout, [400, 66], source);
-  assert.deepEqual([target.netId, target.terminal], ["difference2", "SUM2.out"]);
+  // The `difference1` signal wire leaves SUM1.out (128,128) and turns up at (224,128) into SUM2.in2.
+  const target = wireTarget(sheet.layout, [176, 130], source);
+  assert.deepEqual([target.netId, target.terminal], ["difference1", "SUM2.in2"]);
   const op = connectOp(source, target);
   const check = await checkConnection(probe(sheet), op);
   assert.equal(check.ok, false);
@@ -1732,7 +1733,7 @@ test("a refused connection is shown with the core's reason before release and re
 
   // A signal output onto another driven signal wire: the core's other rule, read the same way.
   const constant = wireSource(sheet.layout, { pin: "CONST1.out" });
-  const driven = wireTarget(sheet.layout, [400, 64], constant);
+  const driven = wireTarget(sheet.layout, [176, 128], constant);
   const twoOutputs = await checkConnection(probe(sheet), connectOp(constant, driven));
   assert.match(twoOutputs.message, /Signal net has multiple outputs/);
 

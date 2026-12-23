@@ -378,7 +378,7 @@ fn parallel_paths_keep_separate_choices_and_prefer_only_a_unique_injection() {
             [block]
         );
     }
-    v["nets"]["voltage_sense"] = json!(["VS.out", "INJ.in"]);
+    v["nets"]["voltage_sense"] = json!(["VS.out", "Tag_vout_1.p"]);
     v["nets"]["injected"]
         .as_array_mut()
         .unwrap()
@@ -553,6 +553,7 @@ fn tuning_copy_reuses_only_the_injection_immediately_after_the_sensor() {
 
     // Leave a different injection after the sampler. It must be passive.
     v["nets"]["voltage_sense"] = json!(["VS.out", "ZOH_V.in"]);
+    v["nets"].as_object_mut().unwrap().remove("voltage_sense_2");
     v["nets"]["injected"] = json!(["ZOH_V.out", "INJ.in"]);
     v["nets"]["feedback"] = json!(["INJ.out", "ERR.in2"]);
     v["parts"]["REF"] =
