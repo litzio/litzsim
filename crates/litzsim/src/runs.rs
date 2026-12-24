@@ -1800,14 +1800,20 @@ fn run_folders(root: &Path) -> Result<Vec<(PathBuf, String)>, Value> {
 }
 
 fn has_status(path: &Path) -> bool {
-    // A replacement can hide the file from a path lookup. Check the directory
-    // entry without sleeping for runs that have not published their first status.
-    path.join(STATUS).is_file()
-        || fs::read_dir(path).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry.file_name() == STATUS && entry.file_type().is_ok_and(|kind| kind.is_file())
-            })
-        })
+    let file = path.join(STATUS);
+    if file.is_file() {
+        return true;
+    }
+    // Admission writes the first status without the lock. A publisher replacing
+    // it holds the exclusive lock. Shared probes cannot fool each other.
+    let Ok(lock) = control_file(path) else {
+        return false;
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => file.is_file(),
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
 }
 
 /// A listed run with its start time and ID, or none when it belongs to another
@@ -2044,7 +2050,7 @@ fn published_status(path: &Path) -> Result<Status, Value> {
 fn unlocked_status(path: &Path) -> Result<Status, Value> {
     let file = path.join(STATUS);
     let mut result = read_json(&file);
-    for ms in [1, 4, 10] {
+    for ms in [1, 4, 10, 20] {
         if !result.as_ref().is_err_and(|err| {
             err.kind() == io::ErrorKind::NotFound
                 || cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32))
@@ -2443,6 +2449,9 @@ mod tests {
         };
         run("20261128-100000", failed("20261128-100000").as_bytes());
         let gone = run("20261128-110000", failed("20261128-110000").as_bytes());
+        let admitting = root.join("20261128-120001");
+        fs::create_dir(&admitting).unwrap();
+        File::create_new(admitting.join(CONTROL)).unwrap();
         let mut session = Runs::default();
         // The owner has published progress but stalled while staging the next update.
         let mut progress = read_status(&gone).unwrap();
@@ -2468,10 +2477,8 @@ mod tests {
         interrupt_read();
         assert!(display_status(&gone).unwrap().state == State::Running);
         interrupt_read();
-        let (_, _, listed) = list_run(&gone, progress.run_id.clone(), None, &mut session.snapshots)
-            .unwrap()
-            .unwrap();
-        assert_eq!(listed["state"], "running");
+        let list = session.list(&directory).unwrap();
+        assert_eq!(list["runs"][0]["state"], "running");
 
         // Contention can also start between the first read and recovery.
         let previous = published_status(&gone).unwrap();
