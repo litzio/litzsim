@@ -1123,6 +1123,7 @@ fn supervisor_alive(pid: u32) -> io::Result<bool> {
 thread_local! {
     static ON_ADMISSION_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static ON_STATUS_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static ON_STATUS_RETRY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn admission_lock(root: &Path) -> Result<File, Value> {
@@ -1790,7 +1791,7 @@ fn run_folders(root: &Path) -> Result<Vec<(PathBuf, String)>, Value> {
         let path = entry.path();
         if let Some(id) = entry.file_name().to_str()
             && valid_run_id(id)
-            && path.join(STATUS).is_file()
+            && has_status(&path)
         {
             folders.push((path, id.to_owned()));
         }
@@ -1798,9 +1799,25 @@ fn run_folders(root: &Path) -> Result<Vec<(PathBuf, String)>, Value> {
     Ok(folders)
 }
 
-/// A listed run with its start time and ID, or none when it belongs to another
-/// circuit or its folder was removed while it was read, as another process's
-/// pruning or deletion does. Other errors fail the listing.
+fn has_status(path: &Path) -> bool {
+    let file = path.join(STATUS);
+    if file.is_file() {
+        return true;
+    }
+    // Admission writes the first status without the lock. A publisher replacing
+    // it holds the exclusive lock. Shared probes cannot fool each other.
+    let Ok(lock) = control_file(path) else {
+        return false;
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => file.is_file(),
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+/// Skip other circuits, removed runs and folders that never published a status.
+/// Other errors fail the listing.
 fn list_run(
     path: &Path,
     id: String,
@@ -1809,7 +1826,7 @@ fn list_run(
 ) -> Result<Option<Listed>, Value> {
     match read_listed_run(path, id, circuit, snapshots) {
         Err(_)
-            if fs::symlink_metadata(path)
+            if fs::symlink_metadata(path.join(STATUS))
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound) =>
         {
             Ok(None)
@@ -1826,7 +1843,7 @@ fn read_listed_run(
 ) -> Result<Option<Listed>, Value> {
     let status = match try_read_status(path)? {
         Some(status) => recover_status(path, status, false)?,
-        None => published_status(path)?,
+        None => unlocked_status(path)?,
     };
     if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
         return Ok(None);
@@ -1995,7 +2012,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
     // A healthy supervisor holds its circuit's active lock through terminal publication.
     // Re-read under the status lock in case it just finished and released it.
     let Some(_control) = recovery_control(path, wait)? else {
-        return published_status(path);
+        return unlocked_status(path);
     };
     let mut status = published_status(path)?;
     if matches!(status.state, State::Running | State::Stopping) {
@@ -2027,9 +2044,33 @@ fn published_status(path: &Path) -> Result<Status, Value> {
     read_json(&path.join(STATUS)).map_err(io_error)
 }
 
+// On Windows a replacement can briefly hide the file or deny the open.
+// Retry only the unlocked read, never wait for the publisher's lock.
+fn unlocked_status(path: &Path) -> Result<Status, Value> {
+    let file = path.join(STATUS);
+    let mut result = read_json(&file);
+    for ms in [1, 4, 10, 20, 80] {
+        if !result.as_ref().is_err_and(|err| {
+            err.kind() == io::ErrorKind::NotFound
+                || cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32))
+        }) {
+            break;
+        }
+        #[cfg(test)]
+        if let Some(on_retry) = ON_STATUS_RETRY.take() {
+            on_retry();
+        }
+        thread::sleep(Duration::from_millis(ms));
+        result = read_json(&file);
+    }
+    result.map_err(io_error)
+}
+
 fn display_status(path: &Path) -> Result<Status, Value> {
-    let _control = try_control(path)?;
-    published_status(path)
+    match try_read_status(path)? {
+        Some(status) => Ok(status),
+        None => unlocked_status(path),
+    }
 }
 
 /// The run's status, or `None` without waiting if its status lock is held.
@@ -2407,6 +2448,9 @@ mod tests {
         };
         run("20261128-100000", failed("20261128-100000").as_bytes());
         let gone = run("20261128-110000", failed("20261128-110000").as_bytes());
+        let admitting = root.join("20261128-120001");
+        fs::create_dir(&admitting).unwrap();
+        File::create_new(admitting.join(CONTROL)).unwrap();
         let mut session = Runs::default();
         // The owner has published progress but stalled while staging the next update.
         let mut progress = read_status(&gone).unwrap();
@@ -2421,6 +2465,19 @@ mod tests {
         assert_eq!(list["runs"][0]["state"], "running");
         assert_eq!(list["runs"][1]["state"], "failed");
         assert_eq!(fs::read(gone.join(STATUS)).unwrap(), before);
+
+        // Restore the published file only after the unlocked read sees NotFound.
+        let interrupt_read = || {
+            let file = gone.join(STATUS);
+            let saved = gone.join("saved.json");
+            fs::rename(&file, &saved).unwrap();
+            ON_STATUS_RETRY.set(Some(Box::new(move || fs::rename(saved, file).unwrap())));
+        };
+        interrupt_read();
+        assert!(display_status(&gone).unwrap().state == State::Running);
+        interrupt_read();
+        let list = session.list(&directory).unwrap();
+        assert_eq!(list["runs"][0]["state"], "running");
 
         // Contention can also start between the first read and recovery.
         let previous = published_status(&gone).unwrap();
@@ -2443,6 +2500,7 @@ mod tests {
         write_status(&gone, &progress).unwrap();
         #[cfg(windows)]
         reader.join().unwrap();
+        interrupt_read();
         let latest = recover_status(&gone, previous, false).unwrap();
         assert!(latest.state == State::Running);
         assert_eq!(latest.simulated_time, 0.5);
@@ -2454,6 +2512,11 @@ mod tests {
         drop(owner);
         let recovered = session.list(&directory).unwrap();
         assert_eq!(recovered["runs"][0]["error"]["code"], "supervisorExited");
+
+        // Pruning can lock a folder that never published its first status.
+        let pruning = control(&admitting).unwrap();
+        assert_eq!(session.list(&directory).unwrap(), recovered);
+        drop(pruning);
 
         // Deletion renames the folder away after the listing found its status.
         fs::remove_dir_all(&gone).unwrap();
