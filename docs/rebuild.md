@@ -44,9 +44,11 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 2026-12-17 [소유자 결정 #876](https://github.com/litzio/litzsim/issues/876)으로 [1차 MVP 계획](mvp.md)의 CI 도입 보류를 해제했다. [CI](../.github/workflows/ci.yml)는 `main` 대상 PR과 `main` push마다 Windows GNU 환경에서 `LitzSim Windows` 검사를 실행한다. [서식 검사·Release 빌드·시험 명령](../AGENTS.md#windows-빌드와-시험)은 로컬에서도 같은 순서로 실행할 수 있다.
 
-변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다. 병합 전에는 기존대로 현재 `main`과 PR을 합친 결과를 로컬에서 검증하고 기록한다.
+변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다.
 
-`node scripts/orchestration/pr-gate.mjs --pr <번호>`로 병합 조건을 확인한다. 문서만 바꾼 PR도 `LitzSim Windows` 검사가 정확히 하나 있어야 하며 결과는 `SUCCESS`여야 한다. `--note-file`로 전달하는 기록의 첫 줄에는 `독립 리뷰: APPROVE <head>`의 `<head>` 자리에 현재 PR의 40자리 커밋 SHA 전체를 쓴다. 리뷰를 생략하면 `독립 리뷰: 생략 — <사유>`로 이유를 남긴다.
+병합은 GitHub 병합 대기열이 한다. 대기열은 최신 `main`과 앞선 PR까지 합친 결과를 검사하고 통과하면 병합한다. 위험한 PR을 미리 확인하거나 충돌을 재현할 때는 `node scripts/orchestration/pr-verify.mjs --pr <번호>`로 현재 `main`과 합친 결과를 로컬에서 검사한다.
+
+`node scripts/orchestration/pr-gate.mjs --pr <번호>`로 병합 조건을 확인한다. 문서만 바꾼 PR도 `LitzSim Windows` 검사가 정확히 하나 있어야 하며 결과는 `SUCCESS`여야 한다. 조건을 만족한 PR은 `--enqueue --note-file <기록 파일>`을 붙여 기록을 댓글로 남기고 대기열에 넣는다. 출력은 대기열 상태이며 병합 완료를 뜻하지 않는다. 기록의 첫 줄에는 `독립 리뷰: APPROVE <head>`의 `<head>` 자리에 현재 PR의 40자리 커밋 SHA 전체를 쓴다. 리뷰를 생략하면 `독립 리뷰: 생략 — <사유>`로 이유를 남긴다.
 
 ## Windows x64 플러그인 배포
 

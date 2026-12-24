@@ -94,24 +94,6 @@ test('rejects abbreviated and overlong approval SHAs', () => {
   }
 });
 
-test('reads only a fully passing local verification line', () => {
-  const line = `로컬 검증: head ${head} on main ${main} — Release 빌드, CTest 9/9 통과 (빌드 3.0분, 시험 20.0 s)`;
-  assert.deepEqual(gate.verificationRecord(`독립 리뷰: 생략 — x\n${line}\n`), { head, main });
-  assert.equal(gate.verificationRecord(line.replace('9/9', '8/9')), null);
-  assert.equal(gate.verificationRecord('로컬 검증: 통과'), null);
-  const cargo = `로컬 검증: head ${head} on main ${main} — cargo Release 빌드, 린트 통과, 시험 42/42 통과 (빌드 1.0분, 시험 3.0 s)`;
-  assert.deepEqual(gate.verificationRecord(cargo), { head, main });
-  assert.equal(gate.verificationRecord(cargo.replace('린트 통과, ', '')), null);
-  assert.equal(gate.verificationRecord(cargo.replace('린트 통과', '린트 실패')), null);
-  assert.equal(gate.verificationRecord(cargo.replace('42/42', '41/42')), null);
-  const plugin = cargo.replace('42/42 통과', '42/42 통과, 플러그인 시험 2/2 통과');
-  assert.deepEqual(gate.verificationRecord(plugin), { head, main });
-  assert.equal(gate.verificationRecord(plugin.replace('시험 2/2', '시험 1/2')), null);
-  assert.equal(gate.verificationRecord(plugin.replace('시험 2/2', '시험 0/0')), null);
-  assert.equal(gate.verificationRecord(plugin.replace('42/42', '41/42')), null);
-  assert.deepEqual(gate.verificationRecord(`로컬 검증: head ${head} on main ${main} — 빌드 대상 없음 (Cargo.toml·CMakeLists.txt 없음)`), { head, main });
-});
-
 const windows = { name: 'LitzSim Windows', conclusion: 'SUCCESS' };
 
 test('requires exactly one LitzSim Windows check', () => {
@@ -145,15 +127,6 @@ test('requires full verification for mixed code and moves across the docs bounda
     assert.equal(isDocsOnly(['docs/README.md', `changed.${extension}`]), false, extension);
   }
   assert.equal(isDocsOnly(['docs/images/waveform.png', 'assets/waveform.png']), false);
-});
-
-test('accepts a docs-only record only for the current head and main', () => {
-  const line = `로컬 검증: head ${head} on main ${main} — 문서만 변경(2개), 빌드·시험 생략`;
-  assert.deepEqual(gate.verificationRecord(line), { head, main });
-  assert.equal(gate.verificationRecord(line.replace('2개', '개')), null);
-  assert.deepEqual(gate.verificationProblems(line, head, main), []);
-  assert.match(gate.verificationProblems(line, 'c'.repeat(40), main)[0], /PR head is c{10}/);
-  assert.match(gate.verificationProblems(line, head, 'd'.repeat(40))[0], /origin\/main is d{10}/);
 });
 
 test('lint runs on the merged tree after build and a failure stops verification', () => {

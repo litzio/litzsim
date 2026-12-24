@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Build and test what main would become if a LitzSim PR were merged now.
+// Build and test on this PC what main would become if a LitzSim PR were merged now.
+// The merge queue does this for every merge; run this by hand to check a risky PR or to reproduce a conflict.
 // Creates a temporary detached worktree at the PR head, merges the current origin/main into it
 // without committing, verifies the result, then removes the worktree. A docs-only diff skips builds
 // and tests. Other changes use cargo and any plugin tests, CMake/CTest, or record no build target.
-// On success the last line is the record that pr-gate.mjs requires:
+// On success the last line summarizes the result:
 //   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 린트 통과, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
