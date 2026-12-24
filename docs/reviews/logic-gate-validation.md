@@ -67,7 +67,7 @@
 
 `logicGates` 흐름으로 부품 목록, 배치, 배선, 실행, 입력 개수의 거절과 되돌리기, 탭 닫기를 확인했다.
 
-![부품 목록과 입력 2–5개 기호](assets/1074-logic-gates/symbols.png)
+![부품 목록과 입력 3·5개 기호](assets/1074-logic-gates/symbols.png)
 
 ![90° 돌린 기호](assets/1074-logic-gates/turned.png)
 
