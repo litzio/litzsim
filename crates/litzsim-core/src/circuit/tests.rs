@@ -14,6 +14,30 @@ const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.lit
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
+fn simulation_revision_preserves_v31_hashes_across_format_versions() {
+    // Hashes recorded by the 0.17.0 CLI for a run and a loop sweep.
+    let sweep = include_bytes!("../../../../examples/buck-ac-sweep.litzsim");
+    for (bytes, expected) in [
+        (
+            RC,
+            "43bdb91a8e583a0d55523e6341c55face397b26d0558df9e262db4da995f24b9",
+        ),
+        (
+            sweep.as_slice(),
+            "d4ac3f9f07bf98208b3251344b65cabb6b151869cb10bbf517957b13e613e1f7",
+        ),
+    ] {
+        let mut doc = Document::from_bytes(bytes).unwrap();
+        assert_eq!(doc.simulation_revision(), expected);
+        // Reading an older file would upgrade it before computing either hash.
+        let full = doc.revision();
+        doc.0.version = 29;
+        assert_ne!(doc.revision(), full);
+        assert_eq!(doc.simulation_revision(), expected);
+    }
+}
+
+#[test]
 fn simulation_revision_ignores_drawing_edits_but_tracks_run_inputs() {
     let check = |bytes: &[u8], path: &str, value: Value, affects_run: bool| {
         let original = Document::from_bytes(bytes).unwrap();
