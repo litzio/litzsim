@@ -78,6 +78,10 @@ impl PartDefinition {
     pub(super) fn is_port(self) -> bool {
         self.port
     }
+    /// Where the output of a block that numbers its inputs with `inputCount` ends.
+    pub(crate) fn output_offset(self) -> [i32; 2] {
+        *self.pin_offsets.last().expect("a block with an output")
+    }
     pub(super) fn new_parameters(self, id: &str) -> BTreeMap<String, Value> {
         match self.kind {
             Sum | Multiply => super::input_list::default_parameters(self.kind),
@@ -490,8 +494,9 @@ impl PartKind {
             PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
             DigitalPwm => &[[-1, 0], [1, -1], [1, 1]],
             Carrier => &[[1, 0]],
-            Comparator => &[[-1, -1], [-1, 1], [2, 0]],
-            Atan2 | And | Or | Xor => &[[-1, -1], [-1, 1], [1, 0]],
+            // Logic blocks stand in the place of a comparator.
+            Comparator | And | Or | Xor => &[[-1, -1], [-1, 1], [2, 0]],
+            Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
             // The inside of the definition lies on the terminal side.
             Port | InputPort => &[[1, 0]],
             OutputPort => &[[-1, 0]],

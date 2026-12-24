@@ -30,11 +30,19 @@ const circuitFile = {
   },
 };
 
+// A comparator, a NOT and every logic block with 2, 3, 4 and 8 inputs side by side.
+const shapes = { ...circuitFile, parts: { CMP: { type: "comparator", parameters: {} }, NOT: { type: "not", parameters: {} } },
+  nets: {}, layout: { CMP: { x: 0, y: 4 }, NOT: { x: 0, y: 10 } } };
+["and", "or", "xor"].forEach((type, row) => [8, 4, 3, 2].forEach((inputCount, column) => {
+  const id = type.toUpperCase() + inputCount;
+  shapes.parts[id] = { type, parameters: { inputCount } };
+  shapes.layout[id] = { x: 6 + 6 * column, y: 4 + 11 * row };
+}));
+
 export async function run(page, work, log, expect, evidence) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   const canvas = await start(page, work, "새 회로…");
   const file = join(work, "circuit.litzsim");
-  writeFileSync(file, JSON.stringify(circuitFile));
   const circuit = page.getByRole("tabpanel", { name: /^circuit\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
   const pin = name => canvas.locator(`[data-pin="${name}"]`);
@@ -49,6 +57,20 @@ export async function run(page, work, log, expect, evidence) {
   const stored = () => JSON.parse(readFileSync(file, "utf8"));
   const revision = () => canvas.locator("svg[data-revision]").getAttribute("data-revision");
   const shot = name => page.screenshot({ path: join(evidence, `${name}.png`) });
+  writeFileSync(file, JSON.stringify(shapes));
+  await part("XOR8").waitFor();
+  await button(circuit, "전체 보기").click();
+  // With two inputs a logic block has the terminals and the size of the comparator.
+  const outline = async id => {
+    const box = await part(id).boundingBox();
+    const terminals = await pins(id).evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, y }) => [x, y]));
+    const offsets = terminals.map(([x, y]) => [x - box.x, y - box.y].map(Math.round)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return [Math.round(box.width), Math.round(box.height), offsets];
+  };
+  const comparator = await outline("CMP");
+  for (const id of ["AND2", "OR2", "XOR2"]) expect(await outline(id), `${id}와 비교기의 크기와 단자`).toEqual(comparator);
+  await shot("sizes");
+  writeFileSync(file, JSON.stringify(circuitFile));
   await part("RAMP").waitFor();
   await button(circuit, "전체 보기").click();
 
@@ -86,6 +108,12 @@ export async function run(page, work, log, expect, evidence) {
   await expect(count).toHaveValue("2");
   await expect(panel.getByRole("heading", { name: "AND 게이트" })).toBeVisible();
   await expect(pins("AND1")).toHaveCount(3);
+  await button(panel, "도움말").click();
+  const help = page.locator('[data-part-help="and"]');
+  await expect(help).toContainText("모든 입력이 0이 아니면 1");
+  await shot("help");
+  await page.keyboard.press("Escape");
+  await expect(help).toHaveCount(0);
 
   // A PWM and an enable signal drive the gate through AND.
   await connect("PWM.out", "AND1.in1");
