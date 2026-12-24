@@ -1123,6 +1123,7 @@ fn supervisor_alive(pid: u32) -> io::Result<bool> {
 thread_local! {
     static ON_ADMISSION_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static ON_STATUS_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static ON_STATUS_RETRY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn admission_lock(root: &Path) -> Result<File, Value> {
@@ -1790,12 +1791,23 @@ fn run_folders(root: &Path) -> Result<Vec<(PathBuf, String)>, Value> {
         let path = entry.path();
         if let Some(id) = entry.file_name().to_str()
             && valid_run_id(id)
-            && path.join(STATUS).is_file()
+            && has_status(&path)
         {
             folders.push((path, id.to_owned()));
         }
     }
     Ok(folders)
+}
+
+fn has_status(path: &Path) -> bool {
+    // A replacement can hide the file from a path lookup. Check the directory
+    // entry without sleeping for runs that have not published their first status.
+    path.join(STATUS).is_file()
+        || fs::read_dir(path).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name() == STATUS && entry.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        })
 }
 
 /// A listed run with its start time and ID, or none when it belongs to another
@@ -1826,7 +1838,7 @@ fn read_listed_run(
 ) -> Result<Option<Listed>, Value> {
     let status = match try_read_status(path)? {
         Some(status) => recover_status(path, status, false)?,
-        None => published_status(path)?,
+        None => unlocked_status(path)?,
     };
     if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
         return Ok(None);
@@ -1995,7 +2007,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
     // A healthy supervisor holds its circuit's active lock through terminal publication.
     // Re-read under the status lock in case it just finished and released it.
     let Some(_control) = recovery_control(path, wait)? else {
-        return published_status(path);
+        return unlocked_status(path);
     };
     let mut status = published_status(path)?;
     if matches!(status.state, State::Running | State::Stopping) {
@@ -2027,9 +2039,33 @@ fn published_status(path: &Path) -> Result<Status, Value> {
     read_json(&path.join(STATUS)).map_err(io_error)
 }
 
+// On Windows a replacement can briefly hide the file or deny the open.
+// Retry only the unlocked read, never wait for the publisher's lock.
+fn unlocked_status(path: &Path) -> Result<Status, Value> {
+    let file = path.join(STATUS);
+    let mut result = read_json(&file);
+    for ms in [1, 4, 10] {
+        if !result.as_ref().is_err_and(|err| {
+            err.kind() == io::ErrorKind::NotFound
+                || cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32))
+        }) {
+            break;
+        }
+        #[cfg(test)]
+        if let Some(on_retry) = ON_STATUS_RETRY.take() {
+            on_retry();
+        }
+        thread::sleep(Duration::from_millis(ms));
+        result = read_json(&file);
+    }
+    result.map_err(io_error)
+}
+
 fn display_status(path: &Path) -> Result<Status, Value> {
-    let _control = try_control(path)?;
-    published_status(path)
+    match try_read_status(path)? {
+        Some(status) => Ok(status),
+        None => unlocked_status(path),
+    }
 }
 
 /// The run's status, or `None` without waiting if its status lock is held.
@@ -2422,6 +2458,21 @@ mod tests {
         assert_eq!(list["runs"][1]["state"], "failed");
         assert_eq!(fs::read(gone.join(STATUS)).unwrap(), before);
 
+        // Restore the published file only after the unlocked read sees NotFound.
+        let interrupt_read = || {
+            let file = gone.join(STATUS);
+            let saved = gone.join("saved.json");
+            fs::rename(&file, &saved).unwrap();
+            ON_STATUS_RETRY.set(Some(Box::new(move || fs::rename(saved, file).unwrap())));
+        };
+        interrupt_read();
+        assert!(display_status(&gone).unwrap().state == State::Running);
+        interrupt_read();
+        let (_, _, listed) = list_run(&gone, progress.run_id.clone(), None, &mut session.snapshots)
+            .unwrap()
+            .unwrap();
+        assert_eq!(listed["state"], "running");
+
         // Contention can also start between the first read and recovery.
         let previous = published_status(&gone).unwrap();
         progress.simulated_time = 0.5;
@@ -2443,6 +2494,7 @@ mod tests {
         write_status(&gone, &progress).unwrap();
         #[cfg(windows)]
         reader.join().unwrap();
+        interrupt_read();
         let latest = recover_status(&gone, previous, false).unwrap();
         assert!(latest.state == State::Running);
         assert_eq!(latest.simulated_time, 0.5);
