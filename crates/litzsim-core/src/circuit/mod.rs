@@ -1229,6 +1229,10 @@ impl Document {
 
     fn simulation_inputs(&self) -> Circuit {
         let mut circuit = self.0.clone();
+        // Keep the bytes hashed by 0.17.0 even when FILE_VERSION advances.
+        // Migrated values and connections still participate in the hash.
+        // If unchanged JSON would simulate differently, bump this to the new format version.
+        circuit.version = 31;
         circuit.layout.clear();
         circuit.bends = None;
         circuit.routes.clear();
