@@ -137,10 +137,29 @@ fn both_modulation_regions() {
 
 #[test]
 fn second_line_cycle() {
-    for closed in [false, true] {
+    check_line_cycles(example, &[false, true]);
+}
+
+#[test]
+fn primitive_second_line_cycle() {
+    check_line_cycles(
+        |battery| {
+            let mut doc: Value = serde_json::from_str(include_str!(
+                "../../../../examples/obc-single-stage-primitive.litzsim"
+            ))
+            .unwrap();
+            doc["variables"]["Vbat"] = json!(battery);
+            doc
+        },
+        &[true],
+    );
+}
+
+fn check_line_cycles(circuit: fn(f64) -> Value, modes: &[bool]) {
+    for &closed in modes {
         for (battery, link, charge) in [(400., 18.3, 9.11), (370., 18.5, 9.84), (470., 18.6, 7.76)]
         {
-            let mut doc = example(battery);
+            let mut doc = circuit(battery);
             if !closed {
                 doc["parts"]["PI"] = constant(0.);
                 doc["nets"].as_object_mut().unwrap().remove("signed");
