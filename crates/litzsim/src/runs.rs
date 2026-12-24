@@ -1220,8 +1220,8 @@ fn finish_run(
     exit: Result<Option<ExitStatus>, Value>,
     max_bytes: u64,
 ) -> Result<(), Value> {
-    // Take the locks in the same order as admission. Keep the status locked
-    // through pruning so readers that see completion can refresh the history.
+    // Take the locks in admission order. A single-run status query waits for
+    // pruning, but listings and comparisons can see completion before it ends.
     let admission = admission_lock(root).ok();
     let (status, _control) = publish_run(path, exit)?;
     if admission.is_some()
@@ -1768,12 +1768,11 @@ fn read_runs(
     circuit: Option<&str>,
     snapshots: &mut history::Snapshots,
 ) -> Result<Vec<Listed>, Value> {
-    let mut runs = Vec::new();
-    for (path, id) in run_folders(root)? {
-        if let Some(run) = list_run(&path, id, circuit, snapshots)? {
-            runs.push(run);
-        }
-    }
+    let mut runs = snapshots.scan(
+        run_folders(root)?,
+        listed_status,
+        |path, id, snapshots, status| list_run(path, id, circuit, snapshots, status),
+    )?;
     runs.sort_by(newest_first);
     Ok(runs)
 }
@@ -1823,8 +1822,9 @@ fn list_run(
     id: String,
     circuit: Option<&str>,
     snapshots: &mut history::Snapshots,
+    status: Result<Status, Value>,
 ) -> Result<Option<Listed>, Value> {
-    match read_listed_run(path, id, circuit, snapshots) {
+    match status.and_then(|status| read_listed_run(path, id, circuit, snapshots, status)) {
         Err(_)
             if fs::symlink_metadata(path.join(STATUS))
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound) =>
@@ -1835,16 +1835,20 @@ fn list_run(
     }
 }
 
+fn listed_status(path: &Path) -> Result<Status, Value> {
+    match try_read_status(path)? {
+        Some(status) => recover_status(path, status, false),
+        None => unlocked_status(path),
+    }
+}
+
 fn read_listed_run(
     path: &Path,
     id: String,
     circuit: Option<&str>,
     snapshots: &mut history::Snapshots,
+    status: Status,
 ) -> Result<Option<Listed>, Value> {
-    let status = match try_read_status(path)? {
-        Some(status) => recover_status(path, status, false)?,
-        None => unlocked_status(path)?,
-    };
     if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
         return Ok(None);
     }
@@ -1998,11 +2002,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
                     return Ok(status);
                 }
                 clear_dead_reservation(root, circuit, reservation, wait)?;
-                return if wait {
-                    read_status(path)
-                } else {
-                    display_status(path)
-                };
+                return unlocked_status(path);
             }
             Some(lock)
         }
@@ -2525,7 +2525,8 @@ mod tests {
                 &gone,
                 "20261128-110000".into(),
                 None,
-                &mut session.snapshots
+                &mut session.snapshots,
+                listed_status(&gone),
             )
             .unwrap()
             .is_none()
@@ -2539,8 +2540,23 @@ mod tests {
         let err = session.list(&directory).unwrap_err();
         assert!(ON_STATUS_WAIT.take().is_some());
         drop(owner);
-        fs::remove_dir_all(&directory).unwrap();
         assert_eq!(err["code"], "ioError", "{err}");
+
+        // Several errors in a cold scan must still report the first in directory order.
+        let folders = (1..=10)
+            .map(|id| {
+                let id = id.to_string();
+                (run(&id, if id == "1" { b"{" } else { b"[]" }), id)
+            })
+            .collect();
+        let errors =
+            session
+                .snapshots
+                .scan(folders, listed_status, |path, id, snapshots, status| {
+                    list_run(path, id, None, snapshots, status)
+                });
+        assert_eq!(errors.unwrap_err(), err);
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
