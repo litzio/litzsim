@@ -1816,9 +1816,8 @@ fn has_status(path: &Path) -> bool {
     }
 }
 
-/// A listed run with its start time and ID, or none when it belongs to another
-/// circuit or its folder was removed while it was read, as another process's
-/// pruning or deletion does. Other errors fail the listing.
+/// Skip other circuits, removed runs and folders that never published a status.
+/// Other errors fail the listing.
 fn list_run(
     path: &Path,
     id: String,
@@ -1827,7 +1826,7 @@ fn list_run(
 ) -> Result<Option<Listed>, Value> {
     match read_listed_run(path, id, circuit, snapshots) {
         Err(_)
-            if fs::symlink_metadata(path)
+            if fs::symlink_metadata(path.join(STATUS))
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound) =>
         {
             Ok(None)
@@ -2050,7 +2049,7 @@ fn published_status(path: &Path) -> Result<Status, Value> {
 fn unlocked_status(path: &Path) -> Result<Status, Value> {
     let file = path.join(STATUS);
     let mut result = read_json(&file);
-    for ms in [1, 4, 10, 20] {
+    for ms in [1, 4, 10, 20, 80] {
         if !result.as_ref().is_err_and(|err| {
             err.kind() == io::ErrorKind::NotFound
                 || cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32))
@@ -2513,6 +2512,11 @@ mod tests {
         drop(owner);
         let recovered = session.list(&directory).unwrap();
         assert_eq!(recovered["runs"][0]["error"]["code"], "supervisorExited");
+
+        // Pruning can lock a folder that never published its first status.
+        let pruning = control(&admitting).unwrap();
+        assert_eq!(session.list(&directory).unwrap(), recovered);
+        drop(pruning);
 
         // Deletion renames the folder away after the listing found its status.
         fs::remove_dir_all(&gone).unwrap();
