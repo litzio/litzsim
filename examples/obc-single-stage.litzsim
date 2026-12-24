@@ -1,0 +1,1655 @@
+{
+  "version": 31,
+  "variables": {
+    "Vnom": 230,
+    "Iref": 16,
+    "fgrid": 50,
+    "fs": "120kHz",
+    "Ls": "13uH",
+    "Vbat": 400,
+    "Ron": 0.01
+  },
+  "subcircuits": {
+    "BiSwitch": {
+      "parts": {
+        "Q1": {
+          "type": "nmos",
+          "parameters": {
+            "onResistance_ohm": "Ron"
+          }
+        },
+        "Q2": {
+          "type": "nmos",
+          "parameters": {
+            "onResistance_ohm": "Ron"
+          }
+        },
+        "g": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "n": {
+          "type": "port",
+          "parameters": {
+            "side": "bottom"
+          }
+        },
+        "p": {
+          "type": "port",
+          "parameters": {
+            "side": "top"
+          }
+        }
+      },
+      "nets": {
+        "N": [
+          "n.p",
+          "Q2.d"
+        ],
+        "P": [
+          "p.p",
+          "Q1.d"
+        ],
+        "S": [
+          "Q1.s",
+          "Q2.s"
+        ],
+        "gate": [
+          "g.p",
+          "Q1.g",
+          "Q2.g"
+        ]
+      },
+      "layout": {
+        "Q1": {
+          "x": 5,
+          "y": 3
+        },
+        "Q2": {
+          "x": 5,
+          "y": 7,
+          "mirror": "vertical"
+        },
+        "g": {
+          "x": 0,
+          "y": 5
+        },
+        "n": {
+          "x": 5,
+          "y": 10,
+          "rotation": 270
+        },
+        "p": {
+          "x": 5,
+          "y": 0,
+          "rotation": 90
+        }
+      },
+      "variables": {
+        "Ron": 0.01
+      }
+    },
+    "GateSwap": {
+      "parts": {
+        "AND1": {
+          "type": "and",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "AND2": {
+          "type": "and",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "AND3": {
+          "type": "and",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "AND4": {
+          "type": "and",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "NOT1": {
+          "type": "not",
+          "parameters": {}
+        },
+        "OR1": {
+          "type": "or",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "OR2": {
+          "type": "or",
+          "parameters": {
+            "inputCount": 2
+          }
+        },
+        "a": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "b": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "sel": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "bottom"
+          }
+        },
+        "x": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "y": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        }
+      },
+      "nets": {
+        "A": [
+          "a.p",
+          "AND1.in1",
+          "AND4.in1"
+        ],
+        "B": [
+          "b.p",
+          "AND2.in1",
+          "AND3.in1"
+        ],
+        "keep": [
+          "sel.p",
+          "NOT1.in",
+          "AND1.in2",
+          "AND3.in2"
+        ],
+        "keepSwap1": [
+          "AND1.out",
+          "OR1.in1"
+        ],
+        "keepSwap2": [
+          "AND2.out",
+          "OR1.in2"
+        ],
+        "keepSwap3": [
+          "AND3.out",
+          "OR2.in1"
+        ],
+        "keepSwap4": [
+          "AND4.out",
+          "OR2.in2"
+        ],
+        "swap": [
+          "NOT1.out",
+          "AND2.in2",
+          "AND4.in2"
+        ],
+        "xOut": [
+          "OR1.out",
+          "x.p"
+        ],
+        "yOut": [
+          "OR2.out",
+          "y.p"
+        ]
+      },
+      "layout": {
+        "AND1": {
+          "x": 10,
+          "y": 1
+        },
+        "AND2": {
+          "x": 10,
+          "y": 5
+        },
+        "AND3": {
+          "x": 10,
+          "y": 9
+        },
+        "AND4": {
+          "x": 10,
+          "y": 13
+        },
+        "NOT1": {
+          "x": 4,
+          "y": 16
+        },
+        "OR1": {
+          "x": 15,
+          "y": 3
+        },
+        "OR2": {
+          "x": 15,
+          "y": 11
+        },
+        "a": {
+          "x": 0,
+          "y": 0
+        },
+        "b": {
+          "x": 0,
+          "y": 4
+        },
+        "sel": {
+          "x": 0,
+          "y": 16
+        },
+        "x": {
+          "x": 19,
+          "y": 3
+        },
+        "y": {
+          "x": 19,
+          "y": 11
+        }
+      },
+      "routes": {
+        "A": {
+          "points": [
+            [
+              1,
+              0
+            ],
+            [
+              4,
+              0
+            ],
+            [
+              9,
+              0
+            ],
+            [
+              4,
+              12
+            ],
+            [
+              9,
+              12
+            ]
+          ],
+          "edges": [
+            [
+              0,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              4
+            ]
+          ],
+          "pins": {
+            "a.p": 0,
+            "AND1.in1": 2,
+            "AND4.in1": 4
+          }
+        }
+      }
+    },
+    "Modulation": {
+      "parts": {
+        "G_T2": {
+          "type": "gain",
+          "parameters": {
+            "gain": 180
+          }
+        },
+        "MATH_M": {
+          "type": "mathFunction",
+          "parameters": {
+            "inputCount": 1,
+            "expression": "min(abs(x1)/Vbat,1)"
+          }
+        },
+        "MATH_P3": {
+          "type": "mathFunction",
+          "parameters": {
+            "inputCount": 2,
+            "expression": "-90*(1-x1)-x2"
+          }
+        },
+        "MATH_P4": {
+          "type": "mathFunction",
+          "parameters": {
+            "inputCount": 2,
+            "expression": "90*(1+x1)-x2"
+          }
+        },
+        "MATH_PHI": {
+          "type": "mathFunction",
+          "parameters": {
+            "inputCount": 2,
+            "expression": "min(80,max(0,(180/pi)*(wLg+((pi/2)*(1-sqrt(max(0,1-(4/pi)*wLg*x1-(1-x1)^2)))-wLg)*(1+sign(wLg-(pi/2)*(1-x1)))/2)+x2))"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "dphi": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "phase": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "phase3": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "phase4": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "vac": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        }
+      },
+      "nets": {
+        "G_T2Out": [
+          "G_T2.out",
+          "phase.p"
+        ],
+        "MATH_P3Out": [
+          "MATH_P3.out",
+          "phase3.p"
+        ],
+        "MATH_P4Out": [
+          "MATH_P4.out",
+          "phase4.p"
+        ],
+        "adjust": [
+          "dphi.p",
+          "MATH_PHI.in2"
+        ],
+        "meas": [
+          "vac.p",
+          "MATH_M.in1"
+        ],
+        "phi": [
+          "MATH_PHI.out",
+          "MATH_P3.in2",
+          "MATH_P4.in2"
+        ],
+        "ratio": [
+          "MATH_M.out",
+          "G_T2.in",
+          "MATH_PHI.in1",
+          "MATH_P3.in1",
+          "MATH_P4.in1"
+        ]
+      },
+      "layout": {
+        "G_T2": {
+          "x": 13,
+          "y": 0
+        },
+        "MATH_M": {
+          "x": 3,
+          "y": 3
+        },
+        "MATH_P3": {
+          "x": 13,
+          "y": 4
+        },
+        "MATH_P4": {
+          "x": 13,
+          "y": 9
+        },
+        "MATH_PHI": {
+          "x": 8,
+          "y": 7
+        },
+        "dphi": {
+          "x": 0,
+          "y": 8
+        },
+        "phase": {
+          "x": 16,
+          "y": 0
+        },
+        "phase3": {
+          "x": 16,
+          "y": 4
+        },
+        "phase4": {
+          "x": 16,
+          "y": 9
+        },
+        "vac": {
+          "x": 0,
+          "y": 3
+        }
+      },
+      "variables": {
+        "Vbat": 400,
+        "wLg": 0.6819
+      }
+    }
+  },
+  "parts": {
+    "Bat": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": "Vbat",
+        "internalResistance_ohm": 0.1
+      }
+    },
+    "C2": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1.05e-05,
+        "initialVoltage_V": "Vbat"
+      }
+    },
+    "CMP_POL": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "CSg": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Cd": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1.32e-05,
+        "initialVoltage_V": 0
+      }
+    },
+    "Cf": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 6.6e-06,
+        "initialVoltage_V": 0
+      }
+    },
+    "ERR": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "|+-",
+        "iconShape": "round"
+      }
+    },
+    "F": {
+      "type": "constant",
+      "parameters": {
+        "value": "fs"
+      }
+    },
+    "GNDa": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "GNDb": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "G_REF": {
+      "type": "gain",
+      "parameters": {
+        "gain": "sqrt(2)*Iref"
+      }
+    },
+    "Lf": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 0
+      }
+    },
+    "Lo": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Ls": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": "Ls",
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "MATH_ER": {
+      "type": "mathFunction",
+      "parameters": {
+        "inputCount": 2,
+        "expression": "x1*sign(x2)"
+      }
+    },
+    "PI": {
+      "type": "pi",
+      "parameters": {
+        "kp": 0.2,
+        "ki": 8000,
+        "min": -15,
+        "max": 15,
+        "initialIntegral": 0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PSPWM": {
+      "type": "phaseShiftPwm",
+      "parameters": {
+        "legs": 4,
+        "deadTime_s": 0,
+        "minFrequency_Hz": 50000,
+        "maxFrequency_Hz": 200000
+      }
+    },
+    "QcH": {
+      "type": "nmos",
+      "parameters": {
+        "onResistance_ohm": "Ron"
+      }
+    },
+    "QcL": {
+      "type": "nmos",
+      "parameters": {
+        "onResistance_ohm": "Ron"
+      }
+    },
+    "QdH": {
+      "type": "nmos",
+      "parameters": {
+        "onResistance_ohm": "Ron"
+      }
+    },
+    "QdL": {
+      "type": "nmos",
+      "parameters": {
+        "onResistance_ohm": "Ron"
+      }
+    },
+    "Rd": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 3.6
+      }
+    },
+    "Read_ig": {
+      "type": "label",
+      "parameters": {
+        "text": "ig"
+      }
+    },
+    "Read_pol": {
+      "type": "label",
+      "parameters": {
+        "text": "pol"
+      }
+    },
+    "Read_theta": {
+      "type": "label",
+      "parameters": {
+        "text": "theta"
+      }
+    },
+    "Read_vac": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "SIN": {
+      "type": "sin",
+      "parameters": {}
+    },
+    "SaN": {
+      "type": "subcircuit",
+      "parameters": {
+        "Ron": "Ron"
+      },
+      "definition": "BiSwitch"
+    },
+    "SaP": {
+      "type": "subcircuit",
+      "parameters": {
+        "Ron": "Ron"
+      },
+      "definition": "BiSwitch"
+    },
+    "SbN": {
+      "type": "subcircuit",
+      "parameters": {
+        "Ron": "Ron"
+      },
+      "definition": "BiSwitch"
+    },
+    "SbP": {
+      "type": "subcircuit",
+      "parameters": {
+        "Ron": "Ron"
+      },
+      "definition": "BiSwitch"
+    },
+    "Send_ig": {
+      "type": "label",
+      "parameters": {
+        "text": "ig"
+      }
+    },
+    "Send_pol": {
+      "type": "label",
+      "parameters": {
+        "text": "pol"
+      }
+    },
+    "Send_theta": {
+      "type": "label",
+      "parameters": {
+        "text": "theta"
+      }
+    },
+    "Send_vac": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "T1": {
+      "type": "idealTransformer",
+      "parameters": {
+        "turnsRatio": 1
+      }
+    },
+    "Tag_aH0": {
+      "type": "label",
+      "parameters": {
+        "text": "aH"
+      }
+    },
+    "Tag_aH1": {
+      "type": "label",
+      "parameters": {
+        "text": "aH"
+      }
+    },
+    "Tag_aL0": {
+      "type": "label",
+      "parameters": {
+        "text": "aL"
+      }
+    },
+    "Tag_aL1": {
+      "type": "label",
+      "parameters": {
+        "text": "aL"
+      }
+    },
+    "Tag_bH0": {
+      "type": "label",
+      "parameters": {
+        "text": "bH"
+      }
+    },
+    "Tag_bH1": {
+      "type": "label",
+      "parameters": {
+        "text": "bH"
+      }
+    },
+    "Tag_bL0": {
+      "type": "label",
+      "parameters": {
+        "text": "bL"
+      }
+    },
+    "Tag_bL1": {
+      "type": "label",
+      "parameters": {
+        "text": "bL"
+      }
+    },
+    "Tag_cH0": {
+      "type": "label",
+      "parameters": {
+        "text": "cH"
+      }
+    },
+    "Tag_cH1": {
+      "type": "label",
+      "parameters": {
+        "text": "cH"
+      }
+    },
+    "Tag_cL0": {
+      "type": "label",
+      "parameters": {
+        "text": "cL"
+      }
+    },
+    "Tag_cL1": {
+      "type": "label",
+      "parameters": {
+        "text": "cL"
+      }
+    },
+    "Tag_dH0": {
+      "type": "label",
+      "parameters": {
+        "text": "dH"
+      }
+    },
+    "Tag_dH1": {
+      "type": "label",
+      "parameters": {
+        "text": "dH"
+      }
+    },
+    "Tag_dL0": {
+      "type": "label",
+      "parameters": {
+        "text": "dL"
+      }
+    },
+    "Tag_dL1": {
+      "type": "label",
+      "parameters": {
+        "text": "dL"
+      }
+    },
+    "VMab": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "VMcd": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "VMo": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "VSac": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Vac": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": "sqrt(2)*Vnom",
+        "frequency_Hz": "fgrid",
+        "thetaOutput": "zeroToTwoPi"
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "Xmod": {
+      "type": "subcircuit",
+      "parameters": {
+        "Vbat": "Vbat",
+        "wLg": "2*pi*fs*Ls*Iref/Vnom"
+      },
+      "definition": "Modulation"
+    },
+    "XswA": {
+      "type": "subcircuit",
+      "parameters": {},
+      "definition": "GateSwap"
+    },
+    "XswB": {
+      "type": "subcircuit",
+      "parameters": {},
+      "definition": "GateSwap"
+    },
+    "ZERO": {
+      "type": "constant",
+      "parameters": {
+        "value": 0
+      }
+    }
+  },
+  "nets": {
+    "bus": [
+      "Lo.p",
+      "C2.p",
+      "VMo.p",
+      "QcH.d",
+      "QdH.d"
+    ],
+    "charge": [
+      "Lo.n",
+      "Bat.p"
+    ],
+    "delta": [
+      "PI.out",
+      "Xmod.dphi"
+    ],
+    "drive0": [
+      "PSPWM.gateE",
+      "XswA.a"
+    ],
+    "drive1": [
+      "PSPWM.gateF",
+      "XswA.b"
+    ],
+    "drive2": [
+      "PSPWM.gateG",
+      "XswB.a"
+    ],
+    "drive3": [
+      "PSPWM.gateH",
+      "XswB.b"
+    ],
+    "err": [
+      "ERR.out",
+      "MATH_ER.in1"
+    ],
+    "feedback": [
+      "CSg.out",
+      "Send_ig.p"
+    ],
+    "feedbackIn": [
+      "ERR.in2",
+      "Read_ig.p"
+    ],
+    "freq": [
+      "F.out",
+      "PSPWM.frequency"
+    ],
+    "gate0": [
+      "PSPWM.gateA",
+      "Tag_cH0.p"
+    ],
+    "gate0_in": [
+      "QcH.g",
+      "Tag_cH1.p"
+    ],
+    "gate1": [
+      "PSPWM.gateB",
+      "Tag_cL0.p"
+    ],
+    "gate1_in": [
+      "QcL.g",
+      "Tag_cL1.p"
+    ],
+    "gate2": [
+      "PSPWM.gateC",
+      "Tag_dH0.p"
+    ],
+    "gate2_in": [
+      "QdH.g",
+      "Tag_dH1.p"
+    ],
+    "gate3": [
+      "PSPWM.gateD",
+      "Tag_dL0.p"
+    ],
+    "gate3_in": [
+      "QdL.g",
+      "Tag_dL1.p"
+    ],
+    "line": [
+      "Lf.n",
+      "Cf.p",
+      "Rd.p",
+      "VSac.p",
+      "SaP.p",
+      "SbP.p"
+    ],
+    "measurement": [
+      "VSac.out",
+      "Send_vac.p"
+    ],
+    "measurementIn": [
+      "Xmod.vac",
+      "Read_vac.p"
+    ],
+    "neg": [
+      "Bat.n",
+      "GNDb.ref",
+      "C2.n",
+      "VMo.n",
+      "QcL.s",
+      "QdL.s"
+    ],
+    "nodea": [
+      "SaP.n",
+      "SaN.p",
+      "Ls.p",
+      "VMab.p"
+    ],
+    "nodeb": [
+      "SbP.n",
+      "SbN.p",
+      "T1.n1",
+      "VMab.n"
+    ],
+    "nodec": [
+      "QcH.s",
+      "QcL.d",
+      "T1.p2",
+      "VMcd.p"
+    ],
+    "noded": [
+      "QdH.s",
+      "QdL.d",
+      "T1.n2",
+      "VMcd.n"
+    ],
+    "phase": [
+      "Xmod.phase",
+      "PSPWM.phase"
+    ],
+    "phase3": [
+      "Xmod.phase3",
+      "PSPWM.phase3"
+    ],
+    "phase4": [
+      "Xmod.phase4",
+      "PSPWM.phase4"
+    ],
+    "pol": [
+      "CMP_POL.out",
+      "Send_pol.p"
+    ],
+    "polIn": [
+      "XswA.sel",
+      "XswB.sel",
+      "Read_pol.p"
+    ],
+    "primary": [
+      "Ls.n",
+      "T1.p1"
+    ],
+    "rc": [
+      "Rd.n",
+      "Cd.p"
+    ],
+    "ref": [
+      "G_REF.out",
+      "ERR.in1"
+    ],
+    "ret": [
+      "Vac.n",
+      "GNDa.ref",
+      "Cf.n",
+      "Cd.n",
+      "VSac.n",
+      "SaN.n",
+      "SbN.n"
+    ],
+    "sense": [
+      "CSg.n",
+      "Lf.p"
+    ],
+    "signed": [
+      "MATH_ER.out",
+      "PI.in"
+    ],
+    "sinus": [
+      "SIN.out",
+      "CMP_POL.plus",
+      "G_REF.in",
+      "MATH_ER.in2"
+    ],
+    "source": [
+      "Vac.p",
+      "CSg.p"
+    ],
+    "sw0": [
+      "XswA.x",
+      "Tag_aH0.p"
+    ],
+    "sw0_in": [
+      "SaP.g",
+      "Tag_aH1.p"
+    ],
+    "sw1": [
+      "XswA.y",
+      "Tag_aL0.p"
+    ],
+    "sw1_in": [
+      "SaN.g",
+      "Tag_aL1.p"
+    ],
+    "sw2": [
+      "XswB.x",
+      "Tag_bH0.p"
+    ],
+    "sw2_in": [
+      "SbP.g",
+      "Tag_bH1.p"
+    ],
+    "sw3": [
+      "XswB.y",
+      "Tag_bL0.p"
+    ],
+    "sw3_in": [
+      "SbN.g",
+      "Tag_bL1.p"
+    ],
+    "theta": [
+      "Vac.theta",
+      "Send_theta.p"
+    ],
+    "thetaIn": [
+      "SIN.in",
+      "Read_theta.p"
+    ],
+    "zero": [
+      "ZERO.out",
+      "CMP_POL.minus"
+    ]
+  },
+  "layout": {
+    "Bat": {
+      "x": 56,
+      "y": 8
+    },
+    "C2": {
+      "x": 50,
+      "y": 8
+    },
+    "CMP_POL": {
+      "x": 7,
+      "y": 32
+    },
+    "CSg": {
+      "x": 3,
+      "y": 0
+    },
+    "Cd": {
+      "x": 11,
+      "y": 10
+    },
+    "Cf": {
+      "x": 8,
+      "y": 8
+    },
+    "ERR": {
+      "x": 9,
+      "y": 26
+    },
+    "F": {
+      "x": 25,
+      "y": 22
+    },
+    "GNDa": {
+      "x": 0,
+      "y": 17
+    },
+    "GNDb": {
+      "x": 56,
+      "y": 17
+    },
+    "G_REF": {
+      "x": 6,
+      "y": 26
+    },
+    "Lf": {
+      "x": 6,
+      "y": 0
+    },
+    "Lo": {
+      "x": 53,
+      "y": 0
+    },
+    "Ls": {
+      "x": 31,
+      "y": 7
+    },
+    "MATH_ER": {
+      "x": 12,
+      "y": 27
+    },
+    "PI": {
+      "x": 15,
+      "y": 27
+    },
+    "PSPWM": {
+      "x": 28,
+      "y": 23
+    },
+    "QcH": {
+      "x": 41,
+      "y": 3
+    },
+    "QcL": {
+      "x": 41,
+      "y": 13
+    },
+    "QdH": {
+      "x": 47,
+      "y": 3
+    },
+    "QdL": {
+      "x": 47,
+      "y": 13
+    },
+    "Rd": {
+      "x": 11,
+      "y": 6,
+      "rotation": 90
+    },
+    "Read_ig": {
+      "x": 8,
+      "y": 28,
+      "mirror": "horizontal"
+    },
+    "Read_pol": {
+      "x": 35,
+      "y": 38,
+      "mirror": "horizontal"
+    },
+    "Read_theta": {
+      "x": 1,
+      "y": 25,
+      "mirror": "horizontal"
+    },
+    "Read_vac": {
+      "x": 17,
+      "y": 24,
+      "mirror": "horizontal"
+    },
+    "SIN": {
+      "x": 3,
+      "y": 26
+    },
+    "SaN": {
+      "x": 19,
+      "y": 12
+    },
+    "SaP": {
+      "x": 19,
+      "y": 4
+    },
+    "SbN": {
+      "x": 26,
+      "y": 12
+    },
+    "SbP": {
+      "x": 26,
+      "y": 4
+    },
+    "Send_ig": {
+      "x": 4,
+      "y": -2
+    },
+    "Send_pol": {
+      "x": 10,
+      "y": 31
+    },
+    "Send_theta": {
+      "x": 2,
+      "y": 7
+    },
+    "Send_vac": {
+      "x": 16,
+      "y": 7
+    },
+    "T1": {
+      "x": 34,
+      "y": 8
+    },
+    "Tag_aH0": {
+      "x": 40,
+      "y": 24
+    },
+    "Tag_aH1": {
+      "x": 16,
+      "y": 3,
+      "mirror": "horizontal"
+    },
+    "Tag_aL0": {
+      "x": 40,
+      "y": 26
+    },
+    "Tag_aL1": {
+      "x": 16,
+      "y": 11,
+      "mirror": "horizontal"
+    },
+    "Tag_bH0": {
+      "x": 40,
+      "y": 32
+    },
+    "Tag_bH1": {
+      "x": 23,
+      "y": 3,
+      "mirror": "horizontal"
+    },
+    "Tag_bL0": {
+      "x": 40,
+      "y": 34
+    },
+    "Tag_bL1": {
+      "x": 23,
+      "y": 11,
+      "mirror": "horizontal"
+    },
+    "Tag_cH0": {
+      "x": 30,
+      "y": 20
+    },
+    "Tag_cH1": {
+      "x": 39,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_cL0": {
+      "x": 30,
+      "y": 21
+    },
+    "Tag_cL1": {
+      "x": 39,
+      "y": 12,
+      "mirror": "horizontal"
+    },
+    "Tag_dH0": {
+      "x": 30,
+      "y": 23
+    },
+    "Tag_dH1": {
+      "x": 45,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_dL0": {
+      "x": 30,
+      "y": 24
+    },
+    "Tag_dL1": {
+      "x": 45,
+      "y": 12,
+      "mirror": "horizontal"
+    },
+    "VMab": {
+      "x": 29,
+      "y": 8,
+      "mirror": "horizontal"
+    },
+    "VMcd": {
+      "x": 37,
+      "y": 8
+    },
+    "VMo": {
+      "x": 53,
+      "y": 8
+    },
+    "VSac": {
+      "x": 14,
+      "y": 8
+    },
+    "Vac": {
+      "x": 0,
+      "y": 8
+    },
+    "Xmod": {
+      "x": 21,
+      "y": 26
+    },
+    "XswA": {
+      "x": 37,
+      "y": 26
+    },
+    "XswB": {
+      "x": 37,
+      "y": 34
+    },
+    "ZERO": {
+      "x": 3,
+      "y": 33
+    }
+  },
+  "routes": {
+    "neg": {
+      "points": [
+        [
+          41,
+          14
+        ],
+        [
+          47,
+          14
+        ],
+        [
+          50,
+          9
+        ],
+        [
+          53,
+          9
+        ],
+        [
+          56,
+          9
+        ],
+        [
+          41,
+          16
+        ],
+        [
+          47,
+          16
+        ],
+        [
+          50,
+          16
+        ],
+        [
+          53,
+          16
+        ],
+        [
+          56,
+          16
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          5
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          8
+        ],
+        [
+          4,
+          9
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "pins": {
+        "QcL.s": 0,
+        "QdL.s": 1,
+        "C2.n": 2,
+        "VMo.n": 3,
+        "Bat.n": 4,
+        "GNDb.ref": 9
+      }
+    },
+    "nodeb": {
+      "points": [
+        [
+          26,
+          6
+        ],
+        [
+          26,
+          9
+        ],
+        [
+          26,
+          10
+        ],
+        [
+          29,
+          9
+        ],
+        [
+          33,
+          9
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "pins": {
+        "SbP.n": 0,
+        "SbN.p": 2,
+        "VMab.n": 3,
+        "T1.n1": 4
+      }
+    },
+    "nodea": {
+      "points": [
+        [
+          19,
+          6
+        ],
+        [
+          19,
+          7
+        ],
+        [
+          19,
+          10
+        ],
+        [
+          29,
+          7
+        ],
+        [
+          30,
+          7
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "pins": {
+        "SaP.n": 0,
+        "SaN.p": 2,
+        "VMab.p": 3,
+        "Ls.p": 4
+      }
+    },
+    "ret": {
+      "points": [
+        [
+          0,
+          9
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          19,
+          14
+        ],
+        [
+          26,
+          14
+        ],
+        [
+          0,
+          16
+        ],
+        [
+          8,
+          16
+        ],
+        [
+          11,
+          16
+        ],
+        [
+          14,
+          16
+        ],
+        [
+          19,
+          16
+        ],
+        [
+          26,
+          16
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          7
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          4,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          10,
+          11
+        ]
+      ],
+      "pins": {
+        "Vac.n": 0,
+        "Cf.n": 1,
+        "Cd.n": 2,
+        "VSac.n": 3,
+        "SaN.n": 4,
+        "SbN.n": 5,
+        "GNDa.ref": 6
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 2e-07,
+    "stopTime_s": 0.04
+  }
+}
