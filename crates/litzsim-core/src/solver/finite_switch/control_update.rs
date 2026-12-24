@@ -240,6 +240,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             control_changed |=
                 c.capture_after_latch(time, time == self.stop, read_for_devices(devices, left))?;
         }
+        control_changed |= c.settle_scheduled_logic(time == self.stop);
         if let Some(trace) = &mut self.command
             && let Some(value) = c.take_command_read()
         {

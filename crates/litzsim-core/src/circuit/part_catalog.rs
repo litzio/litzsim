@@ -91,8 +91,8 @@ pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
-        | DqToAlphaBeta | MathFunction | AcInjection | Port | InputPort | OutputPort
-        | Subcircuit => None,
+        | DqToAlphaBeta | MathFunction | AcInjection | And | Or | Xor | Port | InputPort
+        | OutputPort | Subcircuit => None,
     }
 }
 
@@ -109,8 +109,8 @@ pub(crate) fn has_value_label(kind: PartKind) -> bool {
         // signal and a block holds per-use overrides of its definition.
         Integrator | VariableResistor | Ground | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
-        | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | Sin | Cos | Port | InputPort
-        | OutputPort | Subcircuit => false,
+        | AlphaBetaToDq | DqToAlphaBeta | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+        | InputPort | OutputPort | Subcircuit => false,
     }
 }
 
@@ -129,8 +129,8 @@ pub(super) fn validate_state(
             | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor
             | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
             | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-            | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
-            | InputPort | OutputPort | Subcircuit => "",
+            | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
+            | Port | InputPort | OutputPort | Subcircuit => "",
         };
         let kind = kind.as_str();
         return Err(
@@ -542,8 +542,8 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
         | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
         | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-        | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin
-        | Cos | Port | InputPort | OutputPort | Subcircuit => None,
+        | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | And
+        | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
     };
     let convention = match kind {
         Sine => Some(
@@ -560,6 +560,9 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         ),
         Sum => Some(
             "Each + or - in inputs adds a numbered signal input (in1, in2, ...); | leaves an empty symbol slot. A positive integer specifies that many positive inputs. For control error, use |+- and the round icon with the reference on the left (+) and feedback at the bottom (-).",
+        ),
+        And | Or | Xor => Some(
+            "inputCount (2 to 8) determines the numbered signal inputs (in1, in2, ...). An input is true when it is not zero, and out is exactly 0 or 1; xor is 1 when an odd number of inputs is true. To drive an NMOS gate, every signal behind the logic must be a pwm, dutyPwm or comparator output, a digitalPwm or phaseShiftPwm gate, or a constant. The block adds no dead time.",
         ),
         MathFunction => Some("inputCount determines the numbered signal inputs (in1, in2, ...)."),
         TransferFunction => Some(

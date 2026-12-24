@@ -26,6 +26,8 @@ mod inductor_cutsets;
 mod initial_state;
 #[path = "limit_report.rs"]
 mod limit_report;
+#[path = "logic_gates.rs"]
+mod logic_gates;
 #[path = "math_function.rs"]
 mod math_function;
 #[path = "moved_terminals.rs"]

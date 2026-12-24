@@ -32,8 +32,8 @@ fn clock_role(part: &Part) -> ClockRole {
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier
             | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
             | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
-            | DqToAlphaBeta | Gain | Limiter | MathFunction | AcInjection | Not | Sin | Cos | Port
-            | InputPort | OutputPort | Subcircuit,
+            | DqToAlphaBeta | Gain | Limiter | MathFunction | AcInjection | Not | And | Or | Xor
+            | Sin | Cos | Port | InputPort | OutputPort | Subcircuit,
         )
         | None => ClockRole::Pass,
     }
@@ -342,8 +342,8 @@ pub(crate) fn switching_rate(id: &str, part: &Part) -> Result<Option<Rate>, Erro
         | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
         | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
         | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-        | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
-        | OutputPort | Subcircuit => None,
+        | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
+        | Port | InputPort | OutputPort | Subcircuit => None,
     })
 }
 

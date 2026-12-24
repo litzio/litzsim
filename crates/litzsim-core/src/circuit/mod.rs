@@ -91,7 +91,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 29;
+const FILE_VERSION: i32 = 30;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -584,7 +584,8 @@ impl Part {
                 .map(|pin| (pin.name.clone().into(), pin.offset, pin.kind))
                 .collect();
         }
-        if let Some(count) = self.math_input_count() {
+        let definition = self.kind.definition().expect("validated part");
+        if let Some(count) = self.input_count() {
             return math_block::input_offsets(count)
                 .enumerate()
                 .map(|(index, offset)| {
@@ -594,7 +595,11 @@ impl Part {
                         PinKind::SignalInput,
                     )
                 })
-                .chain([("out".into(), [1, 0], PinKind::SignalOutput)])
+                .chain([(
+                    "out".into(),
+                    definition.output_offset(),
+                    PinKind::SignalOutput,
+                )])
                 .collect();
         }
         if let Some(list) = self.input_list() {
@@ -615,7 +620,6 @@ impl Part {
                 )])
                 .collect();
         }
-        let definition = self.kind.definition().expect("validated part");
         definition
             .pins
             .iter()
@@ -630,10 +634,13 @@ impl Part {
             .collect()
     }
 
-    pub(crate) fn math_input_count(&self) -> Option<usize> {
-        (self.kind.known() == Some(PartKind::MathFunction)).then(|| {
+    /// The number of inputs of a block that numbers them with `inputCount`.
+    pub(crate) fn input_count(&self) -> Option<usize> {
+        let kind = self.kind.known()?;
+        math_block::input_range(kind).map(|_| {
             math_block::input_count(
-                PartKind::MathFunction.as_str(),
+                kind,
+                kind.as_str(),
                 self.parameters.get(math_block::INPUT_COUNT),
             )
             .expect("validated input count")
@@ -1008,7 +1015,7 @@ pub(crate) struct LayoutPart<'a> {
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
     pub input_list: Option<InputList>,
-    pub math_input_count: Option<usize>,
+    pub input_count: Option<usize>,
     pub show_name: bool,
     pub show_value: bool,
     pub definition: Option<&'a str>,
@@ -1029,7 +1036,7 @@ impl Document {
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             input_list: part.input_list(),
-            math_input_count: part.math_input_count(),
+            input_count: part.input_count(),
             show_name: caption_is_visible(&part.show_name),
             show_value: caption_is_visible(&part.show_value),
             definition: part.definition.as_deref(),
@@ -1521,6 +1528,10 @@ impl Circuit {
                     InputList::read(kind, id, &part.parameters)?;
                     continue;
                 }
+                PartKind::And | PartKind::Or | PartKind::Xor => {
+                    math_block::validate_logic(kind, id, &part.parameters)?;
+                    continue;
+                }
                 PartKind::MathFunction => {
                     math_block::validate_parameters(id, &part.parameters)?;
                     continue;
@@ -1668,6 +1679,9 @@ impl Circuit {
                     PartKind::Sum
                         | PartKind::Multiply
                         | PartKind::MathFunction
+                        | PartKind::And
+                        | PartKind::Or
+                        | PartKind::Xor
                         | PartKind::Subcircuit
                 )
             ) || matches!(pin, "zero" | "theta")

@@ -13,7 +13,7 @@ use crate::circuit::{
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
@@ -176,6 +176,32 @@ pub(super) enum Equation {
     Not {
         digital: bool,
     },
+    /// 1 or 0 from the truth of its inputs. Logic that reads a digital or
+    /// phase-shift PWM gate is set once all gates of that instant are published.
+    Logic {
+        operator: LogicOperator,
+        scheduled: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LogicOperator {
+    And,
+    Or,
+    /// True when an odd number of inputs is true.
+    Xor,
+}
+
+impl LogicOperator {
+    fn value(self, mut inputs: impl Iterator<Item = f64>) -> f64 {
+        // A nonzero input is true, as for NOT.
+        let truth = |input: f64| input != 0.0;
+        f64::from(match self {
+            Self::And => inputs.all(truth),
+            Self::Or => inputs.any(truth),
+            Self::Xor => inputs.filter(|&input| truth(input)).count() % 2 == 1,
+        })
+    }
 }
 
 impl Equation {
@@ -320,6 +346,14 @@ impl Equation {
             Comparator => Self::Comparator,
             Sampler => Self::Sampler,
             Not => Self::Not { digital: false },
+            And | Or | Xor => Self::Logic {
+                operator: match part.kind() {
+                    And => LogicOperator::And,
+                    Or => LogicOperator::Or,
+                    _ => LogicOperator::Xor,
+                },
+                scheduled: false,
+            },
             TransferFunction => Self::TransferFunction(TransferState::new(
                 &crate::circuit::TransferFunction::read(id, &part.parameters)?,
             )),
@@ -365,6 +399,10 @@ impl Equation {
                 | Self::Gain(_)
                 | Self::Limiter { .. }
                 | Self::Not { digital: false }
+                | Self::Logic {
+                    scheduled: false,
+                    ..
+                }
         )
     }
 
@@ -416,6 +454,7 @@ impl Equation {
             Self::Gain(gain) => *gain * input(0),
             Self::Limiter { min, max } => input(0).clamp(*min, *max),
             Self::Not { .. } => not(input(0)),
+            Self::Logic { operator, .. } => operator.value((0..input_count).map(input)),
             _ => unreachable!("expected a combinational control block"),
         })
     }
@@ -985,9 +1024,18 @@ impl FeedbackBlock {
 #[derive(Clone, Copy)]
 pub(super) enum GateSource<'a> {
     Pwm(&'a str),
-    Comparator { output: usize },
-    PhaseShift { pwm: &'a str, output: usize },
-    Digital { pwm: &'a str, b: bool },
+    /// A comparator or logic block output, applied after each control boundary.
+    Signal {
+        output: usize,
+    },
+    PhaseShift {
+        pwm: &'a str,
+        output: usize,
+    },
+    Digital {
+        pwm: &'a str,
+        b: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -1035,6 +1083,8 @@ pub(super) struct Control<'a> {
     captures: Vec<(usize, f64)>,
     /// NOT gates of digital PWM gates, in evaluation order.
     digital_nots: Vec<usize>,
+    /// Logic of scheduled gates and the NOT gates behind it, in evaluation order.
+    scheduled_logic: Vec<usize>,
 }
 
 pub(super) type RightProbe<'a, 'b> =
@@ -1101,8 +1151,8 @@ impl<'a> Control<'a> {
                 | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
                 | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => {}
+                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+                | InputPort | OutputPort | Subcircuit => {}
             }
         }
         // Scoped input ports are sources on the drawing but have no compiled slot.
@@ -1141,6 +1191,54 @@ impl<'a> Control<'a> {
                 }
             })
         };
+        // Every signal behind the logic of a gate must be a switching signal or
+        // a constant. The graph order reports a loop among the blocks later.
+        let check_gate_logic = |terminal: &str, root: usize| -> Result<(), Error> {
+            let mut visited = BTreeSet::from([root]);
+            let mut pending = vec![root];
+            while let Some(reader) = pending.pop() {
+                let (id, part) = parts[reader];
+                for (pin, _, _) in part
+                    .pins()
+                    .into_iter()
+                    .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
+                {
+                    let driver = signal_input(id, &pin, "a signal output")?;
+                    if is_scheduled_output(driver) {
+                        continue;
+                    }
+                    let (source, output) = output_name(driver);
+                    let kind = parts[indices[source]].1.kind();
+                    if kind == PartKind::Not || is_logic(kind) {
+                        if visited.insert(driver) {
+                            pending.push(driver);
+                        }
+                    } else if !matches!(
+                        kind,
+                        PartKind::Pwm
+                            | PartKind::DutyPwm
+                            | PartKind::Comparator
+                            | PartKind::Constant
+                    ) {
+                        let root_id = parts[root].0;
+                        let through = if reader == root {
+                            String::new()
+                        } else {
+                            format!(" through {root_id}")
+                        };
+                        return Err(Error::invalid(
+                            id,
+                            format!(
+                                "{id} drives {terminal}{through} but reads {source}.{output}: logic \
+                                 driving a gate reads only PWM or comparator outputs, digital or \
+                                 phase-shift PWM gates, and constants"
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        };
         for (id, part) in &circuit.parts {
             let power_pin = {
                 use PartKind::*;
@@ -1154,8 +1252,8 @@ impl<'a> Control<'a> {
                     | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                     | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
                     | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                    | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
-                    | OutputPort | Subcircuit => continue,
+                    | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+                    | InputPort | OutputPort | Subcircuit => continue,
                 }
             };
             if let Some(input) = power_pin {
@@ -1190,7 +1288,10 @@ impl<'a> Control<'a> {
                 inverters.push(driver);
                 driver = signal_input(parts[driver].0, "in", "a signal output")?;
             }
-            let source = if scheduled_kind(driver) == Some(PartKind::PhaseShiftPwm) {
+            let source = if driver < parts.len() && is_logic(parts[driver].1.kind()) {
+                check_gate_logic(&terminal, driver)?;
+                GateSource::Signal { output: driver }
+            } else if scheduled_kind(driver) == Some(PartKind::PhaseShiftPwm) {
                 GateSource::PhaseShift {
                     pwm: output_name(driver).0,
                     output: driver,
@@ -1208,7 +1309,7 @@ impl<'a> Control<'a> {
                 let (source_id, pin) = output_name(driver);
                 match parts[indices[source_id]].1.kind() {
                     PartKind::Pwm | PartKind::DutyPwm => GateSource::Pwm(source_id),
-                    PartKind::Comparator => GateSource::Comparator { output: driver },
+                    PartKind::Comparator => GateSource::Signal { output: driver },
                     _ => {
                         let Some(&not) = inverters.last() else {
                             return Err(Error::invalid(
@@ -1249,6 +1350,7 @@ impl<'a> Control<'a> {
                 let driver = signal_input(id, &pin, "a signal output")?;
                 if let Some(kind) = scheduled_kind(driver)
                     && part.kind() != PartKind::Not
+                    && !is_logic(part.kind())
                 {
                     let (source, output) = output_name(driver);
                     return Err(gate_consumer_error(
@@ -1342,8 +1444,11 @@ impl<'a> Control<'a> {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                // Scheduled gate outputs are set by the solver.
-                let inputs = if block.inputs.iter().copied().any(is_scheduled_output) {
+                // Scheduled gate outputs are set by the solver. Logic keeps all of
+                // its inputs, because the others can still order it or close a loop.
+                let inputs = if matches!(block.equation, Equation::Not { .. })
+                    && block.inputs.iter().copied().any(is_scheduled_output)
+                {
                     &[]
                 } else {
                     immediate_inputs(parts[owner_of(index)].1, &block.inputs)
@@ -1356,8 +1461,11 @@ impl<'a> Control<'a> {
             components: feedback_components,
             component_of: feedback_of,
         } = feedback_order(&graph, &blocks)?;
-        // Digital PWM gates and NOTs of them drive switch gates and further NOTs only.
+        // Scheduled gates, NOTs and logic of them drive switch gates, NOTs and logic only.
         let mut digital_nots = Vec::new();
+        let mut scheduled_logic: Vec<usize> = Vec::new();
+        // The PWM kind behind each block set after the gates are published.
+        let mut scheduled_source: BTreeMap<usize, PartKind> = BTreeMap::new();
         for &index in &order {
             let driver = blocks[index].inputs.first().copied();
             if matches!(blocks[index].equation, Equation::Not { .. })
@@ -1366,22 +1474,44 @@ impl<'a> Control<'a> {
                 blocks[index].equation = Equation::Not { digital: true };
                 digital_nots.push(index);
             }
+            let block = &mut blocks[index];
+            let source = match block.equation {
+                Equation::Not { .. } | Equation::Logic { .. } => {
+                    block.inputs.iter().find_map(|&driver| {
+                        scheduled_kind(driver).or_else(|| scheduled_source.get(&driver).copied())
+                    })
+                }
+                _ => None,
+            };
+            let Some(source) = source else {
+                continue;
+            };
+            scheduled_source.insert(index, source);
+            match &mut block.equation {
+                Equation::Not { digital: true } => continue,
+                Equation::Not { digital } => *digital = true,
+                Equation::Logic { scheduled, .. } => *scheduled = true,
+                _ => unreachable!("scheduled logic"),
+            }
+            scheduled_logic.push(index);
         }
-        let digital_source = |driver: usize| {
-            if !digital_nots.contains(&driver) {
-                return None;
-            }
-            let mut source = driver;
-            while digital_nots.contains(&source) {
-                source = blocks[source].inputs[0];
-            }
-            Some((
-                blocks[driver].id,
-                scheduled_kind(source).expect("scheduled NOT source"),
-            ))
+        let check_consumer = |id: &str, pin: &str, driver: usize| {
+            scheduled_source.get(&driver).map_or(Ok(()), |&kind| {
+                let logic = parts[driver].1.kind();
+                Err(scheduled_logic_consumer_error(
+                    id,
+                    pin,
+                    blocks[driver].id,
+                    logic,
+                    kind,
+                ))
+            })
         };
         for (block, &(id, part)) in blocks.iter().zip(&parts) {
-            if matches!(block.equation, Equation::Not { .. }) {
+            if matches!(
+                block.equation,
+                Equation::Not { .. } | Equation::Logic { .. }
+            ) {
                 continue;
             }
             let pins = part
@@ -1389,15 +1519,11 @@ impl<'a> Control<'a> {
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput);
             for ((pin, _, _), &driver) in pins.zip(&block.inputs) {
-                if let Some((source, kind)) = digital_source(driver) {
-                    return Err(digital_not_consumer_error(id, &pin, source, kind));
-                }
+                check_consumer(id, &pin, driver)?;
             }
         }
         for (&id, &(input, driver)) in &power_inputs {
-            if let Some((source, kind)) = digital_source(driver) {
-                return Err(digital_not_consumer_error(id, input, source, kind));
-            }
+            check_consumer(id, input, driver)?;
         }
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); blocks.len()];
         for &index in &order {
@@ -1437,8 +1563,15 @@ impl<'a> Control<'a> {
             }
             let part = parts[owner_of(index)].1;
             let timing = resolve_timing(index, block.id, part, &block.inputs, &mut timings)?;
-            let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
-                || block.inputs.iter().any(|&driver| blocks[driver].deferred);
+            let deferred = matches!(
+                block.equation,
+                Equation::Sensor(..)
+                    | Equation::Sampler
+                    | Equation::Logic {
+                        scheduled: true,
+                        ..
+                    }
+            ) || block.inputs.iter().any(|&driver| blocks[driver].deferred);
             if part.kind() == PartKind::DigitalPwm {
                 check_isr_inputs(&blocks, &parts, &indices, index)?;
             }
@@ -1484,14 +1617,16 @@ impl<'a> Control<'a> {
         }
         for (source, _) in gates.values() {
             drives_power[match *source {
-                GateSource::Comparator { output } => output,
+                GateSource::Signal { output } => output,
                 GateSource::Pwm(id)
                 | GateSource::Digital { pwm: id, .. }
                 | GateSource::PhaseShift { pwm: id, .. } => indices[id],
             }] = true;
         }
         // Digital PWM events are always accepted boundaries, even when no
-        // switch uses its gates.
+        // switch uses its gates. Logic of those gates is a power block only
+        // where a switch gate reads it, as traced above. Otherwise it is an
+        // observer, and what it reads does not split the step.
         for (index, block) in blocks.iter().enumerate() {
             if matches!(
                 block.equation,
@@ -1529,7 +1664,7 @@ impl<'a> Control<'a> {
         }
         let mut gate_inputs = vec![false; blocks.len()];
         for (driver, _) in gates.values() {
-            if let GateSource::Comparator { output } = *driver {
+            if let GateSource::Signal { output } = *driver {
                 gate_inputs[output] = true;
             }
         }
@@ -1575,6 +1710,10 @@ impl<'a> Control<'a> {
                         | Equation::ScheduledOutput
                         | Equation::PhaseShiftPwm { .. }
                         | Equation::Not { digital: true }
+                        | Equation::Logic {
+                            scheduled: true,
+                            ..
+                        }
                 );
             sample_inputs[driver] |= sampler.evaluated;
         }
@@ -1719,6 +1858,10 @@ impl<'a> Control<'a> {
                     | Equation::ScheduledOutput
                     | Equation::PhaseShiftPwm { .. }
                     | Equation::Not { digital: true }
+                    | Equation::Logic {
+                        scheduled: true,
+                        ..
+                    }
             );
             // Comparator and clocked outputs stay at their accepted values
             // until the earliest crossing has been located.
@@ -1814,6 +1957,7 @@ impl<'a> Control<'a> {
             captures: Vec::with_capacity(samplers.len()),
             samplers,
             digital_nots,
+            scheduled_logic,
         };
         control.refresh_ticks();
         Ok(Some(control))
@@ -1967,6 +2111,10 @@ impl<'a> Control<'a> {
                     | Equation::Comparator
                     | Equation::Sampler
                     | Equation::Not { digital: true }
+                    | Equation::Logic {
+                        scheduled: true,
+                        ..
+                    }
             )
     }
 
@@ -2163,6 +2311,25 @@ impl<'a> Control<'a> {
             let value = not(self.values[self.blocks[index].inputs[0]]);
             changed |= value != self.values[index]
                 && (include_unrecorded_changes || self.blocks[index].observed);
+            self.values[index] = value;
+        }
+        changed
+    }
+
+    /// Set the logic of scheduled gates. Several PWMs can publish at one instant,
+    /// so this runs once after all of them and no partial level is ever applied.
+    /// An observation event publishes no gate, but another input can change there.
+    pub(super) fn settle_scheduled_logic(&mut self, include_unrecorded_changes: bool) -> bool {
+        let mut changed = false;
+        for &index in &self.scheduled_logic {
+            let block = &self.blocks[index];
+            let mut inputs = block.inputs.iter().map(|&driver| self.values[driver]);
+            let value = match block.equation {
+                Equation::Logic { operator, .. } => operator.value(inputs),
+                _ => not(inputs.next().expect("NOT input")),
+            };
+            changed |=
+                value != self.values[index] && (include_unrecorded_changes || block.observed);
             self.values[index] = value;
         }
         changed
@@ -3318,13 +3485,28 @@ fn scheduled_pwm_name(kind: PartKind) -> &'static str {
     }
 }
 
-fn digital_not_consumer_error(id: &str, pin: &str, source: &str, kind: PartKind) -> Error {
+fn is_logic(kind: PartKind) -> bool {
+    matches!(kind, PartKind::And | PartKind::Or | PartKind::Xor)
+}
+
+fn scheduled_logic_consumer_error(
+    id: &str,
+    pin: &str,
+    source: &str,
+    logic: PartKind,
+    kind: PartKind,
+) -> Error {
     let name = scheduled_pwm_name(kind);
+    let logic = if logic == PartKind::Not {
+        "a NOT"
+    } else {
+        "logic"
+    };
     Error::invalid(
         id,
         format!(
-            "{id}.{pin} cannot use {source}.out: a NOT of a {name} gate drives NMOS gates \
-             and NOT inputs only"
+            "{id}.{pin} cannot use {source}.out: {logic} of a {name} gate drives NMOS gates only, \
+             directly or through NOT and logic blocks"
         ),
     )
 }
@@ -3333,7 +3515,10 @@ fn gate_consumer_error(id: &str, pin: &str, source: &str, kind: PartKind) -> Err
     let name = scheduled_pwm_name(kind);
     Error::invalid(
         id,
-        format!("{id}.{pin} cannot use {source}: {name} gates drive NMOS gates only"),
+        format!(
+            "{id}.{pin} cannot use {source}: {name} gates drive NMOS gates only, directly or \
+             through NOT and logic blocks"
+        ),
     )
 }
 
@@ -3376,7 +3561,8 @@ fn check_isr_inputs(
             | Equation::Cos
             | Equation::Atan2
             | Equation::Transform(_)
-            | Equation::Not { .. } => true,
+            | Equation::Not { .. }
+            | Equation::Logic { .. } => true,
             _ => {
                 return Err(Error::invalid(
                     id,

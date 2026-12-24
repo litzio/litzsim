@@ -1351,7 +1351,7 @@ fn slow_peak_contact_keeps_the_pwm_latch_on() {
     }
 }
 
-fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
+pub(super) fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
     let cols: Vec<_> = base
         .channels()
         .iter()
@@ -2228,7 +2228,7 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
 #[ignore = "#269: two product threshold crossings inside one step are missed"]
 fn product_crosses_comparator_threshold_twice_inside_one_step() {
     let mut circuit = json!({
-        "version":29, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
+        "version":30, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
         "parts":{
             "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
             "One":{"type":"constant","parameters":{"value":1}},

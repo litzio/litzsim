@@ -78,9 +78,14 @@ impl PartDefinition {
     pub(super) fn is_port(self) -> bool {
         self.port
     }
+    /// Where the output of a block that numbers its inputs with `inputCount` ends.
+    pub(crate) fn output_offset(self) -> [i32; 2] {
+        *self.pin_offsets.last().expect("a block with an output")
+    }
     pub(super) fn new_parameters(self, id: &str) -> BTreeMap<String, Value> {
         match self.kind {
             Sum | Multiply => super::input_list::default_parameters(self.kind),
+            And | Or | Xor => BTreeMap::from([(super::math_block::INPUT_COUNT.into(), 2.0.into())]),
             MathFunction => BTreeMap::from([
                 (super::math_block::INPUT_COUNT.into(), 1.0.into()),
                 (super::math_block::EXPRESSION.into(), "x1".into()),
@@ -133,9 +138,8 @@ impl PartDefinition {
             Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
-            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos => {
-                true
-            }
+            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | And | Or
+            | Xor | Sin | Cos => true,
             Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
             | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
             | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => false,
@@ -362,6 +366,8 @@ define_part_terminals! {
         MathFunction("mathFunction", "MATH") => (&["in1", "out"], &[]),
         TransferFunction("transferFunction", "TF") => (&["in", "out"], &[]),
         AcInjection("acInjection", "AC") | Not("not", "NOT") | Sin("sin", "SIN") | Cos("cos", "COS") => (&["in", "out"], &[]),
+        // The terminals of a new block. inputCount adds or removes numbered inputs.
+        And("and", "AND") | Or("or", "OR") | Xor("xor", "XOR") => (&["in1", "in2", "out"], &[]),
         Port("port", "P") | InputPort("inputPort", "IN") | OutputPort("outputPort", "OUT") => (&["p"], &[]),
         // The block's terminals are the port parts of its definition.
         Subcircuit("subcircuit", "X") => (&[], &[]),
@@ -461,8 +467,8 @@ impl PartKind {
             | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
             | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
             | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-            | MathFunction | TransferFunction | AcInjection | Not | Sin | Cos | Port
-            | InputPort | OutputPort | Subcircuit => None,
+            | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
+            | Port | InputPort | OutputPort | Subcircuit => None,
         };
         let pin_offsets: &[_] = match kind {
             IdealTransformer => &[[-1, -1], [-1, 1], [1, -1], [1, 1]],
@@ -488,7 +494,8 @@ impl PartKind {
             PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
             DigitalPwm => &[[-1, 0], [1, -1], [1, 1]],
             Carrier => &[[1, 0]],
-            Comparator => &[[-1, -1], [-1, 1], [2, 0]],
+            // Logic blocks stand in the place of a comparator.
+            Comparator | And | Or | Xor => &[[-1, -1], [-1, 1], [2, 0]],
             Atan2 => &[[-1, -1], [-1, 1], [1, 0]],
             // The inside of the definition lies on the terminal side.
             Port | InputPort => &[[1, 0]],
@@ -511,9 +518,8 @@ impl PartKind {
                 | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
                 | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-                | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
-                    None
-                }
+                | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => None,
             },
             id_prefix: kind.id_prefix(),
             voltage_source: match kind {
@@ -524,8 +530,8 @@ impl PartKind {
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
                 | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => false,
+                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+                | InputPort | OutputPort | Subcircuit => false,
             },
             duty_update_timing: (kind == DutyPwm).then_some("cycleStart"),
             choices: match kind {
@@ -543,7 +549,8 @@ impl PartKind {
                 | DutyPwm | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | Sampler | Gain | Limiter | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | Sin | Cos | Subcircuit => &[],
+                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
+                | Subcircuit => &[],
             },
             arrays: if kind == TransferFunction {
                 &[
@@ -588,7 +595,7 @@ impl PartKind {
                     SignalOutput,
                 ],
                 DigitalPwm => &[SignalInput, SignalOutput, SignalOutput],
-                Comparator | Atan2 => &[SignalInput, SignalInput, SignalOutput],
+                Comparator | Atan2 | And | Or | Xor => &[SignalInput, SignalInput, SignalOutput],
                 Nmos => &[Electrical, SignalInput, Electrical],
                 VariableResistor | SignalVoltage | SignalCurrent => {
                     &[Electrical, Electrical, SignalInput]
@@ -804,7 +811,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
          | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
+        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
         | Subcircuit => None,
     };
     match violation {
