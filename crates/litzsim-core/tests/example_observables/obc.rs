@@ -1,4 +1,4 @@
-use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
+use litzsim_core::{circuit::Document, solver::simulate_with_limits, waves::Waveform};
 use serde_json::{Value, json};
 
 fn example(battery: f64) -> Value {
@@ -12,7 +12,12 @@ fn example(battery: f64) -> Value {
 
 fn run(doc: Value) -> Waveform {
     let circuit = Document::from_bytes(&serde_json::to_vec(&doc).unwrap()).unwrap();
-    simulate(&circuit, || false).unwrap()
+    let mut limits = None;
+    let (wave, ..) = simulate_with_limits(&circuit, &[], None, &mut limits, |_| false).unwrap();
+    // A cycle average can hide repeated clipping at the line zero crossings.
+    let report = limits.unwrap();
+    assert!(report.blocks.is_empty(), "{report:?}");
+    wave
 }
 
 fn constant(value: f64) -> Value {

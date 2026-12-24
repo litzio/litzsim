@@ -573,7 +573,7 @@
       "type": "pi",
       "parameters": {
         "kp": 0.2,
-        "ki": 8000,
+        "ki": 500,
         "min": -15,
         "max": 15,
         "initialIntegral": 0
@@ -1649,7 +1649,7 @@
     }
   },
   "simulation": {
-    "timeStep_s": 2e-07,
+    "timeStep_s": 1e-07,
     "stopTime_s": 0.04
   }
 }
