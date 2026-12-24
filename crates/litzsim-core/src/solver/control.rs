@@ -1,6 +1,7 @@
 pub(super) mod injection;
 use super::digital_pwm;
 use super::limits::{self, LimitedQuantity, Side};
+use super::phase_shift_pwm;
 use super::same_clock_time;
 use crate::circuit::timing::{
     DigitalSettings, Schedule, TickClock, evaluation_order, immediate_inputs, resolve_timing,
@@ -8,8 +9,8 @@ use crate::circuit::timing::{
 };
 use crate::circuit::{
     Document, Error, MAX_TRANSFER_ORDER, PHASE_SHIFT_GATES, Part, PartKind, PinKind,
-    RecordQuantity, SampleTiming, ScalarEvaluator, TransferFunction, math_block, slot_number,
-    zero_pin_enabled,
+    RecordQuantity, SampleTiming, ScalarEvaluator, TransferFunction, math_block,
+    phase_shift::MAX_LEGS, slot_number, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
@@ -1073,10 +1074,9 @@ impl<'a> Control<'a> {
             match kind {
                 DigitalPwm | PhaseShiftPwm => {
                     primary_pins[owner] = "shadow";
-                    let outputs: &[_] = if kind == DigitalPwm {
-                        &digital_pwm::OUTPUTS
-                    } else {
-                        &PHASE_SHIFT_GATES
+                    let outputs: &[_] = match part.phase_shift_legs() {
+                        Some(legs) => &PHASE_SHIFT_GATES[..2 * legs],
+                        None => &digital_pwm::OUTPUTS,
                     };
                     for &name in outputs {
                         extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
@@ -2116,21 +2116,30 @@ impl<'a> Control<'a> {
         shadow
     }
 
-    pub(super) fn phase_shift_inputs(&self, index: usize) -> [f64; 2] {
+    /// The frequency and every connected phase, in terminal order.
+    pub(super) fn phase_shift_inputs(&self, index: usize) -> phase_shift_pwm::Command {
         let inputs = &self.blocks[index].inputs;
-        [self.values[inputs[0]], self.values[inputs[1]]]
+        let mut phases = [0.0; MAX_LEGS - 1];
+        for (phase, &input) in phases.iter_mut().zip(&inputs[1..]) {
+            *phase = self.values[input];
+        }
+        (self.values[inputs[0]], phases)
     }
 
     pub(super) fn set_phase_shift_outputs(
         &mut self,
         index: usize,
-        gates: [bool; PHASE_SHIFT_GATES.len()],
+        gates: &[bool],
         include_unrecorded_changes: bool,
     ) -> bool {
         let Equation::PhaseShiftPwm { outputs } = self.blocks[index].equation else {
             unreachable!("phase-shift PWM")
         };
-        self.set_scheduled_outputs(outputs, gates.map(f64::from), include_unrecorded_changes)
+        self.set_scheduled_outputs(
+            outputs,
+            gates.iter().copied().map(f64::from),
+            include_unrecorded_changes,
+        )
     }
 
     /// Publish a digital PWM's outputs after its boundary events.

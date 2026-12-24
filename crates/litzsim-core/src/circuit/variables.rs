@@ -379,6 +379,10 @@ impl Circuit {
                 }
             } else if let Some(definition) = part.kind.definition() {
                 for &(key, _) in definition.defaults {
+                    // Terminals follow from the leg count. Validation rejects a formula.
+                    if key == super::phase_shift::LEGS {
+                        continue;
+                    }
                     if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
                         if let Some(text) = unlimited(definition.kind, key, parameter) {
                             *parameter = text.into();

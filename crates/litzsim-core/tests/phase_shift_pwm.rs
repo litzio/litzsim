@@ -1,7 +1,9 @@
-use litzsim_core::circuit::Document;
+use litzsim_core::circuit::{Document, Operation, apply};
 use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
+
+const GATES: [&str; 12] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
 
 fn timer(phase_deg: f64) -> Document {
     let circuit = json!({
@@ -98,4 +100,360 @@ fn clllc_current_loop_completes_and_tracks_reference() {
     }
     assert!((charge / duration - target).abs() <= 0.01 * target);
     assert!((rows.last().unwrap()[frequency] - rows[0][frequency]).abs() > 100.0);
+}
+
+/// A block with `legs` legs at 100 kHz and 0.2 µs of dead time. Each phase
+/// input gets its own source part.
+fn modulator(legs: usize, frequency: Value, phases: &[(&str, Value)], stop_us: f64) -> Document {
+    let mut parts = json!({
+        "PWM": {"type": "phaseShiftPwm", "record": {"output": true}, "parameters": {
+            "deadTime_s": 2e-7, "minFrequency_Hz": 50_000, "maxFrequency_Hz": 200_000,
+            "legs": legs
+        }},
+        "F": frequency
+    });
+    let mut nets = json!({"frequency": ["F.out", "PWM.frequency"]});
+    for (pin, source) in phases {
+        let id = format!("P_{pin}");
+        nets[pin] = json!([format!("{id}.out"), format!("PWM.{pin}")]);
+        parts[id] = source.clone();
+    }
+    let circuit = json!({
+        "version": 30,
+        "layout": {},
+        "simulation": {"timeStep_s": 1e-6, "stopTime_s": stop_us * 1e-6},
+        "parts": parts,
+        "nets": nets
+    });
+    Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap()
+}
+
+fn constant(value: f64) -> Value {
+    json!({"type": "constant", "parameters": {"value": value}})
+}
+
+fn step(time_us: f64, before: f64, after: f64) -> Value {
+    json!({"type": "step", "parameters": {
+        "stepTime_s": time_us * 1e-6, "before": before, "after": after
+    }})
+}
+
+/// The high intervals, in µs, of the two gates of a leg that lags the first
+/// leg by `phase_deg` in every 10 µs cycle from time zero, with 0.2 µs of
+/// dead time, as far as they close before `stop_us`.
+fn leg_intervals(phase_deg: f64, stop_us: f64) -> [Vec<(f64, f64)>; 2] {
+    let rise = phase_deg.rem_euclid(360.0) / 360.0 * 10.0;
+    let mut upper = Vec::new();
+    let mut lower = Vec::new();
+    // A leg whose rise is in the second half starts the first cycle high.
+    let first_fall = if rise >= 5.0 { rise - 5.0 } else { 0.0 };
+    upper.push((0.2, first_fall));
+    lower.push((first_fall + 0.2, rise));
+    let mut at = rise;
+    while at < stop_us {
+        upper.push((at + 0.2, at + 5.0));
+        lower.push((at + 5.2, at + 10.0));
+        at += 10.0;
+    }
+    [upper, lower].map(|intervals| {
+        intervals
+            .into_iter()
+            .filter(|&(start, end)| start < end && end < stop_us)
+            .collect()
+    })
+}
+
+fn check_leg(wave: &Waveform, leg: usize, phase_deg: f64, stop_us: f64) {
+    let [upper, lower] = leg_intervals(phase_deg, stop_us);
+    check_intervals(wave, &format!("PWM_gate{}", GATES[2 * leg]), &upper);
+    check_intervals(wave, &format!("PWM_gate{}", GATES[2 * leg + 1]), &lower);
+}
+
+fn check_complementary(wave: &Waveform, legs: usize) {
+    for pair in GATES[..2 * legs].chunks_exact(2) {
+        let [a, b] = [0, 1].map(|side| column(wave, &format!("PWM_gate{}", pair[side])));
+        assert!(wave.rows().all(|row| row[a] + row[b] <= 1.0), "{pair:?}");
+    }
+}
+
+#[test]
+fn the_second_leg_clips_at_180_degrees_and_further_legs_wrap() {
+    // Both signs: 200° clips to 180° on `phase`, and reads as -160° on a further leg.
+    for (sign, second) in [1.0, -1.0]
+        .into_iter()
+        .flat_map(|sign| [179.0, 180.0, 200.0].map(|second| (sign, second)))
+    {
+        let phases = [
+            ("phase", constant(sign * second)),
+            ("phase3", constant(sign * 200.0)),
+            ("phase4", constant(sign * 179.0)),
+            ("phase5", constant(sign * 180.0)),
+            ("phase6", constant(sign * 181.0)),
+        ];
+        let stop = 34.0;
+        let wave = simulate(&modulator(6, constant(100_000.0), &phases, stop), || false).unwrap();
+        check_leg(&wave, 0, 0.0, stop);
+        check_leg(&wave, 1, sign * second.min(180.0), stop);
+        check_leg(&wave, 2, sign * 200.0, stop);
+        check_leg(&wave, 3, sign * 179.0, stop);
+        check_leg(&wave, 4, sign * 180.0, stop);
+        check_leg(&wave, 5, sign * 181.0, stop);
+        check_complementary(&wave, 6);
+    }
+}
+
+#[test]
+fn further_legs_clip_at_360_degrees() {
+    for sign in [1.0, -1.0] {
+        let phases = [
+            ("phase", constant(sign * 90.0)),
+            ("phase3", constant(sign * 359.0)),
+            ("phase4", constant(sign * 360.0)),
+            ("phase5", constant(sign * 400.0)),
+        ];
+        let stop = 34.0;
+        let wave = simulate(&modulator(5, constant(100_000.0), &phases, stop), || false).unwrap();
+        check_leg(&wave, 1, sign * 90.0, stop);
+        check_leg(&wave, 2, sign * 359.0, stop);
+        // A full turn, and anything beyond it, lines the leg up with the first.
+        for leg in [0, 3, 4] {
+            check_leg(&wave, leg, 0.0, stop);
+        }
+        check_complementary(&wave, 5);
+    }
+}
+
+#[test]
+fn every_leg_latches_with_the_frequency_at_the_cycle_start() {
+    // The two-leg case above, with a third leg whose command is the same
+    // angle a full turn away. All three commands change at 3 µs and take
+    // effect together at the 10 µs cycle start.
+    for phase in [-90.0_f64, 90.0] {
+        let turn = phase.signum() * 360.0;
+        let phases = [
+            ("phase", step(3.0, phase, -phase)),
+            ("phase3", step(3.0, phase - turn, turn - phase)),
+        ];
+        let frequency = step(3.0, 100_000.0, 250_000.0);
+        let wave = simulate(&modulator(3, frequency, &phases, 16.0), || false).unwrap();
+        check_intervals(&wave, "PWM_gateA", &[(0.2, 5.0), (10.2, 12.5)]);
+        check_intervals(&wave, "PWM_gateB", &[(5.2, 10.0), (12.7, 15.0)]);
+        let early = [(0.2, 2.5), (7.7, 10.0), (11.45, 13.75)];
+        let late = [(2.7, 7.5), (10.2, 11.25)];
+        let (upper, lower): (&[_], &[_]) = if phase > 0.0 {
+            (&late, &early)
+        } else {
+            (&early, &late)
+        };
+        for (upper_gate, lower_gate) in [("PWM_gateC", "PWM_gateD"), ("PWM_gateE", "PWM_gateF")] {
+            check_intervals(&wave, upper_gate, upper);
+            check_intervals(&wave, lower_gate, lower);
+        }
+        check_complementary(&wave, 3);
+    }
+}
+
+#[test]
+fn a_request_reversed_during_dead_time_cancels_the_turn_on_of_every_leg() {
+    // The legs rise 0.1 µs before the cycle ends, so their turn-on is due
+    // 0.1 µs into the next cycle. That cycle latches +90° and requests them
+    // low at its start, which leaves no pulse of the upper gate around 10 µs.
+    let phases = [
+        ("phase", step(5.0, -3.6, 90.0)),
+        ("phase3", step(5.0, 356.4, -270.0)),
+    ];
+    let wave = simulate(&modulator(3, constant(100_000.0), &phases, 21.0), || false).unwrap();
+    for (upper, lower) in [("PWM_gateC", "PWM_gateD"), ("PWM_gateE", "PWM_gateF")] {
+        check_intervals(&wave, upper, &[(0.2, 4.9), (12.7, 17.5)]);
+        check_intervals(&wave, lower, &[(5.1, 9.9), (10.2, 12.5)]);
+    }
+    check_complementary(&wave, 3);
+}
+
+fn stored(document: &Document) -> Value {
+    serde_json::from_slice(&document.to_bytes()).unwrap()
+}
+
+fn edit(document: &Document, ops: Value) -> Result<Document, litzsim_core::circuit::Error> {
+    let ops: Vec<Operation> = serde_json::from_value(ops).unwrap();
+    apply(document, &document.revision(), &ops).map(|result| result.document)
+}
+
+fn set_legs(document: &Document, legs: Value) -> Result<Document, litzsim_core::circuit::Error> {
+    edit(
+        document,
+        json!([{"op": "setParameter", "id": "PWM", "key": "legs", "value": legs}]),
+    )
+}
+
+#[test]
+fn legs_set_the_terminals_and_a_file_without_them_keeps_two() {
+    // The file of the two-leg block: no `legs`, six terminals.
+    let two = timer(90.0);
+    assert!(
+        stored(&two)["parts"]["PWM"]["parameters"]
+            .get("legs")
+            .is_none()
+    );
+    let mut wired = stored(&two);
+    wired["nets"]["phase"] = json!(["PH.out", "PWM.phase", "PWM.phase3"]);
+    let error = Document::from_bytes(wired.to_string().as_bytes()).unwrap_err();
+    assert_eq!(error.message, "unknown terminal");
+    assert_eq!(error.target_id.as_deref(), Some("PWM.phase3"));
+
+    for legs in [json!(1), json!(7), json!(2.5), json!("3"), Value::Null] {
+        let error = set_legs(&two, legs.clone()).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("legs must be an integer from 2 to 6"),
+            "{legs}: {}",
+            error.message
+        );
+        let mut invalid = stored(&two);
+        invalid["parts"]["PWM"]["parameters"]["legs"] = legs;
+        assert!(Document::from_bytes(invalid.to_string().as_bytes()).is_err());
+    }
+
+    // Two more legs add a phase input and a gate pair each. The file keeps the count.
+    let four = set_legs(&two, json!(4)).unwrap();
+    assert_eq!(stored(&four)["parts"]["PWM"]["parameters"]["legs"], 4.0);
+    let error = simulate(&four, || false).unwrap_err();
+    assert!(error.message.contains("PWM.phase3"), "{}", error.message);
+    let four = edit(
+        &four,
+        json!([
+            {"op": "connect", "a": "PH.out", "b": "PWM.phase3"},
+            {"op": "connect", "a": "PH.out", "b": "PWM.phase4"}
+        ]),
+    )
+    .unwrap();
+    let wave = simulate(&four, || false).unwrap();
+    for gate in &GATES[..8] {
+        column(&wave, &format!("PWM_gate{gate}"));
+    }
+    let names = wave.channels().iter().map(|channel| channel.name.as_str());
+    assert_eq!(names.filter(|name| name.starts_with("PWM_gate")).count(), 8);
+
+    // A leg goes only after its terminals are free, and two legs leave the file as it was.
+    let error = set_legs(&four, json!(3)).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("Disconnect PWM.phase4 before removing this leg"),
+        "{}",
+        error.message
+    );
+    let back = edit(
+        &four,
+        json!([
+            {"op": "disconnect", "pin": "PWM.phase3"},
+            {"op": "disconnect", "pin": "PWM.phase4"},
+            {"op": "setParameter", "id": "PWM", "key": "legs", "value": 2}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(stored(&back), stored(&two));
+}
+
+#[test]
+fn a_v29_file_changes_only_its_version_number() {
+    let old = include_str!("../../../tests/fixtures/v29/clllc-current-loop.litzsim");
+    let (opened, version) = Document::from_bytes_with_version(old.as_bytes()).unwrap();
+    assert_eq!(version, Some(29));
+    let mut expected: Value = serde_json::from_str(old).unwrap();
+    expected["version"] = json!(30);
+    assert_eq!(stored(&opened), expected);
+    let (reopened, version) = Document::from_bytes_with_version(&opened.to_bytes()).unwrap();
+    assert_eq!(version, None);
+    assert_eq!(reopened, opened);
+}
+
+/// A dual active bridge between two DC sources, switched by one four-leg
+/// block without dead time: 13 µH in series, a 1:1 transformer, 120 kHz.
+/// `tau1` and `tau2` are the pulse widths of the bridge voltages and `phi` is
+/// the angle between their first falling edges, all in radians.
+fn dual_active_bridge(v1: f64, v2: f64, tau1: f64, tau2: f64, phi: f64) -> Document {
+    let mut parts = json!({
+        "V1": {"type": "dc", "parameters": {"voltage_V": v1}, "record": {"current": true}},
+        "V2": {"type": "dc", "parameters": {"voltage_V": v2}},
+        "G1": {"type": "ground", "parameters": {}},
+        "G2": {"type": "ground", "parameters": {}},
+        "L": {"type": "inductor", "parameters": {"inductance_H": 13e-6, "initialCurrent_A": 0}},
+        "T": {"type": "idealTransformer", "parameters": {"turnsRatio": 1}},
+        "F": constant(120_000.0),
+        // The second leg ends the primary pulse, the third starts the
+        // secondary pulse and the fourth ends it. The last angle passes 180°.
+        "P2": constant(tau1.to_degrees()),
+        "P3": constant((tau1 + phi - tau2).to_degrees()),
+        "P4": constant((tau1 + phi).to_degrees()),
+        "PWM": {"type": "phaseShiftPwm", "record": {"output": true}, "parameters": {
+            "deadTime_s": 0, "minFrequency_Hz": 50_000, "maxFrequency_Hz": 200_000, "legs": 4
+        }}
+    });
+    let mut nets = json!({
+        "p": ["V1.p"], "n": ["V1.n", "G1.ref"], "dcP": ["V2.p"], "dcN": ["V2.n", "G2.ref"],
+        "nA": ["L.p"], "pri": ["L.n", "T.p1"], "nB": ["T.n1"], "nC": ["T.p2"], "nD": ["T.n2"],
+        "f": ["F.out", "PWM.frequency"], "ph2": ["P2.out", "PWM.phase"],
+        "ph3": ["P3.out", "PWM.phase3"], "ph4": ["P4.out", "PWM.phase4"]
+    });
+    let legs = [
+        ("p", "n", "nA"),
+        ("p", "n", "nB"),
+        ("dcP", "dcN", "nC"),
+        ("dcP", "dcN", "nD"),
+    ];
+    for (leg, (high, low, mid)) in legs.into_iter().enumerate() {
+        for (side, (drain, source)) in [(high, mid), (mid, low)].into_iter().enumerate() {
+            let gate = GATES[2 * leg + side];
+            let id = format!("Q{gate}");
+            parts[&id] = json!({"type": "nmos", "parameters": {"onResistance_ohm": 0.001}});
+            for (net, pin) in [(drain, "d"), (source, "s")] {
+                let terminals = nets[net].as_array_mut().unwrap();
+                terminals.push(format!("{id}.{pin}").into());
+            }
+            nets[format!("g{gate}")] = json!([format!("{id}.g"), format!("PWM.gate{gate}")]);
+        }
+    }
+    let circuit = json!({
+        "version": 30, "layout": {},
+        "simulation": {"timeStep_s": 2e-8, "stopTime_s": 5e-4},
+        "parts": parts, "nets": nets
+    });
+    Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap()
+}
+
+/// The time-weighted mean over the last `cycles` cycles of gate A that end
+/// before the stop time.
+fn cycle_mean(wave: &Waveform, name: &str, cycles: usize) -> f64 {
+    let (value, gate) = (column(wave, name), column(wave, "PWM_gateA"));
+    let rows: Vec<_> = wave.rows().collect();
+    // The right-side row of each rising edge of gate A starts a cycle.
+    let starts: Vec<_> = (1..rows.len())
+        .filter(|&row| rows[row][gate] == 1.0 && rows[row - 1][gate] == 0.0)
+        .collect();
+    let (from, to) = (starts[starts.len() - 1 - cycles], starts[starts.len() - 1]);
+    let area: f64 = rows[from..=to]
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]) * (pair[0][value] + pair[1][value]) / 2.0)
+        .sum();
+    area / (rows[to][0] - rows[from][0])
+}
+
+#[test]
+fn four_legs_set_the_power_of_a_dual_active_bridge() {
+    // The mean input current of the lossless bridge at each operating point,
+    // from the piecewise-linear inductor current of the three angles.
+    for (v1, v2, tau1, tau2, phi, expected_a) in [
+        (250.0, 400.0, 2.83, 2.24, 0.54, 22.06),
+        (325.27, 370.0, 3.11, 2.81, 0.40, 16.79),
+    ] {
+        let wave = simulate(&dual_active_bridge(v1, v2, tau1, tau2, phi), || false).unwrap();
+        // A source records the current into its positive terminal.
+        let input_a = -cycle_mean(&wave, "V1_A", 30);
+        assert!(
+            (input_a - expected_a).abs() <= 0.005 * expected_a,
+            "{v1} V to {v2} V: {input_a} A, expected {expected_a} A"
+        );
+    }
 }

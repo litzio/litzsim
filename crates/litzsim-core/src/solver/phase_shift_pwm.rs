@@ -1,7 +1,7 @@
-//! Cycle-latched full-bridge gate requests for the finite-switch kernel.
+//! Cycle-latched gate requests of two to six 50% legs for the finite-switch kernel.
 
 use super::same_clock_time;
-use crate::circuit::{Error, Part};
+use crate::circuit::{Error, PHASE_SHIFT_GATES, Part, phase_shift::MAX_LEGS};
 
 const NEVER: f64 = f64::INFINITY;
 
@@ -37,6 +37,28 @@ impl Leg {
     }
 }
 
+/// The frequency and the phase of every leg after the first, read together
+/// at one cycle start. Phases beyond the block's legs are unused.
+pub(super) type Command = (f64, [f64; MAX_LEGS - 1]);
+
+/// The phase in [-180, 180] degrees that lays out a leg after the first. The
+/// second leg keeps the limit it had when the block had two legs. Further legs
+/// accept [-360, 360] and wrap onto that range, so a sum of shifts needs no
+/// folding outside the block.
+fn limited_phase(leg: usize, phase: f64) -> f64 {
+    if leg == 1 {
+        return phase.clamp(-180.0, 180.0);
+    }
+    let phase = phase.clamp(-360.0, 360.0);
+    if phase > 180.0 {
+        phase - 360.0
+    } else if phase < -180.0 {
+        phase + 360.0
+    } else {
+        phase
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PhaseShiftPwm {
     dead_time: f64,
@@ -44,20 +66,21 @@ pub(super) struct PhaseShiftPwm {
     max_frequency: f64,
     cycle: f64,
     // Each leg can have two request changes inside the leading leg's cycle.
-    edges: [[(f64, bool); 2]; 2],
-    legs: [Leg; 2],
+    edges: Vec<[(f64, bool); 2]>,
+    legs: Vec<Leg>,
 }
 
 impl PhaseShiftPwm {
     pub(super) fn new(part: &Part) -> Self {
         let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+        let legs = part.phase_shift_legs().expect("phase-shift PWM");
         Self {
             dead_time: number("deadTime_s"),
             min_frequency: number("minFrequency_Hz"),
             max_frequency: number("maxFrequency_Hz"),
             cycle: 0.0,
-            edges: [[(NEVER, false); 2]; 2],
-            legs: Default::default(),
+            edges: vec![[(NEVER, false); 2]; legs],
+            legs: vec![Leg::default(); legs],
         }
     }
 
@@ -78,11 +101,11 @@ impl PhaseShiftPwm {
         &mut self,
         id: &str,
         time: f64,
-        command: Option<[f64; 2]>,
+        command: Option<Command>,
         observed: Option<&mut super::CommandTrace<'_>>,
-    ) -> Result<[bool; 4], Error> {
-        let mut requests = [None; 2];
-        if let Some([frequency, phase]) = command {
+    ) -> Result<[bool; PHASE_SHIFT_GATES.len()], Error> {
+        let mut requests = [None; MAX_LEGS];
+        if let Some((frequency, phases)) = command {
             let start = self.cycle;
             let frequency = frequency.clamp(self.min_frequency, self.max_frequency);
             let period = frequency.recip();
@@ -93,32 +116,34 @@ impl PhaseShiftPwm {
                     format!("PWM period is below clock resolution at {time} s"),
                 ));
             }
-            let phase = phase.clamp(-180.0, 180.0);
             if let Some(trace) = observed {
                 match trace.pin.rsplit_once('.') {
                     Some((pwm, "frequency")) if pwm == id => trace.record(time, frequency),
-                    Some((pwm, "phase")) if pwm == id => trace.record(time, phase),
+                    Some((pwm, "phase")) if pwm == id => {
+                        trace.record(time, limited_phase(1, phases[0]));
+                    }
                     _ => {}
                 }
             }
-            let phase = phase / 360.0;
-            // Lay out each leg's square wave on [start, start + period).
-            // A negative phase starts in C-high and puts C's next rising
-            // edge near the end of this same cycle.
-            let (c_high, first, second) = if phase < 0.0 {
-                (true, 0.5 + phase, 1.0 + phase)
-            } else {
-                (false, phase, phase + 0.5)
-            };
             let edge_at = |fraction: f64| start + fraction * period;
-            requests = [Some(true), Some(c_high)];
-            self.edges = [
-                [(edge_at(0.5), false), (NEVER, false)],
-                [(edge_at(first), !c_high), (edge_at(second), c_high)],
-            ];
-            // Edges at the end belong to the next cycle's freshly latched command.
-            if same_clock_time(self.edges[1][1].0, self.cycle) {
-                self.edges[1][1].0 = NEVER;
+            requests[0] = Some(true);
+            self.edges[0] = [(edge_at(0.5), false), (NEVER, false)];
+            for (leg, edges) in self.edges.iter_mut().enumerate().skip(1) {
+                let phase = limited_phase(leg, phases[leg - 1]) / 360.0;
+                // Lay out each leg's square wave on [start, start + period).
+                // A negative phase starts with the leg high and puts its next
+                // rising edge near the end of this same cycle.
+                let (high, first, second) = if phase < 0.0 {
+                    (true, 0.5 + phase, 1.0 + phase)
+                } else {
+                    (false, phase, phase + 0.5)
+                };
+                requests[leg] = Some(high);
+                *edges = [(edge_at(first), !high), (edge_at(second), high)];
+                // Edges at the end belong to the next cycle's freshly latched command.
+                if same_clock_time(edges[1].0, self.cycle) {
+                    edges[1].0 = NEVER;
+                }
             }
         }
         for ((request, edges), leg) in requests.iter_mut().zip(&mut self.edges).zip(&mut self.legs)
@@ -133,8 +158,15 @@ impl PhaseShiftPwm {
                 leg.request(high, time, self.dead_time);
             }
         }
-        let [a, b] = self.legs[0].advance(time);
-        let [c, d] = self.legs[1].advance(time);
-        Ok([a, b, c, d])
+        let mut gates = [false; PHASE_SHIFT_GATES.len()];
+        for (leg, pair) in self.legs.iter_mut().zip(gates.chunks_exact_mut(2)) {
+            pair.copy_from_slice(&leg.advance(time));
+        }
+        Ok(gates)
+    }
+
+    /// The gates in terminal order, two for each leg.
+    pub(super) fn gate_count(&self) -> usize {
+        2 * self.legs.len()
     }
 }

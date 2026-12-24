@@ -179,7 +179,9 @@ impl PartDefinition {
             .chain(self.defaults.iter().copied().filter(move |&(key, _)| {
                 matches!(
                     (self.kind, key),
-                    (Sine, "phase_deg") | (SignalVoltage | SignalCurrent, "gain")
+                    (Sine, "phase_deg")
+                        | (SignalVoltage | SignalCurrent, "gain")
+                        | (PhaseShiftPwm, super::phase_shift::LEGS)
                 )
             }))
     }
@@ -202,7 +204,11 @@ impl PartDefinition {
 pub(super) const DEFAULT_CLOCK: (u32, u32) = (100_000, 0);
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
-pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gateD"];
+/// Two complementary gates for each leg, up to the largest leg count.
+pub(crate) const PHASE_SHIFT_GATES: [&str; 12] = [
+    "gateA", "gateB", "gateC", "gateD", "gateE", "gateF", "gateG", "gateH", "gateI", "gateJ",
+    "gateK", "gateL",
+];
 #[cfg(test)]
 pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
 pub(crate) const PORT_SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
@@ -281,6 +287,8 @@ define_part_terminals! {
         ),
         Pwm("pwm", "PWM") => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
         DutyPwm("dutyPwm", "PWM") => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        // The terminals of two legs. `Part::pins` adds a phase input and a gate
+        // pair for each further leg.
         PhaseShiftPwm("phaseShiftPwm", "PSPWM") => (
             &[
                 "frequency",
@@ -294,6 +302,7 @@ define_part_terminals! {
                 ("minFrequency_Hz", 50_000.0),
                 ("maxFrequency_Hz", 200_000.0),
                 ("deadTime_s", 0.0),
+                (super::phase_shift::LEGS, 2.0),
             ],
         ),
         DigitalPwm("digitalPwm", "DPWM") => (

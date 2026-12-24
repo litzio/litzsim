@@ -320,6 +320,10 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
             "dqToAlphaBeta.theta rad",
             "phaseShiftPwm.frequency Hz",
             "phaseShiftPwm.phase deg",
+            "phaseShiftPwm.phase3 deg",
+            "phaseShiftPwm.phase4 deg",
+            "phaseShiftPwm.phase5 deg",
+            "phaseShiftPwm.phase6 deg",
             "sin.in rad",
             "sine.theta rad",
             "variableResistor.r ohm",
@@ -688,7 +692,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 29",
+            "Circuit files are saved as version 30",
         ),
         (
             &["apply", "--help"],
@@ -895,7 +899,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 29);
+    assert_eq!(reopened["document"]["version"], 30);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -947,7 +951,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 29);
+    assert_eq!(reopened["document"]["version"], 30);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1621,7 +1625,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 29);
+        assert_eq!(saved["version"], 30);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -2060,7 +2064,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
     // v26 wrote "inf" for a missing limit. The other limit stops at zero.
     let no_limit = include_str!("../../../tests/fixtures/v26/integrator-no-limit.litzsim");
-    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 29", 1);
+    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 30", 1);
     for (version, old, current) in [
         (
             17,
@@ -2133,6 +2137,12 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v28/synchronous-buck.litzsim").as_slice(),
             include_bytes!("../../../examples/synchronous-buck.litzsim").as_slice(),
         ),
+        // A phase-shift PWM without legs keeps its two legs.
+        (
+            29,
+            include_bytes!("../../../tests/fixtures/v29/clllc-current-loop.litzsim").as_slice(),
+            include_bytes!("../../../examples/clllc-current-loop.litzsim").as_slice(),
+        ),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
@@ -2186,7 +2196,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
         let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 29);
+        assert_eq!(opened["document"]["version"], 30);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -2213,7 +2223,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 29);
+        assert_eq!(saved["document"]["version"], 30);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -3016,7 +3026,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
         r#""version": 19"#,
-        r#""version": 29"#,
+        r#""version": 30"#,
         1,
     );
     let buck = source.as_bytes();
@@ -3095,7 +3105,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 29);
+    assert_eq!(stored["document"]["version"], 30);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(stored["document"]["parts"]["L1"]["showValue"], false);
     assert!(stored["document"]["parts"]["R1"].get("showValue").is_none());

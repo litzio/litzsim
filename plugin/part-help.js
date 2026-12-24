@@ -21,6 +21,9 @@ const UPDATES_SEPARATELY = "갱신 시점을 따로 정하면 갱신할 때만 �
 // One line for in1, in2 and so on: the settings decide how many there are.
 const NUMBERED = "in1, in2, …";
 const DEGREES = "도(°)로 된 각도는 π/180을 곱해 넣으세요.";
+// One line each for the phase inputs and the gates of the legs after the second. The line says from which leg.
+const FURTHER_PHASES = "phase3, …";
+const FURTHER_GATES = "gateE, …";
 
 // The core records every two-terminal part as the voltage from p to n and the current entering p.
 const POLARITY = "전압은 n을 기준으로 한 p의 값이고, 전류는 p에서 n으로 흐를 때 양수입니다.";
@@ -445,15 +448,17 @@ export const PART_HELP = {
     guide: "docs/guide/digital-pwm.md#디지털-pwm",
   },
   phaseShiftPwm: {
-    summary: "주파수와 위상 지령으로 두 레그의 게이트 신호를 만듭니다. 각 레그는 듀티 50%로 켜고 끕니다.",
-    formula: [["C·D가 A·B보다 늦는 시간", String.raw`\dfrac{\mathrm{phase}}{360}\times\dfrac{1}{\mathrm{frequency}}`]],
+    summary: "주파수와 위상 지령으로 레그 2~6개의 게이트 신호를 만듭니다. 각 레그는 듀티 50%로 켜고 끕니다.",
+    formula: [["레그가 첫째 레그(A·B)보다 늦는 시간", String.raw`\dfrac{\mathrm{phase}}{360}\times\dfrac{1}{\mathrm{frequency}}`]],
     pins: {
-      frequency: "스위칭 주파수", phase: "A·B 기준 C·D의 위상 지연",
+      frequency: "스위칭 주파수", phase: "A·B 기준 C·D의 위상 지연", [FURTHER_PHASES]: "셋째 레그부터의 위상 지연",
       gateA: "첫째 레그", gateB: "첫째 레그의 반대쪽", gateC: "둘째 레그", gateD: "둘째 레그의 반대쪽",
+      [FURTHER_GATES]: "셋째 레그부터의 게이트 쌍",
     },
     notes: [
-      "+90°이면 C·D가 ¼주기 늦고, −90°이면 ¼주기 앞섭니다.",
-      "지령은 A·B 주기가 시작될 때 읽고, 최소·최대 주파수와 ±180°로 제한한 값을 식에 씁니다.",
+      "+90°이면 그 레그가 ¼주기 늦고, −90°이면 ¼주기 앞섭니다.",
+      "레그 수를 늘리면 레그마다 위상 입력과 게이트 한 쌍이 생깁니다. 줄이려면 없어질 단자의 연결을 먼저 끊으세요.",
+      "지령은 A·B 주기가 시작될 때 함께 읽습니다. 주파수는 최소·최대 주파수로, phase는 ±180°로 제한합니다. phase3부터는 ±360°까지 받아, 270°가 −90°와 같습니다.",
       "데드타임 동안 한 레그의 두 게이트가 모두 꺼져, 켜진 시간이 50%보다 짧아집니다.",
       "게이트 출력은 NMOS의 g와 NOT에만 연결합니다.",
     ],
@@ -494,13 +499,23 @@ const PIN_GROUPS = {
 const PIN_CONDITIONS = {
   "zeroSequence is on": `${CHOICES.zeroSequence[0]}를 표시할 때`,
   "thetaOutput is zeroToTwoPi or minusPiToPi": `${CHOICES.thetaOutput[0]}을 표시할 때`,
+  ...Object.fromEntries([3, 4, 5].map(legs => [`legs is ${legs} or more`, `레그 수가 ${legs} 이상일 때`])),
+  "legs is 6": "레그 수가 6일 때",
 };
+
+// A help that names one of these lines shows it in place of the run of terminals: [line, the first terminal, the rest].
+const SERIES = [
+  [NUMBERED, "in1", /^in([2-9]|\d{2,})$/], [FURTHER_PHASES, "phase3", /^phase[4-6]$/], [FURTHER_GATES, "gateE", /^gate[F-L]$/],
+];
 
 /** The core's terminals of one part with their meaning, grouped by kind. Empty groups are left out. */
 export function helpPins(help, info) {
-  const numbered = Object.hasOwn(help.pins, NUMBERED);
-  const listed = info.pins.filter(pin => !numbered || !/^in([2-9]|\d{2,})$/.test(pin.name))
-    .map(pin => numbered && pin.name === "in1" ? { ...pin, name: NUMBERED } : pin);
+  const series = SERIES.filter(([line]) => Object.hasOwn(help.pins, line));
+  const listed = info.pins.filter(pin => !series.some(([, , rest]) => rest.test(pin.name)))
+    .map(pin => {
+      const line = series.find(([, first]) => first === pin.name)?.[0];
+      return line ? { ...pin, name: line, enabledWhen: undefined } : pin;
+    });
   return Object.entries(PIN_GROUPS).map(([kind, label]) => [label, listed.filter(pin => pin.kind === kind)
     .map(({ name, unit, enabledWhen }) => ({
       name, unit: UNIT_LABELS[unit] ?? unit, text: help.pins[name],
