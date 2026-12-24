@@ -21,6 +21,8 @@ env:
   # Pull requests and main build the fast `ci` profile and continue from the build that main saved.
   # Merge queue entries and release tags build plain release from scratch.
   CI_PROFILE: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && 'ci' || 'release' }}
+  # Cargo ignores a profile's `incremental` while `CI` is set, so the same condition asks for it here.
+  CARGO_INCREMENTAL: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && '1' || '0' }}
 
 jobs:
   test:

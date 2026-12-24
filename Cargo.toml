@@ -19,10 +19,10 @@ lto = "fat"
 codegen-units = 1
 
 # Fast checks for pull requests. The solver and the libraries build as in release.
-# Tests, CLI and xtask skip optimization, and builds continue from the previous one.
+# Tests, CLI and xtask skip optimization. CI continues from the previous build
+# through CARGO_INCREMENTAL, because Cargo ignores `incremental` here while `CI` is set.
 [profile.ci]
 inherits = "release"
-incremental = true
 [profile.ci.package.litzsim-core-tests]
 opt-level = 0
 [profile.ci.package.litzsim]
