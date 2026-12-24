@@ -7,7 +7,7 @@
 저장소 루트에서 실행한다.
 
 ```powershell
-cargo test -p litzsim-core --release --test finite_switch default_kernel_finishes_every_example -- --exact
+cargo test -p litzsim-core-tests --release --test suite finite_switch::default_kernel_finishes_every_example -- --exact
 ```
 
 예전 벅·동기 벅·2상 인터리브 벅·다이오드 브리지의 측정값을 재현할 때는 [고정 회로](../../../tests/fixtures/solver/)에서 같은 이름의 파일을 사용한다. [부하 스윕 시안](../../spikes/2026-12-14-sweep-mockups.md)의 `batch` 명령에는 [10 kHz 벅](../../../tests/fixtures/solver/buck.litzsim) 사본을 쓴다.
@@ -19,7 +19,7 @@ cargo test -p litzsim-core --release --test finite_switch default_kernel_finishe
 ## 기록한 PSIM 결과와 자동 대조
 
 ```powershell
-cargo test -p litzsim-core --release --test psim_reference
+cargo test -p litzsim-core-tests --release --test suite psim_reference::
 ```
 
 [시험](../../../crates/litzsim-core/tests/psim_reference.rs)은 PSIM을 실행하지 않고 [PSIM 2026.1 고정 자료](../../../crates/litzsim-core/tests/psim_reference/reference.json)와 비교한다. 예제 갱신 환경 변수는 이 자료에 적용되지 않는다. 회로별로 해석 간격과 종료 시각을 확인하고 평균·RMS·절대 피크 차이 1%, 리플 차이 5%를 적용한다. PSIM 평균의 절댓값이 PSIM RMS의 1% 미만이면 평균 차이를 PSIM RMS로 나눈다.

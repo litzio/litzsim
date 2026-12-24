@@ -90,7 +90,8 @@ impl Case {
 #[test]
 fn recorded_psim_observables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let data = fs::read("tests/psim_reference/reference.json").unwrap();
+    let data =
+        fs::read(root.join("crates/litzsim-core/tests/psim_reference/reference.json")).unwrap();
     let cases: [Case; 4] = serde_json::from_slice(&data).unwrap();
     for case in cases {
         let file = &case.circuit;

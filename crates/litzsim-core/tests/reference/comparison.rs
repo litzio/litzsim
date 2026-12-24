@@ -137,7 +137,7 @@ fn trace(wave: &Waveform, supply: f64) -> Trace {
 }
 
 fn assert_observation_window(run: &Trace, stop: f64) {
-    crate::acceptance::assert_window(run.samples.iter().map(|row| row[0]), stop);
+    crate::reference_solver::acceptance::assert_window(run.samples.iter().map(|row| row[0]), stop);
 }
 
 #[test]

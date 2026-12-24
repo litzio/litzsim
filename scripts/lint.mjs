@@ -3,6 +3,7 @@ import { globSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 
 const core = 'crates/litzsim-core/src/';
+const tests = 'crates/litzsim-core/tests/';
 const baseline = 'scripts/lint-counts.json';
 const read = file => readFileSync(file, 'utf8');
 const hints = {
@@ -14,6 +15,7 @@ const hints = {
   node: 'Node 작업은 plugin/host.mjs에 두고 adapter.call을 사용하세요.',
   litzio: 'plugin/screen.jsx의 adapter를 거쳐 call, pickCircuit, openCircuit을 사용하세요.',
   dependency: 'circuit/facts.rs의 공통 조회를 쓰거나 호출자가 필요한 값을 넘기세요.',
+  suite: tests + 'suite.rs에 #[path]와 mod 두 줄을 추가하세요. 목록에 없는 시험 파일은 실행되지 않습니다.',
 };
 
 const input = /^crates\/litzsim-core\/src\/circuit\/(file|mod|migration|library|subcircuit|connections|variables)\.rs$/;
@@ -168,6 +170,15 @@ export function dependencies(file, source, report) {
   }
 }
 
+// Cargo builds only suite.rs from this folder, so a file missing there would stop running unnoticed.
+export function suite(files, source, report) {
+  const listed = new Set(Array.from(source.matchAll(/^#\[path = "(.+)"\]\r?\nmod \w+;/gm), m => m[1]));
+  for (const file of files) {
+    const name = file.slice(tests.length);
+    if (name !== 'suite.rs' && !listed.has(name)) report(file, 'suite');
+  }
+}
+
 export function compare(expected, actual) {
   const errors = [];
   for (const file of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
@@ -198,6 +209,7 @@ export function collect() {
     screen(file.replaceAll('\\', '/'), read(file), report);
   }
   for (const file of globSync(core + '**/*.rs')) dependencies(file.replaceAll('\\', '/'), read(file), report);
+  suite(globSync(tests + '*.rs').map(file => file.replaceAll('\\', '/')), read(tests + 'suite.rs'), report);
   return actual;
 }
 

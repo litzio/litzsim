@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/litzsim-core", "crates/litzsim", "xtask"]
+members = ["crates/litzsim-core", "crates/litzsim-core-tests", "crates/litzsim", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -17,3 +17,15 @@ sha2 = "0.10"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# Fast checks for pull requests. The solver and the libraries build as in release.
+# Tests, CLI and xtask skip optimization, and builds continue from the previous one.
+[profile.ci]
+inherits = "release"
+incremental = true
+[profile.ci.package.litzsim-core-tests]
+opt-level = 0
+[profile.ci.package.litzsim]
+opt-level = 0
+[profile.ci.package.xtask]
+opt-level = 0

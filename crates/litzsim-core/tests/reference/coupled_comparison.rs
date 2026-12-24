@@ -1,8 +1,8 @@
 //! Coupled-winding comparisons on the default kernel. The circuits are the
 //! stage-5 fixtures saved as files.
-use crate::acceptance::{assert_window, passes, roundoff};
-use crate::reference::{advance, coupled::*};
-use crate::stage5::Fixture;
+use crate::reference_solver::acceptance::{assert_window, passes, roundoff};
+use crate::reference_solver::reference::{advance, coupled::*};
+use crate::reference_solver::stage5::Fixture;
 use litzsim_core::{
     circuit::{
         Document,

@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 fn fixture(name: &str) -> Value {
-    let path = format!("{}/tests/subcircuits/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../litzsim-core/tests/subcircuits/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 

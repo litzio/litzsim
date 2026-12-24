@@ -93,7 +93,7 @@ PLECS는 사건의 왼쪽 행을 명목 시각보다 최대 약 0.3 fs 앞에, �
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
-cargo test --release -p litzsim-core --test digital_pwm
+cargo test --release -p litzsim-core-tests --test suite digital_pwm::
 cargo build --release --locked -p litzsim
 python -B tools/verify/plecs/run_digital_pwm.py --cli target/release/litzsim.exe --work <빈 폴더> --report <보고서.json>
 ```

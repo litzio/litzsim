@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { clippy, compare, dependencies, screen } from './lint.mjs';
+import { clippy, compare, dependencies, screen, suite } from './lint.mjs';
 
 function rules(scan, file, source) {
   const result = [];
@@ -96,4 +96,15 @@ test('counts cannot move to another file or leave room after a reduction', () =>
   assert.match(higher, /new.js:2.*useEffect.*0 → 1.*watchCircuitRevision/);
   assert.match(compare(expected, {})[0], /2 → 0.*삭제/);
   assert.deepEqual(compare({ 'old.js': { 'lifecycle/useEffect': 1 } }, { 'old.js': actual['old.js'] }), []);
+});
+
+test('a core test file missing from suite.rs is reported, a commented entry does not count', () => {
+  const folder = 'crates/litzsim-core/tests/';
+  const files = ['solver.rs', 'step.rs', 'divide.rs', 'suite.rs'].map(name => folder + name);
+  const source = '#[path = "solver.rs"]\r\nmod solver;\n// #[path = "step.rs"]\n// mod step;\n';
+  const actual = {};
+  suite(files, source, (file, rule) => ((actual[file] ??= {})[rule] ??= []).push(undefined));
+  assert.deepEqual(Object.keys(actual), [folder + 'step.rs', folder + 'divide.rs']);
+  assert.match(compare({}, actual)[0], /step\.rs \[suite\] 0 → 1.*suite\.rs에/);
+  assert.deepEqual(rules(suite, files.slice(0, 1), source), []);
 });

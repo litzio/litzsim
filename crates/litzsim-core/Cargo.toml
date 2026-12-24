@@ -3,12 +3,11 @@ name = "litzsim-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# The integration tests in tests/ are built by litzsim-core-tests.
+autotests = false
 
 [dependencies]
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-
-[features]
-reference-comparison = []
