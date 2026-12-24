@@ -171,6 +171,11 @@ export function dependencies(file, source, report) {
 }
 
 // Cargo builds only suite.rs from this folder, so a file missing there would stop running unnoticed.
+// On its own Cargo would find both tests/<name>.rs and tests/<name>/main.rs.
+export function suiteFiles(cwd) {
+  return globSync([tests + '*.rs', tests + '*/main.rs'], { cwd }).map(file => file.replaceAll('\\', '/'));
+}
+
 export function suite(files, source, report) {
   const listed = new Set(Array.from(source.matchAll(/^#\[path = "(.+)"\]\r?\nmod \w+;/gm), m => m[1]));
   for (const file of files) {
@@ -209,7 +214,7 @@ export function collect() {
     screen(file.replaceAll('\\', '/'), read(file), report);
   }
   for (const file of globSync(core + '**/*.rs')) dependencies(file.replaceAll('\\', '/'), read(file), report);
-  suite(globSync(tests + '*.rs').map(file => file.replaceAll('\\', '/')), read(tests + 'suite.rs'), report);
+  suite(suiteFiles(), read(tests + 'suite.rs'), report);
   return actual;
 }
 
