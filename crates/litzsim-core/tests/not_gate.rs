@@ -5,15 +5,15 @@ use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnin
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
-const PERIOD: f64 = 1e-5;
-const VDC: f64 = 10.0;
-const MIDPOINT_LOAD_OHMS: f64 = 10.0;
-const SWITCH_ON_OHMS: f64 = 10e-6;
-const SWITCH_OFF_OHMS: f64 = 10e6;
+pub(super) const PERIOD: f64 = 1e-5;
+pub(super) const VDC: f64 = 10.0;
+pub(super) const MIDPOINT_LOAD_OHMS: f64 = 10.0;
+pub(super) const SWITCH_ON_OHMS: f64 = 10e-6;
+pub(super) const SWITCH_OFF_OHMS: f64 = 10e6;
 /// The comparator edge tolerance of tests/analog_control.rs.
-const EDGE_TOLERANCE: f64 = 1e-12;
+pub(super) const EDGE_TOLERANCE: f64 = 1e-12;
 
-fn document(value: &Value) -> Document {
+pub(super) fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
 
@@ -23,9 +23,9 @@ use wave::column;
 /// A half-bridge whose midpoint returns through a resistor to VDC / 2.
 /// Both switches on would short the supply; both off leaves the midpoint at
 /// VDC / 2, so either error shows in the recorded switch voltages.
-fn bridge(control: Value, nets: Value) -> Value {
+pub(super) fn bridge(control: Value, nets: Value) -> Value {
     let mut value = json!({
-        "version": 30,
+        "version": 31,
         "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
         "parts": {
             "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},
@@ -52,7 +52,7 @@ fn bridge(control: Value, nets: Value) -> Value {
     value
 }
 
-fn comparator_bridge(command: Value, carrier: Value) -> Value {
+pub(super) fn comparator_bridge(command: Value, carrier: Value) -> Value {
     bridge(
         json!({
             "CMD": command,
@@ -69,18 +69,18 @@ fn comparator_bridge(command: Value, carrier: Value) -> Value {
     )
 }
 
-fn carrier(sawtooth: bool) -> Value {
+pub(super) fn carrier(sawtooth: bool) -> Value {
     json!({"type": "carrier", "parameters": {
         "waveform": u8::from(sawtooth), "frequency_Hz": 1.0 / PERIOD,
         "amplitude_pp": 1, "offset": 0.5, "phase_deg": 0
     }})
 }
 
-fn constant(value: f64) -> Value {
+pub(super) fn constant(value: f64) -> Value {
     json!({"type": "constant", "parameters": {"value": value}})
 }
 
-fn edges(wave: &Waveform, channel: usize) -> Vec<(f64, f64)> {
+pub(super) fn edges(wave: &Waveform, channel: usize) -> Vec<(f64, f64)> {
     let mut rows = wave.rows();
     let mut previous = rows.next().unwrap().to_vec();
     let mut edges = Vec::new();
@@ -136,7 +136,7 @@ fn json(value: impl serde::Serialize) -> Value {
 
 /// Recording every step or every microsecond keeps the events, diagnostics
 /// and the samples on the coarser grid.
-fn assert_stride_invariant(value: &Value) {
+pub(super) fn assert_stride_invariant(value: &Value) {
     let mut coarse = value.clone();
     coarse["simulation"]["outputStep_s"] = json!(PERIOD / 10.0);
     let run = |value: &Value| simulate_with_details(&document(value), |_| false).unwrap();
@@ -170,7 +170,7 @@ fn one_comparator_and_a_not_switch_both_bridge_gates_together() {
     assert_stride_invariant(&value);
 }
 
-fn comparator_tie_cases() -> [(Value, bool); 8] {
+pub(super) fn comparator_tie_cases() -> [(Value, bool); 8] {
     let ramp = json!({"type": "ramp", "parameters": {
         "startTime_s": 0, "slope_per_s": 1.0 / (5.0 * PERIOD), "finalValue": 1
     }});
@@ -222,7 +222,7 @@ fn command_step_at_a_sawtooth_reset_switches_both_gates_together() {
     assert_stride_invariant(&value);
 }
 
-fn switching_chain_cases() -> [(Value, &'static str, &'static str, usize); 3] {
+pub(super) fn switching_chain_cases() -> [(Value, &'static str, &'static str, usize); 3] {
     let pwm = bridge(
         json!({
             "PWM": {"type": "pwm", "parameters": {"frequency_Hz": 1.0 / PERIOD, "duty": 0.3},
@@ -272,7 +272,7 @@ fn pwm_digital_pwm_and_not_chains_switch_both_gates_together() {
 
 /// A sensor-dependent gate is open for the initial sensor read, and so is
 /// its NOT. The midpoint then reads VDC / 2 through the load.
-fn initial_gate_cases() -> [(Value, &'static str); 2] {
+pub(super) fn initial_gate_cases() -> [(Value, &'static str); 2] {
     let mut comparator = bridge(
         json!({
             "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
@@ -325,7 +325,7 @@ fn sensor_dependent_inverted_gates_stay_open_for_the_initial_read() {
 /// open too for the first SOC. The sensed midpoint is then VDC / 2 through
 /// the load, and the first sample and applied duty are 0.1 * 5 V = 0.5. The
 /// same loop with the low side on `gateB` (no dead time) is the reference.
-fn digital_pwm_soc_fixture(low: &str, method: &str) -> Value {
+pub(super) fn digital_pwm_soc_fixture(low: &str, method: &str) -> Value {
     let mut value = bridge(
         json!({
             "VS": {"type": "voltageSensor", "parameters": {"gain": 0.1}},

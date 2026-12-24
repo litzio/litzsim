@@ -37,6 +37,14 @@ const PORT_PLACE = `포트의 이름이 블록의 단자 이름이 됩니다. ${
 
 const aligned = (...lines) => String.raw`\begin{aligned}${lines.join(String.raw`\\`)}\end{aligned}`;
 
+const LOGIC_GUIDE = `${CONTROL_GUIDE}#and-or-xor-게이트`;
+const LOGIC_NOTES = [
+  "입력은 2~8개이며 속성의 입력 개수로 정합니다.",
+  "출력은 입력이 바뀌는 순간 함께 바뀝니다. 데드타임을 만들지 않으며, PWM이 넣은 데드타임은 그대로 지나갑니다.",
+  "NMOS의 g를 구동하려면 PWM이나 비교기의 출력, 디지털·위상천이 PWM의 게이트, 상수만 입력하세요. 사이에 NOT이나 다른 논리 게이트가 있어도 됩니다.",
+  "디지털 PWM이나 위상천이 PWM의 게이트를 입력하면 출력은 NMOS의 g와 NOT·AND·OR·XOR에만 연결합니다.",
+];
+
 export const PART_HELP = {
   dc: {
     summary: "일정한 전압을 내는 전원입니다.",
@@ -441,9 +449,9 @@ export const PART_HELP = {
     pins: { duty: "듀티 지령 (0 ~ 1로 제한)", gateA: "카운터 0을 중심으로 켜는 게이트", gateB: "gateA의 반대쪽" },
     notes: [
       "여러 일이 같은 시각에 겹치면 SOC → ISR → 섀도 로드 → 게이트 순서로 처리합니다.",
-      "duty 경로에는 이 PWM의 SOC를 따르는 샘플러, 이 PWM의 ISR을 따르는 PI, 상수 지령과 이들을 잇는 연산·좌표 변환·리미터·NOT만 쓸 수 있습니다.",
+      "duty 경로에는 이 PWM의 SOC를 따르는 샘플러, 이 PWM의 ISR을 따르는 PI, 상수 지령과 이들을 잇는 연산·좌표 변환·리미터·논리 게이트만 쓸 수 있습니다.",
       "게이트는 바로 끄고, 반대쪽은 데드타임 뒤에 켭니다. 그 사이에는 둘 다 꺼집니다.",
-      "게이트 출력은 NMOS의 g와 NOT에만 연결합니다.",
+      "게이트 출력은 NMOS의 g와 NOT·AND·OR·XOR에만 연결합니다.",
     ],
     guide: "docs/guide/digital-pwm.md#디지털-pwm",
   },
@@ -460,7 +468,7 @@ export const PART_HELP = {
       "레그 수를 늘리면 레그마다 위상 입력과 게이트 한 쌍이 생깁니다. 줄이려면 없어질 단자의 연결을 먼저 끊으세요.",
       "지령은 A·B 주기가 시작될 때 함께 읽습니다. 주파수는 최소·최대 주파수로, phase는 ±180°로 제한합니다. phase3부터는 ±360°까지 받아, 270°가 −90°와 같습니다.",
       "데드타임 동안 한 레그의 두 게이트가 모두 꺼져, 켜진 시간이 50%보다 짧아집니다.",
-      "게이트 출력은 NMOS의 g와 NOT에만 연결합니다.",
+      "게이트 출력은 NMOS의 g와 NOT·AND·OR·XOR에만 연결합니다.",
     ],
     guide: `${CONTROL_GUIDE}#가변-주파수위상천이-pwm`,
   },
@@ -481,9 +489,27 @@ export const PART_HELP = {
     notes: [
       "음수나 아주 작은 값도 0이 아니므로 0을 출력합니다.",
       "NMOS의 g를 구동하려면 PWM이나 비교기의 출력을 입력하세요. NOT을 여러 개 이어도 됩니다.",
-      "디지털 PWM이나 위상천이 PWM의 게이트를 뒤집은 출력은 NMOS의 g와 다른 NOT에만 연결합니다.",
+      "디지털 PWM이나 위상천이 PWM의 게이트를 뒤집은 출력은 NMOS의 g와 NOT·AND·OR·XOR에만 연결합니다.",
     ],
     guide: `${CONTROL_GUIDE}#not-게이트`,
+  },
+  and: {
+    summary: "모든 입력이 0이 아니면 1, 하나라도 0이면 0을 출력합니다.",
+    pins: { [NUMBERED]: "참·거짓으로 볼 신호", out: "논리값 (0 또는 1)" },
+    notes: LOGIC_NOTES,
+    guide: LOGIC_GUIDE,
+  },
+  or: {
+    summary: "0이 아닌 입력이 하나라도 있으면 1, 모두 0이면 0을 출력합니다.",
+    pins: { [NUMBERED]: "참·거짓으로 볼 신호", out: "논리값 (0 또는 1)" },
+    notes: LOGIC_NOTES,
+    guide: LOGIC_GUIDE,
+  },
+  xor: {
+    summary: "0이 아닌 입력이 홀수 개이면 1, 짝수 개이면 0을 출력합니다.",
+    pins: { [NUMBERED]: "참·거짓으로 볼 신호", out: "논리값 (0 또는 1)" },
+    notes: LOGIC_NOTES,
+    guide: LOGIC_GUIDE,
   },
 };
 

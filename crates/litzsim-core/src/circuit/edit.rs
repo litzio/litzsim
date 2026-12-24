@@ -1925,9 +1925,9 @@ impl Circuit {
                         self.shrink_inputs(id, before, after)?;
                     }
                     value.clone()
-                } else if let Some(before) = part.math_input_count() {
+                } else if let Some(before) = part.input_count() {
                     if key == super::math_block::INPUT_COUNT {
-                        let after = super::math_block::input_count(id, Some(value))?;
+                        let after = super::math_block::input_count(part.kind(), id, Some(value))?;
                         self.shrink_inputs(id, before, after)?;
                         Value::from(after as f64)
                     } else {

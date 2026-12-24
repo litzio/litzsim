@@ -1,21 +1,37 @@
-use super::Error;
 use super::expression::{Expression, Problem, ScalarProgram, ScalarSlot, Term};
 use super::variables::parameter_path;
+use super::{Error, PartKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 pub(super) const INPUT_COUNT: &str = "inputCount";
 pub(super) const EXPRESSION: &str = "expression";
-const MAX_INPUTS: usize = 10;
 
-pub(super) fn input_count(id: &str, value: Option<&Value>) -> Result<usize, Error> {
+/// The allowed `inputCount` of the blocks that number their inputs with it.
+pub(super) fn input_range(kind: PartKind) -> Option<RangeInclusive<usize>> {
+    match kind {
+        PartKind::MathFunction => Some(1..=10),
+        PartKind::And | PartKind::Or | PartKind::Xor => Some(2..=8),
+        _ => None,
+    }
+}
+
+pub(super) fn input_count(kind: PartKind, id: &str, value: Option<&Value>) -> Result<usize, Error> {
+    let range = input_range(kind).expect("a block with inputCount");
     let count = value
         .and_then(Value::as_f64)
-        .filter(|&count| (1.0..=MAX_INPUTS as f64).contains(&count) && count.fract() == 0.0);
-    count.map(|count| count as usize).ok_or_else(|| {
+        .filter(|count| count.fract() == 0.0 && *count >= 0.0)
+        .map(|count| count as usize)
+        .filter(|count| range.contains(count));
+    count.ok_or_else(|| {
         Error::invalid(
             id,
-            format!("inputCount must be an integer from 1 to {MAX_INPUTS}"),
+            format!(
+                "inputCount must be an integer from {} to {}",
+                range.start(),
+                range.end()
+            ),
         )
         .at("domain", parameter_path(id, INPUT_COUNT))
     })
@@ -44,6 +60,18 @@ fn input_number(name: &str) -> Option<usize> {
     Some(digits.parse().unwrap_or(usize::MAX))
 }
 
+/// A logic block has no parameter other than its number of inputs.
+pub(super) fn validate_logic(
+    kind: PartKind,
+    id: &str,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<(), Error> {
+    if let Some(key) = parameters.keys().find(|key| key.as_str() != INPUT_COUNT) {
+        return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+    }
+    input_count(kind, id, parameters.get(INPUT_COUNT)).map(drop)
+}
+
 pub(super) fn validate_parameters<'a>(
     id: &str,
     parameters: &'a BTreeMap<String, Value>,
@@ -54,7 +82,7 @@ pub(super) fn validate_parameters<'a>(
     {
         return Err(Error::invalid(id, format!("unknown parameter: {key}")));
     }
-    let count = input_count(id, parameters.get(INPUT_COUNT))?;
+    let count = input_count(PartKind::MathFunction, id, parameters.get(INPUT_COUNT))?;
     let source = parameters
         .get(EXPRESSION)
         .and_then(Value::as_str)

@@ -324,7 +324,7 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 #[test]
 fn product_slots_and_operator_marks_follow_the_inputs() {
     let mut circuit = json!({
-        "version": 30, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 31, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"MUL": {"type": "multiply", "parameters": {}}},
         "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
     });
@@ -668,7 +668,7 @@ fn every_library_symbol_keeps_the_design_rules() {
 #[test]
 fn wires_never_run_over_transformer_leads() {
     let mut circuit = json!({
-        "version": 30, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 31, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"T": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}}},
         "nets": {}, "layout": {}
     });
@@ -975,7 +975,7 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
 fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
     let wires = |parts: Value, places: Value, terminals: Value| {
         let fixture = json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         });
         let document = document(&fixture);
@@ -1063,7 +1063,7 @@ fn a_rail_never_costs_a_net_that_the_narrower_passes_connect() {
             })
             .collect();
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": nets, "layout": places
         }));
         let result = layout(&document);
@@ -1115,7 +1115,7 @@ fn a_long_power_net_grows_no_extra_rail_candidate() {
             terminals.push(json!(format!("C{i}.n")));
         }
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         }));
         routing::RAIL_CANDIDATES.set(0);
@@ -1146,7 +1146,7 @@ fn a_terminal_boxed_in_by_parts_fails_without_searching() {
             "RR": {"x":2,"y":2}, "CF": {"x":6,"y":3}
         });
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts.iter().map(part).collect::<serde_json::Map<_, _>>(),
             "nets": {"Z": ["CZ.p", "CF.p"]},
             "layout": parts.iter().map(|id| (id.to_string(), places[id].clone()))
@@ -1435,7 +1435,7 @@ fn automatic_tees_keep_the_pfc_stems_straight() {
     }
     // Pairs of comparators that share both inputs, as in the control of a PFC stage.
     let mut control = json!({
-        "version":30, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "version":31, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
         "parts":{
             "Vac":{"type":"label","parameters":{"text":"vac"}},
             "Zero":{"type":"constant","parameters":{"value":0}}
@@ -2853,7 +2853,7 @@ fn default_parameters(kind: &str) -> Value {
 }
 
 /// Every kind of the library with its default parameters, then the variants that draw
-/// other signs and leads: rectangular sums, divisions, three inputs and an angle output.
+/// other signs and leads: rectangular sums, divisions, more inputs and an angle output.
 fn library_samples() -> Vec<(&'static str, Value)> {
     let mut samples: Vec<_> = crate::circuit::PART_KINDS
         .iter()
@@ -2878,6 +2878,9 @@ fn library_samples() -> Vec<(&'static str, Value)> {
             "mathFunction",
             json!({"expression": "x1+x2+x3", "inputCount": 3}),
         ),
+        ("and", json!({"inputCount": 3})),
+        ("or", json!({"inputCount": 8})),
+        ("xor", json!({"inputCount": 5})),
         ("sine", sine),
     ]);
     for legs in [3, 6] {
@@ -2889,7 +2892,7 @@ fn library_samples() -> Vec<(&'static str, Value)> {
 }
 
 /// A leg adds two gate rows below and its phase on the first of them. The terminals
-/// of the other legs stay, so two legs keep the terminals of the files before v30
+/// of the other legs stay, so two legs keep the terminals of the files before v31
 /// and a wired block can take another leg.
 #[test]
 fn a_phase_shift_pwm_grows_downward_by_a_leg() {
@@ -3060,9 +3063,9 @@ fn upright_marks(part: &crate::circuit::LayoutPart<'_>) -> Vec<Vec<[i32; 2]>> {
         Dc | Sine | SignalCurrent | Resistor | VariableResistor | Inductor | Capacitor
         | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier | Voltmeter
         | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step
-        | Ramp | Sampler | Limiter | Not | Port | InputPort | OutputPort | Subcircuit | Gain
-        | Pi | TransferFunction | AcInjection | MathFunction | Sin | Cos | Atan2
-        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => vec![],
+        | Ramp | Sampler | Limiter | Not | And | Or | Xor | Port | InputPort | OutputPort
+        | Subcircuit | Gain | Pi | TransferFunction | AcInjection | MathFunction | Sin | Cos
+        | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => vec![],
     }
 }
 

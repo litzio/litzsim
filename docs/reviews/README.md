@@ -20,6 +20,7 @@ Qt 화면 비교와 MVP 검증 기록은 C++·Qt 1차 MVP의 기록이고 당시
 | [디지털 PWM 1단계 검증](digital-pwm-validation.md) | Rust · 사건 시험·외부 검증 | 손 계산 시각표와 PLECS 대조에서 SOC·ISR·로드·데드타임과 동기 벅 L3가 합격선을 충족하는가? |
 | [연속 전달함수 검증](transfer-function-validation.md) | Rust · 해석해·외부 검증 | 연속 전달함수가 해석해 판정선과 PLECS 연속 보상기 벅 L3를 충족하고 기존 회로를 바꾸지 않는가? |
 | [NOT 게이트 검증](not-gate-validation.md) | Rust · 시험·외부 검증 | NOT 게이트가 PLECS 진리값을 따르고 반전 게이트를 같은 경계에서 전환하며 기존 회로를 바꾸지 않는가? |
+| [AND·OR·XOR 게이트 검증](logic-gate-validation.md) | Rust · 시험 | 논리 블록이 입력이 바뀌는 시각에 게이트를 전환하고, 통과 논리를 끼워도 기존 회로의 파형이 같은가? |
 | [저듀티 동기 벅 정류 모드 인증 실패](low-duty-sync-buck.md) | Rust · 원인·수정·외부 검증 | 0.1→0.9 램프 동기 벅이 35 µs에서 왜 멈췄고, 수정 후 L1과 PLECS L3를 충족하는가? |
 | [PLECS 예제 기반 대표 회로 조사](plecs-demo-baseline.md) | 외부 기준선 · 제안 및 시범 | 어떤 설치 예제를 대표 회로로 삼고 같은 이상 부스트 회로를 두 도구에서 어떻게 비교하는가? |
 | [위상천이 PWM 레그 수 검증](phase-shift-legs-validation.md) | Rust · 구간 시험·식 대조 | 레그 2~6개의 게이트 구간이 위상 규칙을 따르고, 네 레그로 구동한 이중 능동 브리지의 직류 전류가 식과 맞으며 기존 회로를 바꾸지 않는가? |

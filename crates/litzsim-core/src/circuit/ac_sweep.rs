@@ -98,8 +98,8 @@ pub fn recording_for(
             | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | MathFunction
-            | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort
-            | Subcircuit => {}
+            | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => {}
         }
     }
     if !parts[id].record.output {

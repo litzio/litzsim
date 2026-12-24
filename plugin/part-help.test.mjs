@@ -44,7 +44,7 @@ test("help and the library tooltip show the core's units and terminal directions
     undefined, undefined, undefined, undefined, "레그 수가 3 이상일 때", "레그 수가 4 이상일 때", "레그 수가 5 이상일 때", "레그 수가 6일 때",
   ]);
   assert.deepEqual(shown("atan2"), [["입력", ["y", "x"]], ["출력", ["out rad"]]]);
-  for (const type of ["sum", "multiply", "mathFunction"]) {
+  for (const type of ["sum", "multiply", "mathFunction", "and", "or", "xor"]) {
     assert.deepEqual(shown(type), [["입력", ["in1, in2, …"]], ["출력", ["out"]]], `${type}: one line for its inputs`);
   }
   const title = tileTitle({ type: "sin", label: "사인 (sin)" }, catalog.sin);

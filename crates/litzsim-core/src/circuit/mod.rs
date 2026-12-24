@@ -92,7 +92,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 30;
+const FILE_VERSION: i32 = 31;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -590,7 +590,7 @@ impl Part {
                 .map(|(pin, offset, kind)| (pin.into(), offset, kind))
                 .collect();
         }
-        if let Some(count) = self.math_input_count() {
+        if let Some(count) = self.input_count() {
             return math_block::input_offsets(count)
                 .enumerate()
                 .map(|(index, offset)| {
@@ -636,10 +636,13 @@ impl Part {
             .collect()
     }
 
-    pub(crate) fn math_input_count(&self) -> Option<usize> {
-        (self.kind.known() == Some(PartKind::MathFunction)).then(|| {
+    /// The number of inputs of a block that numbers them with `inputCount`.
+    pub(crate) fn input_count(&self) -> Option<usize> {
+        let kind = self.kind.known()?;
+        math_block::input_range(kind).map(|_| {
             math_block::input_count(
-                PartKind::MathFunction.as_str(),
+                kind,
+                kind.as_str(),
                 self.parameters.get(math_block::INPUT_COUNT),
             )
             .expect("validated input count")
@@ -1024,7 +1027,7 @@ pub(crate) struct LayoutPart<'a> {
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
     pub input_list: Option<InputList>,
-    pub math_input_count: Option<usize>,
+    pub input_count: Option<usize>,
     pub phase_shift_legs: Option<usize>,
     pub show_name: bool,
     pub show_value: bool,
@@ -1046,7 +1049,7 @@ impl Document {
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             input_list: part.input_list(),
-            math_input_count: part.math_input_count(),
+            input_count: part.input_count(),
             phase_shift_legs: part.phase_shift_legs(),
             show_name: caption_is_visible(&part.show_name),
             show_value: caption_is_visible(&part.show_value),
@@ -1547,6 +1550,10 @@ impl Circuit {
                     InputList::read(kind, id, &part.parameters)?;
                     continue;
                 }
+                PartKind::And | PartKind::Or | PartKind::Xor => {
+                    math_block::validate_logic(kind, id, &part.parameters)?;
+                    continue;
+                }
                 PartKind::MathFunction => {
                     math_block::validate_parameters(id, &part.parameters)?;
                     continue;
@@ -1698,6 +1705,9 @@ impl Circuit {
                         | PartKind::Multiply
                         | PartKind::MathFunction
                         | PartKind::PhaseShiftPwm
+                        | PartKind::And
+                        | PartKind::Or
+                        | PartKind::Xor
                         | PartKind::Subcircuit
                 )
             ) || matches!(pin, "zero" | "theta")

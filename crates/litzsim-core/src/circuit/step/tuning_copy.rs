@@ -639,9 +639,8 @@ fn disturbance(part: &Part) -> Disturbance {
         | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Multiply
         | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
         | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-        | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
-            Disturbance::None
-        }
+        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => Disturbance::None,
     }
 }
 
@@ -655,7 +654,8 @@ fn checks_saturation(part: &Part) -> bool {
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Integrator | MathFunction | TransferFunction
-        | AcInjection | Not | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => false,
+        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => false,
     }
 }
 
