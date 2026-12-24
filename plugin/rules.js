@@ -1871,3 +1871,4 @@ export function waveViewSession(call, file, ready) {
     },
   };
 }
+// CI speed check: a plugin-only change.
