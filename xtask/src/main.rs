@@ -63,6 +63,47 @@ fn release_notes(changelog: &str, version: &Version) -> Result<String, Box<dyn E
     Ok(format!("{notes}\n"))
 }
 
+mod pgo;
+
+fn build_cli(root: &Path, profile: &str, flags: &[String]) -> Result<String, Box<dyn Error>> {
+    let mut cargo = Command::new(env!("CARGO"));
+    if !flags.is_empty() {
+        cargo
+            .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+            .env_remove("RUSTC_BOOTSTRAP");
+    }
+    let build = cargo
+        .args([
+            "build",
+            "--profile",
+            profile,
+            "--locked",
+            "--package",
+            "litzsim",
+            "--target",
+            "host-tuple",
+            "--message-format=json-render-diagnostics",
+        ])
+        .arg("--target-dir")
+        .arg(root.join("target"))
+        .current_dir(root)
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !build.status.success() {
+        return Err(format!("LitzSim {profile} build failed ({})", build.status).into());
+    }
+    Ok(String::from_utf8(build.stdout)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "litzsim"
+                && message["executable"].is_string()
+        })
+        .and_then(|mut message| message["executable"].take().as_str().map(str::to_owned))
+        .ok_or("Cargo did not report a LitzSim executable.")?)
+}
+
 fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
         return Err("The Litzio plugin package currently targets Windows.".into());
@@ -91,37 +132,11 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let notes = tag
         .map(|_| release_notes(&fs::read_to_string(root.join("CHANGELOG.md"))?, &version))
         .transpose()?;
-    let profile = if zip { "dist" } else { "release" };
-    let build = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--profile",
-            profile,
-            "--locked",
-            "--package",
-            "litzsim",
-            "--target",
-            "host-tuple",
-            "--message-format=json-render-diagnostics",
-        ])
-        .arg("--target-dir")
-        .arg(&target)
-        .current_dir(root)
-        .stderr(Stdio::inherit())
-        .output()?;
-    if !build.status.success() {
-        return Err(format!("LitzSim {profile} build failed ({})", build.status).into());
-    }
-    let executable = String::from_utf8(build.stdout)?
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|message| {
-            message["reason"] == "compiler-artifact"
-                && message["target"]["name"] == "litzsim"
-                && message["executable"].is_string()
-        })
-        .and_then(|mut message| message["executable"].take().as_str().map(str::to_owned))
-        .ok_or("Cargo did not report a LitzSim executable.")?;
+    let executable = if zip {
+        pgo::build(root)?
+    } else {
+        build_cli(root, "release", &[])?
+    };
 
     let output = target.join("plugin/litzsim");
     let bin = output.join("bin");
