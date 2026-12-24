@@ -324,7 +324,7 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 #[test]
 fn product_slots_and_operator_marks_follow_the_inputs() {
     let mut circuit = json!({
-        "version": 30, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 31, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"MUL": {"type": "multiply", "parameters": {}}},
         "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
     });
@@ -695,7 +695,7 @@ fn logic_blocks_have_the_size_of_a_comparator() {
 #[test]
 fn wires_never_run_over_transformer_leads() {
     let mut circuit = json!({
-        "version": 30, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 31, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"T": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}}},
         "nets": {}, "layout": {}
     });
@@ -1002,7 +1002,7 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
 fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
     let wires = |parts: Value, places: Value, terminals: Value| {
         let fixture = json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         });
         let document = document(&fixture);
@@ -1090,7 +1090,7 @@ fn a_rail_never_costs_a_net_that_the_narrower_passes_connect() {
             })
             .collect();
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": nets, "layout": places
         }));
         let result = layout(&document);
@@ -1142,7 +1142,7 @@ fn a_long_power_net_grows_no_extra_rail_candidate() {
             terminals.push(json!(format!("C{i}.n")));
         }
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         }));
         routing::RAIL_CANDIDATES.set(0);
@@ -1173,7 +1173,7 @@ fn a_terminal_boxed_in_by_parts_fails_without_searching() {
             "RR": {"x":2,"y":2}, "CF": {"x":6,"y":3}
         });
         let document = document(&json!({
-            "version": 30, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 31, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts.iter().map(part).collect::<serde_json::Map<_, _>>(),
             "nets": {"Z": ["CZ.p", "CF.p"]},
             "layout": parts.iter().map(|id| (id.to_string(), places[id].clone()))
@@ -1462,7 +1462,7 @@ fn automatic_tees_keep_the_pfc_stems_straight() {
     }
     // Pairs of comparators that share both inputs, as in the control of a PFC stage.
     let mut control = json!({
-        "version":30, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "version":31, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
         "parts":{
             "Vac":{"type":"label","parameters":{"text":"vac"}},
             "Zero":{"type":"constant","parameters":{"value":0}}
@@ -2910,7 +2910,69 @@ fn library_samples() -> Vec<(&'static str, Value)> {
         ("xor", json!({"inputCount": 5})),
         ("sine", sine),
     ]);
+    for legs in [3, 6] {
+        let mut modulator = default_parameters("phaseShiftPwm");
+        modulator["legs"] = json!(legs);
+        samples.push(("phaseShiftPwm", modulator));
+    }
     samples
+}
+
+/// A leg adds two gate rows below and its phase on the first of them. The terminals
+/// of the other legs stay, so two legs keep the terminals of the files before v31
+/// and a wired block can take another leg.
+#[test]
+fn a_phase_shift_pwm_grows_downward_by_a_leg() {
+    let unturned = json!({"x": 0, "y": 0});
+    for legs in 2..=6_i64 {
+        let mut parameters = default_parameters("phaseShiftPwm");
+        parameters["legs"] = json!(legs);
+        let sample = library_sample(
+            "P",
+            "phaseShiftPwm",
+            json!({"parameters": parameters}),
+            &unturned,
+        );
+        let drawing = layout(&sample);
+        assert!(drawing.issues.is_empty(), "{legs}: {:?}", drawing.issues);
+        let column = |pins: &[&str], x: i64, rows: Vec<i64>| {
+            assert_eq!(pins.len(), rows.len(), "{legs}");
+            for (pin, y) in pins.iter().zip(rows) {
+                assert_eq!(
+                    drawing.pins[&format!("P.{pin}")].at,
+                    [x, y],
+                    "{legs}: {pin}"
+                );
+            }
+        };
+        let commands = ["frequency", "phase", "phase3", "phase4", "phase5", "phase6"];
+        let rows = |rows: &[i64]| rows.iter().map(|row| row * GRID_PITCH).collect();
+        column(
+            &commands[..legs as usize],
+            -GRID_PITCH,
+            rows(&[-1, 1, 3, 5, 7, 9][..legs as usize]),
+        );
+        let gates = crate::circuit::PHASE_SHIFT_GATES;
+        column(
+            &gates[..2 * legs as usize],
+            GRID_PITCH,
+            rows(&[-2, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10][..2 * legs as usize]),
+        );
+        assert_eq!(drawing.pins.len() as i64, 3 * legs);
+        // The body holds every row and each terminal has its name inside it.
+        let Rect { min, max } = drawing.symbols[0].bounds;
+        assert_eq!([min[0], max[0]], [-GRID_PITCH, GRID_PITCH], "{legs}");
+        let bottom = (2 * legs - 2) * GRID_PITCH + 10;
+        assert_eq!([min[1], max[1]], [-2 * GRID_PITCH - 10, bottom], "{legs}");
+        let names: BTreeSet<_> = drawing.labels.iter().map(|label| &*label.text).collect();
+        let expected = ["f", "φ", "φ3", "φ4", "φ5", "φ6"][..legs as usize]
+            .iter()
+            .copied()
+            .chain(gates[..2 * legs as usize].iter().map(|gate| &gate[4..]));
+        for name in expected {
+            assert!(names.contains(name), "{legs}: {name} in {names:?}");
+        }
+    }
 }
 
 /// Terminals are what wires and files refer to, so a change of a symbol must not move

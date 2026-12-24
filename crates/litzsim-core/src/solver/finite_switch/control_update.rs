@@ -229,10 +229,11 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             let at = timer.next_edge();
             if at <= time || same_clock_time(at, time) {
                 let inputs = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
-                if let Some([frequency, _]) = inputs {
+                if let Some((frequency, _)) = inputs {
                     limits.latch(*output, frequency, time);
                 }
                 let gates = timer.advance(id, time, inputs, self.command.as_deref_mut())?;
+                let gates = &gates[..timer.gate_count()];
                 control_changed |= c.set_phase_shift_outputs(*output, gates, time == self.stop);
             }
         }

@@ -1,5 +1,5 @@
 {
-  "version": 30,
+  "version": 31,
   "parts": {
     "AM1": {
       "type": "ammeter",

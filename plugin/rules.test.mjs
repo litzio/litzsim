@@ -767,7 +767,7 @@ test("phase-shift PWM can be placed, wired and edited through the core", async (
     { op: "setParameter", id: "PSPWM1", key: "deadTime_s", value: 2e-7 },
   ]);
   assert.deepEqual(sheet.document.parts.PSPWM1.parameters, {
-    deadTime_s: 2e-7, minFrequency_Hz: 50000, maxFrequency_Hz: 200000,
+    deadTime_s: 2e-7, legs: 2, minFrequency_Hz: 50000, maxFrequency_Hz: 200000,
   });
   const { pins } = sheet.layout;
   for (const pin of ["frequency", "phase"]) {
@@ -778,6 +778,22 @@ test("phase-shift PWM can be placed, wired and edited through the core", async (
     assert.equal(pins[`PSPWM1.${pin}`].signalDirection, "output");
   }
   assert.equal(pins["PSPWM1.gateA"].netId, pins["Q1.g"].netId);
+
+  // A leg adds a phase input and a gate pair, and a connected leg cannot be removed.
+  const wider = await apply(sheet, [
+    { op: "setParameter", id: "PSPWM1", key: "legs", value: 3 },
+    { op: "add", type: "nmos", grid: [9, 16] },
+    { op: "connect", a: "PSPWM1.gateF", b: "Q2.g" },
+  ]);
+  assert.equal(wider.document.parts.PSPWM1.parameters.legs, 3);
+  assert.equal(wider.layout.pins["PSPWM1.phase3"].signalDirection, "input");
+  assert.equal(wider.layout.pins["PSPWM1.gateF"].netId, wider.layout.pins["Q2.g"].netId);
+  assert.equal(wider.layout.pins["PSPWM1.gateG"], undefined);
+  const setLegs = value => send("apply", {
+    document: wider.document, expectedRevision: wider.revision, ops: [{ op: "setParameter", id: "PSPWM1", key: "legs", value }],
+  });
+  assert.match((await setLegs(2)).error.message, /^Disconnect PSPWM1\.gateF before removing this leg$/);
+  for (const value of [1, 7, 2.5]) assert.match((await setLegs(value)).error.message, /legs must be an integer from 2 to 6/, String(value));
 });
 
 test("selecting one wire sends the core terminals and endpoints, even if segment indices change", async () => {

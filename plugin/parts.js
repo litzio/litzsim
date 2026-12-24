@@ -180,6 +180,7 @@ export const DUTY_UPDATE_LABELS = { cycleStart: "주기 시작" };
 
 export const PARAMETER_LABELS = {
   inputCount: "입력 개수",
+  legs: "레그 수",
   expression: "수식",
   resistance_ohm: "저항",
   inductance_H: "인덕턴스",
@@ -238,7 +239,7 @@ const PARAMETER_ORDER = {
   pwm: ["frequency_Hz", "duty"],
   digitalPwm: ["frequency_Hz", "initialDuty", "socEvent", "isrDelay_s", "shadowLoad", "deadTime_s"],
   mathFunction: ["inputCount", "expression"],
-  phaseShiftPwm: ["minFrequency_Hz", "maxFrequency_Hz", "deadTime_s"],
+  phaseShiftPwm: ["legs", "minFrequency_Hz", "maxFrequency_Hz", "deadTime_s"],
   carrier: ["waveform", "frequency_Hz", "amplitude_pp", "offset", "phase_deg"],
   pi: ["kp", "ki", "min", "max", "initialIntegral"],
   limiter: ["min", "max"],

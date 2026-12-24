@@ -12,6 +12,7 @@ pub(crate) mod math_block;
 mod migration;
 mod part_catalog;
 mod part_state;
+pub(crate) mod phase_shift;
 pub mod step;
 mod subcircuit;
 #[cfg(test)]
@@ -91,7 +92,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 30;
+const FILE_VERSION: i32 = 31;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -584,6 +585,11 @@ impl Part {
                 .map(|pin| (pin.name.clone().into(), pin.offset, pin.kind))
                 .collect();
         }
+        if let Some(legs) = self.phase_shift_legs() {
+            return phase_shift::pins(legs)
+                .map(|(pin, offset, kind)| (pin.into(), offset, kind))
+                .collect();
+        }
         let definition = self.kind.definition().expect("validated part");
         if let Some(count) = self.input_count() {
             return math_block::input_offsets(count)
@@ -644,6 +650,16 @@ impl Part {
                 self.parameters.get(math_block::INPUT_COUNT),
             )
             .expect("validated input count")
+        })
+    }
+
+    pub(crate) fn phase_shift_legs(&self) -> Option<usize> {
+        (self.kind.known() == Some(PartKind::PhaseShiftPwm)).then(|| {
+            phase_shift::legs(
+                PartKind::PhaseShiftPwm.as_str(),
+                self.parameters.get(phase_shift::LEGS),
+            )
+            .expect("validated legs")
         })
     }
 
@@ -1016,6 +1032,7 @@ pub(crate) struct LayoutPart<'a> {
     pub placement: Placement,
     pub input_list: Option<InputList>,
     pub input_count: Option<usize>,
+    pub phase_shift_legs: Option<usize>,
     pub show_name: bool,
     pub show_value: bool,
     pub definition: Option<&'a str>,
@@ -1037,6 +1054,7 @@ impl Document {
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             input_list: part.input_list(),
             input_count: part.input_count(),
+            phase_shift_legs: part.phase_shift_legs(),
             show_name: caption_is_visible(&part.show_name),
             show_value: caption_is_visible(&part.show_value),
             definition: part.definition.as_deref(),
@@ -1176,6 +1194,14 @@ impl Document {
                 && part.parameters.get("limitMode").and_then(Value::as_str) == Some("clamp")
             {
                 part.parameters.remove("limitMode");
+            }
+            if part
+                .parameters
+                .get(phase_shift::LEGS)
+                .is_some_and(phase_shift::is_default)
+                && part.kind.known() == Some(PartKind::PhaseShiftPwm)
+            {
+                part.parameters.remove(phase_shift::LEGS);
             }
             if part.kind.known() == Some(PartKind::Sine) {
                 if part.parameters["phase_deg"].as_f64() == Some(0.0) {
@@ -1536,6 +1562,10 @@ impl Circuit {
                     math_block::validate_parameters(id, &part.parameters)?;
                     continue;
                 }
+                // The terminals follow from the count, so it is never a formula.
+                PartKind::PhaseShiftPwm => {
+                    phase_shift::legs(id, part.parameters.get(phase_shift::LEGS))?;
+                }
                 PartKind::TransferFunction => {
                     if !pending_expressions {
                         TransferFunction::read(id, &part.parameters)?;
@@ -1564,7 +1594,6 @@ impl Circuit {
                 | PartKind::TimedSwitch
                 | PartKind::Pwm
                 | PartKind::DutyPwm
-                | PartKind::PhaseShiftPwm
                 | PartKind::DigitalPwm
                 | PartKind::Carrier
                 | PartKind::Comparator
@@ -1679,6 +1708,7 @@ impl Circuit {
                     PartKind::Sum
                         | PartKind::Multiply
                         | PartKind::MathFunction
+                        | PartKind::PhaseShiftPwm
                         | PartKind::And
                         | PartKind::Or
                         | PartKind::Xor

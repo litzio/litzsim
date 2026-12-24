@@ -4,7 +4,7 @@ use super::{
 };
 use crate::circuit::{
     Block, InputList, LayoutPart, Measurement, Mirror, PartKind, PinKind, Placement, TURNS_RATIO,
-    has_value_label, math_block, pin_unit, theta_output_enabled, zero_pin_enabled,
+    has_value_label, math_block, phase_shift, pin_unit, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -214,6 +214,32 @@ fn block_terminal_anchor(block: &Block, [x, y]: LocalPoint, name: &str) -> Local
 fn math_strokes(count: usize) -> Vec<Stroke> {
     let leads = math_block::input_offsets(count).chain([[1, 0]]);
     control_outline(leads.clone(), leads, 20)
+}
+
+/// Half the width of a phase-shift PWM. The two letters of a further phase need
+/// the width that atan2 has for its name.
+fn phase_shift_half_width(legs: usize) -> i32 {
+    if legs > 2 { 22 } else { 20 }
+}
+
+/// The body of a phase-shift PWM. It keeps the top it has with two legs and
+/// reaches down to the last gate row.
+fn phase_shift_strokes(legs: usize) -> Vec<Stroke> {
+    let pitch = GRID_PITCH as i32;
+    let half = phase_shift_half_width(legs);
+    let [top, bottom] = [-2 * pitch - 10, phase_shift::last_row(legs) * pitch + 10];
+    let mut body = vec![line(&[
+        [-half, top],
+        [half, top],
+        [half, bottom],
+        [-half, bottom],
+        [-half, top],
+    ])];
+    body.extend(
+        phase_shift::pins(legs)
+            .map(|(_, [x, y], _)| line(&[[x * half, y * pitch], [x * pitch, y * pitch]])),
+    );
+    body
 }
 
 /// A block whose `inputCount` sets the number of its inputs.
@@ -688,11 +714,12 @@ fn transform_bounds(local: Rect, placement: Placement, center: Point) -> Rect {
     )
 }
 
+/// `rows` is the input count of a math or logic block, or the legs of a phase-shift PWM.
 pub(super) fn ink_bounds(
     kind: PartKind,
     placement: Placement,
     input_list: Option<&InputList>,
-    input_count: Option<usize>,
+    rows: Option<usize>,
     tag_text: Option<&str>,
     zero: bool,
     block: Option<&Block>,
@@ -706,8 +733,12 @@ pub(super) fn ink_bounds(
         } else {
             port_tag(text, kind, placement, center).0
         }
-    } else if let Some(count) = input_count {
-        counted_strokes(kind, count)
+    } else if let Some(rows) = rows {
+        if kind == PartKind::PhaseShiftPwm {
+            phase_shift_strokes(rows)
+        } else {
+            counted_strokes(kind, rows)
+        }
     } else {
         input_list.map_or_else(
             || strokes(kind, zero),
@@ -1146,6 +1177,10 @@ pub(super) fn geometry<'a>(
                 .map(|offset| (offset, PinKind::SignalInput))
                 .chain([(definition.output_offset(), PinKind::SignalOutput)])
                 .collect()
+        } else if let Some(legs) = part.phase_shift_legs {
+            phase_shift::pins(legs)
+                .map(|(_, offset, pin_kind)| (offset, pin_kind))
+                .collect()
         } else {
             definition
                 .pins
@@ -1206,6 +1241,8 @@ pub(super) fn geometry<'a>(
         input_list_strokes(list, placement)
     } else if let Some(count) = part.input_count {
         counted_strokes(kind, count)
+    } else if let Some(legs) = part.phase_shift_legs {
+        phase_shift_strokes(legs)
     } else {
         strokes(kind, zero)
     };
@@ -1359,7 +1396,6 @@ pub(super) fn geometry<'a>(
     // Terminal names of a rectangular block stand inside the body, on the row of
     // their own lead. The θ under a Park block has no row and stands beside its lead.
     let marks: &[&str] = match kind {
-        PhaseShiftPwm => &["f", "φ", "A", "B", "C", "D"],
         DigitalPwm => &["", "A", "B"],
         Atan2 => &["y", "x", ""],
         AbcToAlphaBeta => &["a", "b", "c", "α", "β", "0"],
@@ -1368,14 +1404,35 @@ pub(super) fn geometry<'a>(
         DqToAlphaBeta => &["d", "q", "θ", "α", "β"],
         _ => &[],
     };
-    let half_width = if kind == Atan2 { 22 } else { 20 };
-    for ((&pin, &[x, y]), &mark) in definition
-        .pins
-        .iter()
-        .zip(definition.pin_offsets)
-        .zip(marks)
-        .filter(|((pin, _), mark)| !mark.is_empty() && (**pin != "zero" || zero))
-    {
+    let marked: Vec<(&str, LocalPoint, &str)> = if let Some(legs) = part.phase_shift_legs {
+        // f, then φ for the second leg and φ3… for the further ones, and each gate's letter.
+        const PHASES: [&str; phase_shift::PHASES.len()] = ["φ", "φ3", "φ4", "φ5", "φ6"];
+        phase_shift::pins(legs)
+            .map(|(pin, offset, _)| {
+                let phase = phase_shift::PHASES.iter().position(|&name| name == pin);
+                let mark = match pin.strip_prefix("gate") {
+                    Some(letter) => letter,
+                    None => phase.map_or("f", |index| PHASES[index]),
+                };
+                (pin, offset, mark)
+            })
+            .collect()
+    } else {
+        definition
+            .pins
+            .iter()
+            .zip(definition.pin_offsets)
+            .zip(marks)
+            .filter(|((pin, _), mark)| !mark.is_empty() && (**pin != "zero" || zero))
+            .map(|((&pin, &offset), &mark)| (pin, offset, mark))
+            .collect()
+    };
+    let half_width = match part.phase_shift_legs {
+        Some(legs) => phase_shift_half_width(legs),
+        None if kind == Atan2 => 22,
+        None => 20,
+    };
+    for (pin, [x, y], mark) in marked {
         let pitch = GRID_PITCH as i32;
         let anchor = if x == 0 {
             // Right of an upright lead and above a level one.
@@ -1386,8 +1443,15 @@ pub(super) fn geometry<'a>(
             };
             add(at([0, y * pitch - 11]), beside)
         } else {
+            // The two letters of a further phase start as far inside the body as one letter does.
+            let wide = part.phase_shift_legs.is_some() && mark.chars().count() > 1;
+            let inset = if wide {
+                4 + (label_width(LabelKind::Terminal, mark) / 2) as i32
+            } else {
+                9
+            };
             // Lowercase letters sit low in their box, so the box rises to center them on the row.
-            add(at([x.signum() * (half_width - 9), y * pitch]), [0, -2])
+            add(at([x.signum() * (half_width - inset), y * pitch]), [0, -2])
         };
         labels.push(caption(
             id,

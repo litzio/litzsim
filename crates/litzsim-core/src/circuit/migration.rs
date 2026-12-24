@@ -28,7 +28,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=29 => {
+            17..=30 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -52,6 +52,8 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // Document::read returns the fixed routes on them to automatic
                 // wiring once the parts are valid. Nothing else changes.
                 // v29 -> v30 adds and, or and xor without changing existing blocks.
+                // v30 -> v31 leaves legs absent, which keeps a phase-shift PWM
+                // at two legs.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);

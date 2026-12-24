@@ -1728,6 +1728,24 @@ impl Circuit {
         Ok(())
     }
 
+    fn remove_legs(&mut self, id: &str, before: usize, after: usize) -> Result<(), Error> {
+        let removed: Vec<_> = super::phase_shift::removed_pins(before, after)
+            .map(|pin| format!("{id}.{pin}"))
+            .collect();
+        if let Some(pin) = removed.iter().find(|pin| self.net_of(pin).is_some()) {
+            return Err(Error::invalid(
+                id,
+                format!("Disconnect {pin} before removing this leg"),
+            ));
+        }
+        if let Some(bends) = &mut self.bends {
+            for pin in removed {
+                bends.remove(&pin);
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, op: &Operation) -> Result<(), Error> {
         match op {
             Operation::Add {
@@ -1915,6 +1933,13 @@ impl Circuit {
                     } else {
                         value.clone()
                     }
+                } else if let Some(before) = part
+                    .phase_shift_legs()
+                    .filter(|_| key == super::phase_shift::LEGS)
+                {
+                    let after = super::phase_shift::legs(id, Some(value))?;
+                    self.remove_legs(id, before, after)?;
+                    Value::from(after as f64)
                 } else if part.kind.known() == Some(PartKind::Sampler) {
                     let mut revised = part.clone();
                     revised.parameters.insert(key.clone(), value.clone());

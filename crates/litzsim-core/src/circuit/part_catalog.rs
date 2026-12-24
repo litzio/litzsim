@@ -3,9 +3,9 @@
 use super::library::{DEFAULT_CLOCK, PartKind, PartKind::*};
 use super::variables::COEFFICIENT_KEYS;
 use super::{
-    Circuit, Document, Error, Measurement, Part, PartState, PinKind, RecordQuantity,
-    TRANSFORMER_PINS, TURNS_RATIO, subcircuit::Subcircuit as BlockDefinition,
-    variables::pointer_token,
+    Circuit, Document, Error, Measurement, PHASE_SHIFT_GATES, Part, PartState, PinKind,
+    RecordQuantity, TRANSFORMER_PINS, TURNS_RATIO, phase_shift,
+    subcircuit::Subcircuit as BlockDefinition, variables::pointer_token,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -224,7 +224,7 @@ struct KernelModels {
 
 /// Signal terminals whose unit is fixed by the block's own equation. Any other
 /// signal carries whatever its driver means.
-const PIN_UNITS: [(PartKind, &str, &str); 9] = [
+const PIN_UNITS: [(PartKind, &str, &str); 13] = [
     (Sine, "theta", "rad"),
     (VariableResistor, "r", "ohm"),
     (Sin, "in", "rad"),
@@ -234,6 +234,10 @@ const PIN_UNITS: [(PartKind, &str, &str); 9] = [
     (DqToAlphaBeta, "theta", "rad"),
     (PhaseShiftPwm, "frequency", "Hz"),
     (PhaseShiftPwm, "phase", "deg"),
+    (PhaseShiftPwm, "phase3", "deg"),
+    (PhaseShiftPwm, "phase4", "deg"),
+    (PhaseShiftPwm, "phase5", "deg"),
+    (PhaseShiftPwm, "phase6", "deg"),
 ];
 
 pub(crate) fn pin_unit(kind: PartKind, pin: &str) -> Option<&'static str> {
@@ -374,6 +378,9 @@ pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartM
                         && (*pin != "zero" || super::zero_pin_enabled(&part.parameters))
                 })
                 .collect();
+            if let Some(legs) = part.phase_shift_legs() {
+                pins = PHASE_SHIFT_GATES[..2 * legs].to_vec();
+            }
             if definition.kind == DigitalPwm {
                 // The remaining recorded digital-PWM values are solver-owned,
                 // with no terminal on the symbol.
@@ -483,6 +490,32 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             enabled_when: Some(enabled_when),
         });
     }
+    if kind == PhaseShiftPwm {
+        // Each leg after the second adds its phase input and its gate pair.
+        const ENABLED_WHEN: [&str; phase_shift::MAX_LEGS - 2] = [
+            "legs is 3 or more",
+            "legs is 4 or more",
+            "legs is 5 or more",
+            "legs is 6",
+        ];
+        let further = (2..phase_shift::MAX_LEGS).zip(ENABLED_WHEN);
+        let phases = further
+            .clone()
+            .map(|(leg, when)| (phase_shift::PHASES[leg - 1], PinKind::SignalInput, when));
+        let gates = further.flat_map(|(leg, when)| {
+            let pair = &PHASE_SHIFT_GATES[2 * leg..2 * leg + 2];
+            pair.iter()
+                .map(move |&gate| (gate, PinKind::SignalOutput, when))
+        });
+        for (name, pin_kind, enabled_when) in phases.chain(gates) {
+            pins.push(PinInfo {
+                name: name.into(),
+                kind: pin_kind,
+                unit: pin_unit(kind, name),
+                enabled_when: Some(enabled_when),
+            });
+        }
+    }
     let mut parameters: BTreeMap<_, _> = part
         .parameters
         .iter()
@@ -585,7 +618,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             Some("theta is in radians. At theta = 0, cos aligns a with d and sin aligns a with q.")
         }
         PhaseShiftPwm => Some(
-            "The frequency input is in Hz and phase is in degrees. Positive phase delays gateC and gateD relative to gateA and gateB.",
+            "legs (2 to 6, default 2) sets the number of 50% complementary legs: gateA/gateB, gateC/gateD, then gateE/gateF up to gateK/gateL. The frequency input is in Hz and each phase input is in degrees: a positive phase delays that leg relative to gateA and gateB. phase commands the second leg (gateC and gateD) and is limited to [-180, 180]. phase3 to phase6 command the third to sixth legs; they are limited to [-360, 360] and then placed modulo 360, so 200 equals -160. Frequency and every phase are latched together at each gateA cycle start. Disconnect a leg's terminals before reducing legs.",
         ),
         Port => Some(
             "Only inside a subcircuit definition. Its ID names an electrical terminal of the block. side (left, right, top or bottom) places the terminal on the block; on a side, terminals follow the ports' places in the definition (top to bottom, or left to right).",
@@ -666,8 +699,15 @@ pub(crate) fn parameter_unit(kind: PartKind, key: &str) -> Option<&'static str> 
         key if key.ends_with("_s") => "s",
         "gain" if kind == SignalVoltage => "V/signal",
         "gain" if kind == SignalCurrent => "A/signal",
-        TURNS_RATIO | "duty" | "initialDuty" | "initiallyClosed" | "gain" | "inputCount"
-        | "waveform" | "kp" => "1",
+        TURNS_RATIO
+        | "duty"
+        | "initialDuty"
+        | "initiallyClosed"
+        | "gain"
+        | "inputCount"
+        | "waveform"
+        | "kp"
+        | phase_shift::LEGS => "1",
         "ki" => "1/s",
         "value" | "before" | "after" | "finalValue" | "amplitude_pp" | "offset"
         | "initialValue" | "initialIntegral" | "min" | "max" => "signal",

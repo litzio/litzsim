@@ -35,8 +35,14 @@ test("help and the library tooltip show the core's units and terminal directions
   const catalog = Object.fromEntries((await call("parts")).parts.map(part => [part.type, part]));
   const shown = type => helpPins(PART_HELP[type], catalog[type]).map(([side, pins]) =>
     [side, pins.map(({ name, unit }) => unit ? `${name} ${unit}` : name)]);
-  assert.deepEqual(shown("phaseShiftPwm"),
-    [["입력", ["frequency Hz", "phase °"]], ["출력", ["gateA", "gateB", "gateC", "gateD"]]]);
+  assert.deepEqual(shown("phaseShiftPwm"), [
+    ["입력", ["frequency Hz", "phase °", "phase3, … °"]], ["출력", ["gateA", "gateB", "gateC", "gateD", "gateE, …"]],
+  ], "one line for the legs after the second");
+  const legs = Object.fromEntries([{ pins: {} }, PART_HELP.phaseShiftPwm].flatMap(help => helpPins(help, catalog.phaseShiftPwm))
+    .flatMap(([, pins]) => pins.map(pin => [pin.name, pin.condition])));
+  assert.deepEqual(["phase", "gateD", "phase3, …", "gateE, …", "phase3", "gateH", "gateI", "phase6"].map(pin => legs[pin]), [
+    undefined, undefined, undefined, undefined, "레그 수가 3 이상일 때", "레그 수가 4 이상일 때", "레그 수가 5 이상일 때", "레그 수가 6일 때",
+  ]);
   assert.deepEqual(shown("atan2"), [["입력", ["y", "x"]], ["출력", ["out rad"]]]);
   for (const type of ["sum", "multiply", "mathFunction", "and", "or", "xor"]) {
     assert.deepEqual(shown(type), [["입력", ["in1, in2, …"]], ["출력", ["out"]]], `${type}: one line for its inputs`);
