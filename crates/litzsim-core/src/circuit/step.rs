@@ -142,8 +142,8 @@ impl<'a> Network<'a> {
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
                 | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => {}
+                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+                | InputPort | OutputPort | Subcircuit => {}
             }
         }
         if let Some(id) = sine {
@@ -231,8 +231,8 @@ impl<'a> Network<'a> {
                 | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
                 | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
                 | AlphaBetaToDq | DqToAlphaBeta | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | Not | Sin | Cos | Port | InputPort | OutputPort
-                | Subcircuit => {
+                | TransferFunction | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {
                     return Ok(Input {
                         source: id,
                         scale,

@@ -68,6 +68,9 @@ const CONTROL_LABELS = {
   carrier: "캐리어",
   comparator: "비교기",
   not: "NOT 게이트",
+  and: "AND 게이트",
+  or: "OR 게이트",
+  xor: "XOR 게이트",
   timedSwitch: "시간 스위치",
 };
 
@@ -88,7 +91,7 @@ const CONTROL_SUBGROUPS = [
   { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"] },
   { id: "control:transforms", label: "좌표 변환", kinds: ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"] },
   { id: "control:controllers", label: "제어기·블록", kinds: ["pi", "integrator", "transferFunction", "limiter", "sampler"] },
-  { id: "control:modulation", label: "PWM·변조·논리", kinds: ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not"] },
+  { id: "control:modulation", label: "PWM·변조·논리", kinds: ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not", "and", "or", "xor"] },
 ];
 
 function controlSubgroups(parts) {

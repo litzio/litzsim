@@ -101,7 +101,7 @@ pub(super) fn assemble<'a>(
             | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
             | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
             | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not
-            | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
+            | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
         }
     }
     for (id, part) in &circuit.parts {
@@ -126,7 +126,7 @@ pub(super) fn assemble<'a>(
                         clock: clock_indices[pwm],
                         b,
                     },
-                    GateSource::Comparator { output } | GateSource::PhaseShift { output, .. } => {
+                    GateSource::Signal { output } | GateSource::PhaseShift { output, .. } => {
                         Gate::Comparator {
                             output,
                             high: false,

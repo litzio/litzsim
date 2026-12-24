@@ -119,6 +119,9 @@ const PALETTE: &[PartKind] = &[
     PartKind::Carrier,
     PartKind::Comparator,
     PartKind::Not,
+    PartKind::And,
+    PartKind::Or,
+    PartKind::Xor,
     PartKind::TimedSwitch,
 ];
 
@@ -211,6 +214,75 @@ fn block_terminal_anchor(block: &Block, [x, y]: LocalPoint, name: &str) -> Local
 fn math_strokes(count: usize) -> Vec<Stroke> {
     let leads = math_block::input_offsets(count).chain([[1, 0]]);
     control_outline(leads.clone(), leads, 20)
+}
+
+/// A block whose `inputCount` sets the number of its inputs.
+fn counted_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
+    match kind {
+        PartKind::MathFunction => math_strokes(count),
+        PartKind::And | PartKind::Or | PartKind::Xor => logic_strokes(kind, count),
+        _ => unreachable!("only counted blocks have an input count"),
+    }
+}
+
+/// The distinctive shape of an AND, OR or XOR gate on the leads of the other
+/// blocks. The gate keeps its size; inputs beyond its back meet a line that extends it.
+fn logic_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
+    const HALF: i32 = 42;
+    // How deep the back of an OR or XOR gate curves in.
+    const DEPTH: f64 = 8.0;
+    let half = f64::from(HALF);
+    let curve = |points| Stroke::Cubic {
+        points,
+        round: false,
+    };
+    let back = |x: f64| {
+        let bend = x + DEPTH / 0.75;
+        curve([
+            [x, -half],
+            [bend, -half / 3.0],
+            [bend, half / 3.0],
+            [x, half],
+        ])
+    };
+    let mut strokes = Vec::new();
+    if kind == PartKind::And {
+        strokes.push(line(&[[0, -HALF], [-20, -HALF], [-20, HALF], [0, HALF]]));
+        strokes.extend(
+            [-half, half].map(|y| curve([[0.0, y], [11.0, y], [20.0, y * 0.55], [20.0, 0.0]])),
+        );
+    } else {
+        // The second back of an XOR gate stands before the gate, on the leads.
+        let start = if kind == PartKind::Xor {
+            strokes.push(back(-20.0));
+            -14.0
+        } else {
+            -20.0
+        };
+        strokes.push(back(start));
+        strokes.extend(
+            [-half, half].map(|y| curve([[start, y], [-2.0, y], [12.0, y * 0.55], [20.0, 0.0]])),
+        );
+    }
+    let pitch = GRID_PITCH as i32;
+    let reach = math_block::input_offsets(count)
+        .map(|[_, y]| y.abs() * pitch)
+        .max()
+        .unwrap_or_default();
+    if reach > HALF {
+        strokes.extend([-1, 1].map(|side| line(&[[-20, side * HALF], [-20, side * (reach + 10)]])));
+    }
+    strokes.extend(math_block::input_offsets(count).map(|[x, y]| {
+        let tip = [x * pitch, y * pitch];
+        let inset = if kind == PartKind::And || tip[1].abs() > HALF {
+            0.0
+        } else {
+            DEPTH * (1.0 - (f64::from(tip[1]) / half).powi(2))
+        };
+        line(&[[-20 + inset.round() as i32, tip[1]], tip])
+    }));
+    strokes.push(line(&[[20, 0], [pitch, 0]]));
+    strokes
 }
 
 fn control_block(
@@ -549,6 +621,7 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
+        And | Or | Xor => counted_strokes(kind, 2),
         Label | Port | InputPort | OutputPort | Subcircuit => {
             unreachable!("tag and block geometry handled separately")
         }
@@ -599,7 +672,7 @@ pub(super) fn ink_bounds(
     kind: PartKind,
     placement: Placement,
     input_list: Option<&InputList>,
-    math_input_count: Option<usize>,
+    input_count: Option<usize>,
     tag_text: Option<&str>,
     zero: bool,
     block: Option<&Block>,
@@ -613,8 +686,8 @@ pub(super) fn ink_bounds(
         } else {
             port_tag(text, kind, placement, center).0
         }
-    } else if let Some(count) = math_input_count {
-        math_strokes(count)
+    } else if let Some(count) = input_count {
+        counted_strokes(kind, count)
     } else {
         input_list.map_or_else(
             || strokes(kind, zero),
@@ -1048,7 +1121,7 @@ pub(super) fn geometry<'a>(
                 .map(|(_, offset)| (offset, PinKind::SignalInput))
                 .chain([([list.output_column(), 0], PinKind::SignalOutput)])
                 .collect()
-        } else if let Some(count) = part.math_input_count {
+        } else if let Some(count) = part.input_count {
             math_block::input_offsets(count)
                 .map(|offset| (offset, PinKind::SignalInput))
                 .chain([([1, 0], PinKind::SignalOutput)])
@@ -1111,8 +1184,8 @@ pub(super) fn geometry<'a>(
         outline
     } else if let Some(list) = &part.input_list {
         input_list_strokes(list, placement)
-    } else if let Some(count) = part.math_input_count {
-        math_strokes(count)
+    } else if let Some(count) = part.input_count {
+        counted_strokes(kind, count)
     } else {
         strokes(kind, zero)
     };
@@ -1337,8 +1410,9 @@ pub(super) fn geometry<'a>(
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
-        | Integrator | Multiply | Sum | Sampler | Limiter | Not | Port | InputPort | OutputPort
-        | Subcircuit | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => None,
+        | Integrator | Multiply | Sum | Sampler | Limiter | Not | And | Or | Xor | Port
+        | InputPort | OutputPort | Subcircuit | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark {
         at: if kind == Gain { at([-8, 0]) } else { center },

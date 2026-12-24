@@ -21,6 +21,6 @@
 
 턴온 만기와 요청 반전의 일치는 위 데드타임 규칙을 따릅니다.
 
-시각 0에는 두 게이트를 끈 초기 전기 해를 구하고, 섀도·활성 듀티는 `initialDuty`에서 시작합니다. 시각 0의 사건도 같은 순서로 처리하며 첫 턴온에도 데드타임을 적용합니다. `gateA`·`gateB`는 NMOS `g`와 [NOT 게이트](control.md#not-게이트)의 입력에만 연결합니다. 이 게이트를 반전한 NOT의 출력도 NMOS `g`와 다른 NOT의 입력에만 연결합니다. 해석기는 예정된 SOC·ISR·로드·턴오프·턴온 시각에서 스텝을 나눕니다.
+시각 0에는 두 게이트를 끈 초기 전기 해를 구하고, 섀도·활성 듀티는 `initialDuty`에서 시작합니다. 시각 0의 사건도 같은 순서로 처리하며 첫 턴온에도 데드타임을 적용합니다. `gateA`·`gateB`는 NMOS `g`와 [NOT](control.md#not-게이트)·[AND·OR·XOR](control.md#and-or-xor-게이트) 게이트의 입력에만 연결합니다. 이 게이트를 받은 NOT·AND·OR·XOR의 출력도 NMOS `g`와 이 네 블록의 입력에만 연결합니다. 해석기는 예정된 SOC·ISR·로드·턴오프·턴온 시각에서 스텝을 나눕니다.
 
 출력 기록을 켜면 `<ID>_gateA`, `<ID>_gateB`, 섀도 듀티 `<ID>_shadow`, 활성 듀티 `<ID>_duty`와 마지막 SOC·ISR·로드의 주기 또는 반주기 번호 `<ID>_socTick`, `<ID>_isrTick`, `<ID>_loadTick`(첫 사건 전 −1)을 기록합니다. 편집기 라이브러리의 **제어 → PWM·변조·논리**에서 **디지털 PWM**을 배치하거나 회로 파일과 CLI의 `apply`로 추가할 수 있습니다. [동기 벅 예제](../../examples/digital-pwm-buck.litzsim)와 [PLECS 대조](../reviews/digital-pwm-validation.md)를 참고합니다.

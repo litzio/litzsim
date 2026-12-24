@@ -38,7 +38,7 @@ test("help and the library tooltip show the core's units and terminal directions
   assert.deepEqual(shown("phaseShiftPwm"),
     [["입력", ["frequency Hz", "phase °"]], ["출력", ["gateA", "gateB", "gateC", "gateD"]]]);
   assert.deepEqual(shown("atan2"), [["입력", ["y", "x"]], ["출력", ["out rad"]]]);
-  for (const type of ["sum", "multiply", "mathFunction"]) {
+  for (const type of ["sum", "multiply", "mathFunction", "and", "or", "xor"]) {
     assert.deepEqual(shown(type), [["입력", ["in1, in2, …"]], ["출력", ["out"]]], `${type}: one line for its inputs`);
   }
   const title = tileTitle({ type: "sin", label: "사인 (sin)" }, catalog.sin);
