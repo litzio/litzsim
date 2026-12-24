@@ -149,7 +149,9 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 
 [나눗셈 예제](examples/divide.litzsim)에서는 50 µs에 분모가 0이 될 때의 출력과 [실행 경고](docs/guide/runs.md)를 확인할 수 있습니다.
 
-시작 화면의 [예제 34개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 PWM 듀티를 바꿔 12 V 입력과 5 V 출력의 관계를 살펴보세요. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
+[단일단 OBC](examples/obc-single-stage.litzsim)는 직류 링크 없이 계통에서 배터리로 전력을 전달합니다. [파형 읽기와 전류 제어](docs/guide/obc-single-stage.md)에서 계통 전류와 충전 전류를 비교해 보세요.
+
+시작 화면의 [예제 35개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 PWM 듀티를 바꿔 12 V 입력과 5 V 출력의 관계를 살펴보세요. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
 
 [벅 예제](examples/buck.litzsim)에서 D1을 선택하면 오른쪽 속성에서 [도통 저항과 순방향 전압](docs/guide/file-format.md#mosfet과-다이오드)을 설정할 수 있습니다. 순방향 전압의 기본값은 0 V입니다.
 

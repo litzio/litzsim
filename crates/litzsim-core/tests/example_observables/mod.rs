@@ -1,3 +1,5 @@
+mod obc;
+
 use litzsim_core::{circuit, solver::simulate};
 use serde::{Deserialize, Serialize};
 use std::{

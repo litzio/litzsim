@@ -18,6 +18,7 @@
   "math-function": ["V1_V", "C1_V"],
   "clarke-park": ["PARK_d", "PARK_q"],
   "three-phase-dq": ["Va_V", "Vb_V", "Vc_V"],
+  "obc-single-stage": ["CSg_out", "Lo_A"],
   "clllc-current-loop": ["I1_A", "AVG_out"],
   "integrator-oscillator": ["Position_out", "Velocity_out"],
   "pfc": ["L1_A", "Cdc_V"]
