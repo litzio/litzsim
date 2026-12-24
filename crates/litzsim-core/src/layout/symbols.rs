@@ -251,13 +251,16 @@ fn counted_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
     }
 }
 
-/// The distinctive shape of an AND, OR or XOR gate on the leads of the other
-/// blocks. The gate keeps its size; inputs beyond its back meet a line that extends it.
+/// The distinctive shape of an AND, OR or XOR gate in the place and size of a
+/// comparator. The gate keeps its size; inputs beyond its back meet a line that
+/// extends it.
 fn logic_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
-    const HALF: i32 = 42;
+    const BACK: i32 = -20;
+    const TIP: i32 = 52;
+    const HALF: i32 = 40;
     // How deep the back of an OR or XOR gate curves in.
-    const DEPTH: f64 = 8.0;
-    let half = f64::from(HALF);
+    const DEPTH: f64 = 12.0;
+    let [left, tip, half] = [BACK, TIP, HALF].map(f64::from);
     let curve = |points| Stroke::Cubic {
         points,
         round: false,
@@ -273,21 +276,35 @@ fn logic_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
     };
     let mut strokes = Vec::new();
     if kind == PartKind::And {
-        strokes.push(line(&[[0, -HALF], [-20, -HALF], [-20, HALF], [0, HALF]]));
-        strokes.extend(
-            [-half, half].map(|y| curve([[0.0, y], [11.0, y], [20.0, y * 0.55], [20.0, 0.0]])),
-        );
+        // The front is a half circle around `center`.
+        let center = TIP - HALF;
+        strokes.push(line(&[
+            [center, -HALF],
+            [BACK, -HALF],
+            [BACK, HALF],
+            [center, HALF],
+        ]));
+        let reach = half * 4.0 / 3.0 * (std::f64::consts::SQRT_2 - 1.0);
+        let center = f64::from(center);
+        strokes.extend([-1.0, 1.0].map(|side| {
+            curve([
+                [center, side * half],
+                [center + reach, side * half],
+                [tip, side * reach],
+                [tip, 0.0],
+            ])
+        }));
     } else {
         // The second back of an XOR gate stands before the gate, on the leads.
         let start = if kind == PartKind::Xor {
-            strokes.push(back(-20.0));
-            -14.0
+            strokes.push(back(left));
+            left + 9.0
         } else {
-            -20.0
+            left
         };
         strokes.push(back(start));
         strokes.extend(
-            [-half, half].map(|y| curve([[start, y], [-2.0, y], [12.0, y * 0.55], [20.0, 0.0]])),
+            [-half, half].map(|y| curve([[start, y], [14.0, y], [37.0, y * 0.6], [tip, 0.0]])),
         );
     }
     let pitch = GRID_PITCH as i32;
@@ -296,7 +313,9 @@ fn logic_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
         .max()
         .unwrap_or_default();
     if reach > HALF {
-        strokes.extend([-1, 1].map(|side| line(&[[-20, side * HALF], [-20, side * (reach + 10)]])));
+        // The outer inputs keep the margin that the upper and lower ones have on the gate.
+        let end = reach + HALF - pitch;
+        strokes.extend([-1, 1].map(|side| line(&[[BACK, side * HALF], [BACK, side * end]])));
     }
     strokes.extend(math_block::input_offsets(count).map(|[x, y]| {
         let tip = [x * pitch, y * pitch];
@@ -305,9 +324,10 @@ fn logic_strokes(kind: PartKind, count: usize) -> Vec<Stroke> {
         } else {
             DEPTH * (1.0 - (f64::from(tip[1]) / half).powi(2))
         };
-        line(&[[-20 + inset.round() as i32, tip[1]], tip])
+        line(&[[BACK + inset.round() as i32, tip[1]], tip])
     }));
-    strokes.push(line(&[[20, 0], [pitch, 0]]));
+    let [column, _] = kind.definition().output_offset();
+    strokes.push(line(&[[TIP, 0], [column * pitch, 0]]));
     strokes
 }
 
@@ -1155,7 +1175,7 @@ pub(super) fn geometry<'a>(
         } else if let Some(count) = part.input_count {
             math_block::input_offsets(count)
                 .map(|offset| (offset, PinKind::SignalInput))
-                .chain([([1, 0], PinKind::SignalOutput)])
+                .chain([(definition.output_offset(), PinKind::SignalOutput)])
                 .collect()
         } else if let Some(legs) = part.phase_shift_legs {
             phase_shift::pins(legs)

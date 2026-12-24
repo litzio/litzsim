@@ -590,6 +590,7 @@ impl Part {
                 .map(|(pin, offset, kind)| (pin.into(), offset, kind))
                 .collect();
         }
+        let definition = self.kind.definition().expect("validated part");
         if let Some(count) = self.input_count() {
             return math_block::input_offsets(count)
                 .enumerate()
@@ -600,7 +601,11 @@ impl Part {
                         PinKind::SignalInput,
                     )
                 })
-                .chain([("out".into(), [1, 0], PinKind::SignalOutput)])
+                .chain([(
+                    "out".into(),
+                    definition.output_offset(),
+                    PinKind::SignalOutput,
+                )])
                 .collect();
         }
         if let Some(list) = self.input_list() {
@@ -621,7 +626,6 @@ impl Part {
                 )])
                 .collect();
         }
-        let definition = self.kind.definition().expect("validated part");
         definition
             .pins
             .iter()

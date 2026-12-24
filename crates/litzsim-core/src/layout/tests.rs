@@ -589,8 +589,12 @@ fn every_library_symbol_keeps_the_design_rules() {
         } else {
             max[1]
         };
-        // The comparator's triangle needs one more grid unit on the right.
-        let output = if symbol.kind == PartKind::Comparator {
+        // The comparator's triangle and the logic gates of its size need one more
+        // grid unit on the right.
+        let output = if matches!(
+            symbol.kind,
+            PartKind::Comparator | PartKind::And | PartKind::Or | PartKind::Xor
+        ) {
             2 * GRID_PITCH
         } else {
             GRID_PITCH
@@ -659,6 +663,29 @@ fn every_library_symbol_keeps_the_design_rules() {
             for b in &pins[i + 1..] {
                 assert_ne!(a.at, b.at, "{kind}");
             }
+        }
+    }
+}
+
+/// A logic block of two inputs can take the place of a comparator. More inputs
+/// extend its back by whole rows and keep the margin beyond the outer terminals.
+#[test]
+fn logic_blocks_have_the_size_of_a_comparator() {
+    let bounds = |kind: &str, parameters: Value| {
+        let placement = json!({"x": 0, "y": 0});
+        let sample = library_sample("P", kind, json!({"parameters": parameters}), &placement);
+        layout(&sample).symbols[0].bounds
+    };
+    let comparator = bounds("comparator", json!({}));
+    for kind in ["and", "or", "xor"] {
+        for (count, row) in (2..=8).zip([1, 1, 2, 2, 3, 3, 4]) {
+            let gate = bounds(kind, json!({"inputCount": count}));
+            let extra = (row - 1) * GRID_PITCH;
+            let expected = Rect {
+                min: [comparator.min[0], comparator.min[1] - extra],
+                max: [comparator.max[0], comparator.max[1] + extra],
+            };
+            assert_eq!(gate, expected, "{kind} with {count} inputs");
         }
     }
 }
