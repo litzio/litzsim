@@ -31,7 +31,7 @@ cargo test -p litzsim-core-tests --release --test suite psim_reference::
 
 결과가 바뀌면 대표 회로에서 같은 회로·제어·초기조건과 해석 설정으로 수정 전후를 실행한다. 같은 채널과 구간의 평균·RMS·피크·리플을 비교한다. 리플은 최댓값과 최솟값의 차이다. [CLI 실행·측정 안내](../../guide/cli.md)
 
-기존 PSIM 대조에 영향이 있으면 같은 조건에서 다시 대조한다. PSIM 2026.1 사용자가 받아들일 결과인지 완주, 눈에 보이는 수치 진동, 평균·RMS·피크 차이 1% 이내, 리플 차이 5% 이내로 판단한다. PLECS는 보조 자료로 둔다. [제품 정확도 기준](../../purpose.md#정확도와-속도) · [CLLC 개루프·전류 폐루프](../../spikes/2026-12-08-psim-cllc-reference.md) · [CLLC EDF](../../spikes/2026-12-08-psim-cllc-edf.md) · [PSIM 대조 도구](../../../tools/verify/psim/)
+기존 PSIM 대조에 영향이 있으면 같은 조건에서 다시 대조한다. PSIM 2026.1 사용자가 받아들일 결과인지 완주, 눈에 보이는 수치 진동, 평균·RMS·피크 차이 1% 이내, 리플 차이 5% 이내로 점검한다. 차이가 나면 물리 기준으로 판단하고 근거를 검증 기록에 남긴다. PLECS는 보조 자료로 둔다. [제품 정확도 기준](../../purpose.md#정확도와-속도) · [CLLC 개루프·전류 폐루프](../../spikes/2026-12-08-psim-cllc-reference.md) · [CLLC EDF](../../spikes/2026-12-08-psim-cllc-edf.md) · [PSIM 대조 도구](../../../tools/verify/psim/)
 
 ## 실행시간
 

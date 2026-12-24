@@ -2,9 +2,45 @@
 
 2026-12-24 · #1078 · 해석 대상 `081c7ac2`
 
-**물리 판정.** [독립 회로 해](#독립-물리-기준으로-본-결과)와 비교하면 100 ns 교류 개루프의 계통 전류 실효값은 PSIM이, Ls 피크와 충전 전류는 LitzSim이 더 가깝다. Ls 절대 피크는 독립 해 36.145 A, PSIM 52.038 A, LitzSim 36.143 A다.
+**물리 판정.** [독립 회로 해](#독립-물리-기준으로-본-결과)와 비교하면 100 ns 교류 개루프의 계통 전류 실효값은 PSIM이, Ls 피크와 충전 전류는 LitzSim이 더 가깝다. Ls 절대 피크는 독립 해 36.145 A, PSIM 52.038 A, LitzSim 36.143 A다. PSIM 쪽 피크가 큰 주된 원인은 고정 격자에서 동작하는 제어 블록이 게이트 전환 시각을 해석 간격 단위로 정하기 때문이다.
 
 **재대조 요약.** 저항을 양방향으로 맞추고 기동 과도가 가라앉은 뒤 직류 세 점은 통과했다. 개루프에서 도구 간 기준을 넘은 원인을 [게이트 재생](#개루프-피크의-원인-분리)으로 좁힌 뒤 [PI 세 전압](#pi-전류-루프)까지 대조했다. 400 V PI의 Ls 절대 피크는 독립 해 35.419 A, 100 ns에서 PSIM 48.024 A, LitzSim 35.393 A다. 25 ns에서도 도구 간 피크와 리플 차이가 기준을 넘는다. [재대조 조건과 결과](#재대조)의 시간축과 구간을 참조한다.
+
+## 재현 방법
+
+저장소 루트에서 Python 3.11 이상과 NumPy 2, SciPy를 사용한다. [독립 해](../../tools/verify/psim/obc_physics.py)는 두 시뮬레이터 없이 실행한다. A′는 `Ap`다. 교류는 기본 400 V, 전환 사이 32등분이며 `--steps 16`으로 구적 수렴을 확인한다.
+
+```powershell
+$tools = "tools/verify/psim"
+foreach ($case in "A","Ap","B","open","pi") {
+    python "$tools/obc_physics.py" $case
+}
+```
+
+Windows에서 PSIM 2026.1과 Python API를 설치한 뒤 [회로 생성](../../tools/verify/psim/build_obc.py)과 [결과 집계](../../tools/verify/psim/obc_report.py)를 실행한다. 두 명령 모두 `--install`로 PSIM 설치 폴더를 지정할 수 있다. `--run`을 빼면 회로만 만든다. 출력 파일 이름에 시험점과 간격이 들어가므로 집계 전에 이름을 바꾸지 않는다.
+
+```powershell
+$out = "tmp/obc-psim"
+foreach ($case in "A","Ap","B") {
+    python "$tools/build_obc.py" $case $out --run
+    python "$tools/build_obc.py" $case $out --output-probe --run
+}
+foreach ($case in "open","pi") {
+    foreach ($step in 100,25) {
+        python "$tools/build_obc.py" $case $out --step-ns $step --run
+    }
+}
+python "$tools/build_obc.py" open $out --step-ns 50 --run
+foreach ($voltage in 370,470) {
+    python "$tools/obc_physics.py" pi --battery $voltage
+    python "$tools/build_obc.py" pi $out --battery $voltage --run
+}
+Get-ChildItem "$out/*.smv" | ForEach-Object {
+    python "$tools/obc_report.py" $_.FullName --replay
+}
+```
+
+직류는 양방향 저항을 맞춘 재대조 조건이다. 전력 표만 출력 프로브를 더한 `-power` 파일을 쓴다. 교류의 `--replay`는 기록된 게이트와 유지된 지령각으로 각각 재생한 Ls 피크를 출력한다. 독립 해에 `--trace`로 출력 파일명(`.npz`)을 주면 교류 파형 비교용 시각과 다섯 신호를 저장한다. 첫 대조의 저항 불일치와 별도 소자 시험은 이 절차에 포함하지 않았다.
 
 ## 첫 대조
 
