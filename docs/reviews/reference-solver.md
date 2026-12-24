@@ -61,8 +61,8 @@ binary64의 최근접 반올림 단위는 u = 2⁻⁵³이다. N은 **가장 작
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 $env:CARGO_TARGET_DIR = Join-Path $PWD target
-cargo test --release --test reference_solver
-cargo test --release --features reference-comparison --test reference_solver -- --nocapture --test-threads=1
+cargo test --release -p litzsim-core-tests --test suite reference_solver::
+cargo test --release -p litzsim-core-tests --features reference-comparison --test suite reference_solver:: -- --nocapture --test-threads=1
 ```
 
 첫 명령은 해석해 대조와 여섯 기준 운전점의 정밀도 검사를 실행한다. 두 번째는 실행 비용이 큰 엔진 비교를 포함하고 사전 합격선을 놓친 지표를 출력한다.

@@ -1,6 +1,6 @@
 //! Engine-facing fixture boundary. The reference modules use signed physical
 //! inductances directly and never serialize a device or import the solver.
-use crate::acceptance::assert_window;
+use crate::reference_solver::acceptance::assert_window;
 use litzsim_core::{
     circuit::{Document, IntegrationMethod},
     solver::{simulate, simulate_with_warnings},
@@ -115,13 +115,13 @@ fn default_cllc_receiver_reverses_in_each_dead_time() {
     // The receiver check of `run` for the trapezoidal CLLC, on the default
     // kernel: the differential receiver voltage changes sign once inside
     // each of the four dead times, alternating from the start.
-    use crate::reference::cllc::{DEAD, HALF, STOP};
+    use crate::reference_solver::reference::cllc::{DEAD, HALF, STOP};
     for h in [10e-9, 5e-9, 2.5e-9] {
         let c = cllc_document(IntegrationMethod::Trapezoidal, h, STOP);
         let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
         let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
         assert!(warnings.is_empty(), "h={h}: {warnings:?}");
-        crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
+        crate::reference_solver::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
         let column = wave
             .channels()
             .iter()
@@ -222,7 +222,7 @@ fn reflected_rl_fixture(h: f64, stop: f64, edge: f64) -> Circuit {
 
 #[test]
 fn reflected_rl_converges() {
-    use crate::acceptance::{passes, roundoff};
+    use crate::reference_solver::acceptance::{passes, roundoff};
     let edge = 10e-6;
     let stop = 50e-6;
     let tau = 55e-6 / 4.5;

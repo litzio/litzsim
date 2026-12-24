@@ -368,8 +368,8 @@ k는 수락 해의 동률 선택지 수다. 실패한 후보 때문에 기동 �
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo build --release
-cargo test --release -p litzsim-core --test engine_benchmarks -- --nocapture --test-threads=1
-cargo test --release --features reference-comparison --test reference_solver -- --nocapture
+cargo test --release -p litzsim-core-tests --test suite engine_benchmarks:: -- --nocapture --test-threads=1
+cargo test --release -p litzsim-core-tests --features reference-comparison --test suite reference_solver:: -- --nocapture
 ```
 
 마지막 명령은 독립 기준 해석기와 h, h/2, h/4에서 대조한다. BE의 근 탐색 비용은 시험 `general_root_search_stays_in_binary64_and_certifies_each_extinction_once`가 `buck` 예제의 감사 수로 지킨다(사건당 binary64 시험 풀이 25회 이하, 정확 시험 풀이와 순간 해 인증 각각 사건당 1회 이하, 출발 판정과 남은 구간의 정확 풀이 0회). 실행시간 표는 문서에 적은 회로 정의를 `litzsim run FILE OUT [--no-audit]`에 넣고 두 빌드를 교대로 실행해 다시 잰다. 단계별 비용은 같은 실행의 JSON에서 `audit.commutation.work`와 `audit.modeSearch`를 읽는다. CLI 감사는 자연 전환의 횟수와 분할, 시각 미확정 구간, 수락 끝값의 최소 여유를 보고하지만 사건별 근 구간과 우미분은 내보내지 않는다. 실제 Litzio 비서 세션, 다른 CPU·운전점, 실기나 상용 시뮬레이터 파형은 확인 범위 밖이다. 감사 도입 전 main과의 이중루프 벅 비용 비교 및 동봉 CLI·상주 상태 경로의 감사 대조는 [감사 계측 PR의 결과](https://github.com/litzio/litzsim/pull/168)에 있다.

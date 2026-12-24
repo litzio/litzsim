@@ -168,7 +168,7 @@ fn compare(expected: &Snapshot, actual: &Snapshot, failures: &mut Vec<String>) {
 pub(super) fn check() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let examples = crate_dir.join("../../examples");
-    let baseline = crate_dir.join("tests/example_observables/baseline.json");
+    let baseline = crate_dir.join("../litzsim-core/tests/example_observables/baseline.json");
     let regenerate = std::env::var("LITZSIM_UPDATE_EXAMPLE_OBSERVABLES").as_deref() == Ok("1");
     assert!(
         !regenerate || !cfg!(debug_assertions),

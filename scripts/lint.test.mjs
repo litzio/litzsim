@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { clippy, compare, dependencies, screen } from './lint.mjs';
+import { clippy, compare, dependencies, screen, suite, suiteFiles } from './lint.mjs';
 
 function rules(scan, file, source) {
   const result = [];
@@ -96,4 +99,23 @@ test('counts cannot move to another file or leave room after a reduction', () =>
   assert.match(higher, /new.js:2.*useEffect.*0 → 1.*watchCircuitRevision/);
   assert.match(compare(expected, {})[0], /2 → 0.*삭제/);
   assert.deepEqual(compare({ 'old.js': { 'lifecycle/useEffect': 1 } }, { 'old.js': actual['old.js'] }), []);
+});
+
+test('a core test file or folder missing from suite.rs is reported, a commented entry does not count', t => {
+  const folder = 'crates/litzsim-core/tests/';
+  const root = mkdtempSync(join(tmpdir(), 'litzsim-lint-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  for (const name of ['solver.rs', 'step.rs', 'suite.rs', 'listed/main.rs', 'regression/main.rs',
+    'regression/helper.rs', 'example_observables/mod.rs']) {
+    mkdirSync(dirname(join(root, folder, name)), { recursive: true });
+    writeFileSync(join(root, folder, name), '');
+  }
+  const files = suiteFiles(root).sort();
+  assert.deepEqual(files, ['listed/main.rs', 'regression/main.rs', 'solver.rs', 'step.rs', 'suite.rs'].map(name => folder + name));
+  const source = '#[path = "solver.rs"]\r\nmod solver;\n#[path = "listed/main.rs"]\nmod listed;\n// #[path = "step.rs"]\n// mod step;\n';
+  const actual = {};
+  suite(files, source, (file, rule) => ((actual[file] ??= {})[rule] ??= []).push(undefined));
+  assert.deepEqual(Object.keys(actual), [folder + 'regression/main.rs', folder + 'step.rs']);
+  assert.match(compare({}, actual)[0], /regression\/main\.rs \[suite\] 0 → 1.*suite\.rs에/);
+  assert.deepEqual(rules(suite, files.slice(2, 3), source), []);
 });

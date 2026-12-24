@@ -74,7 +74,7 @@ $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 $env:LITZSIM_GAUGE_REPLAY = "1"
 foreach ($case in "bridge-be","bridge-trap","boost-trap") {
     $env:LITZSIM_GAUGE_CASE = $case
-    cargo test --release -p litzsim-core --test engine_benchmarks gauge_quotient_replay -- --ignored --nocapture *> "target/gauge276-$case.log"
+    cargo test --release -p litzsim-core-tests --test suite engine_benchmarks::gauge_quotient_replay -- --ignored --nocapture *> "target/gauge276-$case.log"
     if ($LASTEXITCODE -ne 0) { throw "gauge replay failed for $case" }
 }
 python docs/spikes/gauge-quotient/summarize.py target/gauge276-bridge-be.log target/gauge276-bridge-trap.log target/gauge276-boost-trap.log

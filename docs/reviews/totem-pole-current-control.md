@@ -36,9 +36,9 @@ Windows, AMD Ryzen 5 5600X, stable-x86_64-pc-windows-gnu, rustc 1.100.0 release.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
-cargo test --release -p litzsim-core --test totem_pole current_control -- --nocapture
-cargo test --release -p litzsim-core --test totem_pole wall_time -- --ignored --exact --nocapture
-cargo test --release -p litzsim-core --test totem_pole wall_time_without_audit -- --ignored --exact --nocapture
+cargo test --release -p litzsim-core-tests --test suite totem_pole::current_control -- --nocapture
+cargo test --release -p litzsim-core-tests --test suite totem_pole::wall_time -- --ignored --exact --nocapture
+cargo test --release -p litzsim-core-tests --test suite totem_pole::wall_time_without_audit -- --ignored --exact --nocapture
 ```
 
 ### 해석 간격을 줄였을 때
@@ -82,8 +82,8 @@ cargo test --release -p litzsim-core --test totem_pole wall_time_without_audit -
 Windows GNU release(rustc 1.100.0, Ryzen 5 5600X), 감사 off, 140 ms 구간에서 코어 호출부터 메모리 파형 완성까지 측정했다. 사다리꼴 실행이 약 51초여서 BE → 사다리꼴 순서를 3회 반복해 각 중앙값을 구했다. 같은 시험에서 저장 간격을 유지한 채 0.5 µs도 각 1회 실행했다.
 
 ```powershell
-cargo test --release --test totem_pole voltage_loop -- --exact --nocapture
-cargo test --release --test totem_pole voltage_loop_benchmark -- --ignored --exact --nocapture
+cargo test --release -p litzsim-core-tests --test suite totem_pole::voltage_loop -- --exact --nocapture
+cargo test --release -p litzsim-core-tests --test suite totem_pole::voltage_loop_benchmark -- --ignored --exact --nocapture
 ```
 
 곱셈기를 비교기 경로의 비선형 교차 탐색에 포함한 뒤 같은 PFC 예제를 1 µs로 다시 실행했다. 두 적분법 모두 반부하·전부하의 평균 전압, 최대 편차, 역률, 상별 RMSE, 계단 후 최대 편차와 정착 시간이 수정 전 시험 출력과 일치했다. 감사 off 단독 1회 실행은 BE 14.626초, 사다리꼴 43.781초였다.

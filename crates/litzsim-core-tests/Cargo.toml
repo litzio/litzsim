@@ -1,0 +1,19 @@
+[package]
+name = "litzsim-core-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[dev-dependencies]
+litzsim-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+reference-comparison = []
+
+[[test]]
+name = "suite"
+path = "../litzsim-core/tests/suite.rs"

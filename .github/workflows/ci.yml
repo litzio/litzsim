@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  merge_group:
   push:
     branches: [main]
   workflow_call:
@@ -10,11 +11,26 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of the same pull request or of main.
+# Merge queue entries and release tags have a ref of their own and always run to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+
+env:
+  # Pull requests and main build the fast `ci` profile and continue from the build that main saved.
+  # Merge queue entries and release tags build plain release from scratch.
+  CI_PROFILE: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && 'ci' || 'release' }}
+
 jobs:
-  verify:
-    name: LitzSim Windows
+  test:
+    name: test (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit-lint, core-tests, cli-tests, plugin]
     env:
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
     steps:
@@ -25,7 +41,7 @@ jobs:
       - name: Check for documentation-only changes
         id: docs
         # Release tags always run the full suite.
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main'
         uses: actions/github-script@v9
         with:
           script: |
@@ -33,7 +49,7 @@ jobs:
               const { execFileSync } = require('node:child_process');
               const { pathToFileURL } = require('node:url');
               const { isDocsOnly } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/orchestration/pr-verify.mjs').href);
-              const base = context.payload.pull_request?.base.sha ?? context.payload.before;
+              const base = context.payload.pull_request?.base.sha ?? context.payload.merge_group?.base_sha ?? context.payload.before;
               const paths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
                 '--ignore-submodules=none', base, 'HEAD', '--'], { encoding: 'utf8' }).split('\0').filter(Boolean);
               return isDocsOnly(paths);
@@ -42,34 +58,94 @@ jobs:
               return false;
             }
       - uses: actions/setup-node@v7
-        if: steps.docs.outputs.result != 'true'
+        if: steps.docs.outputs.result != 'true' && (matrix.part == 'unit-lint' || matrix.part == 'plugin')
         with:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install Windows x64 toolchain
         if: steps.docs.outputs.result != 'true'
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy
+      - name: Read compiler version
+        id: rustc
+        if: steps.docs.outputs.result != 'true' && env.CI_PROFILE == 'ci'
+        run: |
+          "version=$((rustc --version).Split(' ')[1])" >> $env:GITHUB_OUTPUT
+      # Only main saves a build. A missing or older build only makes the run slower.
+      - name: Restore the build that main saved
+        id: cache
+        if: steps.docs.outputs.result != 'true' && env.CI_PROFILE == 'ci'
+        uses: actions/cache/restore@v6
+        with:
+          path: target
+          key: target-${{ matrix.part }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: target-${{ matrix.part }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}-
+
+      # unit-lint: formatting, unit tests of the core library, xtask tests, lint counts, script tests, issue forms
       - name: Check formatting
-        if: steps.docs.outputs.result != 'true'
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
         run: cargo fmt --all -- --check
-      - name: Build release
-        if: steps.docs.outputs.result != 'true'
-        run: cargo build --release --workspace --all-targets
+      - name: Test core library units
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
+        # No other step of this job needs the optimized core, so the `ci` profile skips its optimization here.
+        run: cargo test --profile $env:CI_PROFILE -p litzsim-core --lib --config 'profile.ci.package.litzsim-core.opt-level=0'
+      - name: Test xtask
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
+        run: cargo test --profile $env:CI_PROFILE -p xtask
       - name: Check lint counts
-        if: steps.docs.outputs.result != 'true'
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
         run: node scripts/lint.mjs
-      - name: Test Rust workspace
-        if: steps.docs.outputs.result != 'true'
-        run: cargo test --release --workspace
-      - name: Test plugin with release CLI
-        if: steps.docs.outputs.result != 'true'
+      - name: Test repository and orchestration scripts
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
+        run: node --test --test-reporter=tap "scripts/*.test.mjs" "scripts/orchestration/*.test.mjs"
+      - name: Check issue forms
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'unit-lint'
+        run: node scripts/issues.mjs forms --check
+
+      # core-tests: every integration test and doc test of the core
+      - name: Test core integration
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'core-tests'
+        run: cargo test --profile $env:CI_PROFILE -p litzsim-core-tests
+      - name: Test core documentation examples
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'core-tests'
+        run: cargo test --profile $env:CI_PROFILE -p litzsim-core --doc
+
+      # cli-tests: unit and integration tests of the CLI
+      - name: Test CLI
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'cli-tests'
+        run: cargo test --profile $env:CI_PROFILE -p litzsim
+
+      # plugin: CLI and plugin tests
+      - name: Build CLI
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'plugin'
+        run: cargo build --profile $env:CI_PROFILE -p litzsim
+      - name: Put the CLI where the plugin tests look for it
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'plugin' && env.CI_PROFILE != 'release'
+        run: |
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item target/$env:CI_PROFILE/litzsim.exe target/release/litzsim.exe
+      - name: Test plugin with the CLI
+        if: steps.docs.outputs.result != 'true' && matrix.part == 'plugin'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: node --test --test-reporter=tap "plugin/*.test.mjs"
-      - name: Test repository and orchestration scripts
-        if: steps.docs.outputs.result != 'true'
-        run: node --test --test-reporter=tap "scripts/*.test.mjs" "scripts/orchestration/*.test.mjs"
-      - name: Check issue forms
-        if: steps.docs.outputs.result != 'true'
-        run: node scripts/issues.mjs forms --check
+
+      - name: Save the build for later runs
+        if: steps.docs.outputs.result != 'true' && env.CI_PROFILE == 'ci' && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target
+          key: target-${{ matrix.part }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+
+  # The required check. It passes only when every part above passed.
+  verify:
+    name: LitzSim Windows
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to succeed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success

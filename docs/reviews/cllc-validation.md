@@ -191,7 +191,7 @@ BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV
 등록 CLLC 사다리와 별도로 실행한 `byte_diff --trace`에서는 전체 68건의 파형·스위치/게이트 추적·감사·작업 계수가 기준 main과 일치했다. 이중루프 벅과 140 ms PFC의 BE도 동일한 명령 에지 진입점을 쓰며, 이 두 회로는 배정밀도 풀이와 정확 풀이의 분기 전에 끝점 버퍼를 이미 비우고 있었다.
 
 ```powershell
-cargo test --release -p litzsim-core --features reference-comparison --test reference_solver settled_charge_and_both_clamps_through_every_turn_on
+cargo test --release -p litzsim-core-tests --features reference-comparison --test suite settled_charge_and_both_clamps_through_every_turn_on
 ```
 
 등록 이상 회로의 외부 L3와 동일 정확도 실행시간은 PLECS 정밀해 미확보로 미판정이다. ESR 변형의 후속 결과는 아래에 기록한다.

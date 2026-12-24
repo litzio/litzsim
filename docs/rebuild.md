@@ -42,7 +42,9 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 ## 빌드와 시험
 
-2026-12-17 [소유자 결정 #876](https://github.com/litzio/litzsim/issues/876)으로 [1차 MVP 계획](mvp.md)의 CI 도입 보류를 해제했다. [CI](../.github/workflows/ci.yml)는 `main` 대상 PR과 `main` push마다 Windows GNU 환경에서 `LitzSim Windows` 검사를 실행한다. [서식 검사·Release 빌드·시험 명령](../AGENTS.md#windows-빌드와-시험)은 로컬에서도 같은 순서로 실행할 수 있다.
+2026-12-17 [소유자 결정 #876](https://github.com/litzio/litzsim/issues/876)으로 [1차 MVP 계획](mvp.md)의 CI 도입 보류를 해제했다. [CI](../.github/workflows/ci.yml)는 `main` 대상 PR, 병합 대기열, `main` push마다 Windows GNU 환경에서 검사를 네 갈래로 나누어 함께 실행하고, 모두 통과해야 `LitzSim Windows` 검사가 통과한다. PR과 `main`은 해석기와 라이브러리만 최적화하는 [`ci` 프로필](../Cargo.toml)로 빌드하고 `main`이 저장한 빌드에서 이어 간다. 병합 대기열과 릴리스 태그는 저장된 빌드 없이 Release로 빌드한다. 어느 쪽이든 실행하는 시험은 같다. [서식 검사·Release 빌드·시험 명령](../AGENTS.md#windows-빌드와-시험)은 로컬에서 같은 시험을 Release로 실행한다.
+
+코어 통합 시험은 [`crates/litzsim-core/tests`](../crates/litzsim-core/tests/)에 두고 `litzsim-core-tests` 패키지가 [`suite.rs`](../crates/litzsim-core/tests/suite.rs)의 목록대로 실행 파일 하나로 빌드한다. 새 시험 파일은 이 목록에 추가한다. 빠뜨리면 `node scripts/lint.mjs`가 실패한다. 한 파일의 시험만 실행하려면 `cargo test --release -p litzsim-core-tests --test suite <파일 이름>::`을 쓴다.
 
 변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다. 병합 전에는 기존대로 현재 `main`과 PR을 합친 결과를 로컬에서 검증하고 기록한다.
 

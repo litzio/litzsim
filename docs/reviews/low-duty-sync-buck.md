@@ -100,7 +100,7 @@ PLECS 5.0을 켜 둔 상태에서 저장소 루트에서 실행한다. 파형·�
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 cargo build --release --locked -p litzsim
-cargo test --release --locked -p litzsim-core --test not_gate low_duty
+cargo test --release --locked -p litzsim-core-tests --test suite not_gate::low_duty
 python tools/verify/plecs/run_low_duty_buck.py --cli target/release/litzsim.exe --work target/low-duty --report target/low-duty.json
 python tools/verify/not-gate/compare_inverted.py --cli target/release/litzsim.exe
 ```

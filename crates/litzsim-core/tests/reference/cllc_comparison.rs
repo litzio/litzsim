@@ -1,6 +1,6 @@
 //! Engine-side observation contracts for the three receiver/dead-time fixtures.
-use crate::acceptance::{passes, roundoff};
-use crate::reference::cllc::*;
+use crate::reference_solver::acceptance::{passes, roundoff};
+use crate::reference_solver::reference::cllc::*;
 use litzsim_core::{
     circuit::{Document, IntegrationMethod},
     solver::simulate_with_warnings,
@@ -112,7 +112,7 @@ fn observe_receiver<const N: usize>(
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
+    crate::reference_solver::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
     let columns = channels.map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
     wave.rows()
         .map(|row| {
@@ -132,7 +132,7 @@ fn observe_settled_cllc(h: f64) -> Vec<(f64, [f64; 10])> {
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
+    crate::reference_solver::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
     let columns =
         TANK_CHANNELS.map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
     wave.rows()
