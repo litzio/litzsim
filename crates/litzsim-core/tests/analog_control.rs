@@ -1351,7 +1351,7 @@ fn slow_peak_contact_keeps_the_pwm_latch_on() {
     }
 }
 
-fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
+pub(super) fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
     let cols: Vec<_> = base
         .channels()
         .iter()

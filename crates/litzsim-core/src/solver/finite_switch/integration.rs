@@ -589,6 +589,7 @@ impl<'a> Integration<'a> {
             if latched {
                 trial.capture_after_latch(next, false, &read)?;
             }
+            trial.settle_scheduled_logic(false);
             // Only the event's own observer outputs carry forward, and the row
             // shows those. Other controls stay at their accepted values, so a
             // continuous signal does not step back at the next boundary.

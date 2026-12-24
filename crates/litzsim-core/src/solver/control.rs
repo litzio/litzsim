@@ -1624,17 +1624,15 @@ impl<'a> Control<'a> {
             }] = true;
         }
         // Digital PWM events are always accepted boundaries, even when no
-        // switch uses its gates. So are the events of all that its logic reads.
+        // switch uses its gates. Logic of those gates is a power block only
+        // where a switch gate reads it, as traced above. Otherwise it is an
+        // observer, and what it reads does not split the step.
         for (index, block) in blocks.iter().enumerate() {
             if matches!(
                 block.equation,
                 Equation::DigitalPwm { .. }
                     | Equation::PhaseShiftPwm { .. }
                     | Equation::ScheduledOutput
-                    | Equation::Logic {
-                        scheduled: true,
-                        ..
-                    }
             ) {
                 drives_power[index] = true;
             }
@@ -2320,6 +2318,7 @@ impl<'a> Control<'a> {
 
     /// Set the logic of scheduled gates. Several PWMs can publish at one instant,
     /// so this runs once after all of them and no partial level is ever applied.
+    /// An observation event publishes no gate, but another input can change there.
     pub(super) fn settle_scheduled_logic(&mut self, include_unrecorded_changes: bool) -> bool {
         let mut changed = false;
         for &index in &self.scheduled_logic {

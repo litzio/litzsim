@@ -1,6 +1,7 @@
 //! AND, OR and XOR blocks: truth values, gate drive at the instant of each
 //! input change, and which signals may drive a gate through logic. The criteria
 //! are fixed in issue #1074 before the results.
+use super::analog_control::assert_common_trace_bits;
 use super::not_gate::{
     EDGE_TOLERANCE, MIDPOINT_LOAD_OHMS, PERIOD, SWITCH_OFF_OHMS, SWITCH_ON_OHMS, VDC,
     assert_stride_invariant, bridge, carrier, comparator_bridge, comparator_tie_cases, constant,
@@ -29,7 +30,8 @@ fn comparator() -> Value {
 }
 
 fn step(at: f64, before: f64, after: f64) -> Value {
-    json!({"type": "step", "parameters": {"stepTime_s": at, "before": before, "after": after}})
+    json!({"type": "step", "parameters": {"stepTime_s": at, "before": before, "after": after},
+        "record": {"output": true}})
 }
 
 fn digital_pwm(duty: f64, dead_time: f64) -> Value {
@@ -53,34 +55,36 @@ fn merge(mut value: Value, parts: Value, nets: Value) -> Value {
 }
 
 /// At every recorded row the logic outputs are the truth values of the inputs
-/// recorded in the same row, at most one switch is on, and the switch voltages
-/// are those of the recorded gates.
-fn assert_drive(
-    wave: &Waveform,
-    truths: &[(&str, &str, &[&str])],
-    [high_gate, low_gate]: [&str; 2],
-) {
-    let truths: Vec<_> = truths
-        .iter()
-        .map(|&(output, kind, inputs)| {
-            let inputs: Vec<_> = inputs.iter().map(|name| column(wave, name)).collect();
-            (output, kind, column(wave, output), inputs)
-        })
-        .collect();
-    let [high, low, q1, q2] = [high_gate, low_gate, "Q1_V", "Q2_V"].map(|name| column(wave, name));
-    let limit = 2.0 * (VDC / (2.0 * MIDPOINT_LOAD_OHMS) + VDC / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
-    for row in wave.rows() {
-        let time = row[0];
-        for (name, kind, output, inputs) in &truths {
+/// recorded in the same row.
+fn assert_truths(wave: &Waveform, truths: &[(&str, &str, &[&str])]) {
+    for &(name, kind, inputs) in truths {
+        let output = column(wave, name);
+        let inputs: Vec<_> = inputs.iter().map(|name| column(wave, name)).collect();
+        for row in wave.rows() {
             let count = inputs.iter().filter(|&&input| row[input] != 0.0).count();
-            let expected = match *kind {
+            let expected = match kind {
                 "and" => count == inputs.len(),
                 "or" => count > 0,
                 "xor" => count % 2 == 1,
                 _ => count == 0,
             };
-            assert_eq!(row[*output], f64::from(expected), "{name} at {time} s");
+            assert_eq!(row[output], f64::from(expected), "{name} at {} s", row[0]);
         }
+    }
+}
+
+/// The truth values above, at most one switch on, and switch voltages that are
+/// those of the recorded gates.
+fn assert_drive(
+    wave: &Waveform,
+    truths: &[(&str, &str, &[&str])],
+    [high_gate, low_gate]: [&str; 2],
+) {
+    assert_truths(wave, truths);
+    let [high, low, q1, q2] = [high_gate, low_gate, "Q1_V", "Q2_V"].map(|name| column(wave, name));
+    let limit = 2.0 * (VDC / (2.0 * MIDPOINT_LOAD_OHMS) + VDC / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
+    for row in wave.rows() {
+        let time = row[0];
         let expected = match (row[high], row[low]) {
             (0.0, 0.0) => [VDC / 2.0; 2],
             (1.0, 0.0) => [0.0, VDC],
@@ -481,6 +485,151 @@ fn recorded_logic_follows_every_input_without_driving_a_switch() {
     for row in wave.rows() {
         assert_eq!(row[out], row[cmp], "{} s", row[0]);
         assert_eq!(row[gain], 3.0 * row[out], "{} s", row[0]);
+    }
+}
+
+/// Logic of a modulator gate that no switch gate reads is an observer, like any
+/// other recorded block. The PWM and the comparator it reads must not split the
+/// steps of the power stage, yet their own instants must still show in it.
+#[test]
+fn logic_of_modulator_gates_that_drives_no_switch_leaves_the_power_stage_alone() {
+    const FALL: f64 = 3.273e-6;
+    const STEP: f64 = 51.373e-6;
+    let mut digital: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    digital.as_object_mut().unwrap().remove("routes");
+    digital["simulation"]["stopTime_s"] = json!(100e-6);
+    let mut phase_shift = merge(
+        digital.clone(),
+        json!({
+            "F": constant(250e3), "PH": constant(0.0),
+            "PS": {"type": "phaseShiftPwm", "record": {"output": true}, "parameters": {
+                "deadTime_s": 2e-8, "minFrequency_Hz": 200e3, "maxFrequency_Hz": 300e3
+            }}
+        }),
+        json!({"f": ["F.out", "PS.frequency"], "ph": ["PH.out", "PS.phase"]}),
+    );
+    for (net, pin, tag) in [
+        ("gate_high", "PS.gateA", "Tag_gH_1.p"),
+        ("gate_low", "PS.gateB", "Tag_gL_1.p"),
+    ] {
+        phase_shift["nets"][net] = json!([pin, tag]);
+    }
+    let shared = merge(
+        digital.clone(),
+        json!({"GATE": logic("and", 2), "ONE": constant(1.0)}),
+        json!({
+            "gate_high": ["DPWM1.gateA", "GATE.in1"],
+            "one": ["ONE.out", "GATE.in2"],
+            "driven": ["GATE.out", "Tag_gH_1.p"]
+        }),
+    );
+    let pwm = json!({"type": "pwm", "record": {"output": true},
+        "parameters": {"frequency_Hz": 1.0 / PERIOD, "duty": FALL / PERIOD}});
+    // The base circuit, the added blocks, the pins they add to the base's nets,
+    // their own nets and the truth of each recorded output.
+    type Truth<'a> = (&'a str, &'a str, &'a [&'a str]);
+    let cases: [(&Value, Value, &[(&str, &str)], Value, &[Truth]); 4] = [
+        (
+            &digital,
+            json!({"EX": pwm, "OBS": logic("and", 2)}),
+            &[("gate_high", "OBS.in1")],
+            json!({"ex": ["EX.out", "OBS.in2"]}),
+            &[("OBS_out", "and", &["DPWM1_gateA", "EX_out"])],
+        ),
+        (
+            &phase_shift,
+            json!({
+                "EX": comparator(), "SAW": carrier(true), "LEVEL": constant(FALL / PERIOD),
+                "OBS": logic("xor", 2)
+            }),
+            &[("gate_high", "OBS.in1")],
+            json!({
+                "saw": ["SAW.out", "EX.minus"],
+                "level": ["LEVEL.out", "EX.plus"],
+                "ex": ["EX.out", "OBS.in2"]
+            }),
+            &[("OBS_out", "xor", &["PS_gateA", "EX_out"])],
+        ),
+        (
+            &digital,
+            json!({
+                "EX": pwm, "NB": not(), "OBS": logic("or", 2), "NOBS": not(),
+                "LAST": logic("xor", 2)
+            }),
+            &[("gate_low", "NB.in")],
+            json!({
+                "nb": ["NB.out", "OBS.in1"],
+                "ex": ["EX.out", "OBS.in2", "LAST.in2"],
+                "obs": ["OBS.out", "NOBS.in"],
+                "nobs": ["NOBS.out", "LAST.in1"]
+            }),
+            &[
+                ("NB_out", "not", &["DPWM1_gateB"]),
+                ("OBS_out", "or", &["NB_out", "EX_out"]),
+                ("NOBS_out", "not", &["OBS_out"]),
+                ("LAST_out", "xor", &["NOBS_out", "EX_out"]),
+            ],
+        ),
+        (
+            &shared,
+            json!({"EX": pwm, "ST": step(STEP, 0.0, 1.0), "OBS": logic("xor", 3)}),
+            &[("driven", "OBS.in1")],
+            json!({"ex": ["EX.out", "OBS.in2"], "st": ["ST.out", "OBS.in3"]}),
+            &[
+                ("GATE_out", "and", &["DPWM1_gateA"]),
+                ("OBS_out", "xor", &["GATE_out", "EX_out", "ST_out"]),
+            ],
+        ),
+    ];
+    for (index, (base, parts, taps, nets, truths)) in cases.into_iter().enumerate() {
+        for method in ["trapezoidal", "backwardEuler"] {
+            let mut base = base.clone();
+            base["simulation"]["integrationMethod"] = json!(method);
+            let mut watch = merge(base.clone(), parts.clone(), nets.clone());
+            for &(net, pin) in taps {
+                watch["nets"][net].as_array_mut().unwrap().push(json!(pin));
+            }
+            // With an output step the observers add no row either.
+            let [thinned, thinned_watch] = [&base, &watch].map(run);
+            assert_eq!(thinned.rows().len(), thinned_watch.rows().len());
+            assert_common_trace_bits(&thinned, &thinned_watch);
+            for value in [&mut base, &mut watch] {
+                value["simulation"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("outputStep_s");
+            }
+            let wave = run(&watch);
+            assert_common_trace_bits(&run(&base), &wave);
+
+            assert_truths(&wave, truths);
+            let falls: Vec<_> = edges(&wave, column(&wave, "EX_out"))
+                .into_iter()
+                .filter(|&(_, level)| level == 0.0)
+                .map(|(time, _)| time)
+                .collect();
+            assert_eq!(falls.len(), 10, "case {index} {method}");
+            for (k, time) in falls.iter().enumerate() {
+                assert!(
+                    (time - (k as f64 * PERIOD + FALL)).abs() <= EDGE_TOLERANCE,
+                    "case {index} {method}: EX falls at {time} s"
+                );
+            }
+            let obs = edges(&wave, column(&wave, "OBS_out"));
+            if parts["ST"].is_object() {
+                assert!(
+                    obs.iter()
+                        .any(|(edge, _)| (edge - STEP).abs() <= EDGE_TOLERANCE)
+                );
+            }
+            assert!(
+                falls
+                    .iter()
+                    .any(|time| obs.iter().any(|(edge, _)| edge == time)),
+                "case {index} {method}: no fall of EX reaches OBS"
+            );
+        }
     }
 }
 
