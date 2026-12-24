@@ -1,0 +1,242 @@
+{
+  "version": 30,
+  "parts": {
+    "AND1": {
+      "type": "and",
+      "parameters": {
+        "inputCount": 2.0
+      }
+    },
+    "AND2": {
+      "type": "and",
+      "parameters": {
+        "inputCount": 2.0
+      }
+    },
+    "AND3": {
+      "type": "and",
+      "parameters": {
+        "inputCount": 2.0
+      }
+    },
+    "AND4": {
+      "type": "and",
+      "parameters": {
+        "inputCount": 2.0
+      }
+    },
+    "CONST1": {
+      "type": "constant",
+      "parameters": {
+        "value": 100000.0
+      }
+    },
+    "CONST2": {
+      "type": "constant",
+      "parameters": {
+        "value": 90.0
+      }
+    },
+    "CONST3": {
+      "type": "constant",
+      "parameters": {
+        "value": 1.0
+      }
+    },
+    "GND1": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "PSPWM1": {
+      "type": "phaseShiftPwm",
+      "parameters": {
+        "deadTime_s": 0.0,
+        "maxFrequency_Hz": 200000.0,
+        "minFrequency_Hz": 50000.0
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Q2": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Q3": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Q4": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10.0
+      }
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 48.0
+      }
+    }
+  },
+  "nets": {
+    "net1": [
+      "V1.p",
+      "Q1.d",
+      "Q3.d"
+    ],
+    "net10": [
+      "PSPWM1.gateC",
+      "AND3.in1"
+    ],
+    "net11": [
+      "PSPWM1.gateD",
+      "AND4.in1"
+    ],
+    "net12": [
+      "CONST3.out",
+      "AND1.in2",
+      "AND2.in2",
+      "AND3.in2",
+      "AND4.in2"
+    ],
+    "net13": [
+      "AND1.out",
+      "Q1.g"
+    ],
+    "net14": [
+      "AND2.out",
+      "Q2.g"
+    ],
+    "net15": [
+      "AND3.out",
+      "Q3.g"
+    ],
+    "net16": [
+      "AND4.out",
+      "Q4.g"
+    ],
+    "net2": [
+      "V1.n",
+      "GND1.ref",
+      "Q2.s",
+      "Q4.s"
+    ],
+    "net3": [
+      "Q1.s",
+      "Q2.d",
+      "R1.p"
+    ],
+    "net4": [
+      "Q3.s",
+      "Q4.d",
+      "L1.n"
+    ],
+    "net5": [
+      "R1.n",
+      "L1.p"
+    ],
+    "net6": [
+      "CONST1.out",
+      "PSPWM1.frequency"
+    ],
+    "net7": [
+      "CONST2.out",
+      "PSPWM1.phase"
+    ],
+    "net8": [
+      "PSPWM1.gateA",
+      "AND1.in1"
+    ],
+    "net9": [
+      "PSPWM1.gateB",
+      "AND2.in1"
+    ]
+  },
+  "layout": {
+    "AND1": {
+      "x": 10,
+      "y": 20
+    },
+    "AND2": {
+      "x": 10,
+      "y": 24
+    },
+    "AND3": {
+      "x": 10,
+      "y": 28
+    },
+    "AND4": {
+      "x": 10,
+      "y": 32
+    },
+    "CONST1": {
+      "x": -2,
+      "y": 22
+    },
+    "CONST2": {
+      "x": -2,
+      "y": 26
+    },
+    "CONST3": {
+      "x": 4,
+      "y": 30
+    },
+    "GND1": {
+      "x": 0,
+      "y": 14
+    },
+    "L1": {
+      "x": 16,
+      "y": 8
+    },
+    "PSPWM1": {
+      "x": 4,
+      "y": 24
+    },
+    "Q1": {
+      "x": 8,
+      "y": 4
+    },
+    "Q2": {
+      "x": 8,
+      "y": 12
+    },
+    "Q3": {
+      "x": 20,
+      "y": 4
+    },
+    "Q4": {
+      "x": 20,
+      "y": 12
+    },
+    "R1": {
+      "x": 12,
+      "y": 8
+    },
+    "V1": {
+      "x": 0,
+      "y": 8
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-7,
+    "stopTime_s": 0.001,
+    "integrationMethod": "trapezoidal"
+  }
+}

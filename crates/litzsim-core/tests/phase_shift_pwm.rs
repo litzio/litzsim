@@ -369,6 +369,34 @@ fn a_v29_file_changes_only_its_version_number() {
     assert_eq!(reopened, opened);
 }
 
+/// A file of the version that added the logic blocks: a full bridge whose four
+/// gates each pass an AND with an enable constant.
+#[test]
+fn a_v30_file_with_logic_blocks_changes_only_its_version_number() {
+    let old = include_str!("../../../tests/fixtures/v30/logic-full-bridge.litzsim");
+    let (opened, version) = Document::from_bytes_with_version(old.as_bytes()).unwrap();
+    assert_eq!(version, Some(30));
+    let mut expected: Value = serde_json::from_str(old).unwrap();
+    assert_eq!(expected["parts"]["AND4"]["type"], "and");
+    assert!(
+        expected["parts"]["PSPWM1"]["parameters"]
+            .get("legs")
+            .is_none()
+    );
+    expected["version"] = json!(31);
+    assert_eq!(stored(&opened), expected);
+    // The two legs still switch the bridge through the ANDs: the load current
+    // after the start, 0.66 A at its peak.
+    let wave = simulate(&opened, || false).unwrap();
+    let current = column(&wave, "L1_A");
+    let peak = wave
+        .rows()
+        .filter(|row| row[0] >= 5e-4)
+        .map(|row| row[current].abs())
+        .fold(0.0, f64::max);
+    assert!((0.6..0.7).contains(&peak), "{peak} A");
+}
+
 /// A dual active bridge between two DC sources, switched by one four-leg
 /// block without dead time: 13 µH in series, a 1:1 transformer, 120 kHz.
 /// `tau1` and `tau2` are the pulse widths of the bridge voltages and `phi` is
@@ -456,4 +484,130 @@ fn four_legs_set_the_power_of_a_dual_active_bridge() {
             "{v1} V to {v2} V: {input_a} A, expected {expected_a} A"
         );
     }
+}
+
+/// The dual active bridge of the first operating point above with its bridges
+/// exchanged: legs one and two switch the 400 V bridge and legs three and four
+/// the primary bridge at `v1`. Each primary gate passes a selector of two ANDs
+/// and an OR: with `select` at 1 the upper switch follows the leg's first gate,
+/// and at 0 the two gates of the leg change places. Each primary switch is two
+/// NMOS source to source on one gate signal, so it blocks either polarity.
+fn selected_bridge(v1: f64, select: f64) -> Document {
+    let mut parts = json!({
+        "V1": {"type": "dc", "parameters": {"voltage_V": v1}, "record": {"current": true}},
+        "V2": {"type": "dc", "parameters": {"voltage_V": 400}, "record": {"current": true}},
+        "G1": {"type": "ground", "parameters": {}},
+        "G2": {"type": "ground", "parameters": {}},
+        "L": {"type": "inductor", "parameters": {"inductance_H": 13e-6, "initialCurrent_A": 0}},
+        "T": {"type": "idealTransformer", "parameters": {"turnsRatio": 1}},
+        "F": constant(120_000.0),
+        "P2": constant(128.343),
+        "P3": constant(-64.744),
+        "P4": constant(97.403),
+        "SEL": constant(select),
+        "NSEL": {"type": "not", "parameters": {}},
+        "PWM": {"type": "phaseShiftPwm", "record": {"output": true}, "parameters": {
+            "deadTime_s": 0, "minFrequency_Hz": 50_000, "maxFrequency_Hz": 200_000, "legs": 4
+        }}
+    });
+    let mut nets = json!({
+        "p": ["V1.p"], "n": ["V1.n", "G1.ref"], "dcP": ["V2.p"], "dcN": ["V2.n", "G2.ref"],
+        "nA": ["L.p"], "pri": ["L.n", "T.p1"], "nB": ["T.n1"], "nC": ["T.p2"], "nD": ["T.n2"],
+        "f": ["F.out", "PWM.frequency"], "ph2": ["P2.out", "PWM.phase"],
+        "ph3": ["P3.out", "PWM.phase3"], "ph4": ["P4.out", "PWM.phase4"],
+        "sel": ["SEL.out", "NSEL.in"], "nsel": ["NSEL.out"]
+    });
+    let mut join = |net: &str, pin: String| {
+        if nets.get(net).is_none() {
+            nets[net] = json!([]);
+        }
+        nets[net].as_array_mut().unwrap().push(pin.into());
+    };
+    let nmos = || json!({"type": "nmos", "parameters": {"onResistance_ohm": 0.001}});
+    // The secondary bridge on the gates of the first two legs.
+    for (leg, mid) in ["nC", "nD"].into_iter().enumerate() {
+        for (side, (drain, source)) in [("dcP", mid), (mid, "dcN")].into_iter().enumerate() {
+            let gate = GATES[2 * leg + side];
+            parts[format!("Q{gate}")] = nmos();
+            join(drain, format!("Q{gate}.d"));
+            join(source, format!("Q{gate}.s"));
+            join(&format!("g{gate}"), format!("Q{gate}.g"));
+            join(&format!("g{gate}"), format!("PWM.gate{gate}"));
+        }
+    }
+    // The primary bridge on the gates of legs three and four, through the selectors.
+    for (leg, mid) in [(2, "nA"), (3, "nB")] {
+        let pair = [GATES[2 * leg], GATES[2 * leg + 1]];
+        for gate in pair {
+            join(&format!("g{gate}"), format!("PWM.gate{gate}"));
+        }
+        for (side, (outer, inner)) in [("p", mid), (mid, "n")].into_iter().enumerate() {
+            // x = (a AND sel) OR (b AND NOT sel) for the upper switch, and y with a and b exchanged.
+            let name = format!("{}{}", ["X", "Y"][side], leg + 1);
+            let (kept, other) = (pair[side], pair[1 - side]);
+            for (and, gate, selector) in [("S", kept, "sel"), ("N", other, "nsel")] {
+                let id = format!("{name}{and}");
+                parts[&id] = json!({"type": "and", "parameters": {"inputCount": 2}});
+                join(&format!("g{gate}"), format!("{id}.in1"));
+                join(selector, format!("{id}.in2"));
+                join(&format!("{id}_out"), format!("{id}.out"));
+            }
+            parts[&name] = json!({"type": "or", "parameters": {"inputCount": 2}});
+            join(&format!("{name}S_out"), format!("{name}.in1"));
+            join(&format!("{name}N_out"), format!("{name}.in2"));
+            join(&format!("{name}_out"), format!("{name}.out"));
+            // Two NMOS source to source: drains outward, one gate signal.
+            for (half, drain) in [("o", outer), ("i", inner)] {
+                let id = format!("Q{name}{half}");
+                parts[&id] = nmos();
+                join(drain, format!("{id}.d"));
+                join(&format!("{name}_s"), format!("{id}.s"));
+                join(&format!("{name}_out"), format!("{id}.g"));
+            }
+        }
+    }
+    let circuit = json!({
+        "version": 31, "layout": {},
+        "simulation": {"timeStep_s": 2e-8, "stopTime_s": 5e-4},
+        "parts": parts, "nets": nets
+    });
+    Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap()
+}
+
+#[test]
+fn gates_of_further_legs_drive_a_bridge_through_logic_blocks() {
+    // 250 V to 400 V with tau1 2.83, tau2 2.24 and phi 0.54 rad: the first point of
+    // `four_legs_set_the_power_of_a_dual_active_bridge`, with the secondary bridge
+    // as the reference. The expected mean input current is the same 22.06 A.
+    let expected_a = 22.06;
+    let mut delivered = Vec::new();
+    // Reversing the primary source and exchanging the two gates of each primary
+    // leg leaves the bridge voltage, and so the current and the power, as they were.
+    for (v1, select) in [(250.0, 1.0), (-250.0, 0.0)] {
+        let wave = simulate(&selected_bridge(v1, select), || false).unwrap();
+        // A source records the current into its positive terminal.
+        let input_a = -cycle_mean(&wave, "V1_A", 30);
+        let output_a = cycle_mean(&wave, "V2_A", 30);
+        assert!(
+            (input_a.abs() - expected_a).abs() <= 0.005 * expected_a,
+            "{v1} V: {input_a} A, expected a magnitude of {expected_a} A"
+        );
+        assert!(v1 * input_a > 0.0, "{v1} V delivers power: {input_a} A");
+        assert!(
+            output_a > 0.0,
+            "{v1} V charges the 400 V source: {output_a} A"
+        );
+        delivered.push((input_a.abs(), output_a));
+    }
+    let [(direct_in, direct_out), (swapped_in, swapped_out)] = delivered[..] else {
+        unreachable!()
+    };
+    assert!(
+        (direct_in - swapped_in).abs() <= 1e-6 * direct_in,
+        "{direct_in} A and {swapped_in} A"
+    );
+    assert!(
+        (direct_out - swapped_out).abs() <= 1e-6 * direct_out,
+        "{direct_out} A and {swapped_out} A"
+    );
 }
