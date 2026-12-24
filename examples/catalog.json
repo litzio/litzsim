@@ -150,6 +150,12 @@
     "description": "양방향 스위치로 230 V 교류를 변환해 400 V 배터리를 충전합니다. 배터리 전압에 따라 계통 전류와 충전 전류의 100 Hz 맥동이 어떻게 달라지는지 비교해 보세요."
   },
   {
+    "file": "obc-single-stage-primitive.litzsim",
+    "title": "단일단 OBC · 기초 블록 변조",
+    "category": "절연·공진",
+    "description": "적분기와 비교기로 네 레그의 게이트를 만듭니다. 위상 지령을 한 주기 동안 유지하는 샘플러가 전류에 미치는 영향을 살펴보세요."
+  },
+  {
     "file": "sogi-pll.litzsim",
     "title": "단상 SOGI-PLL의 위상 추적",
     "category": "제어·변환",
