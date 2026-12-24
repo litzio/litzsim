@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Check that a LitzSim PR may be merged into main; optionally record the note and merge it.
-// In addition to CI, the note must carry a local verification line
-// (from pr-verify.mjs) that names the current PR head and the current origin/main.
-// Usage: node pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]
+// Check that a LitzSim PR may enter the merge queue; optionally record the note and enqueue it.
+// The queue tests the PR merged with main and with the PRs ahead of it, then GitHub creates the merge commit.
+// Usage: node pr-gate.mjs --pr <N> [--enqueue --note-file <file>]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { hostname, userInfo } from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const REPO = 'litzio/litzsim';
 const BASE = 'main';
@@ -45,27 +45,6 @@ export function reviewDecision(note, head) {
   if (/^독립 리뷰: 생략 — \S/.test(start)) return true;
   const approval = start.match(/^독립 리뷰: APPROVE ([0-9a-f]{40})(?=\s|$)/);
   return approval !== null && approval[1] === head;
-}
-
-// Returns { head, main } from the "로컬 검증:" line written by pr-verify.mjs, or null.
-export function verificationRecord(note) {
-  const line = note.match(/^로컬 검증: head ([0-9a-f]{40}) on main ([0-9a-f]{40}) — (.*)$/m);
-  if (!line) return null;
-  if (line[3].startsWith('cargo ') && !line[3].startsWith('cargo Release 빌드, 린트 통과, ')) return null;
-  if (!/^빌드 대상 없음/.test(line[3]) && !/^문서만 변경\(\d+개\), 빌드·시험 생략$/.test(line[3])) {
-    const counts = [...line[3].matchAll(/(?:CTest|시험) (\d+)\/(\d+) 통과/g)];
-    if (!counts.length || counts.some(([, passed, total]) => passed !== total || passed === '0')) return null;
-  }
-  return { head: line[1], main: line[2] };
-}
-
-export function verificationProblems(note, head, main) {
-  const record = verificationRecord(note);
-  if (!record) return ['note has no passing "로컬 검증:" line (run pr-verify.mjs)'];
-  const problems = [];
-  if (record.head !== head) problems.push(`local verification is for head ${record.head.slice(0, 10)}, PR head is ${head.slice(0, 10)} (run pr-verify.mjs again)`);
-  if (record.main !== main) problems.push(`local verification is on main ${record.main.slice(0, 10)}, origin/main is ${main.slice(0, 10)} (run pr-verify.mjs again)`);
-  return problems;
 }
 
 // Account and host names of this PC. The account must match by case: a public GitHub login may differ from it only by case.
@@ -140,17 +119,12 @@ export function checkProblems(checks) {
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
-  const option = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-  const pr = Number(option('--pr'));
-  const merge = argv.includes('--merge');
-  const noteFile = option('--note-file');
-  const aiAgent = option('--ai-agent');
-  const aiModel = option('--ai-model');
-  if (!Number.isInteger(pr) || pr <= 0) throw new Error('Usage: pr-gate.mjs --pr <N> [--merge --note-file <file> --ai-agent <agent> --ai-model <provider/model>]');
-  if (merge && (!noteFile || !aiAgent || !aiModel)) throw new Error('--merge requires --note-file, --ai-agent and --ai-model');
-  if (merge && !MODEL_ID.test(aiModel)) throw new Error('--ai-model must be a canonical <provider>/<model> id');
-  if (merge && !AGENTS.includes(aiAgent)) throw new Error(`--ai-agent must be one of ${AGENTS.join(', ')}`);
+  // Strict parsing, so that an option this script no longer has cannot pass for a successful merge.
+  const { values } = parseArgs({ options: { pr: { type: 'string' }, enqueue: { type: 'boolean', default: false }, 'note-file': { type: 'string' } } });
+  const pr = Number(values.pr);
+  const { enqueue, 'note-file': noteFile } = values;
+  if (!Number.isInteger(pr) || pr <= 0) throw new Error('Usage: pr-gate.mjs --pr <N> [--enqueue --note-file <file>]');
+  if (enqueue && !noteFile) throw new Error('--enqueue requires --note-file');
 
   if (!/github\.com[/:]litzio\/litzsim(\.git)?$/.test(git(['remote', 'get-url', 'origin']))) {
     throw new Error('This script only runs inside the litzio/litzsim repository');
@@ -158,7 +132,7 @@ async function main() {
   const root = git(['rev-parse', '--show-toplevel']);
 
   const view = JSON.parse(gh(['pr', 'view', String(pr), '--repo', REPO, '--json',
-    'state,isDraft,title,body,headRefName,headRefOid,baseRefName,mergeable,statusCheckRollup']));
+    'id,state,isDraft,title,body,headRefName,headRefOid,baseRefName,mergeable,statusCheckRollup']));
   const problems = [];
   if (view.state !== 'OPEN') problems.push(`PR is ${view.state}`);
   if (view.baseRefName !== BASE) problems.push(`base is ${view.baseRefName}, not ${BASE}`);
@@ -198,19 +172,17 @@ async function main() {
   if (noteFile) {
     const note = readFileSync(noteFile, 'utf8');
     if (!reviewDecision(note, view.headRefOid)) problems.push('note must start with "독립 리뷰: APPROVE <head>" (current 40-character PR head) or "독립 리뷰: 생략 — <사유>"');
-    problems.push(...verificationProblems(note, view.headRefOid, main));
-  } else if (merge) problems.push('missing note file');
+  }
 
   console.log(JSON.stringify({ pr, head: view.headRefOid, main, unresolved, problems }, null, 2));
   if (problems.length) process.exit(1);
-  if (!merge) process.exit(0);
+  if (!enqueue) process.exit(0);
 
   gh(['pr', 'comment', String(pr), '--repo', REPO, '--body-file', noteFile]);
-  gh(['pr', 'merge', String(pr), '--repo', REPO, '--merge', '--match-head-commit', view.headRefOid,
-    '--body', `${view.title}\n\nAI-Agent: ${aiAgent}\nAI-Model: ${aiModel}`]);
-  const after = JSON.parse(gh(['pr', 'view', String(pr), '--repo', REPO, '--json', 'state,mergeCommit']));
-  console.log(JSON.stringify({ pr, state: after.state, mergeCommit: after.mergeCommit?.oid ?? null }));
-  if (after.state !== 'MERGED') process.exit(1);
+  const result = JSON.parse(gh(['api', 'graphql', '-f',
+    'query=mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$oid}){mergeQueueEntry{position state}}}',
+    '-f', `id=${view.id}`, '-f', `oid=${view.headRefOid}`]));
+  console.log(JSON.stringify({ pr, mergeQueueEntry: result.data.enqueuePullRequest.mergeQueueEntry }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -122,7 +122,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 | [tests](tests/) | 검증에 쓰는 회로 픽스처 |
 | [tools](tools/) | 회귀 검증과 PLECS 대조 도구·모델 |
 | [docs](docs/) | 사용 안내, 제품·설계 문서, 검증 기록과 이미지 |
-| [scripts/orchestration](scripts/orchestration/) | PR 검증과 병합 스크립트 |
+| [scripts/orchestration](scripts/orchestration/) | PR 검증과 병합 대기열 등록 스크립트 |
 
 함수별 위치는 [현재 코드 진입점](docs/README.md#현재-코드-진입점)을 참고합니다.
 
