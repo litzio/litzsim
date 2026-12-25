@@ -283,12 +283,13 @@ function ClockProperties({ ui, property, info, scope, disabled, id, context, val
     if (start) onNewInput(key, start);
     return Boolean(start);
   };
+  const inheritedText = !clock && inherited && inheritedClockText(inherited);
   const followed = clock ? clock.pwm : inherited?.clock?.pwm;
   return <>
     <ParameterField ui={ui} field={timing} scope={scope} disabled={disabled} intercept={intercept(timing)} />
-    {!clock && inherited && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
+    {inheritedText && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
-      {inheritedClockText(inherited)}
+      {inheritedText}
     </span>}
     {details.map(field => <React.Fragment key={field.name}>
       <ParameterField ui={ui} field={field} scope={scope} disabled={disabled} intercept={intercept(field)}

@@ -428,7 +428,11 @@ impl Circuit {
         check_frequency(reference, part.expect("checked PWM"))
     }
 
-    pub(super) fn validate_part_clock(&self, id: &str, part: &Part) -> Result<(), Error> {
+    pub(in crate::circuit) fn validate_part_clock(
+        &self,
+        id: &str,
+        part: &Part,
+    ) -> Result<(), Error> {
         if let Some((pwm, digital)) = part.followed_pwm(id)? {
             self.validate_pwm(id, &pwm, digital)?;
         }

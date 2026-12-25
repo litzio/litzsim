@@ -614,7 +614,8 @@ export function clockProperty(part, symbol, inherited) {
     required: choices.required,
     modes: choices.modes,
     clock: part.parameters[choices.key] ?? null,
-    inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
+    // A disabled or bypassed part is not in the run, so it has no update to describe.
+    inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: part.state ? "inactive" : "unresolved" } : null,
     // PWM timings a definition can offer through a new clock input when its sheet has no PWM.
     newInputModes: choices.required ? ["pwm", "pwmSoc"] : part.type === "pi" ? ["pwm", "pwmIsr"] : ["pwm"],
   };
@@ -699,6 +700,8 @@ function clockDescription(clock) {
 export function inheritedClockText(inherited) {
   switch (inherited.state) {
     case "continuous": return "현재: 매 해석 스텝";
+    case "inactive": return null;
+    case "feedback": return "현재: 매 해석 스텝 · 되먹임 고리 안에서 예측한 뒤 한 번 수정";
     case "sampled": return `현재: ${clockDescription(inherited.clock)}`;
     case "conflict":
       return `${inherited.clocks.map(clockDescription).join(" / ")} · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.`;
