@@ -1278,3 +1278,228 @@ fn upgrading_renames_a_variable_called_inf_in_each_scope() {
     old["version"] = json!(26);
     rejection(&old, "syntax", "/variables/inf");
 }
+
+/// Samplers of a ramp that equals the time, so each held value is the instant
+/// it was sampled. `Z` runs beside two blocks of one definition.
+fn sampled_ramp(frequency: Value, phase: Value) -> Value {
+    let hold = |frequency: Value, phase: Value| {
+        json!({"type":"sampler","record":{"output":true},
+            "parameters":{"soc":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}}})
+    };
+    let mut source = blank();
+    source["simulation"] = json!({"timeStep_s":7e-6,"stopTime_s":5e-4});
+    source["variables"] = json!({"fsw":"10kHz","lead":90});
+    source["subcircuits"] = json!({"Hold":{
+        "variables":{"rate":1000,"shift":0},
+        "parts":{
+            "in":{"type":"inputPort","parameters":{"side":"left"}},
+            "Z":hold(json!("rate"), json!("shift/2"))
+        },
+        "nets":{"r":["in.p","Z.in"]},
+        "layout":{"in":{"x":0,"y":0},"Z":{"x":4,"y":0}}
+    }});
+    source["parts"] = json!({
+        "R":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1,"finalValue":1}},
+        "Z":hold(frequency, phase),
+        "X1":{"type":"subcircuit","definition":"Hold","parameters":{"rate":"fsw","shift":"2*lead"}},
+        "X2":{"type":"subcircuit","definition":"Hold","parameters":{"rate":"2*fsw"}}
+    });
+    source["nets"] = json!({"r":["R.out","Z.in","X1.in","X2.in"]});
+    source
+}
+
+/// The distinct values each sampler holds after its initial zero.
+fn sampled_at(document: &Document, channel: &str) -> Vec<f64> {
+    let wave = litzsim_core::solver::simulate(document, || false).unwrap();
+    let index = wave.channels().iter().position(|c| c.name == channel);
+    let index = index.unwrap_or_else(|| panic!("no channel {channel}"));
+    let mut held: Vec<f64> = wave.rows().map(|row| row[index]).collect();
+    held.dedup();
+    held.retain(|value| *value != 0.0);
+    held
+}
+
+fn assert_ticks(document: &Document, channel: &str, frequency: f64, phase_deg: f64) {
+    let held = sampled_at(document, channel);
+    let ticks: Vec<f64> = (0..)
+        .map(|n| (f64::from(n) + phase_deg / 360.0) / frequency)
+        .skip_while(|time| *time == 0.0)
+        // The run ends at 0.5 ms. A sample exactly there is not compared.
+        .take_while(|time| *time < 5e-4 - 1e-9)
+        .collect();
+    assert!(held.len() >= ticks.len(), "{channel}: {held:?}");
+    for (held, tick) in held.iter().zip(&ticks) {
+        assert!((held - tick).abs() < 1e-12, "{channel}: {held} != {tick}");
+    }
+}
+
+#[test]
+fn sampler_clock_expressions_sample_when_their_numbers_do() {
+    let document = read(&sampled_ramp(json!("fsw"), json!("lead"))).unwrap();
+    let numbers = read(&sampled_ramp(json!(10_000), json!(90))).unwrap();
+    let rows = |document: &Document| {
+        let wave = litzsim_core::solver::simulate(document, || false).unwrap();
+        wave.rows()
+            .map(|row| row.iter().map(|value| value.to_bits()).collect())
+            .collect::<Vec<Vec<u64>>>()
+    };
+    assert_eq!(rows(&document), rows(&numbers));
+    let check = |document: &Document, fsw: f64, lead: f64| {
+        assert_ticks(document, "Z_out", fsw, lead);
+        assert_ticks(document, "X1/Z_out", fsw, lead);
+        assert_ticks(document, "X2/Z_out", 2.0 * fsw, 0.0);
+    };
+    check(&document, 1e4, 90.0);
+
+    // One variable moves the sampler and the block it is passed to.
+    let ops: Vec<circuit::Operation> = serde_json::from_value(json!([
+        {"op":"setVariable","name":"fsw","value":"8k"},
+        {"op":"setVariable","name":"lead","value":"360/8"}
+    ]))
+    .unwrap();
+    let changed = circuit::apply(&document, &document.revision(), &ops).unwrap();
+    check(&changed.document, 8e3, 45.0);
+    assert_ne!(
+        changed.document.simulation_revision(),
+        document.simulation_revision()
+    );
+
+    let bytes = changed.document.to_bytes();
+    let stored: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        stored["parts"]["Z"]["parameters"]["soc"],
+        json!({"mode":"fixed","frequency_Hz":"fsw","phase_deg":"lead"})
+    );
+    let reopened = Document::from_bytes(&bytes).unwrap();
+    assert_eq!(reopened, changed.document);
+    assert_eq!(reopened.to_bytes(), bytes);
+    check(&reopened, 8e3, 45.0);
+}
+
+#[test]
+fn sampler_clock_expressions_report_one_value_everywhere() {
+    let mut source = sampled_ramp(json!("fsw"), json!("lead"));
+    source["parts"]["PI"] = json!({"type":"pi","parameters":
+        {"kp":1,"ki":1,"initialIntegral":0,"min":"-inf","max":"inf"}});
+    source["nets"]["z"] = json!(["Z.out", "PI.in"]);
+    let document = read(&source).unwrap();
+    let inspected = json!(document.inspect());
+    let soc = json!({"mode":"fixed","frequency_Hz":10_000.0,"phase_deg":90.0});
+    assert_eq!(inspected["resolvedParameters"]["Z"], json!({"soc":soc}));
+    assert_eq!(
+        inspected["variables"]["fsw"]["uses"],
+        json!([
+            "/parts/X1/parameters/rate",
+            "/parts/X2/parameters/rate",
+            "/parts/Z/parameters/soc/frequency_Hz"
+        ])
+    );
+    // The PI shows the clock it inherits, and the sheet the evaluated caption.
+    let layout = json!(litzsim_core::layout::layout(&document).unwrap());
+    assert_eq!(layout["inheritedClocks"]["PI"]["clock"], soc);
+    let mut numbers = source.clone();
+    numbers["parts"]["Z"]["parameters"]["soc"] = soc.clone();
+    let numbers = json!(litzsim_core::layout::layout(&read(&numbers).unwrap()).unwrap());
+    let caption = |layout: &Value| {
+        let symbols = layout["symbols"].as_array().unwrap();
+        symbols.iter().find(|s| s["id"] == "Z").unwrap().clone()
+    };
+    assert_eq!(caption(&layout), caption(&numbers));
+
+    // The variable can be defined later in the batch, and renamed.
+    let edit = |document: &Document, ops: Value| {
+        let ops: Vec<circuit::Operation> = serde_json::from_value(ops).unwrap();
+        circuit::apply(document, &document.revision(), &ops)
+    };
+    let set = |frequency: &str, phase: &str| {
+        json!({"op":"setParameter","id":"Z","key":"soc",
+            "value":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}})
+    };
+    let edited = edit(
+        &document,
+        json!([set("slow", "lead/3"), {"op":"setVariable","name":"slow","value":"fsw/2"},
+            {"op":"renameVariable","name":"lead","newName":"angle"}]),
+    )
+    .unwrap()
+    .document;
+    let stored = json!(edited);
+    assert_eq!(
+        stored["parts"]["Z"]["parameters"]["soc"],
+        json!({"mode":"fixed","frequency_Hz":"slow","phase_deg":"angle/3"})
+    );
+    assert_ticks(&edited, "Z_out", 5e3, 30.0);
+    let error = edit(&document, json!([{"op":"removeVariable","name":"lead"}])).unwrap_err();
+    assert!(
+        error
+            .uses
+            .contains(&"/parts/Z/parameters/soc/phase_deg".into()),
+        "{error:?}"
+    );
+    // A refused value names its field and the operation that brought it.
+    let error = edit(
+        &document,
+        json!([{"op":"setVariable","name":"other","value":1}, set("fsw", "4*lead")]),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Some("domain"), "{error:?}");
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/Z/parameters/soc/phase_deg")
+    );
+    assert_eq!(error.operation, Some(2));
+    let error = edit(
+        &document,
+        json!([{"op":"setVariable","name":"fsw","value":0}]),
+    )
+    .unwrap_err();
+    assert_eq!(error.operation, Some(1), "{error:?}");
+}
+
+#[test]
+fn sampler_clock_rejects_values_at_their_field() {
+    let field = |name: &str| format!("/parts/Z/parameters/soc/{name}");
+    for (value, reason) in [
+        (json!("0*fsw"), "domain"),
+        (json!("-fsw"), "domain"),
+        (json!(0), "domain"),
+        (json!("10V"), "domain"),
+        (json!("missing"), "undefined"),
+        (json!("fsw/0"), "nonFinite"),
+        (json!("1/s"), "syntax"),
+        (json!("fsw+"), "syntax"),
+    ] {
+        rejection(
+            &sampled_ramp(value, json!(0)),
+            reason,
+            &field("frequency_Hz"),
+        );
+    }
+    for (value, reason) in [
+        (json!("4*lead"), "domain"),
+        (json!("-lead"), "domain"),
+        (json!(360), "domain"),
+        (json!("missing"), "undefined"),
+    ] {
+        rejection(
+            &sampled_ramp(json!("fsw"), value),
+            reason,
+            &field("phase_deg"),
+        );
+    }
+
+    // Other clock numbers still take numbers only.
+    let mut source = sampled_ramp(json!("fsw"), json!("lead"));
+    source["parts"]["P"] = json!({"type":"pwm","parameters":{"frequency_Hz":"fsw","duty":0.5}});
+    source["parts"]["Z"]["parameters"]["soc"] =
+        json!({"mode":"pwm","pwm":"P","position":"lead/360"});
+    assert!(read(&source).unwrap_err().message.contains("Invalid soc"));
+    let mut source = sampled_ramp(json!("fsw"), json!("lead"));
+    source["parts"]["R"]["parameters"]["sampleClock"] =
+        json!({"mode":"fixed","frequency_Hz":"fsw","phase_deg":0});
+    assert!(
+        read(&source)
+            .unwrap_err()
+            .message
+            .contains("Invalid sampleClock")
+    );
+}

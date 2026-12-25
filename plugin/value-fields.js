@@ -111,9 +111,11 @@ export function clockFields(property, info, newInput = false) {
   const item = (name, label, value, read, operations, extra) => ({
     name, label, value, read, operations, ...extra, match: JSON.stringify([key, name]),
   });
+  // The core takes expressions in the numbers of a sampler's fixed clock only.
+  const scalar = key === "soc" && mode === "fixed";
   const number = (name, label, unit) => item(name, label, clock[name], values => values[key]?.[name],
     (value, values, id) => clockParameterOps(id, key, { ...current(values, now => now === mode), [name]: value }),
-    { unit, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
+    { unit, scalar, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
   const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
     values => clockTiming(values[key]?.mode ?? "default"), switchTiming, {
       options: [...clockOptions(property), ...missing.map(mode => ({ value: mode, label: `${timingLabel(mode)} (새 시계 입력)` }))],

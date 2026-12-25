@@ -83,7 +83,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
   editValue, document, owners, read = values => values[name], confirm = ([{ values }]) => JSON.stringify(read(values)),
-  operations, format = formatSI, toParameter = Number, clearing = {}, defaultText,
+  operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText,
   context, resolved, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
@@ -107,10 +107,10 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   usePartValueDraft(input, submission);
   const next = parse(draft);
   const parameter = convert(next);
-  const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
-  const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
+  const ops = () => previewOperations ? previewOperations(parameter) : [{ op: "setParameter", id: owner, key: name, value: parameter }];
+  const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops() : null);
   const error = problem ?? (preview?.error && expressionProblem(preview.error));
-  const evaluated = ownEntry(ownEntry(preview?.response?.resolvedParameters, owner), name)
+  const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
   const compact = React.useContext(CompactValues);
   // An empty draft has no formula of its own; a block default shows in the placeholder.
@@ -260,7 +260,7 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ParameterField({ ui, field, scope, disabled, context, resolved, intercept }) {
+function ParameterField({ ui, field, scope, disabled, context, resolved, intercept, previewOperations }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
     confirm, toParameter, invalidMessage } = field;
   const placeholder = mixed ? "여러 값" : field.placeholder;
@@ -269,12 +269,12 @@ function ParameterField({ ui, field, scope, disabled, context, resolved, interce
     intercept={intercept} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
     confirmedValue={confirmedValue} confirm={confirm} clearing={field} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
-    scalar={scalar} textExpression={textExpression} context={context} resolved={resolved}
+    scalar={scalar} textExpression={textExpression} context={context} resolved={resolved} previewOperations={previewOperations}
     format={field.match && !unit ? String : formatSI}
     toParameter={toParameter} invalidMessage={invalidMessage} />;
 }
 
-function ClockProperties({ ui, property, info, scope, disabled, onNewInput, followers }) {
+function ClockProperties({ ui, property, info, scope, disabled, id, context, values, resolved, onNewInput, followers }) {
   const { key, clock, inherited } = property;
   const compact = React.useContext(CompactValues);
   const [timing, ...details] = clockFields(property, info, Boolean(onNewInput));
@@ -291,7 +291,11 @@ function ClockProperties({ ui, property, info, scope, disabled, onNewInput, foll
       {inheritedClockText(inherited)}
     </span>}
     {details.map(field => <React.Fragment key={field.name}>
-      <ParameterField ui={ui} field={field} scope={scope} disabled={disabled} intercept={intercept(field)} />
+      <ParameterField ui={ui} field={field} scope={scope} disabled={disabled} intercept={intercept(field)}
+        {...field.scalar && {
+          scope: { ...scope, owner: id, fieldOwner: scope.owner }, context, resolved: field.read(resolved),
+          previewOperations: value => field.operations(value, values, id),
+        }} />
       {field.name === "pwm" && followers?.(followed)}
     </React.Fragment>)}
     {!clock && followers?.(followed)}
@@ -425,6 +429,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     {blockClocks.length > 0 && <BlockClocks key={fieldOwner} ui={ui} fields={blockClocks} scope={scope} disabled={busy} />}
     {clock && <FieldGroup>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} info={info} scope={scope} disabled={busy}
+        id={selectedId} context={context} values={part.parameters} resolved={resolved}
         onNewInput={sheet.scope && onNewInput ? (key, start) => onNewInput(selectedId, key, start) : undefined}
         followers={sheet.scope && !compact ? reference => <ClockFollowers instances={instances} scope={sheet.scope} reference={reference}
           current={sheet.trail.map(({ id }) => id).join("/")} /> : undefined} />

@@ -25,7 +25,7 @@ use wave::column;
 /// VDC / 2, so either error shows in the recorded switch voltages.
 pub(super) fn bridge(control: Value, nets: Value) -> Value {
     let mut value = json!({
-        "version": 31,
+        "version": 32,
         "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
         "parts": {
             "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},
