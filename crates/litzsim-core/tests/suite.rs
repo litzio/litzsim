@@ -44,6 +44,8 @@ mod product_block;
 mod psim_reference;
 #[path = "reference_solver.rs"]
 mod reference_solver;
+#[path = "same_time_rows.rs"]
+mod same_time_rows;
 #[path = "sine_phase.rs"]
 mod sine_phase;
 #[path = "solver.rs"]
