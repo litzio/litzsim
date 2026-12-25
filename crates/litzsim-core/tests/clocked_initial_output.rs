@@ -166,12 +166,16 @@ fn assert_close(actual: &[f64], expected: &[f64]) {
     );
 }
 
-/// The first tick is at 5 us. Until then every reader sees the operator
-/// applied to the initial state, and so does the first solution, which `M`
-/// measures for the first sample of `SM`.
+/// The first tick is at 5 us, on the clock of a sampler or on one of the block
+/// itself. Until then every reader sees the operator applied to the initial
+/// state. Only the first solution, which `M` measures for the first sample of
+/// `SM`, does not: a source is at zero if its command waits for a sampler, and
+/// otherwise reads the operator applied to zero.
 #[test]
-fn every_reader_takes_the_initial_state_through_an_operator() {
-    for block in [pi(0.3, [0.0, 1.0]), integrator(0.3)] {
+fn every_reader_but_the_first_solution_takes_the_initial_state() {
+    let cases =
+        [pi(0.3, [0.0, 1.0]), integrator(0.3)].map(|block| [(block.clone(), true), (block, false)]);
+    for (block, sampled) in cases.into_iter().flatten() {
         for (operator, apply) in operators() {
             let mut circuit = circuit(
                 json!({
@@ -199,6 +203,13 @@ fn every_reader_takes_the_initial_state_through_an_operator() {
                 }),
                 1.2e-5,
             );
+            if !sampled {
+                circuit["parts"]["K"]["parameters"]["sampleClock"] =
+                    sampler(180.0)["parameters"]["soc"].clone();
+                circuit["parts"].as_object_mut().unwrap().remove("S");
+                circuit["nets"].as_object_mut().unwrap().remove("s");
+                circuit["nets"]["e"] = json!(["E.out", "K.in"]);
+            }
             let readers = json!(["Y.in", "SX.in", "D.duty", "C.plus", "R.r"]);
             connect(&mut circuit, operator, readers);
             let wave = run(&circuit);
@@ -211,241 +222,197 @@ fn every_reader_takes_the_initial_state_through_an_operator() {
                 ["SM_out", "SX_out", "C_out", "RY_A", "R_A"].map(|n| first[column(&wave, n)]),
             );
             let above = f64::from(u8::from(held > 0.25));
+            let source = if sampled { 0.0 } else { apply(0.0) };
             assert_close(
                 &actual,
-                &[held, held, held, above, held / 10.0, 1.0 / (1.0 + held)],
+                &[held, source, held, above, held / 10.0, 1.0 / (1.0 + held)],
             );
         }
     }
 }
 
-/// A transfer function starts from its own initial state and the held input.
-/// The PI keeps 0.3, so every row must equal the row with a constant 0.3 in
-/// its place, which is calculated before the first solution.
+/// `K` drives a source and samples the voltage that it sets. Its first tick is
+/// at zero and reads the first solution, where the source is still at zero.
 #[test]
-fn a_transfer_function_passes_the_initial_state_on() {
-    for (function, first) in [
-        // Direct feedthrough only, a strictly proper function with and without
-        // an initial state, both terms, and a function of a high order.
-        (transfer("(s+1000)/(s+1001)", &[0.0]), 0.3),
-        (transfer("1000/(s+1000)", &[2e-4]), 0.2),
-        (transfer("1000/(s+1000)", &[0.0]), 0.0),
-        (transfer("(2*s+1000)/(s+1000)", &[1e-4]), 0.6 - 0.1),
-        (transfer("(s^4+1e20)/(s^4+2e20)", &[0.0; 4]), 0.3),
+fn a_loop_through_a_source_starts_from_a_source_at_zero() {
+    for (block, initial) in [
+        (pi(0.3, [0.0, 1.0]), 0.3),
+        (integrator(0.3), 0.3),
+        (pi(0.0, [0.0, 1.0]), 0.0),
     ] {
-        let rows = |held: Value| {
+        for (operator, _) in operators() {
             let mut circuit = circuit(
                 json!({
-                    "GND": {"type": "ground", "parameters": {}},
-                    "E": constant(0.0), "S": sampler(180.0), "K": held, "F": function,
                     "Y": {"type": "signalVoltage", "parameters": {}},
-                    "RY": {"type": "resistor", "record": {"current": true},
-                        "parameters": {"resistance_ohm": 10}},
+                    "R": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
                     "M": {"type": "voltageSensor", "record": {"output": true},
                         "parameters": {"gain": 1}},
-                    "SM": sampler(0.0)
+                    "S": sampler(0.0), "K": block,
+                    "GND": {"type": "ground", "parameters": {}}
                 }),
                 json!({
-                    "gnd": ["GND.ref", "Y.n", "RY.n", "M.n"], "e": ["E.out", "S.in"],
-                    "y": ["Y.p", "RY.p", "M.p"], "m": ["M.out", "SM.in"], "f": ["F.out", "Y.in"]
+                    "y": ["Y.p", "R.p", "M.p"], "gnd": ["Y.n", "R.n", "M.n", "GND.ref"],
+                    "m": ["M.out", "S.in"], "s": ["S.out", "K.in"]
                 }),
-                3e-5,
+                1.5e-5,
             );
-            connect(&mut circuit, Some((gain(1.0), None)), json!(["F.in"]));
-            if circuit["parts"]["K"]["type"] == "pi" {
-                circuit["nets"]["s"] = json!(["S.out", "K.in"]);
-            }
-            let wave = run(&circuit);
-            let columns = ["time", "F_out", "RY_A", "M_out", "SM_out"].map(|n| match n {
-                "time" => 0,
-                name => column(&wave, name),
-            });
-            let rows = wave.rows().map(|row| columns.map(|c| row[c].to_bits()));
-            rows.collect::<Vec<_>>()
-        };
-        let held = rows(pi(0.3, [0.0, 1.0]));
-        assert_close(
-            &held[0][1..]
-                .iter()
-                .map(|&v| f64::from_bits(v))
-                .collect::<Vec<_>>(),
-            &[first, first / 10.0, first, first],
-        );
-        assert!(held == rows(constant(0.3)), "{function}");
-    }
-}
-
-/// `K` drives a source and samples the voltage that it sets. Its first tick
-/// is at zero, and the first solution uses its initial state.
-#[test]
-fn a_signal_source_starts_from_the_initial_state() {
-    let first_rows = |block: Value, operator| {
-        let mut circuit = circuit(
-            json!({
-                "Y": {"type": "signalVoltage", "parameters": {}},
-                "R": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
-                "M": {"type": "voltageSensor", "record": {"output": true},
-                    "parameters": {"gain": 1}},
-                "S": sampler(0.0), "K": block,
-                "GND": {"type": "ground", "parameters": {}}
-            }),
-            json!({
-                "y": ["Y.p", "R.p", "M.p"], "gnd": ["Y.n", "R.n", "M.n", "GND.ref"],
-                "m": ["M.out", "S.in"], "s": ["S.out", "K.in"]
-            }),
-            1.5e-5,
-        );
-        connect(&mut circuit, operator, json!(["Y.in"]));
-        let wave = run(&circuit);
-        let first = wave.rows().next().unwrap();
-        ["M_out", "S_out", "K_out"].map(|name| first[column(&wave, name)])
-    };
-    for (block, step) in [(pi(0.3, [0.0, 1.0]), 0.011), (integrator(0.3), 1e-5)] {
-        for (operator, apply) in operators() {
-            let held = apply(0.3);
-            let expected = [held, held, 0.3 + held * step];
-            assert_close(&first_rows(block.clone(), operator), &expected);
-        }
-    }
-    assert_close(&first_rows(pi(0.0, [0.0, 1.0]), None), &[0.0; 3]);
-    let through = Some((gain(1.0), None));
-    assert_close(&first_rows(pi(0.0, [0.0, 1.0]), through), &[0.0; 3]);
-    // A zero state is an initial state too, and the sum with it is known.
-    let offset = Some((sum(), Some(constant(0.1))));
-    assert_close(
-        &first_rows(pi(0.0, [0.0, 1.0]), offset),
-        &[0.1, 0.1, 0.1 * 0.011],
-    );
-}
-
-/// Only commands that are known before the first solution drive a source in
-/// it. A sampler that is added to the PI holds a known zero until its first
-/// sample, at 5 us or at zero itself. A sensor has no value yet.
-#[test]
-fn the_first_solution_reads_a_sampler_as_zero_but_waits_for_a_sensor() {
-    for (sampled_at, expected) in [(Some(180.0), 0.3), (Some(0.0), 0.3), (None, 0.0)] {
-        let mut circuit = circuit(
-            json!({
-                "GND": {"type": "ground", "parameters": {}},
-                "E": constant(0.1), "S": sampler(180.0), "K": pi(0.3, [0.0, 1.0]),
-                "V": {"type": "dc", "parameters": {"voltage_V": 0.1}},
-                "Y": {"type": "signalVoltage", "parameters": {}},
-                "R": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
-                "M": {"type": "voltageSensor", "parameters": {"gain": 1}},
-                "SM": sampler(0.0)
-            }),
-            json!({
-                "gnd": ["GND.ref", "V.n", "Y.n", "R.n", "M.n"], "v": ["V.p"],
-                "e": ["E.out", "S.in"], "s": ["S.out", "K.in"],
-                "y": ["Y.p", "R.p", "M.p"], "m": ["M.out", "SM.in"]
-            }),
-            6e-6,
-        );
-        let second = if let Some(phase_deg) = sampled_at {
-            circuit["nets"]["e"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("B.in"));
-            circuit["parts"]["LOAD"] =
-                json!({"type": "resistor", "parameters": {"resistance_ohm": 10}});
-            circuit["nets"]["v"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("LOAD.p"));
-            circuit["nets"]["gnd"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("LOAD.n"));
-            sampler(phase_deg)
-        } else {
-            circuit["nets"]["gnd"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("B.n"));
-            circuit["nets"]["v"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("B.p"));
-            json!({"type": "voltageSensor", "parameters": {"gain": 1}})
-        };
-        connect(&mut circuit, Some((sum(), Some(second))), json!(["Y.in"]));
-        let wave = run(&circuit);
-        let first = wave.rows().next().unwrap()[column(&wave, "SM_out")];
-        assert_close(&[first], &[expected]);
-    }
-}
-
-/// The sampled voltage of a source sets the duty of a buck. The command is
-/// 0.3 from the start, so the first pulse is 3 us and lifts the inductor
-/// current at almost 12 V / 33 uH.
-#[test]
-fn a_held_command_gives_a_buck_its_first_pulse() {
-    for block in [pi(0.3, [0.0, 1.0]), integrator(0.3)] {
-        let lead = transfer("(s+1000)/(s+1001)", &[0.0]);
-        for operator in [None, Some((gain(1.0), None)), Some((lead, None))] {
-            let mut circuit: Value =
-                serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
-            circuit["layout"] = json!({});
-            circuit.as_object_mut().unwrap().remove("routes");
-            circuit["simulation"]["stopTime_s"] = json!(1e-5);
-            let added = json!({
-                "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 100_000}},
-                "E": constant(0.0), "S": sampler(180.0), "K": block,
-                "Y": {"type": "signalVoltage", "parameters": {}},
-                "RY": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
-                "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0)
-            });
-            let parts = circuit["parts"].as_object_mut().unwrap();
-            parts.extend(added.as_object().unwrap().clone());
-            let ground = circuit["nets"]["ground"].as_array_mut().unwrap();
-            ground.extend(["Y.n", "RY.n", "M.n"].map(Value::from));
-            circuit["nets"]["y"] = json!(["Y.p", "RY.p", "M.p"]);
-            circuit["nets"]["e"] = json!(["E.out", "S.in"]);
-            circuit["nets"]["s"] = json!(["S.out", "K.in"]);
-            circuit["nets"]["m"] = json!(["M.out", "SM.in"]);
-            circuit["nets"]["duty"] = json!(["SM.out", "PWM.duty"]);
             connect(&mut circuit, operator, json!(["Y.in"]));
             let wave = run(&circuit);
-            let current = *values(&wave, "L1_A", 3e-6 + 1e-9).last().unwrap();
-            let expected = 12.0 / 33e-6 * 3e-6;
-            assert!((current / expected - 1.0).abs() < 5e-3, "{current}");
+            let first = wave.rows().next().unwrap();
+            let actual = ["M_out", "S_out", "K_out"].map(|name| first[column(&wave, name)]);
+            assert_close(&actual, &[0.0, 0.0, initial]);
         }
     }
 }
 
-/// The logarithm of a zero state has no value, so the first solution leaves
-/// the source at zero. The first tick at zero gives it one. Without a clocked
-/// state in its path, a command that waits for a sampler stays at zero too.
+/// The voltage of a source, sampled at zero, sets the duty of a buck. The
+/// command waits for the sampler `S`, so the first duty is zero whatever is
+/// between them: a clocked PI, an operator, a transfer function or an offset.
 #[test]
-fn a_command_without_a_known_value_leaves_the_first_solution_at_zero() {
-    let logarithm = json!({"type": "mathFunction", "parameters": {
-        "inputCount": 1, "expression": "ln(x)"
-    }});
-    let lead = transfer("(s+1000)/(s+1001)", &[0.0]);
-    for (block, function, pin, after) in [
-        (pi(0.0, [0.0, 1.0]), logarithm, "F.in1", 0.011_f64.ln()),
-        (gain(1.0), lead, "F.in", 1.0),
+fn a_buck_has_no_first_pulse_from_a_command_that_waits_for_a_sampler() {
+    let lead = || transfer("(s+1000)/(s+1001)", &[0.0]);
+    let clocked = || pi(0.3, [0.0, 1.0]);
+    let proportional = |initial| {
+        json!({"type": "pi", "parameters": {
+            "kp": 1, "ki": 0, "min": 0, "max": 1, "initialIntegral": initial
+        }})
+    };
+    let offset = || Some((sum(), Some(constant(0.1))));
+    for (block, second, operator) in [
+        (clocked(), None, None),
+        (clocked(), None, Some((gain(1.0), None))),
+        (clocked(), Some(lead()), Some((gain(1.0), None))),
+        (clocked(), Some(lead()), Some((proportional(0.0), None))),
+        (gain(1.0), None, offset()),
+        (proportional(0.0), None, offset()),
     ] {
-        let wave = run(&circuit(
+        let mut circuit: Value =
+            serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        circuit["layout"] = json!({});
+        circuit.as_object_mut().unwrap().remove("routes");
+        circuit["simulation"]["stopTime_s"] = json!(1e-5);
+        let added = json!({
+            "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 100_000}},
+            "E": constant(0.0), "S": sampler(180.0),
+            "Y": {"type": "signalVoltage", "parameters": {}},
+            "RY": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
+            "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0)
+        });
+        let parts = circuit["parts"].as_object_mut().unwrap();
+        parts.extend(added.as_object().unwrap().clone());
+        let ground = circuit["nets"]["ground"].as_array_mut().unwrap();
+        ground.extend(["Y.n", "RY.n", "M.n"].map(Value::from));
+        circuit["nets"]["y"] = json!(["Y.p", "RY.p", "M.p"]);
+        circuit["nets"]["e"] = json!(["E.out", "S.in"]);
+        circuit["nets"]["m"] = json!(["M.out", "SM.in"]);
+        circuit["nets"]["duty"] = json!(["SM.out", "PWM.duty"]);
+        if let Some(second) = second {
+            circuit["parts"]["K0"] = block;
+            circuit["parts"]["K"] = second;
+            circuit["nets"]["s"] = json!(["S.out", "K0.in"]);
+            circuit["nets"]["k0"] = json!(["K0.out", "K.in"]);
+        } else {
+            circuit["parts"]["K"] = block;
+            circuit["nets"]["s"] = json!(["S.out", "K.in"]);
+        }
+        connect(&mut circuit, operator, json!(["Y.in"]));
+        let wave = run(&circuit);
+        assert_eq!(wave.rows().next().unwrap()[column(&wave, "SM_out")], 0.0);
+        let current = *values(&wave, "L1_A", 3e-6 + 1e-9).last().unwrap();
+        assert!(current.abs() < 1e-5, "{current}");
+    }
+}
+
+/// A load that draws 5 W from 10 V behind 1 ohm divides by the voltage that it
+/// samples at zero. The first solution comes before the sample, so it has no
+/// load current, whether a constant or a clocked PI sets the power.
+#[test]
+fn a_constant_power_load_starts_without_a_command() {
+    let hold = json!({"type": "pi", "parameters": {
+        "kp": 0, "ki": 0, "min": 0, "max": 10, "initialIntegral": 5
+    }});
+    for (power, capacitor) in [
+        (None, false),
+        (None, true),
+        (Some(&hold), false),
+        (Some(&hold), true),
+    ] {
+        let mut circuit = circuit(
             json!({
                 "GND": {"type": "ground", "parameters": {}},
-                "E": constant(1.0), "S": sampler(0.0), "K": block, "F": function,
-                "Y": {"type": "signalVoltage", "parameters": {}},
-                "RY": {"type": "resistor", "record": {"current": true},
-                    "parameters": {"resistance_ohm": 10}},
-                "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0)
+                "V": {"type": "dc", "parameters": {"voltage_V": 10}},
+                "R": {"type": "resistor", "record": {"current": true},
+                    "parameters": {"resistance_ohm": 1}},
+                "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0),
+                "B": constant(5.0),
+                "X": {"type": "multiply", "parameters": {
+                    "inputs": "*/", "iconShape": "rectangular"
+                }},
+                "Y": {"type": "signalCurrent", "parameters": {}}
             }),
             json!({
-                "gnd": ["GND.ref", "Y.n", "RY.n", "M.n"], "y": ["Y.p", "RY.p", "M.p"],
-                "m": ["M.out", "SM.in"], "e": ["E.out", "S.in"], "s": ["S.out", "K.in"],
-                "k": ["K.out", pin], "f": ["F.out", "Y.in"]
+                "v": ["V.p", "R.p"], "o": ["R.n", "M.p", "Y.p"],
+                "gnd": ["GND.ref", "V.n", "M.n", "Y.n"], "m": ["M.out", "SM.in"],
+                "s": ["SM.out", "X.in2"], "b": ["B.out", "X.in1"], "x": ["X.out", "Y.in"]
             }),
-            6e-6,
-        ));
-        let first = wave.rows().next().unwrap();
-        let actual = ["SM_out", "RY_A"].map(|name| first[column(&wave, name)]);
-        assert_close(&actual, &[0.0, after / 10.0]);
+            5e-6,
+        );
+        if let Some(hold) = power {
+            circuit["parts"]["K"] = hold.clone();
+            circuit["parts"]["S"] = sampler(0.0);
+            circuit["nets"]["b"] = json!(["B.out", "S.in"]);
+            circuit["nets"]["i"] = json!(["S.out", "K.in"]);
+            circuit["nets"]["k"] = json!(["K.out", "X.in1"]);
+        }
+        if capacitor {
+            circuit["parts"]["C"] = json!({"type": "capacitor", "parameters": {
+                "capacitance_F": 1e-5, "initialVoltage_V": 10
+            }});
+            circuit["nets"]["o"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("C.p"));
+            circuit["nets"]["gnd"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("C.n"));
+        }
+        let wave = run(&circuit);
+        let first = wave.rows().next().unwrap()[column(&wave, "SM_out")];
+        assert!((first - 10.0).abs() < 1e-6, "{first}");
+        let current = *values(&wave, "R_A", 3e-6 + 1e-9).last().unwrap();
+        // The load draws 5 W / 10 V, and the capacitor delays the line current.
+        let share = if capacitor {
+            1.0 - (-0.3_f64).exp()
+        } else {
+            1.0
+        };
+        assert!((current / (0.5 * share) - 1.0).abs() < 1e-2, "{current}");
     }
+}
+
+/// The logarithm of a zero state has no value. The first solution does not ask
+/// for it, and the first tick at zero gives it one.
+#[test]
+fn a_function_without_a_value_at_zero_runs_from_the_first_tick() {
+    let wave = run(&circuit(
+        json!({
+            "GND": {"type": "ground", "parameters": {}},
+            "E": constant(1.0), "S": sampler(0.0), "K": pi(0.0, [0.0, 1.0]),
+            "F": {"type": "mathFunction", "parameters": {"inputCount": 1, "expression": "ln(x)"}},
+            "Y": {"type": "signalVoltage", "parameters": {}},
+            "RY": {"type": "resistor", "record": {"current": true},
+                "parameters": {"resistance_ohm": 10}}
+        }),
+        json!({
+            "gnd": ["GND.ref", "Y.n", "RY.n"], "y": ["Y.p", "RY.p"],
+            "e": ["E.out", "S.in"], "s": ["S.out", "K.in"],
+            "k": ["K.out", "F.in1"], "f": ["F.out", "Y.in"]
+        }),
+        6e-6,
+    ));
+    let first = wave.rows().next().unwrap()[column(&wave, "RY_A")];
+    assert_close(&[first], &[0.011_f64.ln() / 10.0]);
 }
 
 #[test]

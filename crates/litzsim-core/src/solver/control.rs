@@ -616,14 +616,6 @@ impl TransferState {
         }
     }
 
-    /// The output for the present state and the input `u`. Keeps the state.
-    fn output(&self, u: f64) -> f64 {
-        match self {
-            Self::Low(space) => space.output(&space.state, u),
-            Self::High(space) => space.output(&space.state, u),
-        }
-    }
-
     fn feedthrough(&self) -> f64 {
         match self {
             Self::Low(space) => space.d,
@@ -1872,15 +1864,8 @@ impl<'a> Control<'a> {
         }
         let mut values = vec![0.0; blocks.len()];
         for (value, block) in values.iter_mut().zip(&blocks) {
-            match block.equation {
-                Equation::DigitalPwm { shadow, .. } => *value = shadow,
-                // A block on a clock gives its limited initial state until its
-                // first tick. It has read no input yet.
-                Equation::Integrator { state, .. } if block.clock.is_some() => *value = state,
-                Equation::Pi {
-                    state, min, max, ..
-                } if block.clock.is_some() => *value = state.clamp(min, max),
-                _ => {}
+            if let Equation::DigitalPwm { shadow, .. } = block.equation {
+                *value = shadow;
             }
         }
         for &index in &digital_nots {
@@ -2616,6 +2601,23 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
+    /// Give each PI and integrator on a clock its limited initial state as the
+    /// output until its first tick. It has read no input yet.
+    pub(super) fn apply_initial_states(&mut self) {
+        for (value, block) in self.values.iter_mut().zip(&self.blocks) {
+            if block.clock.is_none() {
+                continue;
+            }
+            match block.equation {
+                Equation::Integrator { state, .. } => *value = state,
+                Equation::Pi {
+                    state, min, max, ..
+                } => *value = state.clamp(min, max),
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn prepare_initial(
         &mut self,
         grid_end: f64,
@@ -2639,79 +2641,7 @@ impl<'a> Control<'a> {
             None,
             |_, _| unreachable!("sensor-independent block"),
         )?;
-        self.apply_initial_commands();
         Ok(())
-    }
-
-    /// Pass the outputs of PIs and integrators on a clock through the
-    /// operators and transfer functions that feed signal sources, for the
-    /// first electrical solution. A transfer function keeps its initial state.
-    /// A command that also needs a sensor of that solution or a comparator,
-    /// which is decided after it, stays at zero there.
-    fn apply_initial_commands(&mut self) {
-        let clocked = |block: &Block<'_>| {
-            block.clock.is_some()
-                && matches!(
-                    block.equation,
-                    Equation::Pi { .. } | Equation::Integrator { .. }
-                )
-        };
-        let mut from_clocked: Vec<_> = self.blocks.iter().map(clocked).collect();
-        // A sampler holds zero until its first sample.
-        let mut known: Vec<_> = self
-            .blocks
-            .iter()
-            .map(|block| {
-                !block.deferred || clocked(block) || matches!(block.equation, Equation::Sampler)
-            })
-            .collect();
-        let passes = |block: &Block<'_>| {
-            block.equation.is_combinational()
-                || matches!(block.equation, Equation::TransferFunction(_))
-        };
-        let blocks = self.order.iter().filter(|&&i| i < self.blocks.len());
-        let mut feeds_source = vec![false; self.blocks.len()];
-        for (_, driver) in self.power_inputs.values().filter(|(pin, _)| *pin == "in") {
-            feeds_source[*driver] = true;
-        }
-        for &i in blocks.clone().rev() {
-            if feeds_source[i] && passes(&self.blocks[i]) {
-                for &driver in &self.blocks[i].inputs {
-                    feeds_source[driver] = true;
-                }
-            }
-        }
-        let mut values = self.values.clone();
-        for &i in blocks {
-            let block = &self.blocks[i];
-            if !feeds_source[i]
-                || !passes(block)
-                || !block.inputs.iter().all(|&driver| known[driver])
-            {
-                continue;
-            }
-            from_clocked[i] = block.inputs.iter().any(|&driver| from_clocked[driver]);
-            if known[i] {
-                continue;
-            }
-            let input = |pin: usize| values[block.inputs[pin]];
-            let value = match &block.equation {
-                Equation::TransferFunction(space) => space.output(input(0)),
-                equation => equation
-                    .combinational_value(block.id, 0.0, input, block.inputs.len())
-                    .unwrap_or(f64::NAN),
-            };
-            // A logarithm of a zero state, for example, may be defined after
-            // the first tick. The evaluation there reports it otherwise.
-            if !value.is_finite() {
-                continue;
-            }
-            values[i] = value;
-            known[i] = true;
-            if from_clocked[i] {
-                self.values[i] = values[i];
-            }
-        }
     }
 
     pub(super) fn finish_initial(

@@ -57,13 +57,13 @@ impl<'a> Integration<'a> {
         electrical.restart_until.resize(blocks.count, 0.);
         let dirty = vec![false; blocks.count];
         if time == 0. {
-            updates.prepare_initial(&mut electrical.devices)?;
+            let control = updates.prepare_initial(&mut electrical.devices)?;
             resolve_modes(
                 &mut rows,
                 &mut electrical.devices,
                 Sample::step(0., 0.),
                 step,
-                updates.state.graph.as_ref(),
+                control.as_ref(),
             )?;
             std::mem::swap(&mut electrical.x, &mut rows.x);
         }
