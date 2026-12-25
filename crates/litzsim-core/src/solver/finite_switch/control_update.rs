@@ -28,6 +28,8 @@ pub(super) struct ControlRun<'a, 'run, 'trace> {
     pub observing: bool,
     held: Vec<f64>,
     commands: [Vec<f64>; 2],
+    /// The command of each phase-shift PWM that starts a cycle at the boundary.
+    cycles: Vec<Option<phase_shift_pwm::Command>>,
 }
 
 // A new output can require a right-hand row without a restart. Only
@@ -101,6 +103,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             observing,
             held: Vec::new(),
             commands: [Vec::new(), Vec::new()],
+            cycles: Vec::new(),
         }
     }
 
@@ -170,6 +173,16 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                 )
             })
         };
+        // Every cycle that starts here reads its command before any sample or
+        // output of this boundary is published, as the samplers do.
+        self.cycles.clear();
+        for (_, output, timer) in &state.phase_shift {
+            self.cycles.push(if timer.cycle_due(time) {
+                Some(c.phase_shift_inputs(*output, time, elapsed, &read)?)
+            } else {
+                None
+            });
+        }
         // At zero, finish only the duties waiting on the initial solution.
         // Later boundaries advance the accepted graph exactly once.
         if time == 0. {
@@ -225,14 +238,13 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         for &index in &self.digital {
             control_changed |= advance_digital(&mut clocks[index], c, time, time == self.stop)?.1;
         }
-        for (id, output, timer) in &mut state.phase_shift {
+        for ((id, output, timer), &command) in state.phase_shift.iter_mut().zip(&self.cycles) {
             let at = timer.next_edge();
             if at <= time || same_clock_time(at, time) {
-                let inputs = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
-                if let Some((frequency, _)) = inputs {
+                if let Some((frequency, _)) = command {
                     limits.latch(*output, frequency, time);
                 }
-                let gates = timer.advance(id, time, inputs, self.command.as_deref_mut())?;
+                let gates = timer.advance(id, time, command, self.command.as_deref_mut())?;
                 let gates = &gates[..timer.gate_count()];
                 control_changed |= c.set_phase_shift_outputs(*output, gates, time == self.stop);
             }

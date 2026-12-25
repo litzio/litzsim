@@ -269,6 +269,22 @@ mod tests {
         }
     }
 
+    /// The elapsed time of the long run is far above the origin it adds to.
+    #[test]
+    fn a_long_run_after_one_cycle_keeps_the_rounding_error() {
+        const RUN: usize = 1_000_000;
+        let exact = Schedule::new(&[&[120_000][..], &vec![85_000; RUN], &[100_300]].concat());
+        let mut clock = CycleClock::new();
+        assert_eq!(clock.advance(120_000.0), exact.start(1));
+        for _ in 1..RUN {
+            clock.advance(85_000.0);
+        }
+        // The nearest f64 to the sum of the rounded products is one step off.
+        let origin = clock.advance(85_000.0);
+        assert_eq!(origin, exact.start(RUN + 1).next_up());
+        assert_eq!(clock.advance(100_300.0), exact.start(RUN + 2));
+    }
+
     const KP: f64 = 0.2;
     const KI: f64 = 500.0;
     const ERROR: f64 = 2.0;
@@ -586,9 +602,9 @@ mod tests {
             let (state, output) = (boundary.committed[0].state, boundary.committed[0].output);
             assert!(close(output, state));
 
-            // The sampler keeps the value before the crossing, whose interval
-            // still integrates the negative error. The PWM of the same boundary
-            // still takes the value after it.
+            // The sampler and the PWM of the same boundary both keep the value
+            // before the crossing, whose interval still integrates the negative
+            // error.
             let before = state - KI * ERROR * boundary.committed[0].interval - KP * ERROR;
             let [(sampler, held)] = &boundary.captured[..] else {
                 panic!("{boundary:?}");
@@ -598,11 +614,10 @@ mod tests {
                 panic!("{boundary:?}");
             };
             assert!(latch.pwm == pwm && latch.start == 0.02);
-            assert_eq!(latch.phase, output);
+            assert!(latch.phase == *held && close(output - latch.phase, 0.404_106_288_6));
 
-            // The gates carry that difference: the first leg rises with the
-            // cycle and the second leg after the latched phase, 9.35 ns later
-            // than the held value asks for.
+            // The gates follow it: the first leg rises with the cycle and the
+            // second leg after the held phase.
             assert!(boundary.switched.contains(&("QA".into(), true)));
             let rise = boundaries[at..]
                 .iter()
@@ -610,9 +625,197 @@ mod tests {
                 .unwrap()
                 .time;
             let delay = |phase: f64| phase / 360.0 / 120_000.0;
-            assert!((rise - 0.02 - delay(latch.phase)).abs() < 1e-15);
-            let late_ns = (rise - 0.02 - delay(*held)) * 1e9;
-            assert!((late_ns - 9.35).abs() < 0.01, "{late_ns} ns");
+            assert!((rise - 0.02 - delay(*held)).abs() < 1e-15);
+        }
+    }
+
+    /// The circuit with the phase driven by `parts`, whose output is `P.out`,
+    /// and two more PWMs on the same phase at 120 and 60 kHz.
+    fn shared_phase(parts: Value, nets: Value) -> Document {
+        let mut circuit = control_circuit(NAMES, false);
+        circuit["parts"].as_object_mut().unwrap().remove("P");
+        circuit["nets"]["signed"] = json!(["SIGN.out"]);
+        for (id, part) in parts.as_object().unwrap() {
+            circuit["parts"][id] = part.clone();
+        }
+        for (id, pins) in nets.as_object().unwrap() {
+            let net = &mut circuit["nets"][id];
+            if net.is_null() {
+                *net = json!([]);
+            }
+            let net = net.as_array_mut().unwrap();
+            net.extend(pins.as_array().unwrap().iter().cloned());
+        }
+        // They come before and after every other block of the file.
+        circuit["parts"]["A1"] = circuit["parts"]["PWM"].clone();
+        circuit["parts"]["Z1"] = circuit["parts"]["PWM"].clone();
+        circuit["parts"]["Z1"]["parameters"]["minFrequency_Hz"] = json!(50_000);
+        circuit["parts"]["HALF"] = json!({"type": "constant", "parameters": {"value": 60_000}});
+        circuit["nets"]["half"] = json!(["HALF.out", "Z1.frequency"]);
+        for (net, pin) in [
+            ("frequency", "A1.frequency"),
+            ("phase", "A1.phase"),
+            ("phase", "Z1.phase"),
+        ] {
+            circuit["nets"][net]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(pin));
+        }
+        document(&circuit)
+    }
+
+    /// Every cycle takes the value that a sampler takes at the same time, from
+    /// time zero to the stop time, whatever drives the input and however many
+    /// PWMs start there. `expected` gives the value of cycle k, from its time.
+    #[test]
+    fn cycles_latch_what_a_sampler_takes_at_the_same_time() {
+        const CYCLES: usize = 2_412;
+        const RATE: f64 = 120e3;
+        let sampler = json!({"type": "sampler", "parameters": {
+            "soc": {"mode": "fixed", "frequency_Hz": RATE, "phase_deg": 0}
+        }});
+        let ramp = json!({"type": "ramp", "parameters": {
+            "startTime_s": 0, "slope_per_s": 1_000, "finalValue": 100
+        }});
+        let sine = |t: f64| (100.0 * std::f64::consts::PI * t).sin();
+        type Case<'a> = (&'a str, Value, Value, &'a dyn Fn(usize, f64) -> f64);
+        let cases: [Case; 9] = [
+            (
+                "sensor",
+                json!({"P": {"type": "voltageSensor", "parameters": {"gain": 3}}}),
+                json!({"line": ["P.p"], "gnd": ["P.n"]}),
+                &|_, t| 30.0 * sine(t),
+            ),
+            (
+                "signal after a sensor",
+                json!({
+                    "S": {"type": "voltageSensor", "parameters": {"gain": 1}},
+                    "P": {"type": "gain", "parameters": {"gain": 3}}
+                }),
+                json!({"line": ["S.p"], "gnd": ["S.n"], "sensed": ["S.out", "P.in"]}),
+                &|_, t| 30.0 * sine(t),
+            ),
+            ("ramp", json!({"P": ramp}), json!({}), &|_, t| 1e3 * t),
+            // The step is on cycle 1200. That cycle keeps the value before it.
+            (
+                "step",
+                json!({"P": {"type": "step", "parameters": {
+                    "stepTime_s": 0.01, "before": 10, "after": 40
+                }}}),
+                json!({}),
+                &|k, _| if k <= 1_200 { 10.0 } else { 40.0 },
+            ),
+            // The comparator turns on cycles 1200 and 2400, which keep the value
+            // before it.
+            (
+                "comparator",
+                json!({
+                    "C": {"type": "comparator", "parameters": {}},
+                    "ZERO": {"type": "constant", "parameters": {"value": 0}},
+                    "P": {"type": "gain", "parameters": {"gain": 30}}
+                }),
+                json!({"sin": ["C.plus"], "zero": ["ZERO.out", "C.minus"], "level": ["C.out", "P.in"]}),
+                &|k, _| {
+                    if k <= 1_200 || k > 2_400 { 30.0 } else { 0.0 }
+                },
+            ),
+            // It waits for the initial solution when it depends on a sensor.
+            (
+                "comparator after a sensor",
+                json!({
+                    "S": {"type": "voltageSensor", "parameters": {"gain": 1}},
+                    "C": {"type": "comparator", "parameters": {}},
+                    "ZERO": {"type": "constant", "parameters": {"value": 0}},
+                    "P": {"type": "gain", "parameters": {"gain": 30}}
+                }),
+                json!({
+                    "bus": ["S.p"], "gnd": ["S.n"], "sensed": ["S.out", "C.plus"],
+                    "zero": ["ZERO.out", "C.minus"], "level": ["C.out", "P.in"]
+                }),
+                &|k, _| if k == 0 { 0.0 } else { 30.0 },
+            ),
+            // A sampler already in the path delays the phase by one cycle, and
+            // the first cycle has the zero from before any sample.
+            (
+                "sampler",
+                json!({"R": ramp, "P": sampler}),
+                json!({"ramp": ["R.out", "P.in"]}),
+                &|k, _| {
+                    if k == 0 {
+                        0.0
+                    } else {
+                        1e3 * (k - 1) as f64 / RATE
+                    }
+                },
+            ),
+            // An earlier sampling time reaches the same cycle.
+            (
+                "earlier sampler",
+                json!({"R": ramp, "P": {"type": "sampler", "parameters": {
+                    "soc": {"mode": "fixed", "frequency_Hz": RATE, "phase_deg": 270}
+                }}}),
+                json!({"ramp": ["R.out", "P.in"]}),
+                &|k, _| {
+                    if k == 0 {
+                        0.0
+                    } else {
+                        1e3 * (k as f64 - 0.25) / RATE
+                    }
+                },
+            ),
+            // A PI on the clock of its sampler also delays it by one cycle. Its
+            // first tick already integrates one period.
+            (
+                "clocked PI",
+                json!({"K": sampler, "P": {"type": "pi", "parameters": {
+                    "kp": KP, "ki": KI, "min": -100, "max": 100, "initialIntegral": 3
+                }}}),
+                json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
+                &|k, _| {
+                    if k == 0 {
+                        0.0
+                    } else {
+                        3.0 + ERROR * (KP + KI * k as f64 / RATE)
+                    }
+                },
+            ),
+        ];
+        for (name, parts, nets, expected) in cases {
+            let circuit = shared_phase(parts, nets);
+            let ((), boundaries) = traced(|| {
+                simulate(&circuit, || false).unwrap();
+            });
+            let mut cycle = 0;
+            for boundary in &boundaries {
+                let mut blocks: Vec<_> = boundary.committed.iter().map(|c| &c.block).collect();
+                blocks.dedup();
+                assert_eq!(
+                    blocks.len(),
+                    boundary.committed.len(),
+                    "{name}: {boundary:?}"
+                );
+                let held = boundary.captured.iter().find(|(id, _)| id == "H");
+                let Some(&(_, held)) = held else {
+                    assert!(boundary.latched.is_empty(), "{name}: {boundary:?}");
+                    continue;
+                };
+                let expected = expected(cycle, boundary.time);
+                assert!(
+                    (held - expected).abs() <= 1e-10 * expected.abs().max(1.0),
+                    "{name} {cycle}: {held} and {expected}"
+                );
+                let latches: Vec<_> = boundary
+                    .latched
+                    .iter()
+                    .map(|l| (&l.pwm[..], l.phase))
+                    .collect();
+                let all = [("A1", held), ("PWM", held), ("Z1", held)];
+                assert_eq!(latches, all[..3 - cycle % 2], "{name} {cycle}");
+                cycle += 1;
+            }
+            // The last cycle starts at the stop time.
+            assert_eq!(cycle, CYCLES + 1, "{name}");
         }
     }
 }

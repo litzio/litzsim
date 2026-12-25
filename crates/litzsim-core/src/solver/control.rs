@@ -902,7 +902,7 @@ enum Evaluation {
     Observe,
     Late,
     Trial,
-    /// The left limit of sampler inputs at a SOC, from the accepted state.
+    /// The left limit of inputs captured at an event, from the accepted state.
     Sample,
     RightProbe {
         preparing: bool,
@@ -945,7 +945,7 @@ impl Scratch<'_> {
     /// The input evaluated at `time`, or `held` if it was not evaluated.
     fn value(&self, time: f64, index: usize, held: f64) -> f64 {
         let evaluated = self.time.is_some_and(|(at, _)| at == time);
-        debug_assert!(evaluated, "evaluated sampler input");
+        debug_assert!(evaluated, "evaluated captured input");
         match &self.control {
             Some(control) if evaluated => control.values[index],
             _ => held,
@@ -969,8 +969,51 @@ struct Block<'a> {
     trial_input: bool,
     /// Accept may reuse a trial result if every input still matches bitwise.
     reusable: bool,
-    /// Evaluated for the left limit of a sampler input.
+    /// Evaluated for the left limit of a captured input.
     sample_input: bool,
+}
+
+impl Block<'_> {
+    /// Whether an input captured from this block is a signal evaluated at the
+    /// capture time, not a sensor or an output held between events.
+    fn evaluated_at_capture(&self) -> bool {
+        self.clock.is_none()
+            && !matches!(
+                self.equation,
+                Equation::Sensor(..)
+                    | Equation::Sampler
+                    | Equation::Comparator
+                    | Equation::Pwm
+                    | Equation::DutyPwm { .. }
+                    | Equation::DigitalPwm { .. }
+                    | Equation::ScheduledOutput
+                    | Equation::PhaseShiftPwm { .. }
+                    | Equation::Not { digital: true }
+                    | Equation::Logic {
+                        scheduled: true,
+                        ..
+                    }
+            )
+    }
+}
+
+/// The output of `driver` just before the events at `time`: a sensor from the
+/// left electrical solution, a signal from the evaluation in `scratch`, and a
+/// held output from `values`.
+fn captured_input(
+    blocks: &[Block<'_>],
+    values: &[f64],
+    scratch: &Scratch<'_>,
+    driver: usize,
+    time: f64,
+    sense: &mut dyn FnMut(usize, RecordQuantity) -> f64,
+) -> f64 {
+    let block = &blocks[driver];
+    match block.equation {
+        Equation::Sensor(quantity, gain, device) => sense(device, quantity) * gain,
+        _ if block.evaluated_at_capture() => scratch.value(time, driver, values[driver]),
+        _ => values[driver],
+    }
 }
 
 impl Block<'_> {
@@ -1692,30 +1735,21 @@ impl<'a> Control<'a> {
                     .collect(),
             );
         }
-        // A SOC reads its signal input at the sample time. Held outputs keep
-        // their value until their own event, which follows the capture.
+        // A SOC and a phase-shift PWM cycle read their signal inputs at the
+        // event time. Held outputs keep their value until their own event,
+        // which follows the capture.
         let mut sample_inputs = vec![false; blocks.len()];
         for sampler in &mut samplers {
             let driver = blocks[sampler.index].inputs[0];
-            let block = &blocks[driver];
-            sampler.evaluated = block.clock.is_none()
-                && !matches!(
-                    block.equation,
-                    Equation::Sensor(..)
-                        | Equation::Sampler
-                        | Equation::Comparator
-                        | Equation::Pwm
-                        | Equation::DutyPwm { .. }
-                        | Equation::DigitalPwm { .. }
-                        | Equation::ScheduledOutput
-                        | Equation::PhaseShiftPwm { .. }
-                        | Equation::Not { digital: true }
-                        | Equation::Logic {
-                            scheduled: true,
-                            ..
-                        }
-                );
+            sampler.evaluated = blocks[driver].evaluated_at_capture();
             sample_inputs[driver] |= sampler.evaluated;
+        }
+        for block in &blocks {
+            if matches!(block.equation, Equation::PhaseShiftPwm { .. }) {
+                for &driver in &block.inputs {
+                    sample_inputs[driver] |= blocks[driver].evaluated_at_capture();
+                }
+            }
         }
         include_inputs(&mut sample_inputs, false);
         let mut ancestors = gate_inputs.clone();
@@ -2264,14 +2298,37 @@ impl<'a> Control<'a> {
         shadow
     }
 
-    /// The frequency and every connected phase, in terminal order.
-    pub(super) fn phase_shift_inputs(&self, index: usize) -> phase_shift_pwm::Command {
+    /// The frequency and every connected phase, in terminal order, for a cycle
+    /// that starts at `time`. Like a sampler, it reads them before the boundary
+    /// evaluates the controls accepted `interval` earlier, so this runs before
+    /// `capture` publishes samples due at the same time.
+    pub(super) fn phase_shift_inputs(
+        &mut self,
+        index: usize,
+        time: f64,
+        interval: f64,
+        mut sense: impl FnMut(usize, RecordQuantity) -> f64,
+    ) -> Result<phase_shift_pwm::Command, Error> {
+        let evaluated = |&driver: &usize| self.blocks[driver].evaluated_at_capture();
+        if self.blocks[index].inputs.iter().any(evaluated) {
+            self.sample_inputs(time, interval, &mut sense)?;
+        }
+        let mut read = |driver| {
+            captured_input(
+                &self.blocks,
+                &self.values,
+                &self.scratch,
+                driver,
+                time,
+                &mut sense,
+            )
+        };
         let inputs = &self.blocks[index].inputs;
         let mut phases = [0.0; MAX_LEGS - 1];
         for (phase, &input) in phases.iter_mut().zip(&inputs[1..]) {
-            *phase = self.values[input];
+            *phase = read(input);
         }
-        (self.values[inputs[0]], phases)
+        Ok((read(inputs[0]), phases))
     }
 
     pub(super) fn set_phase_shift_outputs(
@@ -2365,11 +2422,14 @@ impl<'a> Control<'a> {
             if centered(sampler) {
                 let driver = self.blocks[sampler.index].inputs[0];
                 if !matches!(self.blocks[driver].equation, Equation::Sensor(..)) {
-                    sampler.boundary_input = Some(if sampler.evaluated {
-                        self.scratch.value(time, driver, self.values[driver])
-                    } else {
-                        self.values[driver]
-                    });
+                    sampler.boundary_input = Some(captured_input(
+                        &self.blocks,
+                        &self.values,
+                        &self.scratch,
+                        driver,
+                        time,
+                        &mut sense,
+                    ));
                 }
             }
         }
@@ -2381,10 +2441,11 @@ impl<'a> Control<'a> {
         self.scratch = std::mem::take(&mut other.scratch);
     }
 
-    /// Evaluate the signal inputs of samplers at `time` from the state
-    /// accepted `interval` earlier: time sources at their left value,
-    /// operators and controller states advanced to `time`, sensors from the
-    /// left electrical solution. Held outputs keep their values.
+    /// Evaluate the signal inputs of samplers and phase-shift PWM cycles at
+    /// `time` from the state accepted `interval` earlier: time sources at
+    /// their left value, operators and controller states advanced to `time`,
+    /// sensors from the left electrical solution. Held outputs keep their
+    /// values.
     // One shared instance keeps this rare path out of the step loop.
     #[inline(never)]
     fn sample_inputs(
@@ -2498,14 +2559,16 @@ impl<'a> Control<'a> {
             };
             if same_clock_time(sampler.clock.next(), time) {
                 let driver = self.blocks[sampler.index].inputs[0];
-                let source = &self.blocks[driver];
-                let value = match source.equation {
-                    Equation::Sensor(quantity, gain, device) => sense(device, quantity) * gain,
-                    _ if sampler.evaluated && boundary_input.is_none() => {
-                        self.scratch.value(time, driver, self.values[driver])
-                    }
-                    _ => boundary_input.unwrap_or(self.values[driver]),
-                };
+                let value = boundary_input.unwrap_or_else(|| {
+                    captured_input(
+                        &self.blocks,
+                        &self.values,
+                        &self.scratch,
+                        driver,
+                        time,
+                        &mut sense,
+                    )
+                });
                 self.captures.push((sampler.index, value));
                 sampler.clock.advance();
                 verify_advance(self.blocks[sampler.index].id, &sampler.clock, time)?;

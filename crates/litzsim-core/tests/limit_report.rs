@@ -257,11 +257,13 @@ fn a_phase_shift_pwm_reports_its_frequency_and_a_canceled_run_keeps_its_report()
     )]);
     circuit["parts"]["PH"] = constant(90.0);
     circuit["nets"]["phase"] = json!(["PH.out", "PWM.phase"]);
+    // The cycle on the step keeps the frequency before it, so the limit is
+    // reached one 128 Hz cycle later.
     let (_, report) = simulate(&circuit);
     let full = block(&report, "PWM");
     assert_eq!(full.quantity, LimitedQuantity::Frequency);
     assert_eq!((full.min, full.max), (Some(64.0), Some(256.0)));
-    assert_eq!(steps(full), (1, [8.0, 64.0, 56.0, 0.0]));
+    assert_eq!(steps(full), (1, [16.0, 64.0, 48.0, 0.0]));
 
     let document = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
     let mut limits = None;
@@ -269,7 +271,7 @@ fn a_phase_shift_pwm_reports_its_frequency_and_a_canceled_run_keeps_its_report()
     assert_eq!(result.unwrap_err().code, "simulationCanceled");
     let limits = limits.unwrap();
     assert_eq!(limits.end_s, 32.0 * H);
-    assert_eq!(steps(block(&limits, "PWM")), (1, [8.0, 32.0, 24.0, 0.0]));
+    assert_eq!(steps(block(&limits, "PWM")), (1, [16.0, 32.0, 16.0, 0.0]));
 }
 
 /// Switching edges, comparator roots and rejected trials split the steps here.
