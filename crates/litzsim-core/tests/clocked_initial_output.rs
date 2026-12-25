@@ -132,6 +132,12 @@ fn sum() -> Value {
     json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}})
 }
 
+fn transfer(expression: &str, initial: &[f64]) -> Value {
+    json!({"type": "transferFunction", "record": {"output": true}, "parameters": {
+        "expression": expression, "initialState": initial
+    }})
+}
+
 type Operator = (Option<(Value, Option<Value>)>, fn(f64) -> f64);
 
 fn operators() -> [Operator; 6] {
@@ -210,6 +216,62 @@ fn every_reader_takes_the_initial_state_through_an_operator() {
                 &[held, held, held, above, held / 10.0, 1.0 / (1.0 + held)],
             );
         }
+    }
+}
+
+/// A transfer function starts from its own initial state and the held input.
+/// The PI keeps 0.3, so every row must equal the row with a constant 0.3 in
+/// its place, which is calculated before the first solution.
+#[test]
+fn a_transfer_function_passes_the_initial_state_on() {
+    for (function, first) in [
+        // Direct feedthrough only, a strictly proper function with and without
+        // an initial state, both terms, and a function of a high order.
+        (transfer("(s+1000)/(s+1001)", &[0.0]), 0.3),
+        (transfer("1000/(s+1000)", &[2e-4]), 0.2),
+        (transfer("1000/(s+1000)", &[0.0]), 0.0),
+        (transfer("(2*s+1000)/(s+1000)", &[1e-4]), 0.6 - 0.1),
+        (transfer("(s^4+1e20)/(s^4+2e20)", &[0.0; 4]), 0.3),
+    ] {
+        let rows = |held: Value| {
+            let mut circuit = circuit(
+                json!({
+                    "GND": {"type": "ground", "parameters": {}},
+                    "E": constant(0.0), "S": sampler(180.0), "K": held, "F": function,
+                    "Y": {"type": "signalVoltage", "parameters": {}},
+                    "RY": {"type": "resistor", "record": {"current": true},
+                        "parameters": {"resistance_ohm": 10}},
+                    "M": {"type": "voltageSensor", "record": {"output": true},
+                        "parameters": {"gain": 1}},
+                    "SM": sampler(0.0)
+                }),
+                json!({
+                    "gnd": ["GND.ref", "Y.n", "RY.n", "M.n"], "e": ["E.out", "S.in"],
+                    "y": ["Y.p", "RY.p", "M.p"], "m": ["M.out", "SM.in"], "f": ["F.out", "Y.in"]
+                }),
+                3e-5,
+            );
+            connect(&mut circuit, Some((gain(1.0), None)), json!(["F.in"]));
+            if circuit["parts"]["K"]["type"] == "pi" {
+                circuit["nets"]["s"] = json!(["S.out", "K.in"]);
+            }
+            let wave = run(&circuit);
+            let columns = ["time", "F_out", "RY_A", "M_out", "SM_out"].map(|n| match n {
+                "time" => 0,
+                name => column(&wave, name),
+            });
+            let rows = wave.rows().map(|row| columns.map(|c| row[c].to_bits()));
+            rows.collect::<Vec<_>>()
+        };
+        let held = rows(pi(0.3, [0.0, 1.0]));
+        assert_close(
+            &held[0][1..]
+                .iter()
+                .map(|&v| f64::from_bits(v))
+                .collect::<Vec<_>>(),
+            &[first, first / 10.0, first, first],
+        );
+        assert!(held == rows(constant(0.3)), "{function}");
     }
 }
 
@@ -319,7 +381,8 @@ fn the_first_solution_reads_a_sampler_as_zero_but_waits_for_a_sensor() {
 #[test]
 fn a_held_command_gives_a_buck_its_first_pulse() {
     for block in [pi(0.3, [0.0, 1.0]), integrator(0.3)] {
-        for operator in [None, Some((gain(1.0), None))] {
+        let lead = transfer("(s+1000)/(s+1001)", &[0.0]);
+        for operator in [None, Some((gain(1.0), None)), Some((lead, None))] {
             let mut circuit: Value =
                 serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
             circuit["layout"] = json!({});
@@ -347,6 +410,41 @@ fn a_held_command_gives_a_buck_its_first_pulse() {
             let expected = 12.0 / 33e-6 * 3e-6;
             assert!((current / expected - 1.0).abs() < 5e-3, "{current}");
         }
+    }
+}
+
+/// The logarithm of a zero state has no value, so the first solution leaves
+/// the source at zero. The first tick at zero gives it one. Without a clocked
+/// state in its path, a command that waits for a sampler stays at zero too.
+#[test]
+fn a_command_without_a_known_value_leaves_the_first_solution_at_zero() {
+    let logarithm = json!({"type": "mathFunction", "parameters": {
+        "inputCount": 1, "expression": "ln(x)"
+    }});
+    let lead = transfer("(s+1000)/(s+1001)", &[0.0]);
+    for (block, function, pin, after) in [
+        (pi(0.0, [0.0, 1.0]), logarithm, "F.in1", 0.011_f64.ln()),
+        (gain(1.0), lead, "F.in", 1.0),
+    ] {
+        let wave = run(&circuit(
+            json!({
+                "GND": {"type": "ground", "parameters": {}},
+                "E": constant(1.0), "S": sampler(0.0), "K": block, "F": function,
+                "Y": {"type": "signalVoltage", "parameters": {}},
+                "RY": {"type": "resistor", "record": {"current": true},
+                    "parameters": {"resistance_ohm": 10}},
+                "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0)
+            }),
+            json!({
+                "gnd": ["GND.ref", "Y.n", "RY.n", "M.n"], "y": ["Y.p", "RY.p", "M.p"],
+                "m": ["M.out", "SM.in"], "e": ["E.out", "S.in"], "s": ["S.out", "K.in"],
+                "k": ["K.out", pin], "f": ["F.out", "Y.in"]
+            }),
+            6e-6,
+        ));
+        let first = wave.rows().next().unwrap();
+        let actual = ["SM_out", "RY_A"].map(|name| first[column(&wave, name)]);
+        assert_close(&actual, &[0.0, after / 10.0]);
     }
 }
 
