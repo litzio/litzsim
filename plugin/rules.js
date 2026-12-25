@@ -778,13 +778,13 @@ export function runFailureText(failure, fallback = failureText(failure)) {
   const id = failure.targetId;
   if (!id) return fallback;
   const related = failure.relatedIds ?? [];
-  // The core gives these two no reason. A missing ground has the target "ground", and
-  // only an unconnected terminal of a circuit that passed the edit checks has a terminal as target.
-  if (failure.code === "invalidCircuit" && !failure.reason) {
-    if (id === "ground") return "기준 접지가 없습니다. 접지를 놓고 회로의 0 V 기준이 될 곳에 연결하세요.";
-    if (id.includes(".")) return `${id} 단자가 연결되어 있지 않습니다. 이 단자에 배선을 연결하세요.`;
-  }
   switch (failure.reason) {
+    case "missingReferenceGround":
+      return "기준 접지가 없습니다. 접지를 놓고 회로의 0 V 기준이 될 곳에 연결하세요.";
+    case "unconnectedTerminal": {
+      const rest = related.length - 3;
+      return `${related.slice(0, 3).join(", ")}${rest > 0 ? ` 외 ${rest}개` : ""} 단자가 연결되어 있지 않습니다. 배선을 연결하세요.`;
+    }
     case "unconnectedSignalInput":
       return `${related[0] ?? id}에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.`;
     case "disabledSignalDriver":
@@ -822,18 +822,23 @@ export function subcircuitFailureText(failure) {
   }
 }
 
-const SIMULATION_PROBLEMS = {
-  timeStep_s: "해석 간격은 0보다 커야 합니다.",
-  stopTime_s: "종료 시각은 0보다 커야 합니다.",
+// The core refuses a circuit setting with its key as target and no reason.
+const SETTING_PROBLEMS = {
+  timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
+  stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
   outputStart_s: "기록 시작은 0 이상이고 종료 시각보다 작아야 합니다.",
-  outputStep_s: "저장 간격은 해석 간격의 양의 정수배여야 합니다.",
+  outputStep_s: "저장 간격은 해석 간격의 1배부터 10¹²배까지의 정수배여야 합니다.",
 };
+
+/** Why the core refused a value of the circuit settings. A part can have the same name as a setting. */
+export function settingProblem(failure) {
+  return !failure.reason && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
+    ? SETTING_PROBLEMS[failure.targetId] : expressionProblem(failure);
+}
 
 export function expressionProblem(failure) {
   const clock = clockFailureText(failure);
   if (clock) return clock;
-  // A refused circuit setting has its key as target and no reason.
-  if (!failure.reason && Object.hasOwn(SIMULATION_PROBLEMS, failure.targetId)) return SIMULATION_PROBLEMS[failure.targetId];
   if (failure.reason === "inputOperators") {
     return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
   }

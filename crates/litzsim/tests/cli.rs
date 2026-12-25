@@ -1004,6 +1004,8 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     assert_eq!(detached["error"]["code"], "invalidCircuit");
     assert_eq!(detached["error"]["targetId"], "VP1.p");
     assert_eq!(detached["error"]["message"], "Unconnected pins: VP1.p");
+    assert_eq!(detached["error"]["reason"], "unconnectedTerminal");
+    assert_eq!(detached["error"]["relatedIds"], json!(["VP1.p"]));
 
     circuit["nets"]["sw"]
         .as_array_mut()
@@ -1949,7 +1951,10 @@ fn disabling_both_grounds_reports_every_ground_and_preserves_the_groundless_erro
     save(&circuit);
     assert_eq!(
         folder.run(&["run", file, "no-grounds.litzwave"], false)["error"],
-        json!({"code":"invalidCircuit", "targetId":"ground", "message":"Missing reference ground"})
+        json!({
+            "code":"invalidCircuit", "reason":"missingReferenceGround", "targetId":"ground",
+            "message":"Missing reference ground"
+        })
     );
 }
 

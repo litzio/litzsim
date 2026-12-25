@@ -212,6 +212,8 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `disabledSignalDriver` | 비활성 신호 구동원 | 구동원을 잃은 단자 ID |
 | `bypassedSignalDriver` | 통과 신호 블록 | 구동원을 잃은 단자 ID |
 | `unconnectedSignalInput` | 입력을 받는 소자 ID 또는 서브회로 입력 단자 ID | 신호 출력을 다시 연결할 입력 단자 ID |
+| `unconnectedTerminal` | ID 순서로 첫 미접속 전기 단자 | `targetId`를 포함한 미접속 단자 ID 전체. 서브회로 블록의 단자는 블록 하나씩 먼저 검사 |
+| `missingReferenceGround` | 항상 `ground` | 생략 |
 | `disabledSampleClock` | 비활성 PWM 시계 | 그 시계를 쓰는 소자 ID |
 | `bypassShortCircuit` | 통과 단락 경로의 첫 소자 | 경로의 나머지 통과 소자 ID, 마지막에 단락된 커패시터 또는 이상 전압원 ID |
 | `floatingReference` | 기준 접지가 없는 접지 기준 전압계 | 분리된 섬의 네트 ID |

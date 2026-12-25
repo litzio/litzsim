@@ -29,9 +29,21 @@ export async function run(page, work, log, expect, evidence) {
   await button(circuit, "저항 R").press("Enter");
   await expect(part("R2")).toBeVisible();
   await button(circuit, "실행").click();
-  await shown("실행 실패 — R2.n 단자가 연결되어 있지 않습니다.", "unconnected-terminal");
+  await shown("실행 실패 — R2.n, R2.p 단자가 연결되어 있지 않습니다.", "unconnected-terminals");
+  // Enter would take the offered connection for R2, so click the tile.
+  await button(circuit, "저항 R").click();
+  await expect(part("R3")).toBeVisible();
+  await button(circuit, "실행").click();
+  await shown("실행 실패 — R2.n, R2.p, R3.n 외 1개 단자가 연결되어 있지 않습니다.", "many-unconnected-terminals");
+  await undo.click();
   await undo.click();
   await expect(part("R2")).toHaveCount(0);
+
+  // A refused setting keeps its reason beside the field.
+  await circuit.locator('[data-parameter="stopTime_s"]').fill("0");
+  await circuit.locator('[data-parameter="stopTime_s"]').press("Enter");
+  await shown("종료 시각은 0보다 큰 유한한 값이어야 합니다.", "setting");
+  await circuit.locator('[data-parameter="stopTime_s"]').press("Escape");
 
   await remove("PWM");
   await button(circuit, "실행").click();

@@ -4,7 +4,7 @@ import {
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
+  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, settingProblem, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
@@ -71,7 +71,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
   }, [confirmedValue, owner, restoreVersion, document, variableRename]);
   const compact = React.useContext(CompactValues);
   const failure = feedback?.problem;
-  const problem = failure ? expressionProblem(failure) : null;
+  const problem = failure ? (owners ? expressionProblem : settingProblem)(failure) : null;
   const target = batch && failure?.targetId;
   return {
     onKeyDown: fieldKeys(submit, compact ? undefined : () => change(null)),

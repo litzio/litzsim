@@ -1155,10 +1155,13 @@ fn inline(
         .map(|(port, _)| format!("{path}.{port}"))
         .collect();
     if let Some(first) = unconnected.first() {
-        return Err(Error::invalid(
+        let mut error = Error::invalid(
             first,
             format!("Unconnected pins: {}", unconnected.join(", ")),
-        ));
+        );
+        error.reason = Some("unconnectedTerminal");
+        error.related_ids = unconnected;
+        return Err(error);
     }
     for (part_id, mut part) in body.parts {
         if is_port(&part.kind) {
