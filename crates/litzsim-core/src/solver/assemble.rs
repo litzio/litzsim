@@ -41,10 +41,10 @@ pub(super) fn assemble<'a>(
         .collect();
     missing.sort_unstable();
     if let Some(first) = missing.first() {
-        return Err(Error::invalid(
-            first,
-            format!("Unconnected pins: {}", missing.join(", ")),
-        ));
+        let mut error = Error::invalid(first, format!("Unconnected pins: {}", missing.join(", ")));
+        error.reason = Some("unconnectedTerminal");
+        error.related_ids = missing;
+        return Err(error);
     }
     let pin_net = |id, pin| {
         connections
@@ -64,7 +64,9 @@ pub(super) fn assemble<'a>(
                 || definition.is_control() && definition.measurement.is_none()
         });
     if !electrical.has_ground() && !signal_only {
-        return Err(Error::invalid("ground", "Missing reference ground"));
+        let mut error = Error::invalid("ground", "Missing reference ground");
+        error.reason = Some("missingReferenceGround");
+        return Err(error);
     }
 
     let mut size = 0;

@@ -6,7 +6,7 @@ import { GRID } from "../../plugin/rules.js";
 
 export const feature = "서브회로 진단 뒤 선택과 도선 삭제";
 export const expected = "진단 뒤 원래 선택만 회전하고 도선을 지우면 고른 가지만 사라진다";
-export const files = ["plugin/editor.jsx", "plugin/schematic.jsx", "plugin/subcircuit-view.jsx"];
+export const files = ["plugin/editor.jsx", "plugin/rules.js", "plugin/schematic.jsx", "plugin/subcircuit-view.jsx"];
 
 const cli = resolve(import.meta.dirname, "../../target/plugin/litzsim/bin/litzsim.exe");
 const drawing = file => JSON.parse(execFileSync(cli, ["layout", file, "--json"], { encoding: "utf8", maxBuffer: 1 << 26 }));
@@ -33,7 +33,7 @@ function fixWires(file, terminals) {
   writeFileSync(file, JSON.stringify(circuit, null, 2));
 }
 
-export async function run(page, work, log, expect) {
+export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "디지털 PWM 동기 벅 컨버터 사본 만들기");
   // The core joins the two "load" nets with a wire when it finds a way, which depends on where the
   // parts stand. It never joins two fixed wires, so fix both: the refusal below then holds
@@ -61,6 +61,9 @@ export async function run(page, work, log, expect) {
   await part("C1").click();
   await part("Tag_load_1").click({ modifiers: ["Control"] });
   await refuseGroup();
+  const refusal = page.getByRole("listitem").filter({ hasText: /같은 이름의 라벨을 일부만 골라 .*RLOAD\.r/ });
+  await expect(refusal, "거절 이유").toBeVisible();
+  await page.screenshot({ path: join(evidence, "label-split.png"), animations: "disabled" });
   const rotate = page.waitForRequest(req => req.url().includes("/api/plugins") && req.postDataJSON()?.input?.ops?.[0].op === "rotateGroup");
   await canvas.press("Shift+r");
   expect((await rotate).postDataJSON().input.ops[0].ids.sort()).toEqual(["C1", "Tag_load_1"]);
@@ -71,6 +74,9 @@ export async function run(page, work, log, expect) {
   await expect(diagnostic).toHaveCount(0);
   expect(await selectedIds()).toEqual(["RLOAD"]);
   const before = await parts();
+  // With Litzio's update card below it, this card would cover the wire clicked next.
+  await button(refusal, "알림 닫기").click();
+  await expect(refusal).toHaveCount(0);
   await canvas.locator('[data-part="ERR"]').click();
   await canvas.locator('[data-part="PI_V"]').click({ modifiers: ["Control"] });
 

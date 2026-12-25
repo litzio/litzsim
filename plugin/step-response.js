@@ -61,9 +61,6 @@ export function stepMessage(error, showTarget = false) {
   if (state) {
     return error.reason === "disabledSignalDriver" ? `${state} 회로에서 ${error.targetId} 소자를 활성으로 되돌리세요.` : state;
   }
-  if (error.reason === "unconnectedSignalInput") {
-    return `${error.relatedIds[0]}에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.`;
-  }
   const prefix = showTarget && error.targetId ? error.targetId + " · " : "";
   return prefix + (stepReasons[error.reason] ?? error.message);
 }
