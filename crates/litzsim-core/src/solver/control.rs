@@ -2532,6 +2532,8 @@ impl<'a> Control<'a> {
             changed |=
                 value != self.values[index] && (include_unrecorded_changes || block.observed);
             self.values[index] = value;
+            #[cfg(test)]
+            super::boundary_trace::captured(time, block.id, value);
         }
         Ok(changed)
     }
@@ -2960,6 +2962,16 @@ impl<'a> Control<'a> {
                 changed = true;
             }
             self.values[index] = value;
+            #[cfg(test)]
+            if let (Evaluation::Accept, Equation::Pi { state, .. }) = (evaluation, &block.equation)
+            {
+                super::boundary_trace::committed(super::boundary_trace::Commit {
+                    block: block.id.into(),
+                    interval,
+                    state: *state,
+                    output: value,
+                });
+            }
         }
         if advanced {
             self.refresh_ticks();
