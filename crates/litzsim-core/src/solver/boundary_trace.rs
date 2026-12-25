@@ -117,10 +117,11 @@ pub(super) fn driven(devices: &[Device<'_>]) {
 }
 
 mod tests {
-    use super::super::phase_shift_pwm::PhaseShiftPwm;
+    use super::super::phase_shift_pwm::{CycleClock, PhaseShiftPwm};
     use super::*;
     use crate::circuit::Document;
-    use crate::solver::{same_clock_time, simulate};
+    use crate::circuit::batch::Resistances;
+    use crate::solver::{BranchPoint, same_clock_time, simulate};
     use crate::waves::Waveform;
     use serde_json::{Value, json};
 
@@ -176,7 +177,7 @@ mod tests {
     /// Cycle starts the block computes when each cycle latches the next of
     /// `commands`, with limits of 80 and 120 kHz.
     fn block_starts(commands: &[f64]) -> Vec<Latch> {
-        let circuit = control_circuit(["F", "H", "P", "PWM"], false);
+        let circuit = document(&control_circuit(NAMES, false));
         let mut timer = PhaseShiftPwm::new(&circuit.circuit().parts["PWM"]);
         let mut commands = commands.iter();
         let ((), boundaries) = traced(|| {
@@ -196,10 +197,10 @@ mod tests {
         boundaries.into_iter().flat_map(|b| b.latched).collect()
     }
 
-    /// Adding the rounded period again and again moves the starts away from the
-    /// exact schedule, mostly past the width that the solver joins as one instant.
+    /// The starts stay within the width that the solver joins as one instant,
+    /// at a constant frequency and when every cycle latches another one.
     #[test]
-    fn block_cycle_starts_drift_from_the_exact_schedule() {
+    fn block_cycle_starts_follow_the_exact_schedule() {
         let alternating = [80_000, 120_000].repeat(1_440);
         let step = [vec![80_000; 800], vec![120_000; 2_400]].concat();
         let ramp = [80, 90, 96, 100, 108, 112, 120]
@@ -211,27 +212,15 @@ mod tests {
             (
                 "fixed",
                 vec![120_000; 3_600],
-                &[
-                    (1_200, 0.170, false),
-                    (2_400, 0.239, false),
-                    (3_600, -0.860, false),
-                ],
+                &[(1_200, 0.0, true), (2_400, 0.0, true), (3_600, 0.003, true)],
             ),
             (
                 "alternating",
                 alternating,
-                &[
-                    (960, 0.163, false),
-                    (1_920, -0.003, true),
-                    (2_880, -1.103, false),
-                ],
+                &[(960, 0.0, true), (1_920, 0.0, true), (2_880, 0.003, true)],
             ),
-            ("step", step, &[(800, 0.158, false), (3_200, -0.874, false)]),
-            (
-                "ramp",
-                ramp,
-                &[(1_400, 0.142, false), (2_800, 0.961, false)],
-            ),
+            ("step", step, &[(800, 0.0, true), (3_200, 0.0, true)]),
+            ("ramp", ramp, &[(1_400, 0.0, true), (2_800, 0.0, true)]),
         ];
         for (name, frequencies, checks) in cases {
             let exact = Schedule::new(&frequencies);
@@ -251,6 +240,12 @@ mod tests {
             for (latch, &f) in latches.iter().zip(&frequencies) {
                 assert_eq!(latch.frequency, f as f64, "{name}");
             }
+            for (cycle, latch) in latches.iter().enumerate() {
+                assert!(
+                    same_clock_time(latch.start, exact.start(cycle)),
+                    "{name} {cycle}"
+                );
+            }
             for &(cycle, drift_fs, same) in checks {
                 let (start, exact) = (latches[cycle - 1].next, exact.start(cycle));
                 let drift = (start - exact) * 1e15;
@@ -263,9 +258,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn two_million_changing_cycles_keep_the_exact_schedule() {
+        let mut clock = CycleClock::new();
+        // Pairs of an 80 and a 120 kHz cycle, up to 20.8 s.
+        for pair in 1..=1_000_000_u64 {
+            clock.advance(80_000.0);
+            let start = clock.advance(120_000.0);
+            assert!(same_clock_time(start, pair as f64 / 48_000.0), "{pair}");
+        }
+    }
+
     const KP: f64 = 0.2;
     const KI: f64 = 500.0;
     const ERROR: f64 = 2.0;
+    const NAMES: [&str; 4] = ["F", "H", "P", "PWM"];
+
+    fn document(circuit: &Value) -> Document {
+        Document::from_bytes(circuit.to_string().as_bytes()).unwrap()
+    }
+
+    fn bits(wave: &Waveform) -> Vec<u64> {
+        let rows = wave.rows().flat_map(|row| row.iter().map(|v| v.to_bits()));
+        rows.collect()
+    }
 
     /// A 50 Hz angle flips the sign of a constant error, as the current loop
     /// of the single-stage charger does at the line zero crossing. The PI sets
@@ -273,7 +289,7 @@ mod tests {
     /// reads the PI beside the PWM and drives a source of its own.
     /// `ids` names the frequency, sampler, PI and PWM, whose order in the file
     /// follows their names.
-    fn control_circuit([f, hold, pi, pwm]: [&str; 4], record: bool) -> Document {
+    fn control_circuit([f, hold, pi, pwm]: [&str; 4], record: bool) -> Value {
         let mut parts = json!({
             "Vac": {"type": "sine", "parameters": {
                 "amplitude_V": 10, "frequency_Hz": 50, "thetaOutput": "zeroToTwoPi"
@@ -327,29 +343,222 @@ mod tests {
             nets[format!("gate{gate}")] =
                 json!([format!("{pwm}.gate{gate}"), format!("Q{gate}.g")]);
         }
-        let circuit: Value = json!({
+        json!({
             "version": 31,
             "layout": {},
             "simulation": {"timeStep_s": 1e-5, "stopTime_s": 0.0201},
             "parts": parts,
             "nets": nets
-        });
-        Document::from_bytes(circuit.to_string().as_bytes()).unwrap()
+        })
+    }
+
+    /// Time as a whole number of 2^-90 s, exact for the times used here.
+    fn ticks(seconds: f64) -> i128 {
+        (seconds * 2_f64.powi(90)) as i128
+    }
+
+    fn seconds(ticks: i128) -> f64 {
+        ticks as f64 / 2_f64.powi(90)
+    }
+
+    /// One period in ticks, from the whole number that the f64 frequency is at
+    /// a scale of 2^36, so that only the last tick is rounded.
+    fn period(frequency: f64) -> i128 {
+        let scaled = frequency * 2_f64.powi(36);
+        assert!(scaled.fract() == 0.0 && scaled < 2_f64.powi(53));
+        (1_i128 << 126) / scaled as i128
+    }
+
+    /// The commands a source gives and the same curve for the hand calculation.
+    type Command = (&'static str, Value, fn(f64) -> f64);
+
+    fn frequency_commands() -> [Command; 4] {
+        [
+            (
+                "fixed",
+                json!({"type": "constant", "parameters": {"value": 120_000}}),
+                |_| 120e3,
+            ),
+            // The commands pass the limits of the block on both sides.
+            (
+                "step",
+                json!({"type": "step", "parameters": {
+                    "stepTime_s": 0.0050031, "before": 60_000, "after": 250_000
+                }}),
+                |t| if t < 0.0050031 { 60e3 } else { 250e3 },
+            ),
+            (
+                "ramp",
+                json!({"type": "ramp", "parameters": {
+                    "startTime_s": 0, "slope_per_s": 8e6, "finalValue": 160_000
+                }}),
+                |t| 8e6 * t,
+            ),
+            // Alternates every cycle and changes between the cycle starts.
+            (
+                "alternating",
+                json!({"type": "mathFunction", "parameters": {
+                    "inputCount": 1, "expression": "100000+x1*sign(sin(2*pi*48000*t+pi/3))"
+                }}),
+                |t| {
+                    let turns = (t * 48_000.0 + 1.0 / 6.0).fract();
+                    if turns < 0.5 { 120e3 } else { 80e3 }
+                },
+            ),
+        ]
+    }
+
+    /// The circuit with another frequency source, a constant phase and a dead
+    /// time.
+    fn commanded(source: &Value, phase_deg: f64, dead_time: f64) -> Value {
+        let mut circuit = control_circuit(NAMES, true);
+        let parts = &mut circuit["parts"];
+        parts["P"] = json!({"type": "constant", "parameters": {"value": phase_deg}});
+        parts["PWM"]["parameters"]["deadTime_s"] = json!(dead_time);
+        parts["F"] = source.clone();
+        if source["type"] == "mathFunction" {
+            parts["SWING"] = json!({"type": "constant", "parameters": {"value": 20_000}});
+            circuit["nets"]["swing"] = json!(["SWING.out", "F.in1"]);
+        }
+        circuit["nets"]["signed"] = json!(["SIGN.out"]);
+        circuit
     }
 
     #[test]
-    fn zero_crossing_on_a_cycle_start_splits_into_two_boundaries() {
+    fn cycles_and_switch_edges_follow_a_whole_number_calculation() {
+        let commands = frequency_commands();
+        for (command, phase, dead_time) in [
+            (0, 180.0, 2e-7),
+            (0, -180.0, 0.0),
+            (1, 72.5, 0.0),
+            (1, -180.0, 2e-7),
+            (2, 72.5, 0.0),
+            (2, -100.0, 2e-7),
+            (3, 180.0, 0.0),
+            (3, -100.0, 2e-7),
+        ] {
+            let (name, source, curve) = &commands[command];
+            let name = format!("{name} {phase} {dead_time}");
+            let mut circuit = commanded(source, phase, dead_time);
+            let stop = 0.0200213;
+            circuit["simulation"]["stopTime_s"] = json!(stop);
+            let circuit = document(&circuit);
+            let ((), boundaries) = traced(|| {
+                simulate(&circuit, || false).unwrap();
+            });
+
+            let latches: Vec<_> = boundaries.iter().flat_map(|b| &b.latched).collect();
+            // Requests of the two legs, each a time in ticks and the level.
+            let mut requests = [vec![(0, true)], vec![(0, phase < 0.0)]];
+            let mut start = 0;
+            let mut cycle = 0;
+            while seconds(start) < stop {
+                let latch = latches[cycle];
+                let frequency = curve(seconds(start)).clamp(80e3, 120e3);
+                assert!(
+                    (latch.frequency - frequency).abs() <= 1e-10 * frequency,
+                    "{name} {cycle}"
+                );
+                assert!(
+                    same_clock_time(latch.start, seconds(start)),
+                    "{name} {cycle}: {} fs",
+                    seconds(ticks(latch.start) - start) * 1e15
+                );
+                let length = period(frequency);
+                let at = |degrees: f64| start + (length as f64 * (degrees / 360.0)) as i128;
+                let mut request = |leg: usize, at, high| {
+                    let list: &mut Vec<(i128, bool)> = &mut requests[leg];
+                    // A later request at the same time wins.
+                    list.retain(|&(other, _)| other != at);
+                    list.push((at, high));
+                };
+                if cycle > 0 {
+                    request(0, start, true);
+                }
+                request(0, at(180.0), false);
+                if phase < 0.0 {
+                    request(1, at(180.0 + phase), false);
+                    request(1, at(360.0 + phase), true);
+                } else {
+                    request(1, at(phase), true);
+                    request(1, at(180.0 + phase), false);
+                }
+                start += length;
+                cycle += 1;
+            }
+            assert_eq!(latches.len(), cycle, "{name}");
+
+            for (leg, pair) in [["QA", "QB"], ["QC", "QD"]].into_iter().enumerate() {
+                for (id, level) in pair.into_iter().zip([true, false]) {
+                    let mut expected: Vec<_> = requests[leg]
+                        .iter()
+                        .map(|&(at, high)| {
+                            let on = high == level;
+                            (seconds(at) + if on { dead_time } else { 0.0 }, on)
+                        })
+                        .filter(|&(at, _)| at < stop)
+                        .collect();
+                    // Every gate starts off.
+                    if !expected[0].1 {
+                        expected.remove(0);
+                    }
+                    let actual: Vec<_> = boundaries
+                        .iter()
+                        .flat_map(|b| b.switched.iter().map(move |(id, on)| (b.time, id, *on)))
+                        .filter(|(_, switch, _)| *switch == id)
+                        .map(|(time, _, on)| (time, on))
+                        .collect();
+                    assert_eq!(actual.len(), expected.len(), "{name} {id}");
+                    for (&(at, on), (expected, level)) in actual.iter().zip(expected) {
+                        assert!(
+                            on == level && (at - expected).abs() <= 1e-12,
+                            "{name} {id}: {at} and {expected}"
+                        );
+                    }
+                }
+            }
+            // Edges on a grid time, a sample or a cycle start join it.
+            for pair in boundaries.windows(2) {
+                assert!(pair[1].time - pair[0].time > 1e-12, "{name}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_branch_resumes_the_cycle_schedule() {
+        let commands = frequency_commands();
+        // After a step, inside a run of equal cycles, and between two changes.
+        for (name, source, _) in [&commands[1], &commands[3]] {
+            let circuit = document(&commanded(source, 72.5, 0.0));
+            let (whole, all) = traced(|| simulate(&circuit, || false).unwrap());
+            let until = 0.01237;
+            let branch = BranchPoint::solve(&circuit, until, |_| false).unwrap();
+            let (resumed, rest) = traced(|| {
+                branch
+                    .resume(&Resistances(BTreeMap::new()), &mut None, |_| false)
+                    .unwrap()
+            });
+            let starts = |boundaries: &[Boundary]| {
+                let latches = boundaries.iter().flat_map(|b| &b.latched);
+                latches
+                    .map(|latch| latch.start)
+                    .filter(|&start| start > until)
+                    .collect::<Vec<_>>()
+            };
+            assert!(starts(&rest).len() > 700);
+            assert_eq!(starts(&rest), starts(&all), "{name}");
+            assert_eq!(bits(&resumed.0), bits(&whole), "{name}");
+        }
+    }
+
+    #[test]
+    fn zero_crossing_on_a_cycle_start_is_one_boundary() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        let first = ["F", "H", "P", "PWM"];
-        for (ids, record) in [(first, true), (first, false), (["Z", "Y", "X", "A"], true)] {
-            let circuit = control_circuit(ids, record);
+        for (ids, record) in [(NAMES, true), (NAMES, false), (["Z", "Y", "X", "A"], true)] {
+            let circuit = document(&control_circuit(ids, record));
             let [_, hold, pi, pwm] = ids;
             let plain = simulate(&circuit, || false).unwrap();
             let (wave, boundaries) = traced(|| simulate(&circuit, || false).unwrap());
-            let bits = |wave: &Waveform| {
-                let rows = wave.rows().flat_map(|row| row.iter().map(|v| v.to_bits()));
-                rows.collect::<Vec<_>>()
-            };
             assert_eq!(bits(&plain), bits(&wave), "tracing changed the run");
 
             // Every control boundary advances the PI once, from the last one.
@@ -364,41 +573,37 @@ mod tests {
             }
             assert_eq!(control_time, 0.0201);
 
-            // The grid and the sampler reach 20 ms first. The cycle start
-            // follows 0.239 fs later and evaluates the PI a second time.
-            let at = boundaries.iter().position(|b| b.time == 0.02).unwrap();
-            let [grid, start] = &boundaries[at..at + 2] else {
-                unreachable!()
-            };
-            assert!(grid.on_grid && !start.on_grid);
-            let gap_fs = (start.time - grid.time) * 1e15;
-            assert!((gap_fs - 0.239).abs() < 1e-3, "{gap_fs} fs");
+            // No other boundary splits either.
+            for pair in boundaries.windows(2) {
+                assert!(pair[1].time - pair[0].time > 1e-12, "{pair:?}");
+            }
 
-            // Only the proportional term moves: the sign of the sine is -1
-            // before the crossing, 0 on it and +1 after it.
-            let state = grid.committed[0].state;
-            assert!(close(start.committed[0].state, state));
-            assert!(close(grid.committed[0].output, state));
-            assert!(close(start.committed[0].output, state + KP * ERROR));
+            // The grid, the sampler and the cycle start meet at 20 ms, and the
+            // PI is evaluated once, with the sine at zero.
+            let at = boundaries.iter().position(|b| b.time == 0.02).unwrap();
+            let boundary = &boundaries[at];
+            assert!(boundary.on_grid);
+            let (state, output) = (boundary.committed[0].state, boundary.committed[0].output);
+            assert!(close(output, state));
 
             // The sampler keeps the value before the crossing, whose interval
-            // still integrates the negative error. The PWM takes the one after.
-            let before = state - KI * ERROR * grid.committed[0].interval - KP * ERROR;
-            let [(sampler, held)] = &grid.captured[..] else {
-                panic!("{grid:?}");
+            // still integrates the negative error. The PWM of the same boundary
+            // still takes the value after it.
+            let before = state - KI * ERROR * boundary.committed[0].interval - KP * ERROR;
+            let [(sampler, held)] = &boundary.captured[..] else {
+                panic!("{boundary:?}");
             };
             assert!(sampler == hold && close(*held, before), "{held}");
-            assert!(grid.latched.is_empty() && start.captured.is_empty());
-            let [latch] = &start.latched[..] else {
-                panic!("{start:?}");
+            let [latch] = &boundary.latched[..] else {
+                panic!("{boundary:?}");
             };
-            assert!(latch.pwm == pwm && latch.start == start.time);
-            assert_eq!(latch.phase, start.committed[0].output);
+            assert!(latch.pwm == pwm && latch.start == 0.02);
+            assert_eq!(latch.phase, output);
 
             // The gates carry that difference: the first leg rises with the
-            // cycle and the second leg after the latched phase, 18.6 ns later
+            // cycle and the second leg after the latched phase, 9.35 ns later
             // than the held value asks for.
-            assert!(start.switched.contains(&("QA".into(), true)));
+            assert!(boundary.switched.contains(&("QA".into(), true)));
             let rise = boundaries[at..]
                 .iter()
                 .find(|b| b.switched.contains(&("QC".into(), true)))
@@ -407,7 +612,7 @@ mod tests {
             let delay = |phase: f64| phase / 360.0 / 120_000.0;
             assert!((rise - 0.02 - delay(latch.phase)).abs() < 1e-15);
             let late_ns = (rise - 0.02 - delay(*held)) * 1e9;
-            assert!((late_ns - 18.61).abs() < 0.01, "{late_ns} ns");
+            assert!((late_ns - 9.35).abs() < 0.01, "{late_ns} ns");
         }
     }
 }

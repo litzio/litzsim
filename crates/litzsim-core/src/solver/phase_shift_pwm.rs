@@ -59,11 +59,55 @@ fn limited_phase(leg: usize, phase: f64) -> f64 {
     }
 }
 
+/// Cycle starts. While the latched frequency keeps its exact value, a start is
+/// the origin plus a whole number of periods, the product a fixed sampler clock
+/// uses. A new frequency makes the last start the origin and carries the
+/// rounding error of that sum into the next one.
+#[derive(Clone)]
+pub(super) struct CycleClock {
+    origin: f64,
+    /// How far `origin` is above the unrounded sum.
+    excess: f64,
+    /// Infinite, a zero period, before the first cycle.
+    frequency: f64,
+    cycles: u64,
+}
+
+impl CycleClock {
+    pub(super) fn new() -> Self {
+        Self {
+            origin: 0.0,
+            excess: 0.0,
+            frequency: f64::INFINITY,
+            cycles: 0,
+        }
+    }
+
+    fn last(&self) -> (f64, f64) {
+        let elapsed = self.cycles as f64 * self.frequency.recip() - self.excess;
+        let start = self.origin + elapsed;
+        (start, (start - self.origin) - elapsed)
+    }
+
+    /// The end of a cycle at `frequency` that begins at the last start.
+    pub(super) fn advance(&mut self, frequency: f64) -> f64 {
+        if frequency != self.frequency {
+            (self.origin, self.excess) = self.last();
+            self.frequency = frequency;
+            self.cycles = 0;
+        }
+        self.cycles += 1;
+        self.last().0
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PhaseShiftPwm {
     dead_time: f64,
     min_frequency: f64,
     max_frequency: f64,
+    clock: CycleClock,
+    /// The next cycle start as computed, not the time accepted for it.
     cycle: f64,
     // Each leg can have two request changes inside the leading leg's cycle.
     edges: Vec<[(f64, bool); 2]>,
@@ -78,6 +122,7 @@ impl PhaseShiftPwm {
             dead_time: number("deadTime_s"),
             min_frequency: number("minFrequency_Hz"),
             max_frequency: number("maxFrequency_Hz"),
+            clock: CycleClock::new(),
             cycle: 0.0,
             edges: vec![[(NEVER, false); 2]; legs],
             legs: vec![Leg::default(); legs],
@@ -109,7 +154,7 @@ impl PhaseShiftPwm {
             let start = self.cycle;
             let frequency = frequency.clamp(self.min_frequency, self.max_frequency);
             let period = frequency.recip();
-            self.cycle = start + period;
+            self.cycle = self.clock.advance(frequency);
             if due(self.cycle, time) {
                 return Err(Error::invalid(
                     id,
