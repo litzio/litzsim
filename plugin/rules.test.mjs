@@ -978,7 +978,14 @@ test("clock properties show core inheritance and conflicts, and an override repl
   for (const id of ["V1", "V2", "PIB", "TH"]) assert.equal(inheritedClockText(property(pll, id).inherited), feedback, id);
   // An open input inside the loop still asks for the wiring.
   const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
-  assert.equal(inheritedClockText(property(cut, "V1").inherited), "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.");
+  const checkWiring = "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
+  assert.equal(inheritedClockText(property(cut, "V1").inherited), checkWiring);
+  // So does a disabled source outside the loop. A bypassed block itself has no update to describe.
+  const set = (sheet, id, state) => apply(sheet, [{ op: "setState", id, state }]);
+  assert.equal(inheritedClockText(property(await set(pll, "U", "disabled"), "V1").inherited), checkWiring);
+  const passed = await set(oscillator, "Velocity", "bypassed");
+  assert.equal(inheritedClockText(property(passed, "Velocity").inherited), null);
+  assert.equal(inheritedClockText(property(passed, "Position").inherited), feedback);
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {

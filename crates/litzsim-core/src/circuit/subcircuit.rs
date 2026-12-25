@@ -357,12 +357,11 @@ impl Circuit {
         Ok(())
     }
 
-    /// Layout also expands inactive blocks for clock hints. Execution and its
-    /// instance checks must stop at the same block, including in nested bodies.
-    fn expanded_blocks(&self, allow_open_ports: bool) -> impl Iterator<Item = (&String, &Part)> {
+    /// The drawing also expands inactive blocks. Execution, its instance checks
+    /// and clock hints must stop at the same block, including in nested bodies.
+    fn expanded_blocks(&self, inactive: bool) -> impl Iterator<Item = (&String, &Part)> {
         self.parts.iter().filter(move |(_, part)| {
-            part.kind.known() == Some(PartKind::Subcircuit)
-                && (allow_open_ports || part.state.is_none())
+            part.kind.known() == Some(PartKind::Subcircuit) && (inactive || part.state.is_none())
         })
     }
 
@@ -677,20 +676,26 @@ impl Document {
     /// joined through a port keeps the outer net ID. Apply part states to
     /// the expanded graph before handing it to the solver.
     pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
-        self.flatten_with_open_ports(false)
+        self.expanded(Expansion::Run)
     }
 
-    /// Clock hints use the same graph as simulation, even while wiring is incomplete.
+    /// Every drawn part, active or not, even while wiring is incomplete.
     pub(crate) fn flatten_for_layout(&self) -> Result<Cow<'_, Self>, Error> {
-        self.flatten_with_open_ports(true)
+        self.expanded(Expansion::Drawing)
     }
 
-    fn flatten_with_open_ports(&self, allow_open_ports: bool) -> Result<Cow<'_, Self>, Error> {
+    /// The parts and connections `flatten` would run. Clock hints read them while
+    /// wiring is incomplete, so a missing driver stays an open input.
+    pub(crate) fn flatten_for_clocks(&self) -> Result<Cow<'_, Self>, Error> {
+        self.expanded(Expansion::Clocks)
+    }
+
+    fn expanded(&self, expansion: Expansion) -> Result<Cow<'_, Self>, Error> {
         let numeric = self.numeric();
         let scoped = numeric.0.scope.is_some();
         if !numeric.0.parts.values().any(|part| {
             part.kind.known() == Some(PartKind::Subcircuit)
-                || !allow_open_ports && part.state.is_some()
+                || expansion != Expansion::Drawing && part.state.is_some()
         }) {
             return Ok(Cow::Borrowed(self));
         }
@@ -700,9 +705,12 @@ impl Document {
             Some(scope) => scope.definitions.clone(),
             None => Arc::new(std::mem::take(&mut circuit.subcircuits)),
         };
-        let mut open_inputs = expand(&mut circuit, &definitions, "", allow_open_ports)?;
-        if !allow_open_ports {
-            super::part_state::apply(&mut circuit, &mut open_inputs)?;
+        let mut open_inputs = expand(&mut circuit, &definitions, "", expansion)?;
+        if expansion != Expansion::Drawing {
+            let refuse = expansion == Expansion::Run;
+            super::part_state::apply(&mut circuit, &mut open_inputs, refuse)?;
+        }
+        if expansion == Expansion::Run {
             // A block's values can differ from its definition's defaults, so
             // check the PWM each consumer really follows. A definition body on
             // its own leaves its clock inputs open.
@@ -712,8 +720,6 @@ impl Document {
                     circuit.validate_part_clock(id, part)?;
                 }
             }
-        }
-        if !open_inputs.is_empty() {
             check_open_signal_inputs(&circuit, open_inputs)?;
         }
         circuit.layout.clear();
@@ -953,17 +959,28 @@ pub struct InstanceInfo<'a> {
 /// A drawn net and the full path of one open signal port it includes.
 type OpenSignalInputs = BTreeMap<String, String>;
 
+/// How far blocks and part states are resolved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expansion {
+    /// Active parts only. Refuse open ports and missing drivers.
+    Run,
+    /// Active parts only, with unfinished wiring left open.
+    Clocks,
+    /// Every drawn part, including inactive ones.
+    Drawing,
+}
+
 /// Replace every block of `circuit` by its definition's body. `outer` is the
 /// path of the circuit's own block, empty at the top level.
 fn expand(
     circuit: &mut Circuit,
     definitions: &Arc<BTreeMap<String, Subcircuit>>,
     outer: &str,
-    allow_open_ports: bool,
+    expansion: Expansion,
 ) -> Result<OpenSignalInputs, Error> {
     let mut open_inputs = BTreeMap::new();
     let instances: Vec<_> = circuit
-        .expanded_blocks(allow_open_ports)
+        .expanded_blocks(expansion == Expansion::Drawing)
         .map(|(id, _)| id.clone())
         .collect();
     for id in instances {
@@ -994,12 +1011,7 @@ fn expand(
             Ok(numeric)
         })();
         let mut body = resolved.map_err(|error| in_instance(in_definition(error, name), &path))?;
-        let body_inputs = expand(
-            &mut body,
-            definitions,
-            &format!("{path}/"),
-            allow_open_ports,
-        )?;
+        let body_inputs = expand(&mut body, definitions, &format!("{path}/"), expansion)?;
         inline(
             circuit,
             &id,
@@ -1011,7 +1023,7 @@ fn expand(
             body,
             &mut open_inputs,
             body_inputs,
-            allow_open_ports,
+            expansion,
         )?;
     }
     Ok(open_inputs)
@@ -1102,7 +1114,7 @@ pub(super) fn inline_for_edit(
         body,
         &mut BTreeMap::new(),
         BTreeMap::new(),
-        true,
+        Expansion::Drawing,
     )
 }
 
@@ -1115,8 +1127,9 @@ fn inline(
     body: Circuit,
     open_inputs: &mut OpenSignalInputs,
     mut body_inputs: OpenSignalInputs,
-    allow_open_ports: bool,
+    expansion: Expansion,
 ) -> Result<(), Error> {
+    let drawing = expansion == Expansion::Drawing;
     let path = match names {
         InlineNames::Solver { path, .. } => *path,
         InlineNames::Edit { .. } => id,
@@ -1137,7 +1150,7 @@ fn inline(
         .iter()
         .filter(|(_, part)| {
             is_port(&part.kind)
-                && (allow_open_ports
+                && (drawing
                     || part.state.is_none()
                     || part.kind.known() != Some(PartKind::InputPort))
         })
@@ -1147,16 +1160,23 @@ fn inline(
         .parts
         .iter()
         .filter(|(port, part)| {
-            !allow_open_ports
+            !drawing
                 && part.kind.known() == Some(PartKind::Port)
                 && part.state.is_none()
                 && !outer.contains_key(*port)
         })
-        .map(|(port, _)| format!("{path}.{port}"))
+        .map(|(port, _)| port.clone())
         .collect();
-    if let Some(first) = unconnected.first() {
+    if expansion == Expansion::Run
+        && let Some(first) = unconnected.first()
+    {
+        let first = format!("{path}.{first}");
+        let unconnected: Vec<_> = unconnected
+            .iter()
+            .map(|port| format!("{path}.{port}"))
+            .collect();
         let mut error = Error::invalid(
-            first,
+            &first,
             format!("Unconnected pins: {}", unconnected.join(", ")),
         );
         error.reason = Some("unconnectedTerminal");
@@ -1165,7 +1185,7 @@ fn inline(
     }
     for (part_id, mut part) in body.parts {
         if is_port(&part.kind) {
-            if allow_open_ports || part.state.is_none() {
+            if drawing || part.state.is_none() {
                 continue;
             }
             match part.kind.known() {
@@ -1204,6 +1224,13 @@ fn inline(
         net
     };
     for (net, pins) in body.nets {
+        // A run refuses the open port. Leave the terminals behind it open too.
+        if pins.iter().any(|pin| {
+            pin.split_once('.')
+                .is_some_and(|(part, _)| unconnected.iter().any(|port| port == part))
+        }) {
+            continue;
+        }
         let mut open = body_inputs.remove(&net);
         let mut targets = BTreeSet::new();
         let mut terminals = Vec::new();
@@ -1213,7 +1240,7 @@ fn inline(
                 Some(&input) => {
                     if let Some(outer_net) = outer.get(part) {
                         targets.insert(resolve(&merged, outer_net.clone()));
-                    } else if !allow_open_ports && input {
+                    } else if !drawing && input {
                         open.get_or_insert_with(|| format!("{path}.{part}"));
                     }
                 }

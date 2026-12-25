@@ -1,9 +1,7 @@
 //! Static timing of a numeric circuit. Sample updates and switching rates
 //! are separate: a carrier can limit a sweep without clocking its consumers.
 use crate::circuit::PartKind;
-use crate::circuit::{
-    Connections, Document, Error, Part, PartState, PinKind, SampleTiming, TransferFunction,
-};
+use crate::circuit::{Connections, Document, Error, Part, PinKind, SampleTiming, TransferFunction};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -164,8 +162,10 @@ impl Update {
 }
 
 /// Best-effort inspection of an editable sheet. Open inputs contribute no
-/// clock. A loop that cannot run as drawn leaves itself and the blocks behind
-/// it unresolved, while other branches can be read.
+/// clock. A loop that cannot run as drawn, or reads a signal path that cannot,
+/// leaves itself and the blocks behind it unresolved. Other branches can still
+/// be read. Inactive parts are not in the run and have no entry. An input that
+/// loses its drawn driver to one leaves its branch unresolved too.
 pub(crate) fn inherited_clocks<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
@@ -176,11 +176,13 @@ pub(crate) fn inherited_clocks<'a>(
     {
         return Ok(BTreeMap::new());
     }
-    match document.flatten_for_layout()? {
-        std::borrow::Cow::Borrowed(_) => inherited_clocks_on_sheet(document, connections),
+    match document.flatten_for_clocks()? {
+        std::borrow::Cow::Borrowed(_) => inherited_clocks_on_sheet(document, connections, None),
         std::borrow::Cow::Owned(flat) => {
             let connections = flat.circuit().connections();
-            let clocks = inherited_clocks_on_sheet(&flat, &connections)?;
+            let drawing = document.flatten_for_layout()?;
+            let drawn = drawing.circuit().connections();
+            let clocks = inherited_clocks_on_sheet(&flat, &connections, Some(&drawn))?;
             let visible = &document.circuit().parts;
             Ok(clocks
                 .into_iter()
@@ -197,6 +199,7 @@ pub(crate) fn inherited_clocks<'a>(
 fn inherited_clocks_on_sheet<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
+    drawn: Option<&Connections<'_>>,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
     let parts: Vec<_> = document.control_parts().collect();
     let indices: BTreeMap<_, _> = parts
@@ -234,18 +237,68 @@ fn inherited_clocks_on_sheet<'a>(
         .map(|(&(id, _), inputs)| (id, inputs.as_slice()))
         .collect();
     let (_, algebraic) = feedback_components(&cut_graph);
+    let mut refused: Vec<_> = parts
+        .iter()
+        .map(|&(id, part)| !is_connected(document, connections, id, part))
+        .collect();
+    let severed: Vec<_> = parts
+        .iter()
+        .map(|&(id, part)| {
+            clock_role(part) != ClockRole::Sampler
+                && drawn.is_some_and(|drawn| {
+                    part.pins().iter().any(|(pin, _, kind)| {
+                        let terminal = format!("{id}.{pin}");
+                        *kind == PinKind::SignalInput
+                            && drawn.driver(&terminal).is_some()
+                            && connections.driver(&terminal).is_none()
+                    })
+                })
+        })
+        .collect();
+    // A refusal found on one path can lie upstream of another loop, across a
+    // sampler too. Read again until no path adds one.
+    loop {
+        spread_downstream(&mut refused, &inputs);
+        let known = refused.clone();
+        let clocks = read_clocks(
+            &parts,
+            &inputs,
+            &graph,
+            (&components, &component_of),
+            &algebraic,
+            severed.clone(),
+            &mut refused,
+        );
+        if refused == known {
+            return Ok(clocks);
+        }
+    }
+}
+
+/// One pass in evaluation order. Adds the blocks a run refuses for their
+/// clocks or their loop to `refused`.
+fn read_clocks<'a>(
+    parts: &[(&'a str, &'a Part)],
+    inputs: &[Vec<usize>],
+    graph: &[(&str, &[usize])],
+    (components, component_of): (&[Vec<usize>], &[Option<usize>]),
+    algebraic: &[Option<usize>],
+    mut unresolved: Vec<bool>,
+    refused: &mut [bool],
+) -> BTreeMap<&'a str, Update> {
     let mut timings = vec![Vec::new(); parts.len()];
-    let mut unresolved = vec![false; parts.len()];
     let mut result = BTreeMap::new();
-    for members in &components {
+    for members in components {
         let index = members[0];
         let feedback = component_of[index].is_some();
         let blocked = members.iter().any(|&member| {
-            let (id, part) = parts[member];
-            graph[member].1.iter().any(|&driver| unresolved[driver])
+            let (_, part) = parts[member];
+            unresolved[member]
+                || graph[member].1.iter().any(|&driver| unresolved[driver])
                 || feedback
-                    && (algebraic[member].is_some()
-                        || !joins_feedback(id, part, connections)
+                    && (refused[member]
+                        || algebraic[member].is_some()
+                        || !joins_feedback(part)
                         || inputs[member]
                             .iter()
                             .any(|&driver| !timings[driver].is_empty()))
@@ -253,6 +306,7 @@ fn inherited_clocks_on_sheet<'a>(
         if blocked {
             for &member in members {
                 unresolved[member] = true;
+                refused[member] |= feedback;
             }
             continue;
         }
@@ -267,6 +321,7 @@ fn inherited_clocks_on_sheet<'a>(
         }
         let (id, part) = parts[index];
         let timing = resolve_timing(index, id, part, &inputs[index], &mut timings);
+        refused[index] |= timing.is_err();
         if !inherits_clock(part) || part.parameters.contains_key("sampleClock") {
             continue;
         }
@@ -280,35 +335,62 @@ fn inherited_clocks_on_sheet<'a>(
         };
         result.insert(id, inherited);
     }
-    Ok(result)
+    result
 }
 
-/// Whether the output of this block is known before its input, as in the
-/// solver. A bypassed block passes its input straight through.
-fn holds_feedback_state(id: &str, part: &Part) -> bool {
-    part.state.is_none()
-        && match part.kind.known() {
-            Some(PartKind::Integrator) => true,
-            Some(PartKind::TransferFunction) => {
-                TransferFunction::read(id, &part.parameters).is_ok_and(|function| function.d == 0.0)
-            }
-            _ => false,
+/// Whether the run finds a driver for each signal input, a wire on each
+/// electrical terminal and the PWM of each clock.
+fn is_connected(document: &Document, connections: &Connections<'_>, id: &str, part: &Part) -> bool {
+    let wired = part.pins().into_iter().all(|(pin, _, kind)| {
+        let terminal = format!("{id}.{pin}");
+        match kind {
+            PinKind::SignalInput => connections.driver(&terminal).is_some(),
+            PinKind::SignalOutput | PinKind::NetLabel => true,
+            PinKind::Electrical | PinKind::VoltageProbe => connections.net_of(&terminal).is_some(),
         }
+    });
+    // A definition read on its own leaves its clock inputs to the block.
+    let open_clock = part.clock_references().any(|clock| clock.starts_with('@'));
+    wired && (open_clock || document.circuit().validate_part_clock(id, part).is_ok())
+}
+
+fn spread_downstream(marked: &mut [bool], inputs: &[Vec<usize>]) {
+    let mut consumers = vec![Vec::new(); inputs.len()];
+    for (index, drivers) in inputs.iter().enumerate() {
+        for &driver in drivers {
+            consumers[driver].push(index);
+        }
+    }
+    let mut pending: Vec<_> = (0..marked.len()).filter(|&index| marked[index]).collect();
+    while let Some(index) = pending.pop() {
+        for &consumer in &consumers[index] {
+            if !marked[consumer] {
+                marked[consumer] = true;
+                pending.push(consumer);
+            }
+        }
+    }
+}
+
+/// Whether the output of this block is known before its input, as in the solver.
+fn holds_feedback_state(id: &str, part: &Part) -> bool {
+    match part.kind.known() {
+        Some(PartKind::Integrator) => true,
+        Some(PartKind::TransferFunction) => {
+            TransferFunction::read(id, &part.parameters).is_ok_and(|function| function.d == 0.0)
+        }
+        _ => false,
+    }
 }
 
 /// Whether the solver can evaluate this block inside a continuous loop: it is
-/// active, wired, unclocked and has no switching rule of its own.
-fn joins_feedback(id: &str, part: &Part, connections: &Connections<'_>) -> bool {
+/// unclocked and has no switching rule of its own.
+fn joins_feedback(part: &Part) -> bool {
     let continuous = match clock_role(part) {
         ClockRole::Pass | ClockRole::Inherit => true,
         _ => part.kind.known() == Some(PartKind::TransferFunction),
     };
-    continuous
-        && part.state != Some(PartState::Disabled)
-        && !part.parameters.contains_key("sampleClock")
-        && part.pins().into_iter().all(|(pin, _, kind)| {
-            kind != PinKind::SignalInput || connections.driver(&format!("{id}.{pin}")).is_some()
-        })
+    continuous && !part.parameters.contains_key("sampleClock")
 }
 
 pub(crate) fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
