@@ -911,7 +911,7 @@ function chatterNotice(run) {
   const parts = chatteringParts(run);
   if (!parts.length) return null;
   return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning",
-    message: `비교기가 해석 간격 하나에서 5,000번 넘게 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.` };
+    message: `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.` };
 }
 
 /** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */

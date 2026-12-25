@@ -2309,7 +2309,7 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   const [found, ...others] = editorNotices(null, chatter("CMP", "X1/CMP"), null);
   assert.deepEqual(others, []);
   assert.equal(found.severity, "warning");
-  assert.match(found.message, /5,000번 넘게 .*: CMP, X1\/CMP\..*변조 신호의 크기.*샘플링.*히스테리시스/);
+  assert.match(found.message, /5,000번 이상 .*: CMP, X1\/CMP\..*변조 신호의 크기.*샘플링.*히스테리시스/);
   assert.equal(editorNotices(null, { ...chatter("CMP", "X1/CMP"), state: "canceled" }, null)[0].id, found.id);
   assert.notEqual(editorNotices(null, chatter("CMP"), null)[0].id, found.id);
   assert.ok(editorNotices(first, failed, warning).every(card => card.id && card.message));

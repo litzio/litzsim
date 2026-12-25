@@ -28,7 +28,7 @@ export async function run(page, work, log, expect, evidence) {
   for (const [name, id] of [["flat", "CMP"], ["nested", "X1/CMP"]]) {
     tab = await openCase(page, work, tab, name);
     await button(tab, "실행").click();
-    const card = page.getByText(new RegExp(`5,000번 넘게 전환해 .*: ${id}\\.`));
+    const card = page.getByText(new RegExp(`5,000번 이상 전환해 .*: ${id}\\.`));
     await expect(card, name + " 실행 중 알림").toHaveCount(1);
     const stop = tab.getByRole("button", { name: /^■ 중지/ });
     await expect(stop, "알림이 나올 때 실행 중").toBeVisible();

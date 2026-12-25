@@ -170,6 +170,17 @@ impl Status {
         self.state == State::Completed
             || (self.state == State::Canceled && self.written_time.is_some())
     }
+
+    /// Add what is not there yet, and tell whether anything was added.
+    fn add_warnings(&mut self, warnings: &[solver::Warning]) -> bool {
+        let before = self.warnings.len();
+        for warning in warnings {
+            if !self.warnings.contains(warning) {
+                self.warnings.push(warning.clone());
+            }
+        }
+        self.warnings.len() > before
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1641,6 +1652,14 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     })
 }
 
+/// The warnings a solver has sent through its waveform since the last call.
+fn solver_warnings(stream: &waves::StreamHandle) -> Vec<solver::Warning> {
+    let notices = stream.take_notices().into_iter();
+    notices
+        .map(|notice| serde_json::from_value(notice).expect("solver warning"))
+        .collect()
+}
+
 fn stage_simulation(
     path: &Path,
     owner_closed: &AtomicBool,
@@ -1684,12 +1703,7 @@ fn stage_simulation(
             let mut observe = || -> Result<bool, Value> {
                 let _control = control(path)?;
                 let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
-                let notices = stream.take_notices();
-                let news = !notices.is_empty();
-                for notice in notices {
-                    let warning = serde_json::from_value(notice).map_err(io_error)?;
-                    status.warnings.push(warning);
-                }
+                let news = status.add_warnings(&solver_warnings(stream));
                 if status.state == State::Stopping {
                     if news {
                         write_status(path, &status).map_err(io_error)?;

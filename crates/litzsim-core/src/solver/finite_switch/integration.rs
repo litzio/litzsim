@@ -596,15 +596,13 @@ impl<'a> Integration<'a> {
             // shows those. Other controls stay at their accepted values, so a
             // continuous signal does not step back at the next boundary.
             control.take_scratch(&mut trial);
-            for edge in &edges {
-                controls
-                    .chatter
-                    .count(control, edge.output, next, rows.step, &recorder.wave);
-            }
             let held = limits
                 .left()
                 .then(|| control.recorded_values(next).collect::<Vec<_>>());
             control.retain_observation_event(&trial, cursor, next);
+            controls
+                .chatter
+                .update(control, next, rows.step, &recorder.wave);
             limits_reached.commit(control, next);
             if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
                 recorder.push_row(devices, Some(control), next, &rows.x)?;

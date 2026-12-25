@@ -1616,6 +1616,10 @@ fn advance<'a>(
 
         let control_changed =
             solver.update_control(&mut electrical, &events, grid, &mut updates)?;
+        let controls = &mut updates.state;
+        if let Some(control) = &controls.graph {
+            controls.chatter.update(control, time, step, &recorder.wave);
+        }
         let (interval, switching) = solver.right_limit(
             &mut electrical,
             &events,
@@ -1642,9 +1646,6 @@ fn advance<'a>(
             solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }
         solver.accept(&mut electrical, &mut events, grid, endpoint);
-        updates
-            .state
-            .count_switching(&events.crossings, events.time, step, &recorder.wave);
     }
     if until.is_none() {
         *report = Some(updates.state.limits.report(settings.stop_time_s));

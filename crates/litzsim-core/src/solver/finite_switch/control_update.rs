@@ -43,23 +43,6 @@ pub(super) struct ControlChanges {
     sources: Vec<usize>,
 }
 
-impl ControlState<'_> {
-    /// Count the accepted comparator `edges` at `time` and tell the observer of
-    /// the run about chatter as soon as it is found.
-    pub fn count_switching(
-        &mut self,
-        edges: &[ComparatorEdge],
-        time: f64,
-        step: f64,
-        wave: &Waveform,
-    ) {
-        for edge in edges {
-            let control = self.graph.as_ref().expect("comparator graph");
-            self.chatter.count(control, edge.output, time, step, wave);
-        }
-    }
-}
-
 impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
     pub fn new(
         state: ControlState<'a>,

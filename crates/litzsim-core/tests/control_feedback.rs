@@ -596,6 +596,39 @@ fn comparator_feedback_without_hysteresis_warns_once_with_the_block_path() {
     }
 }
 
+/// A comparator that only follows another one changes with it and has no
+/// crossing of its own, both on the gate path and where it is only recorded.
+#[test]
+fn comparators_that_follow_a_chattering_one_also_warn_once() {
+    let mut follower = bang_bang_buck();
+    follower["simulation"]["stopTime_s"] = json!(7.1e-6);
+    let comparator = json!({"type": "comparator", "parameters": {}, "record": {"output": true}});
+    follower["parts"]["BUF"] = comparator.clone();
+    follower["parts"]["MID"] = json!({"type": "constant", "parameters": {"value": 0.5}});
+    follower["nets"]["gate"] = json!(["CMP.out", "BUF.plus"]);
+    follower["nets"]["half"] = json!(["MID.out", "BUF.minus"]);
+    follower["nets"]["drive"] = json!(["BUF.out", "Q1.g"]);
+
+    let mut recorded = follower.clone();
+    recorded["parts"]["MON"] = comparator;
+    recorded["nets"]["feedback"] = json!(["CS.out", "CMP.minus", "MON.minus"]);
+    recorded["nets"]["reference"] = json!(["REF.out", "CMP.plus", "MON.plus"]);
+    recorded["nets"]["gate"] = json!(["CMP.out", "Q1.g"]);
+    recorded["nets"]["monitor"] = json!(["MON.out", "BUF.plus"]);
+    recorded["nets"].as_object_mut().unwrap().remove("drive");
+
+    for (circuit, driver, ids) in [
+        (&follower, "CMP_out", &["BUF", "CMP"][..]),
+        (&recorded, "MON_out", &["BUF", "CMP", "MON"]),
+    ] {
+        let (wave, warnings) = chatter(circuit);
+        assert!(samples(&wave, "BUF_out") == samples(&wave, driver));
+        let mut warned: Vec<_> = warnings.iter().flat_map(|w| &w.part_ids).collect();
+        warned.sort();
+        assert_eq!(warned, ids);
+    }
+}
+
 /// Fast switching that the user asked for, with steps much longer than the
 /// switching period: a Schmitt trigger and a recorded comparator PWM.
 #[test]
