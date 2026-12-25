@@ -1,6 +1,8 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod assemble;
+#[cfg(test)]
+mod boundary_trace;
 mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;

@@ -116,6 +116,14 @@ impl PhaseShiftPwm {
                     format!("PWM period is below clock resolution at {time} s"),
                 ));
             }
+            #[cfg(test)]
+            super::boundary_trace::latched(super::boundary_trace::Latch {
+                pwm: id.into(),
+                start,
+                next: self.cycle,
+                frequency,
+                phase: limited_phase(1, phases[0]),
+            });
             if let Some(trace) = observed {
                 match trace.pin.rsplit_once('.') {
                     Some((pwm, "frequency")) if pwm == id => trace.record(time, frequency),

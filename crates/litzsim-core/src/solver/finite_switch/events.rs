@@ -79,6 +79,8 @@ impl Events {
         self.time = time;
         self.on_grid = same_clock_time(grid, time);
         self.boundary = boundary;
+        #[cfg(test)]
+        boundary_trace::accepted(time, self.on_grid, boundary.closes());
     }
 }
 

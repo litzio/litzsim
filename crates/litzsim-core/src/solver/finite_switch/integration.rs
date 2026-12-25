@@ -200,6 +200,8 @@ impl<'a> Integration<'a> {
                 },
                 |i| dirty[blocks.of_device[i]] = true,
             );
+            #[cfg(test)]
+            boundary_trace::driven(devices);
         }
         let switching = dirty.contains(&true);
         if switching {
