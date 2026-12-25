@@ -40,7 +40,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(field("phase_deg")).toHaveAttribute("aria-invalid", "true");
   await expect(circuit.getByRole("alert").filter({ hasText: "phase_deg" }).first(), "거절 이유").toBeVisible();
   await button(circuit, "실행").click();
-  await expect(circuit.getByRole("status").filter({ hasText: /^완료/ }), "거절된 값으로는 실행하지 않음").toHaveCount(0);
+  await expect(circuit.locator("[data-run-blocked]"), "거절된 값으로는 실행하지 않음").toContainText("실행 안 함");
   await field("phase_deg").press("Escape");
   await expect(field("phase_deg")).toHaveValue("360/4");
   await submit(field("frequency_Hz"), "missing");
