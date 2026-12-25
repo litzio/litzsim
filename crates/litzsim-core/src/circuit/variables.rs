@@ -2,7 +2,7 @@ use super::expression::{self, Expression, Problem, Syntax, Term};
 use super::library::{slot_number, slot_value, unlimited};
 use super::math_block;
 use super::part_catalog::parameter_unit;
-use super::subcircuit::{in_definition, instance_variables};
+use super::subcircuit::{blame_block, in_definition, instance_variables};
 use super::{Circuit, Document, Error, Part, PartKind, TransferFunction};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -370,7 +370,7 @@ impl Circuit {
                     let filled = variable_values(&sources).map_err(|error| {
                         let mut error = in_definition(error, name);
                         error.target_id = Some(id.clone());
-                        error
+                        blame_block(error, id, name, definition, sources.keys())
                     })?;
                     part.parameters = filled
                         .into_iter()
