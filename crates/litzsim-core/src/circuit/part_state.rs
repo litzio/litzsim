@@ -14,9 +14,12 @@ fn representative<'a>(merged: &BTreeMap<&'a str, &'a str>, mut net: &'a str) -> 
 
 /// Remove inactive devices from the expanded circuit and join bypassed terminals.
 /// Keep the first drawn net ID in a join, as for labels and subcircuit ports.
+/// With `refuse` false, what a run would refuse is left in the circuit as
+/// missing drivers, terminals and PWMs.
 pub(super) fn apply(
     circuit: &mut Circuit,
     open_inputs: &mut BTreeMap<String, String>,
+    refuse: bool,
 ) -> Result<(), Error> {
     if circuit.parts.values().all(|part| part.state.is_none()) {
         return Ok(());
@@ -40,7 +43,8 @@ pub(super) fn apply(
     for (id, part) in &circuit.parts {
         let Some(state) = part.state else {
             // The PWM can also sit inside a disabled block, which stays closed.
-            if let Some(timing) = part.sample_timing(id)?
+            if refuse
+                && let Some(timing) = part.sample_timing(id)?
                 && let Some(pwm) = timing.pwm().and_then(|pwm| {
                     pwm.match_indices('/')
                         .map(|(end, _)| &pwm[..end])
@@ -108,7 +112,7 @@ pub(super) fn apply(
     circuit
         .math_programs
         .retain(|id, _| circuit.parts.contains_key(id));
-    if !shorts.is_empty() {
+    if refuse && !shorts.is_empty() {
         check_shorts(circuit, &shorts)?;
     }
     for (net, pins) in std::mem::take(&mut circuit.nets) {
@@ -127,6 +131,9 @@ pub(super) fn apply(
     }
     let connections = circuit.connections();
     connections.validate(circuit)?;
+    if !refuse {
+        return Ok(());
+    }
     if let Some(id) = disabled_grounds.first()
         && connections
             .nets

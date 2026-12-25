@@ -1,4 +1,8 @@
-use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
+use litzsim_core::{
+    circuit::{Document, Operation, apply},
+    solver::simulate,
+    waves::Waveform,
+};
 use serde_json::{Value, json};
 
 fn document(value: &Value) -> Document {
@@ -135,6 +139,165 @@ fn clocked_and_switching_blocks_in_a_continuous_component_are_rejected() {
             .contains("at Acceleration does not support switching"),
         "{error:?}"
     );
+}
+
+/// The clock hint names the loop exactly when the solver runs it as one.
+#[test]
+fn clock_hints_report_feedback_only_for_loops_the_solver_runs() {
+    let state = |value: &Value, id: &str| {
+        let sheet = document(value);
+        let drawing = serde_json::to_value(litzsim_core::layout::layout(&sheet).unwrap()).unwrap();
+        drawing["inheritedClocks"][id]["state"].clone()
+    };
+    let integrator =
+        json!({"type": "integrator", "parameters": {"initialValue": 0, "min": -10, "max": 10}});
+    let pi = json!({"type": "pi", "parameters": {"kp": 1, "ki": 1, "initialIntegral": 0, "min": -10, "max": 10}});
+    let clock = json!({"mode": "fixed", "frequency_Hz": 100.0, "phase_deg": 0.0});
+
+    // A PI joins the loop when another block holds its state. "After" only reads the loop.
+    let mut running = first_order(integrator.clone());
+    running["parts"]["Drive"] = pi.clone();
+    running["parts"]["After"] = integrator.clone();
+    running["nets"]["rate"] = json!(["Error.out", "Drive.in"]);
+    running["nets"]["drive"] = json!(["Drive.out", "State.in"]);
+    running["nets"]["feedback"] = json!(["State.out", "Error.in2", "After.in"]);
+    simulate(&document(&running), || false).unwrap();
+    assert_eq!(state(&running, "State"), "feedback");
+    assert_eq!(state(&running, "Drive"), "feedback");
+    assert_eq!(state(&running, "After"), "continuous");
+
+    // Inside a definition the loop takes its reference from a port.
+    let source = document(&running);
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op": "createSubcircuit", "ids": ["Error", "Drive", "State"], "name": "Loop"}
+    ]))
+    .unwrap();
+    let folded = apply(&source, &source.revision(), &ops).unwrap().document;
+    let body = folded.scoped("Loop").unwrap();
+    let drawing = serde_json::to_value(litzsim_core::layout::layout(&body).unwrap()).unwrap();
+    assert_eq!(drawing["inheritedClocks"]["State"]["state"], "feedback");
+
+    let mut held = running.clone();
+    held["parts"]["State"] =
+        json!({"type": "transferFunction", "parameters": {"expression": "1/(s+1)"}});
+    simulate(&document(&held), || false).unwrap();
+    assert_eq!(state(&held, "Drive"), "feedback");
+
+    let mut direct = running.clone();
+    direct["parts"]["State"] =
+        json!({"type": "transferFunction", "parameters": {"expression": "(s+2)/(s+1)"}});
+    let mut clocked_input = running.clone();
+    clocked_input["parts"]["Reference"] = json!({"type": "step", "parameters": {
+        "before": 0, "after": 1, "stepTime_s": 1, "sampleClock": clock
+    }});
+    let mut clocked_member = running.clone();
+    clocked_member["parts"]["State"]["parameters"]["sampleClock"] = clock;
+    let mut open = running.clone();
+    open["nets"].as_object_mut().unwrap().remove("reference");
+    let mut disabled = running.clone();
+    disabled["version"] = json!(31);
+    disabled["parts"]["State"]["state"] = json!("disabled");
+    let mut switching = running.clone();
+    switching["parts"]["Error"] = json!({"type": "comparator", "parameters": {}});
+    switching["nets"]["reference"] = json!(["Reference.out", "Error.plus", "TF.in"]);
+    switching["nets"]["feedback"] = json!(["State.out", "Error.minus", "After.in"]);
+    for (name, refused, reason) in [
+        ("direct", direct, "Algebraic loop"),
+        ("clocked input", clocked_input, "requires unclocked"),
+        ("clocked member", clocked_member, "requires unclocked"),
+        ("open", open, "Unconnected signal input"),
+        ("disabled", disabled, "without a signal driver"),
+        ("switching", switching, "does not support switching"),
+    ] {
+        let error = simulate(&document(&refused), || false).unwrap_err();
+        assert!(error.message.contains(reason), "{name}: {error:?}");
+        assert_eq!(state(&refused, "Drive"), Value::Null, "{name}");
+        assert_eq!(state(&refused, "After"), Value::Null, "{name}");
+    }
+}
+
+/// Part states and open paths outside the loop count as they do in a run.
+#[test]
+fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
+    let clocks = |value: &Value| {
+        let sheet = document(value);
+        let drawing = serde_json::to_value(litzsim_core::layout::layout(&sheet).unwrap()).unwrap();
+        drawing["inheritedClocks"].clone()
+    };
+    let refusal = |value: &Value| simulate(&document(value), || false).unwrap_err().message;
+
+    let mut pll: Value =
+        serde_json::from_str(include_str!("../../../examples/sogi-pll.litzsim")).unwrap();
+    pll["simulation"]["stopTime_s"] = json!(1e-4);
+    assert_eq!(clocks(&pll)["V1"]["state"], "feedback");
+    let mut disabled = pll.clone();
+    disabled["parts"]["U"]["state"] = json!("disabled");
+    assert_eq!(
+        refusal(&disabled),
+        "Disabled part U leaves ERR.in1 without a signal driver"
+    );
+    assert_eq!(clocks(&disabled), Value::Null);
+    let mut open = pll;
+    open["parts"]["Open"] = json!({"type": "gain", "parameters": {"gain": 1}});
+    open["nets"]["v"] = json!(["Open.out", "ERR.in1"]);
+    assert!(refusal(&open).contains("Unconnected signal input Open.in"));
+    assert_eq!(clocks(&open), Value::Null);
+
+    // The run joins a bypassed integrator through. The other one still holds the loop.
+    let mut passed = oscillator();
+    passed["parts"]["Velocity"]["state"] = json!("bypassed");
+    let wave = simulate(&document(&passed), || false).unwrap();
+    assert!(wave.channels().iter().all(|c| c.name != "Velocity_out"));
+    assert_eq!(clocks(&passed), json!({"Position": {"state": "feedback"}}));
+    passed["parts"]["Position"]["state"] = json!("bypassed");
+    assert!(refusal(&passed).contains("Algebraic loop"));
+    assert_eq!(clocks(&passed), Value::Null);
+
+    // A transfer function stops the sampler's clock on its way into the loop,
+    // but not an open input or a missing PWM behind that sampler.
+    let mut filtered = first_order(
+        json!({"type": "integrator", "parameters": {"initialValue": 0, "min": -10, "max": 10}}),
+    );
+    filtered["version"] = json!(31);
+    filtered["parts"]["Clock"] =
+        json!({"type": "pwm", "parameters": {"frequency_Hz": 10, "duty": 0.5}});
+    filtered["parts"]["Hold"] = json!({"type": "sampler", "parameters": {
+        "soc": {"mode": "pwm", "pwm": "Clock", "position": 0}
+    }});
+    filtered["nets"]["reference"] = json!(["Reference.out", "Hold.in"]);
+    filtered["nets"]["held"] = json!(["Hold.out", "TF.in"]);
+    filtered["nets"]["filtered"] = json!(["TF.out", "Error.in1"]);
+    simulate(&document(&filtered), || false).unwrap();
+    assert_eq!(clocks(&filtered)["State"]["state"], "feedback");
+    for (id, reason) in [
+        ("Reference", "Disabled part Reference leaves Hold.in"),
+        ("Clock", "Disabled part Clock provides the sample clock"),
+    ] {
+        let mut broken = filtered.clone();
+        broken["parts"][id]["state"] = json!("disabled");
+        assert!(refusal(&broken).contains(reason), "{id}");
+        assert_eq!(clocks(&broken), Value::Null, "{id}");
+    }
+    // Without the filter the clock reaches the loop.
+    let mut clocked = filtered.clone();
+    clocked["parts"]["TF"]["state"] = json!("bypassed");
+    assert!(refusal(&clocked).contains("requires unclocked"));
+    assert_eq!(clocks(&clocked), Value::Null);
+    // A bypassed sampler passes no clock on.
+    clocked["parts"]["Hold"]["state"] = json!("bypassed");
+    simulate(&document(&clocked), || false).unwrap();
+    assert_eq!(clocks(&clocked)["State"]["state"], "feedback");
+
+    // The same sampler ahead of an integrator outside any loop.
+    let mut direct = clocked;
+    direct["nets"]["feedback"] = json!(["Reference.out", "Error.in2", "Hold.in"]);
+    direct["nets"].as_object_mut().unwrap().remove("reference");
+    assert_eq!(clocks(&direct)["State"]["state"], "continuous");
+    direct["parts"]["Hold"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    assert_eq!(clocks(&direct)["State"]["state"], "sampled");
 }
 
 #[test]
