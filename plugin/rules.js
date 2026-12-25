@@ -901,12 +901,25 @@ export function runInProgressText(failure, file) {
   return failureText({ ...failure, message: `${fileName(file)} 회로가 이미 실행 중입니다. 다른 탭이나 비서가 시작한 그 실행이 끝나거나 중지된 뒤 다시 실행하세요.` });
 }
 
-/** Cards of the editor: its error, then the shown run's start warning and failure (one each per run). */
+/** Comparators the run reported for switching too often within one time step, in the order found. */
+export function chatteringParts(run) {
+  return (run?.warnings ?? []).filter(warning => warning.code === "comparatorChatter").flatMap(warning => warning.partIds);
+}
+
+/** One card per run. A comparator found later replaces the card under a new ID, so it shows again. */
+function chatterNotice(run) {
+  const parts = chatteringParts(run);
+  if (!parts.length) return null;
+  return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning",
+    message: `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.` };
+}
+
+/** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */
 export function editorNotices(error, run, start) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  return [error, run && start?.id === `start:${run.runId}` ? start : null, failed].filter(Boolean);
+  return [error, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's

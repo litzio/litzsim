@@ -28,6 +28,7 @@ struct SharedStream {
     has_error: AtomicBool,
     write_cycles: AtomicU64,
     written_time: Mutex<Option<f64>>,
+    notices: Mutex<Vec<serde_json::Value>>,
     error: Mutex<Option<io::Error>>,
 }
 
@@ -46,6 +47,12 @@ impl StreamHandle {
     /// Timestamp of the last complete row flushed to disk, if any.
     pub fn written_time(&self) -> Option<f64> {
         *self.shared.written_time.lock().expect("stream lock")
+    }
+
+    /// What the producer of the rows has sent since the last call. The waveform
+    /// carries these without reading them; the solver sends its warnings.
+    pub fn take_notices(&self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut *self.shared.notices.lock().expect("stream lock"))
     }
 
     /// True if an I/O error occurred while streaming rows to disk.
@@ -118,6 +125,7 @@ fn stream_to<T>(
         has_error: AtomicBool::new(false),
         write_cycles: AtomicU64::new(0),
         written_time: Mutex::new(None),
+        notices: Mutex::new(Vec::new()),
         error: Mutex::new(None),
     });
     let previous = PENDING_STREAM.with(|slot| {
@@ -260,6 +268,14 @@ impl Waveform {
             flushed_rows: 0,
             stream,
             summaries: None,
+        }
+    }
+
+    /// Hand a notice to the holder of the [`StreamHandle`] before the rows end.
+    pub(crate) fn publish_notice(&self, notice: serde_json::Value) {
+        if let Some(stream) = &self.stream {
+            let mut notices = stream.shared.notices.lock().expect("stream lock");
+            notices.push(notice);
         }
     }
 

@@ -10,6 +10,7 @@ pub(super) struct ControlState<'a> {
     pub control_time: f64,
     pub unchecked_divisions: Vec<usize>,
     pub division_warnings: Vec<Warning>,
+    pub chatter: Chatter,
     pub limits: Limits<'a>,
 }
 

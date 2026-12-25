@@ -600,6 +600,9 @@ impl<'a> Integration<'a> {
                 .left()
                 .then(|| control.recorded_values(next).collect::<Vec<_>>());
             control.retain_observation_event(&trial, cursor, next);
+            controls
+                .chatter
+                .update(control, next, rows.step, &recorder.wave);
             limits_reached.commit(control, next);
             if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
                 recorder.push_row(devices, Some(control), next, &rows.x)?;

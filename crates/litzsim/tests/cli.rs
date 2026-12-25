@@ -1366,6 +1366,112 @@ fn inrush_warning_is_shared_by_run_and_status() {
 }
 
 #[test]
+fn comparator_chatter_is_reported_while_running_and_kept_after_stop() {
+    let folder = TestDirectory::new("chatter");
+    std::fs::write(
+        folder.0.join("chatter.litzsim"),
+        include_bytes!("../../../tests/fixtures/comparator-chatter.litzsim"),
+    )
+    .unwrap();
+    let started = folder.run(&["start", "chatter.litzsim"], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    let since = std::time::Instant::now();
+    let live = loop {
+        let status = folder.run(&["status", run], true);
+        assert_eq!(status["state"], "running", "{status}");
+        if status["warnings"] != json!([]) {
+            break status;
+        }
+        assert!(since.elapsed() < SOLVER_WAIT_TIMEOUT, "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(live["warnings"].as_array().unwrap().len(), 1, "{live}");
+    assert_eq!(live["warnings"][0]["code"], "comparatorChatter");
+    assert_eq!(live["warnings"][0]["partIds"], json!(["CMP"]));
+    folder.run(&["stop", run], true);
+    let stopped = terminal(&folder, run, "canceled");
+    assert_eq!(stopped["warnings"], live["warnings"]);
+}
+
+/// The solver of a branch does not repeat what the shared interval reported.
+/// Each branch must show it while the interval runs, after it, once stopped
+/// and once completed.
+#[test]
+fn batch_branches_keep_the_chatter_warning_of_their_common_interval() {
+    let folder = TestDirectory::new("chatter-branch");
+    let mut buck: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/comparator-chatter.litzsim"
+    ))
+    .unwrap();
+    let chatter = |status: &Value| {
+        let warnings = status["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{status}");
+        assert_eq!(warnings[0]["code"], "comparatorChatter");
+        assert_eq!(warnings[0]["partIds"], json!(["CMP"]));
+    };
+    // The warning comes at 6.98 us. The first case stops within the interval.
+    for (name, common, stop, end) in [
+        ("common", 20e-6, 1e-3, "canceled"),
+        ("branch", 7e-6, 1e-3, "canceled"),
+        ("complete", 7e-6, 7.1e-6, "completed"),
+    ] {
+        let file = format!("{name}.litzsim");
+        buck["simulation"]["stopTime_s"] = json!(stop);
+        std::fs::write(folder.0.join(&file), buck.to_string()).unwrap();
+        let cases = json!({
+            "version": 1, "commonUntil_s": common,
+            "targets": {"r": {"op": "setParameter", "id": "R1", "key": "resistance_ohm"}},
+            "cases": [{"caseId": "same", "values": {"r": 10}}, {"caseId": "heavy", "values": {"r": 8}}],
+            "measures": [{"id": "i", "channel": "L1_A", "stat": "average", "from_s": common, "to_s": stop}]
+        });
+        std::fs::write(folder.0.join("cases.json"), cases.to_string()).unwrap();
+        let batch = folder
+            .command()
+            .args(["batch", &file, "--cases", "cases.json", "--jobs", "2"])
+            .current_dir(&folder.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if end == "canceled" {
+            let since = std::time::Instant::now();
+            let reached = if name == "common" { 0. } else { common };
+            let runs = loop {
+                let runs = folder.run(&["runs", &file], true)["runs"].clone();
+                let ready = |run: &Value| {
+                    let time = run["simulatedTime"].as_f64().unwrap();
+                    time > reached && (name == "branch" || run["warnings"] != json!([]))
+                };
+                if runs.as_array().unwrap().iter().filter(|r| ready(r)).count() == 2 {
+                    break runs;
+                }
+                assert!(since.elapsed() < SOLVER_WAIT_TIMEOUT, "{name}: {runs}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            for run in runs.as_array().unwrap() {
+                assert_eq!(run["state"], "running", "{run}");
+                assert!(name != "common" || run["simulatedTime"].as_f64().unwrap() < common);
+                chatter(run);
+            }
+            for run in runs.as_array().unwrap() {
+                let path = folder.0.join("runs").join(run["runId"].as_str().unwrap());
+                folder.run(&["stop", path.to_str().unwrap()], true);
+            }
+        }
+        let output = batch.wait_with_output().unwrap();
+        let table: Value = serde_json::from_slice(&output.stdout).unwrap();
+        for row in table["rows"].as_array().unwrap() {
+            assert_eq!(row["status"], end, "{name}: {row}");
+            chatter(row);
+            chatter(&terminal(
+                &folder,
+                row["runDirectory"].as_str().unwrap(),
+                end,
+            ));
+        }
+    }
+}
+
+#[test]
 fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";

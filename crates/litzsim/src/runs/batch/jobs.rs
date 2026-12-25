@@ -1,7 +1,7 @@
 //! A serve connection owns its batches, just as it owns single runs.
 use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
-    execute_with_progress, io_error, json, prune_except,
+    execute_with_progress, io_error, json, prune_except, solver,
 };
 use crate::runs::{Response, compute, display_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
@@ -231,7 +231,13 @@ impl Progress {
 
     // During the shared solve, stopping a single row must not cancel the
     // prefix needed by the remaining rows (including those still queued).
-    pub fn common_finished(&self, time: f64, has_pending: impl FnOnce(usize) -> bool) -> bool {
+    // Every admitted row also shows the warnings found in the prefix so far.
+    pub fn common_finished(
+        &self,
+        time: f64,
+        warnings: &[solver::Warning],
+        has_pending: impl FnOnce(usize) -> bool,
+    ) -> bool {
         let state = self.lock();
         let mut needed = false;
         for path in state.current.values() {
@@ -239,7 +245,11 @@ impl Progress {
                 use crate::runs::{STATUS, State, Status, control, read_json, write_status};
                 let _lock = control(path)?;
                 let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                let news = status.add_warnings(warnings);
                 if status.state == State::Stopping {
+                    if news {
+                        write_status(path, &status).map_err(io_error)?;
+                    }
                     return Ok(false);
                 }
                 status.simulated_time = time;
@@ -753,11 +763,11 @@ fn common_stop_accounts_for_rejected_and_queued_cases() {
                     progress.finished(i, Some(&row), group.as_ref().ok());
                 } else {
                     let run = result.unwrap().unwrap();
-                    assert!(!progress.common_finished(0.0005, |seen| seen < 2));
+                    assert!(!progress.common_finished(0.0005, &[], |seen| seen < 2));
                     stop_request(&run.path).unwrap();
                 }
                 assert_eq!(
-                    progress.common_finished(0.001, |seen| seen < 2),
+                    progress.common_finished(0.001, &[], |seen| seen < 2),
                     i == 1,
                     "{values:?}"
                 );

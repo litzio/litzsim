@@ -96,7 +96,8 @@ export function drawingChannels(sheet, selection, { pin, part, net }) {
 
 const warnings = { weakReference: "기준 신호 약함", weakCommand: "조작량 신호 약함",
   continuousCommand: "연속 지령 사용 · PWM이 읽은 값과 위상이 다를 수 있음",
-  unsettled: "정착 부족", sparseSamples: "표본 간격이 큼", aboveRecommendedBand: "대역 초과", clipped: "한계 닿음", weakResponse: "응답 약함" };
+  unsettled: "정착 부족", sparseSamples: "표본 간격이 큼", aboveRecommendedBand: "대역 초과", clipped: "한계 닿음", weakResponse: "응답 약함",
+  comparatorChatter: "비교기 전환이 너무 잦음" };
 export function pointWarnings(row) {
   return [...row.warnings, ...(row.solverWarnings ?? [])]
     .map(w => warnings[w.code ?? w] ?? acMessage(w, "측정 경고")).join(" · ");
