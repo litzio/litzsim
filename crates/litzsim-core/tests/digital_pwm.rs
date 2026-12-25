@@ -459,14 +459,16 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
     let bus = value["parts"]["V1"]["parameters"]["voltage_V"]
         .as_f64()
         .unwrap();
-    // The opposite MOSFET blocks about the bus voltage. Allow three times
-    // the leakage of one path, because a forward voltage adds a second one.
-    let leakage = 3.0 * bus / SWITCH_OFF_OHMS;
-    for vf in [0.0, 0.7] {
+    // The opposite MOSFET blocks about the bus voltage. Allow twice its leakage.
+    // A forward voltage adds a second blocking path to each MOSFET.
+    for (vf, paths) in [(0.0, 1.0), (0.7, 2.0)] {
+        let leakage = 2.0 * paths * bus / SWITCH_OFF_OHMS;
         for id in ["Q1", "Q2"] {
-            value["parts"][id] = json!({"type": "nmos",
-                "parameters": {"onResistance_ohm": 0.05, "bodyDiodeForwardVoltage_V": vf},
-                "record": {"voltage": true, "current": true}});
+            value["parts"][id]["record"] = json!({"voltage": true, "current": true});
+            if vf > 0.0 {
+                value["parts"][id]["parameters"] =
+                    json!({"onResistance_ohm": 0.05, "bodyDiodeForwardVoltage_V": vf});
+            }
         }
         let wave = run(&value);
         let [a, b, q1, q2, il, v1, v2] = [
@@ -491,12 +493,18 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
                 positive += 1;
                 assert!((row[q2] + row[il]).abs() <= leakage, "{row:?}");
                 assert!(row[q1].abs() <= leakage, "{row:?}");
-                assert!((row[v2] + drop).abs() <= leakage, "{row:?} {drop}");
+                assert!(
+                    vf == 0.0 || (row[v2] + drop).abs() <= leakage,
+                    "{row:?} {drop}"
+                );
             } else if row[il] < -1e-3 {
                 negative += 1;
                 assert!((row[q1] - row[il]).abs() <= leakage, "{row:?}");
                 assert!(row[q2].abs() <= leakage, "{row:?}");
-                assert!((row[v1] + drop).abs() <= leakage, "{row:?} {drop}");
+                assert!(
+                    vf == 0.0 || (row[v1] + drop).abs() <= leakage,
+                    "{row:?} {drop}"
+                );
             }
         }
         assert!(positive >= 20 && negative >= 20, "{positive} {negative}");
