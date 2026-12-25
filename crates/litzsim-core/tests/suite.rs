@@ -10,6 +10,8 @@ mod buck_dual_loop;
 mod clarke_park;
 #[path = "cllc_esr.rs"]
 mod cllc_esr;
+#[path = "clocked_initial_output.rs"]
+mod clocked_initial_output;
 #[path = "control_feedback.rs"]
 mod control_feedback;
 #[path = "digital_pwm.rs"]

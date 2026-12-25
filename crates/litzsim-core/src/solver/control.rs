@@ -1864,8 +1864,15 @@ impl<'a> Control<'a> {
         }
         let mut values = vec![0.0; blocks.len()];
         for (value, block) in values.iter_mut().zip(&blocks) {
-            if let Equation::DigitalPwm { shadow, .. } = block.equation {
-                *value = shadow;
+            match block.equation {
+                Equation::DigitalPwm { shadow, .. } => *value = shadow,
+                // A block on a clock gives its limited initial state until its
+                // first tick. It has read no input yet.
+                Equation::Integrator { state, .. } if block.clock.is_some() => *value = state,
+                Equation::Pi {
+                    state, min, max, ..
+                } if block.clock.is_some() => *value = state.clamp(min, max),
+                _ => {}
             }
         }
         for &index in &digital_nots {

@@ -567,6 +567,31 @@ mod tests {
         }
     }
 
+    /// The branch leaves at 10 us, before the first tick of the PI at 15 us.
+    #[test]
+    fn a_branch_keeps_the_initial_output_of_a_clocked_pi() {
+        let circuit = shared_phase(
+            json!({
+                "K": {"type": "sampler", "parameters": {
+                    "soc": {"mode": "fixed", "frequency_Hz": 50_000, "phase_deg": 270}
+                }},
+                "P": {"type": "pi", "record": {"output": true}, "parameters": {
+                    "kp": KP, "ki": KI, "min": -100, "max": 100, "initialIntegral": 90
+                }}
+            }),
+            json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
+        );
+        let (whole, all) = traced(|| simulate(&circuit, || false).unwrap());
+        assert!(all[0].latched.iter().all(|latch| latch.phase == 90.0));
+        let first = whole.rows().next().unwrap();
+        assert_eq!(first[1], 90.0);
+        let branch = BranchPoint::solve(&circuit, 1e-5, |_| false).unwrap();
+        let resumed = branch
+            .resume(&Resistances(BTreeMap::new()), &mut None, |_| false)
+            .unwrap();
+        assert_eq!(bits(&resumed.0), bits(&whole));
+    }
+
     #[test]
     fn zero_crossing_on_a_cycle_start_is_one_boundary() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
@@ -680,7 +705,7 @@ mod tests {
         }});
         let sine = |t: f64| (100.0 * std::f64::consts::PI * t).sin();
         type Case<'a> = (&'a str, Value, Value, &'a dyn Fn(usize, f64) -> f64);
-        let cases: [Case; 9] = [
+        let cases: [Case; 12] = [
             (
                 "sensor",
                 json!({"P": {"type": "voltageSensor", "parameters": {"gain": 3}}}),
@@ -764,8 +789,9 @@ mod tests {
                     }
                 },
             ),
-            // A PI on the clock of its sampler also delays it by one cycle. Its
-            // first tick already integrates one period.
+            // A PI on the clock of its sampler also delays it by one cycle. The
+            // first cycle has its initial state, and its first tick already
+            // integrates one period.
             (
                 "clocked PI",
                 json!({"K": sampler, "P": {"type": "pi", "parameters": {
@@ -774,11 +800,38 @@ mod tests {
                 json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
                 &|k, _| {
                     if k == 0 {
-                        0.0
+                        3.0
                     } else {
                         3.0 + ERROR * (KP + KI * k as f64 / RATE)
                     }
                 },
+            ),
+            (
+                "clocked PI beyond its limit",
+                json!({"K": sampler, "P": {"type": "pi", "parameters": {
+                    "kp": KP, "ki": KI, "min": -100, "max": 90, "initialIntegral": 120
+                }}}),
+                json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
+                &|_, _| 90.0,
+            ),
+            // Without a sampler or a sensor the PI is calculated before the
+            // initial solution, so the first cycle already has its first tick.
+            (
+                "clocked PI on a command",
+                json!({"P": {"type": "pi", "parameters": {
+                    "kp": KP, "ki": KI, "min": -100, "max": 100, "initialIntegral": 3,
+                    "sampleClock": {"mode": "fixed", "frequency_Hz": RATE, "phase_deg": 0}
+                }}}),
+                json!({"error": ["P.in"]}),
+                &|k, _| 3.0 + ERROR * (KP + KI * k.max(1) as f64 / RATE),
+            ),
+            (
+                "clocked integrator",
+                json!({"K": sampler, "P": {"type": "integrator", "parameters": {
+                    "min": -100, "max": 100, "initialValue": -60
+                }}}),
+                json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
+                &|k, _| -60.0 + ERROR * k as f64 / RATE,
             ),
         ];
         for (name, parts, nets, expected) in cases {
