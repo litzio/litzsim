@@ -6,8 +6,8 @@ use super::{
     component_root, device_kind,
 };
 use crate::circuit::{
-    Connections, Document, Error, PartKind, PinKind, Record, RecordQuantity, TRANSFORMER_PINS,
-    TURNS_RATIO,
+    BODY_DIODE_FORWARD_VOLTAGE, Connections, Document, Error, PartKind, PinKind, Record,
+    RecordQuantity, TRANSFORMER_PINS, TURNS_RATIO,
 };
 use std::collections::BTreeMap;
 
@@ -139,6 +139,10 @@ pub(super) fn assemble<'a>(
                     gate,
                     inverted,
                     held: false,
+                    body: part.parameters[BODY_DIODE_FORWARD_VOLTAGE]
+                        .as_f64()
+                        .filter(|&vf| vf > 0.0)
+                        .map(|_| take_index(&mut size)),
                 })
             }
             PartKind::VariableResistor => Kind::Resistance {
@@ -183,17 +187,39 @@ pub(super) fn assemble<'a>(
         {
             reference_probes.push((id, node));
         }
-        devices.push(Device {
+        let n = n.and_then(|pin| pin_node(id.as_str(), pin));
+        let device = Device {
             id,
             kind,
             p,
-            n: n.and_then(|pin| pin_node(id.as_str(), pin)),
+            n,
             branch,
             record,
             series_resistance,
             driven: false,
             conducting: false,
-        });
+        };
+        let body = device.body_diode();
+        devices.push(device);
+        // The body diode with a forward voltage is an ordinary diode from
+        // source to drain, next to the channel it shares the ID with. The
+        // channel device reports the current of both.
+        if body.is_some() {
+            let vf = part.parameters[BODY_DIODE_FORWARD_VOLTAGE]
+                .as_f64()
+                .expect("validated parameter");
+            devices.push(Device {
+                id,
+                kind: Kind::Diode(vf),
+                p: n,
+                n: p,
+                branch: body,
+                record: Record::default(),
+                series_resistance,
+                driven: false,
+                conducting: false,
+            });
+        }
     }
     // Preserve branch order and keep two-ports after the single-port devices.
     for (id, part) in &circuit.parts {

@@ -20,7 +20,7 @@ fn v28_files_only_lose_the_fixed_routes_on_moved_terminals() {
     let (opened, version) = Document::from_bytes_with_version(MOVED_V28.as_bytes()).unwrap();
     assert_eq!(version, Some(28));
     let mut expected: Value = serde_json::from_str(MOVED_V28).unwrap();
-    expected["version"] = json!(32);
+    expected["version"] = json!(33);
     for (sheet, net) in [("", "one"), ("", "drive"), ("/subcircuits/Used", "u")] {
         let routes = expected.pointer_mut(&format!("{sheet}/routes")).unwrap();
         assert!(routes.as_object_mut().unwrap().remove(net).is_some());
@@ -38,7 +38,7 @@ fn v28_files_only_lose_the_fixed_routes_on_moved_terminals() {
 #[test]
 fn a_current_file_still_needs_routes_that_end_at_the_terminals() {
     let mut wrong: Value = serde_json::from_str(MOVED_V28).unwrap();
-    wrong["version"] = json!(32);
+    wrong["version"] = json!(33);
     let error = Document::from_bytes(wrong.to_string().as_bytes()).unwrap_err();
     assert_eq!(error.reason, Some("invalidRoute"), "{error:?}");
 }
@@ -46,7 +46,7 @@ fn a_current_file_still_needs_routes_that_end_at_the_terminals() {
 #[test]
 fn parts_copied_before_v29_paste_with_their_connections() {
     let target = open(&json!({
-        "version": 32, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 33, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {}, "nets": {}, "layout": {}
     }));
     let paste = |version| {

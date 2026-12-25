@@ -455,32 +455,60 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
         initial: 0.5,
         ..Timer::new(F)
     };
-    let value = leg(timer, constant(0.5), 5e-8, 10.0 * T);
+    let mut value = leg(timer, constant(0.5), 5e-8, 10.0 * T);
     let bus = value["parts"]["V1"]["parameters"]["voltage_V"]
         .as_f64()
         .unwrap();
     // The opposite MOSFET blocks about the bus voltage. Allow twice its leakage.
-    let leakage = 2.0 * bus / SWITCH_OFF_OHMS;
-    let wave = run(&value);
-    let [a, b, q1, q2, il] =
-        ["DPWM1_gateA", "DPWM1_gateB", "Q1_A", "Q2_A", "L1_A"].map(|name| column(&wave, name));
-    let (mut positive, mut negative) = (0, 0);
-    for row in wave.rows().filter(|row| row[0] > 0.0) {
-        assert!(row[a] == 0.0 || row[b] == 0.0);
-        if row[a] != 0.0 || row[b] != 0.0 {
-            continue;
+    // A forward voltage adds a second blocking path to each MOSFET.
+    for (vf, paths) in [(0.0, 1.0), (0.7, 2.0)] {
+        let leakage = 2.0 * paths * bus / SWITCH_OFF_OHMS;
+        for id in ["Q1", "Q2"] {
+            value["parts"][id]["record"] = json!({"voltage": true, "current": true});
+            if vf > 0.0 {
+                value["parts"][id]["parameters"] =
+                    json!({"onResistance_ohm": 0.05, "bodyDiodeForwardVoltage_V": vf});
+            }
         }
-        if row[il] > 1e-3 {
-            positive += 1;
-            assert!((row[q2] + row[il]).abs() <= leakage, "{row:?}");
-            assert!(row[q1].abs() <= leakage, "{row:?}");
-        } else if row[il] < -1e-3 {
-            negative += 1;
-            assert!((row[q1] - row[il]).abs() <= leakage, "{row:?}");
-            assert!(row[q2].abs() <= leakage, "{row:?}");
+        let wave = run(&value);
+        let [a, b, q1, q2, il, v1, v2] = [
+            "DPWM1_gateA",
+            "DPWM1_gateB",
+            "Q1_A",
+            "Q2_A",
+            "L1_A",
+            "Q1_V",
+            "Q2_V",
+        ]
+        .map(|name| column(&wave, name));
+        let (mut positive, mut negative) = (0, 0);
+        for row in wave.rows().filter(|row| row[0] > 0.0) {
+            assert!(row[a] == 0.0 || row[b] == 0.0);
+            if row[a] != 0.0 || row[b] != 0.0 {
+                continue;
+            }
+            // The conducting switch drops Vf and the on-resistance.
+            let drop = vf + 0.05 * row[il].abs();
+            if row[il] > 1e-3 {
+                positive += 1;
+                assert!((row[q2] + row[il]).abs() <= leakage, "{row:?}");
+                assert!(row[q1].abs() <= leakage, "{row:?}");
+                assert!(
+                    vf == 0.0 || (row[v2] + drop).abs() <= leakage,
+                    "{row:?} {drop}"
+                );
+            } else if row[il] < -1e-3 {
+                negative += 1;
+                assert!((row[q1] - row[il]).abs() <= leakage, "{row:?}");
+                assert!(row[q2].abs() <= leakage, "{row:?}");
+                assert!(
+                    vf == 0.0 || (row[v1] + drop).abs() <= leakage,
+                    "{row:?} {drop}"
+                );
+            }
         }
+        assert!(positive >= 20 && negative >= 20, "{positive} {negative}");
     }
-    assert!(positive >= 20 && negative >= 20, "{positive} {negative}");
 }
 
 fn digital_buck(stop: f64, output_step: Option<f64>) -> Value {

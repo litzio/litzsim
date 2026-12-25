@@ -61,7 +61,9 @@ use std::{fmt, sync::Arc};
 #[cfg(test)]
 use library::PORT_KINDS;
 use library::PORT_SIDES;
-pub(crate) use library::{PHASE_SHIFT_GATES, TRANSFORMER_PINS, TURNS_RATIO, slot_number};
+pub(crate) use library::{
+    BODY_DIODE_FORWARD_VOLTAGE, PHASE_SHIFT_GATES, TRANSFORMER_PINS, TURNS_RATIO, slot_number,
+};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -92,7 +94,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 32;
+const FILE_VERSION: i32 = 33;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1286,6 +1288,11 @@ impl Document {
                 part.parameters.remove("side");
             } else if part.kind.known().is_some_and(InputList::supports) {
                 part.parameters.remove(input_list::ICON_SHAPE);
+            } else if part.kind.known() == Some(PartKind::Nmos)
+                && part.parameters.get(BODY_DIODE_FORWARD_VOLTAGE) == Some(&0.0.into())
+            {
+                // Absent from the bytes that 0.17.0 hashed, with the same result.
+                part.parameters.remove(BODY_DIODE_FORWARD_VOLTAGE);
             }
         }
         circuit
