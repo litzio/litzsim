@@ -360,7 +360,7 @@ mod tests {
                 json!([format!("{pwm}.gate{gate}"), format!("Q{gate}.g")]);
         }
         json!({
-            "version": 31,
+            "version": 32,
             "layout": {},
             "simulation": {"timeStep_s": 1e-5, "stopTime_s": 0.0201},
             "parts": parts,

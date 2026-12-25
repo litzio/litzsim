@@ -1,5 +1,5 @@
 use super::expression::{self, Expression, Problem, Syntax, Term};
-use super::library::{slot_number, slot_value, unlimited};
+use super::library::{NumericSlot, slot_number, slot_value, unlimited};
 use super::math_block;
 use super::part_catalog::parameter_unit;
 use super::subcircuit::{blame_block, in_definition, instance_variables};
@@ -29,6 +29,11 @@ pub(super) fn parameter_path(id: &str, key: &str) -> String {
         pointer_token(id),
         pointer_token(key)
     )
+}
+
+/// A number inside a structured parameter.
+pub(super) fn field_path(id: &str, key: &str, field: &str) -> String {
+    format!("{}/{}", parameter_path(id, key), pointer_token(field))
 }
 
 pub(super) fn pointer_token(token: &str) -> String {
@@ -260,9 +265,8 @@ fn has_formulas(kind: &super::library::PartType, parameters: &BTreeMap<String, V
     } else {
         kind.definition().is_some_and(|definition| {
             definition
-                .defaults
-                .iter()
-                .any(|(key, _)| parameters.get(*key).is_some_and(Value::is_string))
+                .numeric_slots()
+                .any(|slot| slot.get(parameters).is_some_and(Value::is_string))
         })
     }
 }
@@ -311,15 +315,15 @@ impl Circuit {
                 .map(|&(key, values)| (key.to_owned(), json!(values)))
                 .collect();
         } else {
-            for &(key, default) in definition.defaults {
-                if let Some(value @ Value::String(_)) = part.parameters.get_mut(key)
-                    && unlimited(definition.kind, key, value).is_none()
+            for slot in definition.numeric_slots() {
+                if let Some(value @ Value::String(_)) = slot.get_mut(&mut part.parameters)
+                    && unlimited(definition.kind, slot.name(), value).is_none()
                 {
                     let resolved = evaluate(value, values).unwrap_or_else(|_| {
                         previous
-                            .and_then(|part| part.parameters.get(key))
+                            .and_then(|part| slot.get(&part.parameters))
                             .and_then(slot_number)
-                            .unwrap_or(default)
+                            .unwrap_or(slot.default)
                     });
                     *value = slot_value(resolved);
                 }
@@ -378,19 +382,19 @@ impl Circuit {
                         .collect();
                 }
             } else if let Some(definition) = part.kind.definition() {
-                for &(key, _) in definition.defaults {
+                for slot in definition.numeric_slots() {
+                    let key = slot.name();
                     // Terminals follow from the leg count. Validation rejects a formula.
                     if key == super::phase_shift::LEGS {
                         continue;
                     }
-                    if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
+                    if let Some(parameter @ Value::String(_)) = slot.get_mut(&mut part.parameters) {
                         if let Some(text) = unlimited(definition.kind, key, parameter) {
                             *parameter = text.into();
                             continue;
                         }
                         let source = parameter.as_str().expect("string parameter");
-                        let failure =
-                            |problem| parameter_error(id, parameter_path(id, key), problem);
+                        let failure = |problem| parameter_error(id, slot.path(id), problem);
                         let expression = Expression::parse(source, false).map_err(failure)?;
                         let value = expression.scalar(values).map_err(failure)?;
                         if let Some(expected) =
@@ -400,11 +404,11 @@ impl Circuit {
                             && let Some(unit) = expression.literal_unit(source)
                             && !unit.eq_ignore_ascii_case(expected)
                         {
-                            return Err(Error::parameter_domain(
+                            return Err(Error::invalid(
                                 id,
-                                key,
                                 format!("{key} expects {expected}, but '{source}' uses {unit}"),
-                            ));
+                            )
+                            .at("domain", slot.path(id)));
                         }
                         *parameter = value.into();
                     }
@@ -569,6 +573,7 @@ impl References {
 enum Source<T> {
     Variable(T),
     Parameter(T, T),
+    Numeric(T, NumericSlot),
     Coefficient(T, T, usize),
 }
 
@@ -577,6 +582,7 @@ impl Source<&str> {
         match *self {
             Self::Variable(name) => variable_path(name),
             Self::Parameter(id, key) => parameter_path(id, key),
+            Self::Numeric(id, slot) => slot.path(id),
             Self::Coefficient(id, key, index) => format!("{}/{index}", parameter_path(id, key)),
         }
     }
@@ -585,6 +591,7 @@ impl Source<&str> {
         match self {
             Self::Variable(name) => Source::Variable(name.into()),
             Self::Parameter(id, key) => Source::Parameter(id.into(), key.into()),
+            Self::Numeric(id, slot) => Source::Numeric(id.into(), slot),
             Self::Coefficient(id, key, i) => Source::Coefficient(id.into(), key.into(), i),
         }
     }
@@ -603,6 +610,11 @@ impl Source<String> {
                     .unwrap()
                     .parameters
                     .insert(key, text.into());
+            }
+            Self::Numeric(id, slot) => {
+                let part = circuit.parts.get_mut(&id);
+                let value = part.and_then(|part| slot.get_mut(&mut part.parameters));
+                *value.expect("the place this text was read from") = text.into();
             }
             Self::Coefficient(id, key, index) => {
                 circuit
@@ -654,9 +666,9 @@ impl Circuit {
                     read(Source::Parameter(id, key), value, false, false);
                 }
             } else if let Some(definition) = part.kind.definition() {
-                for &(key, _) in definition.defaults {
-                    if let Some(value) = part.parameters.get(key) {
-                        read(Source::Parameter(id, key), value, false, false);
+                for slot in definition.numeric_slots() {
+                    if let Some(value) = slot.get(&part.parameters) {
+                        read(Source::Numeric(id, slot), value, false, false);
                     }
                 }
             }
@@ -823,6 +835,14 @@ impl Document {
                         || value
                             .as_array()
                             .is_some_and(|items| items.iter().all(Value::is_number))
+                        || part
+                            .kind()
+                            .definition()
+                            .fields
+                            .iter()
+                            .any(|(owner, field, _)| {
+                                owner == key && value.get(field).is_some_and(Value::is_number)
+                            })
                 })
                 .map(|(key, value)| (key.as_str(), value))
                 .collect::<BTreeMap<_, _>>();

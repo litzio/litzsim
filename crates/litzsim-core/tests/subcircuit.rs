@@ -629,7 +629,7 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     };
     assert_eq!(nets(&folded), nets(&reopened));
     let stored = serde_json::to_value(&reopened).unwrap();
-    assert_eq!(stored["version"], 31);
+    assert_eq!(stored["version"], 32);
     assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
     assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
@@ -1025,7 +1025,7 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     }
     nets.retain(|_, pins| !pins.is_empty());
     let flat = document(&json!({
-        "version":31, "parts":parts, "nets":nets, "layout":{},
+        "version":32, "parts":parts, "nets":nets, "layout":{},
         "variables":cllc["variables"], "simulation":system["simulation"]
     }));
     assert_labeled_run(
@@ -1168,7 +1168,7 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     assert!(detached.subcircuit_source("Amp").unwrap().is_some());
     let stored: Value = serde_json::from_slice(&detached.to_bytes()).unwrap();
     let original: Value = serde_json::from_slice(&before.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 31);
+    assert_eq!(stored["version"], 32);
     assert_eq!(stored["simulation"], original["simulation"]);
     let mut copied = original["subcircuits"]["Amp"].clone();
     copied.as_object_mut().unwrap().remove("source");
@@ -1812,6 +1812,7 @@ fn nested_stage(variables: Value, part: Value) -> Value {
 
 #[test]
 fn edits_reject_block_values_that_a_run_would_refuse() {
+    let clock = |frequency: &str, phase: &str| json!({"soc":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}});
     let transfer = json!({"expression":"1/((k*100u*s+1)*(1m*s+1))","initialState":[0,0]});
     for (kind, parameters, key, value) in [
         ("transferFunction", transfer, "initialState", 0.0),
@@ -1829,6 +1830,8 @@ fn edits_reject_block_values_that_a_run_would_refuse() {
             "resistance_ohm",
             -1.0,
         ),
+        ("sampler", clock("1/k", "0"), "soc/frequency_Hz", 0.0),
+        ("sampler", clock("1", "k"), "soc/phase_deg", 360.0),
     ] {
         for state in [None, Some("bypassed"), Some("disabled")] {
             let mut part = json!({"type":kind,"parameters":parameters});
