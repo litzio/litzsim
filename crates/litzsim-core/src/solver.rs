@@ -1227,6 +1227,20 @@ fn update_drives(
     }
 }
 
+/// One part can hold more than one device. Name each part once.
+fn singular_circuit(reason: &str, time: f64, ids: &[impl AsRef<str>]) -> Error {
+    let mut seen = BTreeSet::new();
+    let parts: Vec<_> = ids
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|id| seen.insert(*id))
+        .collect();
+    Error::new(
+        "singularCircuit",
+        format!("{reason} at {time} s: {}", parts.join(", ")),
+    )
+}
+
 fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
     let members = || devices.iter().filter(|d| ids.contains(&d.id));
     let source_capacitor = members()
@@ -1237,10 +1251,7 @@ fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error 
     } else {
         "Ideal voltage constraint loop"
     };
-    let mut error = Error::new(
-        "singularCircuit",
-        format!("{reason} at {time} s: {}", ids.join(", ")),
-    );
+    let mut error = singular_circuit(reason, time, ids);
     error.target_id = Some(ids[0].into());
     if source_capacitor {
         error
@@ -1305,10 +1316,7 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
     }
 
     let report = |reason: &str, target: &str, ids: &[&str]| {
-        let mut error = Error::new(
-            "singularCircuit",
-            format!("{reason} at {time} s: {}", ids.join(", ")),
-        );
+        let mut error = singular_circuit(reason, time, ids);
         error.target_id = Some(target.into());
         error
     };
@@ -1384,10 +1392,7 @@ fn transformer_error(devices: &[Device<'_>], time: f64, reason: &str) -> Error {
             }
         })
         .collect();
-    let mut error = Error::new(
-        "singularCircuit",
-        format!("{reason} at {time} s: {}", ids.join(", ")),
-    );
+    let mut error = singular_circuit(reason, time, &ids);
     error.target_id = devices
         .iter()
         .find(|d| d.transformer().is_some())

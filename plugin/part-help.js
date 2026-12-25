@@ -156,7 +156,8 @@ export const PART_HELP = {
     summary: "게이트 신호로 켜고 끄는 스위치입니다. s에서 d로 향하는 바디 다이오드가 들어 있습니다.",
     formula: [
       ["채널이 도통", String.raw`v_d-v_s=R_{\mathrm{on}}\,i_{d\to s}`],
-      ["바디 다이오드가 도통", String.raw`v_d-v_s=-V_f+R_{\mathrm{on}}\,i_{d\to s}`],
+      ["바디 다이오드만 도통", String.raw`v_d-v_s=-V_f+R_{\mathrm{on}}\,i_{d\to s}`],
+      ["채널과 다이오드가 함께 도통", String.raw`v_d-v_s=\frac{R_{\mathrm{on}}\,i_{d\to s}-V_f}{2}`],
       ["차단", String.raw`v_d-v_s=10\,\mathrm{M\Omega}\times i_{d\to s}`],
     ],
     pins: { d: "드레인", s: "소스", g: "1이면 켜짐, 0이면 꺼짐" },

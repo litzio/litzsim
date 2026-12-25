@@ -2781,6 +2781,40 @@ fn rejects_a_loop_of_ideal_voltage_sources() {
     );
 }
 
+/// An NMOS with a body diode forward voltage is two devices of one part.
+/// Two transformers in parallel on both sides leave their currents undefined.
+#[test]
+fn singular_circuit_messages_name_each_part_once() {
+    let value = json!({
+        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "Q": {"type": "nmos", "parameters": {"bodyDiodeForwardVoltage_V": 0.7}},
+            "ON": {"type": "constant", "parameters": {"value": 1}},
+            "HALF": {"type": "constant", "parameters": {"value": 0.5}},
+            "CMP": {"type": "comparator", "parameters": {}},
+            "V": {"type": "dc", "parameters": {"voltage_V": 5}},
+            "R": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+            "T1": {"type": "idealTransformer", "parameters": {"turnsRatio": 1}},
+            "T2": {"type": "idealTransformer", "parameters": {"turnsRatio": 1}}
+        },
+        "nets": {
+            "gnd": ["G.ref", "V.n", "Q.s", "T1.n1", "T1.n2", "T2.n1", "T2.n2"],
+            "in": ["V.p", "R.p"], "primary": ["R.n", "T1.p1", "T2.p1"],
+            "secondary": ["T1.p2", "T2.p2", "Q.d"],
+            "plus": ["ON.out", "CMP.plus"], "minus": ["HALF.out", "CMP.minus"],
+            "gate": ["CMP.out", "Q.g"]
+        }
+    });
+    let error = simulate(&document(&value), || false).unwrap_err();
+    assert_eq!(error.code, "singularCircuit", "{error:?}");
+    assert_eq!(
+        error.message,
+        "Singular or inconsistent ideal transformer circuit at 0 s: \
+         Q, R, V, T1 (p1/n1, p2/n2), T2 (p1/n1, p2/n2)"
+    );
+}
+
 #[test]
 fn rc_and_rlc_converge_to_the_step_response() {
     for (name, example, archive_mv) in [
