@@ -3162,6 +3162,14 @@ impl<'a> Control<'a> {
         &self.comparators
     }
 
+    /// The device and the quantity that each sensor reads.
+    pub(super) fn sensors(&self) -> impl Iterator<Item = (usize, RecordQuantity)> + '_ {
+        self.blocks.iter().filter_map(|block| match block.equation {
+            Equation::Sensor(quantity, _, device) => Some((device, quantity)),
+            _ => None,
+        })
+    }
+
     pub(super) fn has_electrical_sensors(&self) -> bool {
         self.electrical_sensors
     }

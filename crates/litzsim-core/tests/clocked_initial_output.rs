@@ -611,6 +611,110 @@ fn a_division_by_zero_in_the_first_solution_is_reported() {
     }
 }
 
+/// `K` drives a source on an ideal storage element. Before its first tick the
+/// first solution has the source at zero against the stored state, and the
+/// sample of it depends on the time step. That is reported once, even though
+/// the source and the element agree from the first row on.
+#[test]
+fn a_storage_conflict_in_the_first_solution_is_reported() {
+    let first = "The first electrical solution at 0 s conflicts";
+    let changed = "changed discontinuously at 0 s";
+    // The probe is 1e-4 of the time step: 10 uF * 10 V / 1e-11 s.
+    for (current, phase, held, stored, sensed, sample, report) in [
+        (false, 180.0, 10.0, 10.0, true, -1e7, Some(first)),
+        (true, 180.0, 10.0, 10.0, true, -1e7, Some(first)),
+        // The first tick at zero is calculated before the first solution.
+        (false, 0.0, 10.0, 10.0, true, 0.0, None),
+        (true, 0.0, 10.0, 10.0, true, 0.0, None),
+        // The state changes after the first solution too.
+        (false, 180.0, 10.0, 5.0, true, -5e6, Some(changed)),
+        (true, 180.0, 10.0, 5.0, true, -5e6, Some(changed)),
+        (false, 180.0, 0.0, 10.0, true, -1e7, Some(changed)),
+        // No sensor reads a value that depends on the time step.
+        (false, 180.0, 10.0, 10.0, false, 0.0, None),
+    ] {
+        for step in [1e-7, 5e-8] {
+            let mut circuit = circuit(
+                json!({
+                    "GND": {"type": "ground", "parameters": {}}, "E": constant(0.0),
+                    "K": {"type": "pi", "parameters": {
+                        "kp": 0, "ki": 0, "min": 0, "max": 20, "initialIntegral": held,
+                        "sampleClock": sampler(phase)["parameters"]["soc"]
+                    }}
+                }),
+                json!({"e": ["E.out", "K.in"], "k": ["K.out", "Y.in"]}),
+                1.2e-5,
+            );
+            circuit["simulation"]["timeStep_s"] = json!(step);
+            let parts = &mut circuit["parts"];
+            let state = if current {
+                parts["Y"] = json!({"type": "signalCurrent", "parameters": {}});
+                parts["ST"] = json!({"type": "inductor", "record": {"current": true},
+                    "parameters": {"inductance_H": 1e-5, "initialCurrent_A": stored}});
+                circuit["nets"]["node"] = json!(["Y.n", "ST.p"]);
+                circuit["nets"]["gnd"] = json!(["GND.ref", "Y.p", "ST.n"]);
+                "ST_A"
+            } else {
+                parts["Y"] = json!({"type": "signalVoltage", "parameters": {}});
+                parts["ST"] = json!({"type": "capacitor", "record": {"voltage": true},
+                    "parameters": {"capacitance_F": 1e-5, "esr_ohm": 0, "initialVoltage_V": stored}});
+                circuit["nets"]["node"] = json!(["Y.p", "ST.p"]);
+                circuit["nets"]["gnd"] = json!(["GND.ref", "Y.n", "ST.n"]);
+                "ST_V"
+            };
+            let kind = if current {
+                "voltageSensor"
+            } else {
+                "currentSensor"
+            };
+            if sensed {
+                circuit["parts"]["M"] = json!({"type": kind, "parameters": {"gain": 1}});
+                circuit["parts"]["SM"] = sampler(0.0);
+                circuit["nets"]["m"] = json!(["M.out", "SM.in"]);
+                if current {
+                    circuit["nets"]["node"] = json!(["Y.n", "ST.p", "M.p"]);
+                    circuit["nets"]["gnd"] = json!(["GND.ref", "Y.p", "ST.n", "M.n"]);
+                } else {
+                    circuit["nets"]["node"] = json!(["Y.p", "M.p"]);
+                    circuit["nets"]["cap"] = json!(["M.n", "ST.p"]);
+                }
+            } else {
+                // This sensor reads the source, whatever the time step is.
+                circuit["parts"]["M"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
+                circuit["parts"]["SM"] = sampler(0.0);
+                circuit["nets"]["m"] = json!(["M.out", "SM.in"]);
+                circuit["nets"]["node"] = json!(["Y.p", "ST.p", "M.p"]);
+                circuit["nets"]["gnd"] = json!(["GND.ref", "Y.n", "ST.n", "M.n"]);
+            }
+            let name = format!("{current} {phase} {held} {stored} {sensed} {step}");
+            let document = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
+            let (wave, warnings) = simulate_with_warnings(&document, |_| false).unwrap();
+            let value = wave.rows().next().unwrap()[column(&wave, "SM_out")];
+            let expected = sample * 1e-7 / step;
+            let error = (value - expected).abs();
+            assert!(error <= 1e-6 * expected.abs().max(1.0), "{name}: {value}");
+            let kept = values(&wave, state, 4.9e-6);
+            assert!(
+                kept.iter().all(|v| (v - held).abs() < 1e-6),
+                "{name}: {kept:?}"
+            );
+            assert_eq!(
+                warnings.len(),
+                usize::from(report.is_some()),
+                "{name}: {warnings:?}"
+            );
+            if let Some(message) = report {
+                assert_eq!(warnings[0].code, "sourceStorageConflict");
+                assert_eq!(warnings[0].part_ids, ["ST"]);
+                assert!(
+                    warnings[0].message.contains(message),
+                    "{name}: {warnings:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The logarithm of a zero state has no value. The first solution does not ask
 /// for it, and the first tick at zero gives it one.
 #[test]

@@ -957,18 +957,14 @@ fn instant(
         })
 }
 
-fn accept_source_conflicts(
-    devices: &mut [Device],
-    solutions: [&[f64]; 2],
-    at: f64,
-    step: f64,
-    warning: &mut Option<Warning>,
-) -> bool {
+/// The storage devices whose state jumps in the instantaneous solutions at the
+/// two probe widths.
+fn source_conflicts(devices: &[Device], solutions: [&[f64]; 2], step: f64) -> Vec<usize> {
     let width = step * INSTANT_PROBE_FRACTION;
     let widths = [width, width * STORAGE_PROBE_RATIO];
     let mut changed = Vec::new();
-    for d in devices {
-        let Some(mut storage) = d.storage() else {
+    for (index, d) in devices.iter().enumerate() {
+        let Some(storage) = d.storage() else {
             continue;
         };
         let branch = d.branch();
@@ -986,28 +982,77 @@ fn accept_source_conflicts(
         {
             continue;
         }
-        changed.push(d.id.to_owned());
-        if storage.variable == Variable::Current {
-            // Use the accepted right-limit current as history so the first
-            // outgoing BE interval does not integrate the jump a second time.
-            storage.state = solutions[0][branch];
-            d.kind = Kind::Storage(storage);
-        }
+        changed.push(index);
     }
-    if changed.is_empty() {
-        return false;
-    }
-    warning.get_or_insert_with(|| Warning {
+    changed
+}
+
+fn conflict_warning(
+    devices: &[Device],
+    changed: &[usize],
+    message: String,
+    step: f64,
+) -> Option<Warning> {
+    (!changed.is_empty()).then(|| Warning {
         code: "sourceStorageConflict".into(),
         basis: None,
-        message: format!("Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."),
-        part_ids: changed,
+        message,
+        part_ids: changed.iter().map(|&i| devices[i].id.to_owned()).collect(),
         time_constant_s: Some(0.),
         frequency_hz: None,
         recommended_step_s: None,
         time_step_s: step,
-    });
-    true
+    })
+}
+
+/// The stored states do not change here. Only the sensors read this solution,
+/// so report the conflict if a reading depends on the probe width with it.
+fn first_solution_conflict(
+    devices: &[Device],
+    control: &Control,
+    solutions: [&[f64]; 2],
+    step: f64,
+) -> Option<Warning> {
+    let changed = source_conflicts(devices, solutions, step);
+    let largest = solutions[1].iter().fold(0_f64, |a, v| a.max(v.abs()));
+    let [long, short] = solutions.map(|x| read_for_devices(devices, x));
+    if !control.sensors().any(|(device, quantity)| {
+        let [a, b] = [long(device, quantity), short(device, quantity)];
+        (a - b).abs() > (1e-3 * a.abs()).max(64. * f64::EPSILON * largest)
+    }) {
+        return None;
+    }
+    let message = "The first electrical solution at 0 s conflicts with a stored state. Sensor values read at 0 s depend on the time step.";
+    conflict_warning(devices, &changed, message.into(), step)
+}
+
+fn accept_source_conflicts(
+    devices: &mut [Device],
+    solutions: [&[f64]; 2],
+    at: f64,
+    step: f64,
+    warning: &mut Option<Warning>,
+) -> bool {
+    let changed = source_conflicts(devices, solutions, step);
+    for &index in &changed {
+        let d = &mut devices[index];
+        if let Some(mut storage) = d.storage()
+            && storage.variable == Variable::Current
+        {
+            // Use the accepted right-limit current as history so the first
+            // outgoing BE interval does not integrate the jump a second time.
+            storage.state = solutions[0][d.branch()];
+            d.kind = Kind::Storage(storage);
+        }
+    }
+    // Keep the first change. At zero it replaces the first solution's conflict.
+    if !changed.is_empty() && (warning.is_none() || at == 0.) {
+        let message = format!(
+            "Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."
+        );
+        *warning = conflict_warning(devices, &changed, message, step);
+    }
+    !changed.is_empty()
 }
 
 fn resolve_modes(
