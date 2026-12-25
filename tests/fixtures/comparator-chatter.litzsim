@@ -1,0 +1,139 @@
+{
+  "version": 32,
+  "parts": {
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 100.0
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10.0
+      }
+    },
+    "CS": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "REF": {
+      "type": "constant",
+      "parameters": {
+        "value": 5.0
+      }
+    },
+    "CMP": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "inductor": [
+      "L1.n",
+      "CS.p"
+    ],
+    "output": [
+      "CS.n",
+      "R1.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "R1.n"
+    ],
+    "feedback": [
+      "CS.out",
+      "CMP.minus"
+    ],
+    "reference": [
+      "REF.out",
+      "CMP.plus"
+    ],
+    "gate": [
+      "CMP.out",
+      "Q1.g"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": 0,
+      "y": 5
+    },
+    "Q1": {
+      "x": 5,
+      "y": 2,
+      "rotation": 270
+    },
+    "D1": {
+      "x": 9,
+      "y": 5
+    },
+    "L1": {
+      "x": 12,
+      "y": 2
+    },
+    "CS": {
+      "x": 16,
+      "y": 2
+    },
+    "R1": {
+      "x": 20,
+      "y": 5,
+      "rotation": 90
+    },
+    "GND": {
+      "x": 9,
+      "y": 9
+    },
+    "REF": {
+      "x": 8,
+      "y": 13
+    },
+    "CMP": {
+      "x": 14,
+      "y": 13
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-06,
+    "stopTime_s": 2e-05
+  }
+}

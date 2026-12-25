@@ -3141,6 +3141,10 @@ impl<'a> Control<'a> {
         }
     }
 
+    pub(super) fn block_id(&self, index: usize) -> &'a str {
+        self.blocks[index].id
+    }
+
     pub(super) fn comparator_outputs(&self) -> &[usize] {
         &self.comparators
     }

@@ -596,6 +596,11 @@ impl<'a> Integration<'a> {
             // shows those. Other controls stay at their accepted values, so a
             // continuous signal does not step back at the next boundary.
             control.take_scratch(&mut trial);
+            for edge in &edges {
+                controls
+                    .chatter
+                    .count(control, edge.output, next, rows.step, &recorder.wave);
+            }
             let held = limits
                 .left()
                 .then(|| control.recorded_values(next).collect::<Vec<_>>());

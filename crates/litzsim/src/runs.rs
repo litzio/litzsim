@@ -1684,10 +1684,19 @@ fn stage_simulation(
             let mut observe = || -> Result<bool, Value> {
                 let _control = control(path)?;
                 let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                let notices = stream.take_notices();
+                let news = !notices.is_empty();
+                for notice in notices {
+                    let warning = serde_json::from_value(notice).map_err(io_error)?;
+                    status.warnings.push(warning);
+                }
                 if status.state == State::Stopping {
+                    if news {
+                        write_status(path, &status).map_err(io_error)?;
+                    }
                     return Ok(true);
                 }
-                if now >= next_progress {
+                if news || now >= next_progress {
                     status.simulated_time = time;
                     if let Some(written) = stream.written_time() {
                         status.written_time = Some(written);

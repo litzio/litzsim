@@ -474,6 +474,8 @@ fn restart(
     status.output_start = doc.output_start_s();
     status.simulated_time = 0.;
     status.written_time = None;
+    // Drop what the previous attempt reported while solving.
+    status.warnings = solver::warnings(runs::validated_run(doc)?.as_ref());
     // Listings and comparisons can read the new status before the snapshot
     // matches it. Save the revision-checked snapshot last so only the two
     // small JSON files can need restoring, and a locked case file changes nothing.
@@ -659,6 +661,23 @@ fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
         assert_eq!(fs::read(path.join("case.json")).unwrap(), case, "{name}");
         assert_eq!(fs::read(path.join(runs::STATUS)).unwrap(), status, "{name}");
     }
+
+    // A warning from the previous attempt must not stay beside the next one.
+    let mut state = runs::read_status(&path).unwrap();
+    let admitted = state.warnings.clone();
+    state.warnings.push(solver::Warning {
+        code: "comparatorChatter".into(),
+        basis: None,
+        message: String::new(),
+        part_ids: vec![],
+        time_constant_s: None,
+        frequency_hz: None,
+        recommended_step_s: None,
+        time_step_s: 1e-6,
+    });
+    runs::write_status(&path, &state).unwrap();
+    assert!(restart(&path, &next, 9, 0.009, 1, 0.019, 0.027).unwrap());
+    assert_eq!(runs::read_status(&path).unwrap().warnings, admitted);
 }
 
 #[test]

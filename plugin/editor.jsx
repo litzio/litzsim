@@ -12,7 +12,7 @@ import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
@@ -2705,6 +2705,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
   const info = ownEntry(definitionInfo, sheet.scope);
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
+  const chattering = chatteringParts(run).filter(id => id !== errorPart).slice(0, 3);
   const scopeHistory = inScope(sheet, history);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
@@ -3057,6 +3058,8 @@ export function Editor({ ui, adapter, fileOpen }) {
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
             {locatedPart(sheet.rootDocument, errorPart) &&
               <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
+            {chattering.map(id => locatedPart(sheet.rootDocument, id) &&
+              <ui.Button key={id} size="sm" variant="ghost" onClick={() => revealTarget(id)}>{id} 보기</ui.Button>)}
           </span>
           <LimitLine ui={ui} run={limitedRun} open={limitsOpen} setOpen={setLimitsOpen} reveal={revealTarget} />
           <RunTime run={shownRun} display={display} />

@@ -1365,6 +1365,34 @@ fn inrush_warning_is_shared_by_run_and_status() {
 }
 
 #[test]
+fn comparator_chatter_is_reported_while_running_and_kept_after_stop() {
+    let folder = TestDirectory::new("chatter");
+    std::fs::write(
+        folder.0.join("chatter.litzsim"),
+        include_bytes!("../../../tests/fixtures/comparator-chatter.litzsim"),
+    )
+    .unwrap();
+    let started = folder.run(&["start", "chatter.litzsim"], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    let since = std::time::Instant::now();
+    let live = loop {
+        let status = folder.run(&["status", run], true);
+        assert_eq!(status["state"], "running", "{status}");
+        if status["warnings"] != json!([]) {
+            break status;
+        }
+        assert!(since.elapsed() < SOLVER_WAIT_TIMEOUT, "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(live["warnings"].as_array().unwrap().len(), 1, "{live}");
+    assert_eq!(live["warnings"][0]["code"], "comparatorChatter");
+    assert_eq!(live["warnings"][0]["partIds"], json!(["CMP"]));
+    folder.run(&["stop", run], true);
+    let stopped = terminal(&folder, run, "canceled");
+    assert_eq!(stopped["warnings"], live["warnings"]);
+}
+
+#[test]
 fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";

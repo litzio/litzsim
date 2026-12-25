@@ -1,9 +1,11 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod chatter;
 mod control_update;
 mod events;
 mod integration;
 mod recording;
 use super::*;
+use chatter::Chatter;
 use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
 use integration::Integration;
@@ -1451,6 +1453,7 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
     warnings.extend(electrical.source_warning);
     warnings.extend(coarse_step);
     warnings.extend(controls.division_warnings);
+    warnings.extend(controls.chatter.warnings);
     (wave, warnings, integration)
 }
 
@@ -1522,6 +1525,7 @@ fn initial<'a>(
         .as_ref()
         .map(Control::division_candidates)
         .unwrap_or_default();
+    let chatter = Chatter::new(control.as_ref());
     let limits = control.as_ref().map_or_else(Limits::default, |control| {
         Limits::new(
             control.limit_candidates(document),
@@ -1547,6 +1551,7 @@ fn initial<'a>(
             control_time: 0.,
             unchecked_divisions,
             division_warnings: vec![],
+            chatter,
             limits,
         },
         integration,
@@ -1637,6 +1642,9 @@ fn advance<'a>(
             solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }
         solver.accept(&mut electrical, &mut events, grid, endpoint);
+        updates
+            .state
+            .count_switching(&events.crossings, events.time, step, &recorder.wave);
     }
     if until.is_none() {
         *report = Some(updates.state.limits.report(settings.stop_time_s));

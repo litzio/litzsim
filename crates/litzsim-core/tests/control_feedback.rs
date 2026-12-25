@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::{Document, Operation, apply},
-    solver::simulate,
+    solver::{Warning, simulate, simulate_with_warnings},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -534,5 +534,109 @@ fn unlimited_limits_run_exactly_like_limits_out_of_reach() {
         check([json!("-inf"), json!("inf")], [json!(-1e9), json!(1e9)]);
         // The other side still limits: the ramping PI stops at 0.8.
         check([json!("-inf"), json!(0.8)], [json!(-1e9), json!(0.8)]);
+    }
+}
+
+fn chatter(value: &Value) -> (Waveform, Vec<Warning>) {
+    let (wave, mut warnings) = simulate_with_warnings(&document(value), |_| false).unwrap();
+    warnings.retain(|w| w.code == "comparatorChatter");
+    (wave, warnings)
+}
+
+fn bang_bang_buck() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/comparator-chatter.litzsim"
+    ))
+    .unwrap()
+}
+
+/// The current reaches the 5 A reference at 6.93 us. The stop time leaves more
+/// than 5,000 edges in each of two steps. (#987)
+#[test]
+fn comparator_feedback_without_hysteresis_warns_once_with_the_block_path() {
+    let mut flat = bang_bang_buck();
+    flat["simulation"]["stopTime_s"] = json!(7.1e-6);
+    let mut nested = flat.clone();
+    let parts = nested["parts"].as_object_mut().unwrap();
+    let comparator = parts.remove("CMP").unwrap();
+    parts.insert(
+        "X1".into(),
+        json!({"type": "subcircuit", "definition": "Trip", "parameters": {}}),
+    );
+    nested["layout"].as_object_mut().unwrap().remove("CMP");
+    nested["nets"]["feedback"] = json!(["CS.out", "X1.minus"]);
+    nested["nets"]["reference"] = json!(["REF.out", "X1.plus"]);
+    nested["nets"]["gate"] = json!(["X1.out", "Q1.g"]);
+    nested["subcircuits"]["Trip"] = json!({
+        "parts": {
+            "plus": {"type": "inputPort", "parameters": {"side": "left"}},
+            "minus": {"type": "inputPort", "parameters": {"side": "left"}},
+            "CMP": comparator,
+            "out": {"type": "outputPort", "parameters": {"side": "right"}}
+        },
+        "nets": {"a": ["plus.p", "CMP.plus"], "b": ["minus.p", "CMP.minus"], "c": ["CMP.out", "out.p"]},
+        "layout": {"plus": {"x": 0, "y": 0}, "minus": {"x": 0, "y": 4},
+            "CMP": {"x": 4, "y": 1}, "out": {"x": 10, "y": 1}}
+    });
+    for (circuit, id) in [(&flat, "CMP"), (&nested, "X1/CMP")] {
+        let (wave, warnings) = chatter(circuit);
+        let output = samples(&wave, &format!("{id}_out"));
+        for step in [6e-6..7e-6, 7e-6..7.1e-6] {
+            let edges = output
+                .windows(2)
+                .filter(|pair| step.contains(&pair[1].0) && pair[0].1 != pair[1].1)
+                .count();
+            assert!(edges > 5_000, "{id}: {edges} edges in {step:?}");
+        }
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].part_ids, [id]);
+        assert!(warnings[0].message.starts_with(&format!(
+            "Comparator {id} switched 5000 times within one time step at 6.9"
+        )));
+    }
+}
+
+/// Fast switching that the user asked for, with steps much longer than the
+/// switching period: a Schmitt trigger and a recorded comparator PWM.
+#[test]
+fn comparators_faster_than_the_time_step_do_not_warn() {
+    let mut hysteretic = bang_bang_buck();
+    hysteretic["simulation"] = json!({"timeStep_s": 50e-6, "stopTime_s": 200e-6});
+    // The output level moves the 5 A reference by +-0.05 A.
+    hysteretic["parts"]["Level"] = json!({"type": "signalVoltage", "parameters": {"gain": 1}});
+    hysteretic["parts"]["Bleed"] =
+        json!({"type": "resistor", "parameters": {"resistance_ohm": 1000}});
+    hysteretic["parts"]["Band"] = json!({"type": "voltageSensor", "parameters": {"gain": 0.1}});
+    hysteretic["parts"]["REF"]["parameters"]["value"] = json!(4.95);
+    hysteretic["parts"]["Trip"] =
+        json!({"type": "sum", "parameters": {"inputs": "++", "iconShape": "round"}});
+    let nets = &mut hysteretic["nets"];
+    nets["reference"] = json!(["REF.out", "Trip.in1"]);
+    nets["band"] = json!(["Band.out", "Trip.in2"]);
+    nets["trip"] = json!(["Trip.out", "CMP.plus"]);
+    nets["gate"] = json!(["CMP.out", "Q1.g", "Level.in"]);
+    nets["level"] = json!(["Level.p", "Bleed.p", "Band.p"]);
+    let ground = nets["ground"].as_array_mut().unwrap();
+    ground.extend(["Level.n", "Bleed.n", "Band.n"].map(|pin| json!(pin)));
+
+    let mut recorded = bang_bang_buck();
+    recorded["simulation"] = json!({"timeStep_s": 50e-6, "stopTime_s": 200e-6});
+    recorded["parts"]["Carrier"] = json!({"type": "carrier", "parameters": {
+        "amplitude_pp": 10, "offset": 5, "frequency_Hz": 1e6, "phase_deg": 0, "waveform": 1}});
+    recorded["parts"]["PWM"] =
+        json!({"type": "pwm", "parameters": {"duty": 0.5, "frequency_Hz": 100e3}});
+    recorded["nets"]["feedback"] = json!(["Carrier.out", "CMP.minus"]);
+    recorded["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
+
+    // Edges of each circuit after the current has settled.
+    for (circuit, expected) in [(&hysteretic, 700..750), (&recorded, 299..302)] {
+        let (wave, warnings) = chatter(circuit);
+        let output = samples(&wave, "CMP_out");
+        let edges = output
+            .windows(2)
+            .filter(|pair| pair[1].0 > 50e-6 && pair[0].1 != pair[1].1)
+            .count();
+        assert!(expected.contains(&edges), "{edges} edges");
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
