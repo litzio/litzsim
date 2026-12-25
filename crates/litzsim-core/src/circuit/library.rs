@@ -199,6 +199,7 @@ impl PartDefinition {
                     | "dcr_ohm"
                     | "onResistance_ohm"
                     | "forwardVoltage_V"
+                    | BODY_DIODE_FORWARD_VOLTAGE
             )
         })
     }
@@ -208,6 +209,7 @@ impl PartDefinition {
 pub(super) const DEFAULT_CLOCK: (u32, u32) = (100_000, 0);
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
+pub(crate) const BODY_DIODE_FORWARD_VOLTAGE: &str = "bodyDiodeForwardVoltage_V";
 /// Two complementary gates for each leg, up to the largest leg count.
 pub(crate) const PHASE_SHIFT_GATES: [&str; 12] = [
     "gateA", "gateB", "gateC", "gateD", "gateE", "gateF", "gateG", "gateH", "gateI", "gateJ",
@@ -284,7 +286,10 @@ define_part_terminals! {
         IdealTransformer("idealTransformer", "T") => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
         Ground("ground", "GND") => (&["ref"], &[]),
         Diode("diode", "D") => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
-        Nmos("nmos", "Q") => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
+        Nmos("nmos", "Q") => (
+            &["d", "g", "s"],
+            &[("onResistance_ohm", 0.0), (BODY_DIODE_FORWARD_VOLTAGE, 0.0)],
+        ),
         TimedSwitch("timedSwitch", "SW") => (
             &["p", "n"],
             &[("initiallyClosed", 0.0), ("switchTime_s", 1e-3)],

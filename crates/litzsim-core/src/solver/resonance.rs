@@ -78,9 +78,13 @@ pub(super) fn fastest(devices: &[Device<'_>], stop: f64) -> Option<(f64, Vec<Str
         let i = component_root(&mut wires, p.unwrap_or(nodes));
         (i != nodes).then_some(i)
     };
-    let branches = devices
-        .iter()
-        .filter(|d| !d.is_ideal_short() && !matches!(d.kind, Kind::Voltmeter));
+    // A closed channel already covers the states of its own body diode.
+    let bodies: BTreeSet<_> = devices.iter().filter_map(Device::body_diode).collect();
+    let branches = devices.iter().filter(|d| {
+        !d.is_ideal_short()
+            && !matches!(d.kind, Kind::Voltmeter)
+            && d.branch.is_none_or(|branch| !bodies.contains(&branch))
+    });
     let mut degree = BTreeMap::new();
     for pin in branches.clone().flat_map(terminals) {
         *degree.entry(representative(pin)).or_insert(0) += 1;

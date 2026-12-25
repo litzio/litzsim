@@ -63,6 +63,16 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
         resonant[0].recommended_step_s,
         Some(guidance.recommended_step_s)
     );
+    // A separate body diode adds no mode to the legs that already hold it.
+    let mut dropped = variable.clone();
+    for part in dropped["parts"].as_object_mut().unwrap().values_mut() {
+        if part["type"] == "nmos" {
+            part["parameters"]["bodyDiodeForwardVoltage_V"] = json!(0.7);
+        }
+    }
+    let same = warnings(&dropped);
+    assert_eq!(same[0].frequency_hz, resonant[0].frequency_hz);
+    assert_eq!(same[0].part_ids, resonant[0].part_ids);
     // Isolate the variable PWM ceiling by moving the bridge mode below it.
     for id in ["CAh", "CAl", "CBh", "CBl"] {
         variable["parts"][id]["parameters"]["capacitance_F"] = json!(1e-6);
@@ -3126,6 +3136,173 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
     assert_eq!(wave.rows().next().unwrap()[gate], 1.0);
     assert_eq!(wave.rows().last().unwrap()[gate], 0.0);
     assert!(wave.rows().all(|row| (row[current] + 0.5).abs() <= limit));
+}
+
+/// One NMOS with a 10 mOhm channel and a 0.7 V body diode of the same
+/// resistance, fed by `source` through 1 Ohm. Positive volts drive the drain.
+fn body_diode_circuit(source: Value, gate: f64) -> Value {
+    json!({
+        "version": 32, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "V": source,
+            "R": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+            "Q": {"type": "nmos",
+                  "parameters": {"onResistance_ohm": 0.01, "bodyDiodeForwardVoltage_V": 0.7},
+                  "record": {"voltage": true, "current": true}},
+            "CMP": {"type": "comparator", "parameters": {}},
+            "ON": {"type": "constant", "parameters": {"value": gate}},
+            "HALF": {"type": "constant", "parameters": {"value": 0.5}}
+        },
+        "nets": {
+            "gnd": ["G.ref", "V.n", "Q.s"], "in": ["V.p", "R.p"], "drain": ["R.n", "Q.d"],
+            "gate": ["CMP.out", "Q.g"], "plus": ["ON.out", "CMP.plus"],
+            "minus": ["HALF.out", "CMP.minus"]
+        }
+    })
+}
+
+#[test]
+fn nmos_with_a_body_diode_forward_voltage_matches_the_static_circuit_equations() {
+    const RON: f64 = 0.01;
+    const VF: f64 = 0.7;
+    let open = 1. / SWITCH_OFF_OHMS;
+    for (gate, volts, channel_on, diode_on) in [
+        (1., 10., true, false),
+        // 0.1 V in the channel stays below the diode threshold.
+        (1., -10., true, false),
+        // 0.99 V in the channel alone would exceed it, so both conduct.
+        (1., -100., true, true),
+        (0., 10., false, false),
+        (0., -0.5, false, false),
+        (0., -10., false, true),
+    ] {
+        let source = json!({"type": "dc", "parameters": {"voltage_V": volts}});
+        let wave = simulate(&document(&body_diode_circuit(source, gate)), || false).unwrap();
+        let row = wave.rows().next_back().unwrap();
+        // KCL at the drain: (Vs - v) / 1 = gc * v + gd * (v + Vf).
+        let gc = if channel_on { 1. / RON } else { open };
+        let (gd, vf) = if diode_on { (1. / RON, VF) } else { (open, 0.) };
+        let v = (volts - gd * vf) / (1. + gc + gd);
+        let i = volts - v;
+        let [got_v, got_i] = ["Q_V", "Q_A"].map(|name| row[channel(&wave, name)]);
+        assert!(
+            (got_v - v).abs() <= 1e-9 * v.abs(),
+            "{gate} {volts}: {got_v} {v}"
+        );
+        // An open branch leaves a small difference of two terminal voltages.
+        let limit = (1e-9 * i.abs()).max(1e-14);
+        assert!((got_i - i).abs() <= limit, "{gate} {volts}: {got_i} {i}");
+    }
+}
+
+/// A sine through 1 Ohm drives the closed channel across Vf / Ron = 70 A.
+#[test]
+fn reverse_current_is_shared_with_the_body_diode_only_above_its_threshold() {
+    let source = json!({"type": "sine",
+        "parameters": {"amplitude_V": 100, "frequency_Hz": 1000, "phase_deg": 180}});
+    let mut value = body_diode_circuit(source, 1.);
+    value["simulation"]["stopTime_s"] = json!(1e-3);
+    let wave = simulate(&document(&value), || false).unwrap();
+    let [v, i] = ["Q_V", "Q_A"].map(|name| channel(&wave, name));
+    // The channel alone reaches 0.7 V at a source of 0.7 * 1.01 / 0.01 V.
+    let threshold = 0.7 * (1. + 0.01) / 0.01;
+    let on = (threshold / 100_f64).asin() / (std::f64::consts::TAU * 1000.);
+    let off = 5e-4 - on;
+    let (mut alone, mut shared) = (0, 0);
+    for row in wave.rows() {
+        // The first junction search ends within 1/1000 of the step.
+        if (row[0] - on).abs() <= 1e-9 || (row[0] - off).abs() <= 1e-9 {
+            continue;
+        }
+        let drop = if row[0] > on && row[0] < off {
+            shared += 1;
+            // Half the resistance, with half the threshold.
+            0.5 * (0.01 * row[i] - 0.7)
+        } else {
+            alone += 1;
+            0.01 * row[i]
+        };
+        // The open diode carries at most 1 V / 10 MOhm past the channel.
+        assert!((row[v] - drop).abs() <= 1e-8, "{row:?} {drop}");
+    }
+    assert!(alone > 700 && shared > 200, "{alone} {shared}");
+    // Both transitions split a step.
+    let edges: Vec<_> = wave
+        .rows()
+        .map(|r| r[0])
+        .filter(|t| (t * 1e6 - (t * 1e6).round()).abs() > 1e-4)
+        .collect();
+    for at in [on, off] {
+        assert!(edges.iter().any(|t| (t - at).abs() <= 1e-9), "{edges:?}");
+    }
+}
+
+/// Draw the body diode of each NMOS as a part. Two NMOS with their sources
+/// joined block both ways, so together they are a channel without a diode.
+fn draw_body_diodes(value: &mut Value, ids: [&str; 2]) {
+    for id in ids {
+        let ron = value["parts"][id]["parameters"]["onResistance_ohm"].clone();
+        let vf = value["parts"][id]["parameters"]["bodyDiodeForwardVoltage_V"].clone();
+        let half = json!({"onResistance_ohm": ron.as_f64().unwrap() / 2.});
+        let (other, diode) = (format!("{id}s"), format!("{id}d"));
+        value["parts"][id] = json!({"type": "nmos", "parameters": half});
+        value["parts"][&other] = json!({"type": "nmos", "parameters": half});
+        value["parts"][&diode] = json!({"type": "diode",
+            "parameters": {"onResistance_ohm": ron, "forwardVoltage_V": vf}});
+        let mut middle = Value::Null;
+        for pins in value["nets"].as_object_mut().unwrap().values_mut() {
+            let pins = pins.as_array_mut().unwrap();
+            for index in 0..pins.len() {
+                let pin = pins[index].as_str().unwrap().to_owned();
+                if pin == format!("{id}.g") {
+                    pins.push(json!(format!("{other}.g")));
+                } else if pin == format!("{id}.s") {
+                    // The second NMOS faces the first: its drain is the source terminal.
+                    pins[index] = json!(format!("{other}.d"));
+                    pins.push(json!(format!("{diode}.a")));
+                    middle = json!([pin, format!("{other}.s")]);
+                } else if pin == format!("{id}.d") {
+                    pins.push(json!(format!("{diode}.k")));
+                }
+            }
+        }
+        value["nets"][format!("{id}_middle")] = middle;
+    }
+    value["layout"] = json!({});
+}
+
+#[test]
+fn a_synchronous_buck_with_body_diode_drops_matches_diodes_drawn_as_parts() {
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim")).unwrap();
+    value["variables"]["Vsd"] = json!("0.5+0.2");
+    for id in ["Q1", "Q2"] {
+        value["parts"][id]["parameters"] =
+            json!({"onResistance_ohm": 0.01, "bodyDiodeForwardVoltage_V": "Vsd"});
+    }
+    let inside = simulate(&document(&value), || false).unwrap();
+    for id in ["Q1", "Q2"] {
+        value["parts"][id]["parameters"]["bodyDiodeForwardVoltage_V"] = json!(0.7);
+    }
+    draw_body_diodes(&mut value, ["Q1", "Q2"]);
+    let drawn = simulate(&document(&value), || false).unwrap();
+    for name in ["L1_A", "VC_V"] {
+        let [a, b] = [&inside, &drawn].map(|wave| {
+            let column = channel(wave, name);
+            let rows: Vec<_> = wave.rows().collect();
+            let mut sums = [0.; 2];
+            for pair in rows.windows(2) {
+                let (h, x, y) = (pair[1][0] - pair[0][0], pair[0][column], pair[1][column]);
+                sums[0] += h * (x + y) / 2.;
+                sums[1] += h * (x * x + x * y + y * y) / 3.;
+            }
+            [sums[0] / 5e-5, (sums[1] / 5e-5).sqrt()]
+        });
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() <= 1e-5 * b.abs(), "{name}: {a} {b}");
+        }
+    }
 }
 
 #[test]

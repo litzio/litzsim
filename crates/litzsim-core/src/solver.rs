@@ -492,6 +492,7 @@ fn hold_unknown_inverted_gates(
             gate,
             inverted: true,
             held,
+            ..
         }) = &mut device.kind
         {
             *held = match *gate {
@@ -819,6 +820,9 @@ struct Drive {
     gate: Gate,
     inverted: bool,
     held: bool,
+    /// Branch of the separate source-to-drain diode device of a body diode
+    /// with a forward voltage. This device is then the channel alone.
+    body: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -844,6 +848,14 @@ impl Device<'_> {
 
     fn branch(&self) -> usize {
         self.branch.expect("device has a branch equation")
+    }
+
+    /// Branch of the separate diode device of this NMOS.
+    fn body_diode(&self) -> Option<usize> {
+        match self.kind {
+            Kind::Nmos(Drive { body, .. }) => body,
+            _ => None,
+        }
     }
 
     fn is_open_switch(&self) -> bool {
@@ -884,7 +896,11 @@ impl Device<'_> {
         match (quantity, &self.kind) {
             (RecordQuantity::Voltage, _) => self.voltage(x),
             (RecordQuantity::Current, Kind::Resistance { ohms, .. }) => self.voltage(x) / ohms,
-            (RecordQuantity::Current, _) => x[self.branch()],
+            (RecordQuantity::Current, _) => {
+                let current = x[self.branch()];
+                // The diode device counts its current from source to drain.
+                self.body_diode().map_or(current, |body| current - x[body])
+            }
             (RecordQuantity::Output, _) => unreachable!("control output is evaluated separately"),
         }
     }
@@ -1383,7 +1399,8 @@ fn transformer_error(devices: &[Device<'_>], time: f64, reason: &str) -> Error {
 fn passive_junction(device: &Device<'_>) -> Option<(f64, f64)> {
     match device.kind {
         Kind::Diode(vf) => Some((1.0, vf)),
-        Kind::Nmos(_) if !device.driven => Some((-1.0, 0.0)), // Body diode: source to drain.
+        // Body diode without a forward voltage: source to drain.
+        Kind::Nmos(Drive { body: None, .. }) if !device.driven => Some((-1.0, 0.0)),
         _ => None,
     }
 }

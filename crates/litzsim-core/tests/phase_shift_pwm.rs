@@ -120,7 +120,7 @@ fn modulator(legs: usize, frequency: Value, phases: &[(&str, Value)], stop_us: f
         parts[id] = source.clone();
     }
     let circuit = json!({
-        "version": 31,
+        "version": 32,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": stop_us * 1e-6},
         "parts": parts,
@@ -363,7 +363,7 @@ fn a_v29_file_changes_only_its_version_number() {
     let (opened, version) = Document::from_bytes_with_version(old.as_bytes()).unwrap();
     assert_eq!(version, Some(29));
     let mut expected: Value = serde_json::from_str(old).unwrap();
-    expected["version"] = json!(31);
+    expected["version"] = json!(32);
     assert_eq!(stored(&opened), expected);
     let (reopened, version) = Document::from_bytes_with_version(&opened.to_bytes()).unwrap();
     assert_eq!(version, None);
@@ -384,7 +384,7 @@ fn a_v30_file_with_logic_blocks_changes_only_its_version_number() {
             .get("legs")
             .is_none()
     );
-    expected["version"] = json!(31);
+    expected["version"] = json!(32);
     assert_eq!(stored(&opened), expected);
     // The two legs still switch the bridge through the ANDs: the load current
     // after the start, 0.66 A at its peak.
@@ -445,7 +445,7 @@ fn dual_active_bridge(v1: f64, v2: f64, tau1: f64, tau2: f64, phi: f64) -> Docum
         }
     }
     let circuit = json!({
-        "version": 31, "layout": {},
+        "version": 32, "layout": {},
         "simulation": {"timeStep_s": 2e-8, "stopTime_s": 5e-4},
         "parts": parts, "nets": nets
     });
@@ -568,7 +568,7 @@ fn selected_bridge(v1: f64, select: f64) -> Document {
         }
     }
     let circuit = json!({
-        "version": 31, "layout": {},
+        "version": 32, "layout": {},
         "simulation": {"timeStep_s": 2e-8, "stopTime_s": 5e-4},
         "parts": parts, "nets": nets
     });
