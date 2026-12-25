@@ -680,7 +680,7 @@ mod tests {
         }});
         let sine = |t: f64| (100.0 * std::f64::consts::PI * t).sin();
         type Case<'a> = (&'a str, Value, Value, &'a dyn Fn(usize, f64) -> f64);
-        let cases: [Case; 7] = [
+        let cases: [Case; 9] = [
             (
                 "sensor",
                 json!({"P": {"type": "voltageSensor", "parameters": {"gain": 3}}}),
@@ -720,6 +720,21 @@ mod tests {
                     if k <= 1_200 || k > 2_400 { 30.0 } else { 0.0 }
                 },
             ),
+            // It waits for the initial solution when it depends on a sensor.
+            (
+                "comparator after a sensor",
+                json!({
+                    "S": {"type": "voltageSensor", "parameters": {"gain": 1}},
+                    "C": {"type": "comparator", "parameters": {}},
+                    "ZERO": {"type": "constant", "parameters": {"value": 0}},
+                    "P": {"type": "gain", "parameters": {"gain": 30}}
+                }),
+                json!({
+                    "bus": ["S.p"], "gnd": ["S.n"], "sensed": ["S.out", "C.plus"],
+                    "zero": ["ZERO.out", "C.minus"], "level": ["C.out", "P.in"]
+                }),
+                &|k, _| if k == 0 { 0.0 } else { 30.0 },
+            ),
             // A sampler already in the path delays the phase by one cycle, and
             // the first cycle has the zero from before any sample.
             (
@@ -734,8 +749,23 @@ mod tests {
                     }
                 },
             ),
-            // So does a PI on the clock of its sampler. Its first tick already
-            // integrates one period.
+            // An earlier sampling time reaches the same cycle.
+            (
+                "earlier sampler",
+                json!({"R": ramp, "P": {"type": "sampler", "parameters": {
+                    "soc": {"mode": "fixed", "frequency_Hz": RATE, "phase_deg": 270}
+                }}}),
+                json!({"ramp": ["R.out", "P.in"]}),
+                &|k, _| {
+                    if k == 0 {
+                        0.0
+                    } else {
+                        1e3 * (k as f64 - 0.25) / RATE
+                    }
+                },
+            ),
+            // A PI on the clock of its sampler also delays it by one cycle. Its
+            // first tick already integrates one period.
             (
                 "clocked PI",
                 json!({"K": sampler, "P": {"type": "pi", "parameters": {
