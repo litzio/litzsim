@@ -647,7 +647,7 @@ fn truth_tables_hold_for_two_to_eight_inputs() {
                 })
                 .collect();
             let mut value = json!({
-                "version": 32, "layout": {}, "nets": {},
+                "version": 33, "layout": {}, "nets": {},
                 "simulation": {"timeStep_s": 1.0, "stopTime_s": 1.0},
                 "parts": {"A": logic("and", count), "O": logic("or", count), "X": logic("xor", count)}
             });
@@ -920,7 +920,7 @@ fn v29_files_only_change_their_number_and_logic_blocks_reopen() {
     let (opened, version) = Document::from_bytes_with_version(V29.as_bytes()).unwrap();
     assert_eq!(version, Some(29));
     let mut expected: Value = serde_json::from_str(V29).unwrap();
-    expected["version"] = json!(32);
+    expected["version"] = json!(33);
     assert_eq!(stored(&opened), expected);
 
     let ops: Vec<Operation> = serde_json::from_value(json!([

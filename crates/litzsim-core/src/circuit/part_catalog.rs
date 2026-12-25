@@ -3,8 +3,8 @@
 use super::library::{DEFAULT_CLOCK, PartKind, PartKind::*};
 use super::variables::COEFFICIENT_KEYS;
 use super::{
-    Circuit, Document, Error, Measurement, PHASE_SHIFT_GATES, Part, PartState, PinKind,
-    RecordQuantity, TRANSFORMER_PINS, TURNS_RATIO, phase_shift,
+    BODY_DIODE_FORWARD_VOLTAGE, Circuit, Document, Error, Measurement, PHASE_SHIFT_GATES, Part,
+    PartState, PinKind, RecordQuantity, TRANSFORMER_PINS, TURNS_RATIO, phase_shift,
     subcircuit::Subcircuit as BlockDefinition, variables::pointer_token,
 };
 use crate::waves::Channel;
@@ -195,6 +195,7 @@ fn is_auxiliary(key: &str) -> bool {
             | "internalResistance_ohm"
             | "onResistance_ohm"
             | "forwardVoltage_V"
+            | BODY_DIODE_FORWARD_VOLTAGE
             | "initialCurrent_A"
             | "initialVoltage_V"
             | "initialValue"
@@ -565,7 +566,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     }
     let kernel_models = match kind {
         Nmos => Some(KernelModels {
-            finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; onResistance_ohm applies to both conduction paths (0 selects 10 µΩ). Blocking uses 10 MΩ.",
+            finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; onResistance_ohm applies to both conduction paths (0 selects 10 µΩ). Blocking uses 10 MΩ. bodyDiodeForwardVoltage_V above 0 adds the diode's turn-on threshold and fixed drop as a diode in parallel with the channel: it also conducts while the gate is high if the channel drop exceeds the threshold, and blocking is 5 MΩ. At 0 (default) the diode conducts from 0 V and only the channel conducts while the gate is high.",
         }),
         Diode => Some(KernelModels {
             finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), and forwardVoltage_V sets the turn-on threshold and fixed drop (default 0 V). Blocking uses 10 MΩ.",
