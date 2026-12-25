@@ -51,6 +51,8 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 
 `ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. `PI`는 실제 블록 ID(서브회로는 예를 들어 `X1/PI`)로 바꾼다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 실행 사본에 교란을 넣으므로 주입 블록이 없어도 되고 원본은 바뀌지 않는다.
 
+위상천이 PWM은 `--pin PWM.phase3`처럼 위상 입력(`phase`, `phase3`–`phase6`)마다 잴 수 있고 그 레그만 교란된다. 두 레그를 함께 교란하려면 공통 지령을 내보내는 단자를 `--pin`에 준다. PI가 셋째 이후 위상을 둘 이상 움직여 `ambiguousCommand`로 거절되면 전력단은 PI의 출력 단자(`--pin PI.out`)에서 잰다. 루프 이득은 귀환 신호에 AC 주입 블록 INJ를 넣고 `--inject INJ --loop`로 잰다.
+
 화면 기본값은 전체 21점이다. CLI에서 `--points`를 생략하면 기본은 주파수 10배마다 10점이라 이득 여유가 달라질 수 있다. 화면과 값이 다르면 측정점 수와 주파수 범위부터 비교한다.
 
 | 화면 | CLI 옵션·결과 |

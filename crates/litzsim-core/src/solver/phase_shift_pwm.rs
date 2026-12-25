@@ -1,7 +1,10 @@
 //! Cycle-latched gate requests of two to six 50% legs for the finite-switch kernel.
 
 use super::same_clock_time;
-use crate::circuit::{Error, PHASE_SHIFT_GATES, Part, phase_shift::MAX_LEGS};
+use crate::circuit::{
+    Error, PHASE_SHIFT_GATES, Part,
+    phase_shift::{MAX_LEGS, PHASES},
+};
 
 const NEVER: f64 = f64::INFINITY;
 
@@ -41,15 +44,19 @@ impl Leg {
 /// at one cycle start. Phases beyond the block's legs are unused.
 pub(super) type Command = (f64, [f64; MAX_LEGS - 1]);
 
-/// The phase in [-180, 180] degrees that lays out a leg after the first. The
-/// second leg keeps the limit it had when the block had two legs. Further legs
-/// accept [-360, 360] and wrap onto that range, so a sum of shifts needs no
-/// folding outside the block.
+/// The accepted phase in degrees of a leg after the first. The second leg keeps
+/// the limit it had when the block had two legs, and further legs accept a whole
+/// turn either way.
+fn clamped_phase(leg: usize, phase: f64) -> f64 {
+    let limit = if leg == 1 { 180.0 } else { 360.0 };
+    phase.clamp(-limit, limit)
+}
+
+/// The phase in [-180, 180] degrees that lays out a leg after the first. A phase
+/// beyond that range wraps onto it, so a sum of shifts needs no folding outside
+/// the block.
 fn limited_phase(leg: usize, phase: f64) -> f64 {
-    if leg == 1 {
-        return phase.clamp(-180.0, 180.0);
-    }
-    let phase = phase.clamp(-360.0, 360.0);
+    let phase = clamped_phase(leg, phase);
     if phase > 180.0 {
         phase - 360.0
     } else if phase < -180.0 {
@@ -173,13 +180,16 @@ impl PhaseShiftPwm {
                 frequency,
                 phase: limited_phase(1, phases[0]),
             });
-            if let Some(trace) = observed {
-                match trace.pin.rsplit_once('.') {
-                    Some((pwm, "frequency")) if pwm == id => trace.record(time, frequency),
-                    Some((pwm, "phase")) if pwm == id => {
-                        trace.record(time, limited_phase(1, phases[0]));
-                    }
-                    _ => {}
+            if let Some(trace) = observed
+                && let Some((pwm, pin)) = trace.pin.rsplit_once('.')
+                && pwm == id
+            {
+                if pin == "frequency" {
+                    trace.record(time, frequency);
+                } else if let Some(leg) = PHASES.iter().position(|&phase| phase == pin) {
+                    // Keep the accepted command. Wrapping it would put a jump of a
+                    // whole turn into the tone when the command crosses 180 degrees.
+                    trace.record(time, clamped_phase(leg + 1, phases[leg]));
                 }
             }
             let edge_at = |fraction: f64| start + fraction * period;

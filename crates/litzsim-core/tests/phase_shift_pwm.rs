@@ -1,3 +1,4 @@
+use litzsim_core::circuit::step::ac_target::{self, check};
 use litzsim_core::circuit::{Document, Operation, apply};
 use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
@@ -610,4 +611,94 @@ fn gates_of_further_legs_drive_a_bridge_through_logic_blocks() {
         (direct_out - swapped_out).abs() <= 1e-6 * direct_out,
         "{direct_out} A and {swapped_out} A"
     );
+}
+
+fn target(options: Value) -> ac_target::Request {
+    serde_json::from_value(options).unwrap()
+}
+
+#[test]
+fn ac_sweep_offers_every_phase_input_of_the_leg_count() {
+    let phases = ["phase", "phase3", "phase4", "phase5", "phase6"];
+    for legs in [2, 3, 6] {
+        let mut circuit = serde_json::to_value(timer(90.0)).unwrap();
+        circuit["parts"]["PWM"]["parameters"]["legs"] = json!(legs);
+        for pin in &phases[1..legs - 1] {
+            circuit["parts"][format!("C_{pin}")] = constant(30.0);
+            circuit["nets"][pin] = json!([format!("C_{pin}.out"), format!("PWM.{pin}")]);
+        }
+        let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
+        for (leg, pin) in phases.iter().enumerate() {
+            let terminal = format!("PWM.{pin}");
+            let found = check(&doc, &target(json!({"pin": terminal})));
+            if leg + 2 > legs {
+                assert_eq!(
+                    found.unwrap_err().reason,
+                    Some("notSignal"),
+                    "{legs}: {pin}"
+                );
+                continue;
+            }
+            let found = found.unwrap();
+            assert_eq!(found.site.to, [terminal.as_str()]);
+            let command = &found.signals[&format!("{}_out", found.injection)];
+            assert_eq!(command.unit, "deg", "{legs}: {pin}");
+            assert_eq!(command.sample_at.as_deref(), Some(terminal.as_str()));
+            let offered = found.signals.values().filter(|s| s.kind == "phase");
+            assert_eq!(offered.count(), legs - 1);
+        }
+    }
+}
+
+/// The dual active bridge above with a PI that holds its input current by adding
+/// one angle to the phase inputs named in `moved`.
+fn current_loop(moved: &[&str]) -> Document {
+    let mut circuit =
+        serde_json::to_value(dual_active_bridge(250.0, 400.0, 2.83, 2.24, 0.54)).unwrap();
+    let parts = &mut circuit["parts"];
+    parts["CS"] = json!({"type": "currentSensor", "parameters": {"gain": 1}});
+    parts["REF"] = constant(22.0);
+    parts["ERR"] = json!({"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}});
+    parts["PI"] = json!({"type": "pi", "parameters": {
+        "kp": 0.2, "ki": 2000, "min": -20, "max": 20, "initialIntegral": 0
+    }});
+    let nets = &mut circuit["nets"];
+    let mut bus = nets["p"].take();
+    bus.as_array_mut().unwrap().retain(|pin| pin != "V1.p");
+    bus.as_array_mut().unwrap().push("CS.n".into());
+    nets["p"] = bus;
+    nets["source"] = json!(["V1.p", "CS.p"]);
+    nets["sense"] = json!(["CS.out", "ERR.in2"]);
+    nets["reference"] = json!(["REF.out", "ERR.in1"]);
+    nets["error"] = json!(["ERR.out", "PI.in"]);
+    nets["shift"] = json!(["PI.out"]);
+    for pin in moved {
+        let leg = if *pin == "phase" { "2" } else { &pin[5..] };
+        let sum = format!("S{leg}");
+        circuit["parts"][&sum] =
+            json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}});
+        let nets = &mut circuit["nets"];
+        nets[format!("ph{leg}")] = json!([format!("{sum}.out"), format!("PWM.{pin}")]);
+        nets[format!("base{leg}")] = json!([format!("P{leg}.out"), format!("{sum}.in1")]);
+        let shift = nets["shift"].as_array_mut().unwrap();
+        shift.push(format!("{sum}.in2").into());
+    }
+    Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap()
+}
+
+#[test]
+fn ac_sweep_names_a_further_phase_only_when_the_pi_has_no_earlier_command() {
+    let pick = |moved: &[&str]| check(&current_loop(moved), &target(json!({"blockId": "PI"})));
+    let plant = |moved: &[&str]| {
+        let found = pick(moved).unwrap();
+        assert_eq!(found.default_response, "loopGain");
+        let plant = found.responses.iter().find(|r| r.kind == "plant").unwrap();
+        assert_eq!(found.signals[&plant.reference].kind, "phase");
+        plant.reference.clone()
+    };
+    assert_eq!(plant(&["phase3"]), "S3_out");
+    // A block that already names the second leg keeps it when another leg moves too.
+    assert_eq!(plant(&["phase", "phase3"]), "S2_out");
+    let refused = pick(&["phase3", "phase4"]).unwrap_err();
+    assert_eq!(refused.reason, Some("ambiguousCommand"));
 }

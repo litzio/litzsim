@@ -38,6 +38,11 @@ pub(crate) fn inputs(legs: usize) -> impl Iterator<Item = &'static str> + Clone 
     std::iter::once("frequency").chain(PHASES[..legs - 1].iter().copied())
 }
 
+/// Whether a terminal of this name is a command input at the largest leg count.
+pub(crate) fn is_input(pin: &str) -> bool {
+    inputs(MAX_LEGS).any(|input| input == pin)
+}
+
 /// The grid row of a gate. The first two legs keep the rows around the center that
 /// they had when the block had two legs, and each further leg adds two rows below.
 fn gate_row(gate: usize) -> i32 {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::circuit::{PinKind, part_catalog, theta_output_enabled};
+use crate::circuit::{PinKind, part_catalog, phase_shift::PHASES, theta_output_enabled};
 
 type Signals = BTreeMap<String, Signal>;
 
@@ -8,7 +8,7 @@ pub(super) fn command(path: &Network<'_>, pin: &str) -> Option<(&'static str, &'
     match (path.numeric.0.parts[id].kind(), input) {
         (PartKind::DutyPwm | PartKind::DigitalPwm, "duty") => Some(("duty", "1")),
         (PartKind::PhaseShiftPwm, "frequency") => Some(("frequency", "Hz")),
-        (PartKind::PhaseShiftPwm, "phase") => Some(("phase", "deg")),
+        (PartKind::PhaseShiftPwm, pin) if PHASES.contains(&pin) => Some(("phase", "deg")),
         (PartKind::Comparator, "plus" | "minus") => {
             let other = path
                 .driver(id, if input == "plus" { "minus" } else { "plus" })
