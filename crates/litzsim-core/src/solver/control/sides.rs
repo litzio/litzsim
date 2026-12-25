@@ -546,6 +546,8 @@ impl Control<'_> {
             Equation::Constant(_) | Equation::Step { .. } => Motion::Steady,
             Equation::Integrator { wrap: true, .. } if looped => Motion::Jumps,
             Equation::Injection(_) => Motion::Jumps,
+            // The solver computes the reset times of a rising angle only.
+            Equation::SineTheta { frequency, .. } if *frequency < 0.0 => Motion::Jumps,
             Equation::MathFunction(expression) => expression.motion(steady),
             Equation::Atan2 | Equation::Not { .. } | Equation::Logic { .. } if !all => {
                 Motion::Jumps
@@ -560,6 +562,106 @@ impl Control<'_> {
             }
             equation if equation.is_combinational() && all => Motion::Steady,
             _ => Motion::Continuous,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No circuit is known to give an update that the replay cannot repeat, so
+    /// this changes the accepted output or state by one bit after the update.
+    #[test]
+    fn an_update_that_the_replay_cannot_repeat_keeps_the_recorded_values() {
+        let document = Document::from_bytes(
+            br#"{
+            "version":22, "layout":{},
+            "simulation":{"timeStep_s":0.25,"stopTime_s":0.5},
+            "parts":{
+                "ONE":{"type":"constant","parameters":{"value":1}},
+                "PI":{"type":"pi","parameters":{"kp":2,"ki":1,"initialIntegral":0,"min":"-inf","max":"inf"}},
+                "INT":{"type":"integrator","parameters":{"initialValue":0,"min":"-inf","max":"inf"}},
+                "TF":{"type":"transferFunction","parameters":{"expression":"(4*s+1)/s"}},
+                "SUM":{"type":"sum","parameters":{"inputs":"+++","iconShape":"round"}}
+            },
+            "nets":{"one":["ONE.out","PI.in","INT.in","TF.in"],
+                "pi":["PI.out","SUM.in1"],"int":["INT.out","SUM.in2"],"tf":["TF.out","SUM.in3"]}
+        }"#,
+        )
+        .unwrap();
+        let doc = document.numeric();
+        let compiled = Control::compile(doc, &doc.circuit().connections(), &BTreeMap::new());
+        let mut start = compiled.unwrap().unwrap();
+        start.prepare_initial(0.25, &[]).unwrap();
+        let sense = |_, _| unreachable!();
+        let kept = SideSupport::Kept(KeptReason::Unreproduced);
+        let sum = start.output_index("SUM");
+        // Each case names the block and whether its output or its state changes.
+        // The output of an integrator is its state.
+        for (id, output) in [
+            ("", false),
+            ("PI", true),
+            ("PI", false),
+            ("INT", true),
+            ("TF", true),
+            ("TF", false),
+        ] {
+            let mut control = start.clone();
+            let mut sides = Sides::new(&control);
+            sides.before(&control, 0.0, 0.0, true, sense);
+            sides.after(&control, 0.0, sense);
+
+            sides.before(&control, 0.25, 0.0, true, sense);
+            let held = control.values.clone();
+            let mut accept = |time| {
+                let done = control.run_step(&[], time, 0.25, false, &[], None, None, sense);
+                done.unwrap();
+                control.clone()
+            };
+            let accepted = accept(0.25);
+            let mut changed = accepted.clone();
+            let changes = !id.is_empty();
+            if changes {
+                let index = changed.output_index(id);
+                let value = match &mut changed.blocks[index].equation {
+                    _ if output => &mut changed.values[index],
+                    Equation::Pi { state, .. } => state,
+                    Equation::TransferFunction(TransferState::Low(space)) => &mut space.state[0],
+                    _ => unreachable!("a state apart from its output"),
+                };
+                *value = value.next_up();
+            }
+            sides.after(&changed, 0.25, sense);
+            for name in ["PI", "INT", "TF"] {
+                let index = changed.output_index(name);
+                let expected = if name == id {
+                    kept
+                } else {
+                    SideSupport::Evaluated
+                };
+                assert_eq!(sides.support(index), expected, "{name}, {id} {output}");
+            }
+            if changes {
+                // The block and what reads it repeat the recorded values.
+                assert_eq!(sides.support(sum), kept);
+                for index in [changed.output_index(id), sum] {
+                    let read = [0, 1].map(|side| sides.value(side, index));
+                    assert_eq!(read, [held[index], changed.values[index]]);
+                }
+            }
+            let count = (sides.replays.reproduced, sides.replays.mismatched);
+            assert_eq!(
+                count,
+                if changes { (2, 1) } else { (3, 0) },
+                "{id} {output}"
+            );
+
+            // The next update starts from the state that the solver holds.
+            sides.before(&accepted, 0.5, 0.25, true, sense);
+            sides.after(&accept(0.5), 0.5, sense);
+            assert_eq!(sides.support(sum), SideSupport::Evaluated);
+            assert_eq!(sides.replays.reproduced, count.0 + 3);
         }
     }
 }

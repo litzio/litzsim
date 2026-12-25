@@ -964,36 +964,64 @@ fn observed_unlocated_jumps_keep_their_recorded_values() {
     assert_eq!(late.read(1.25, "NEXT_out").1, jump);
 }
 
+/// The angle of a sine, its half and its integral.
+fn angle(frequency: f64, phase: f64, range: &str) -> Observed {
+    observe(&circuit(
+        json!({
+            "GND": {"type": "ground", "parameters": {}},
+            "V": {"type": "sine", "parameters": {
+                "amplitude_V": 1, "frequency_Hz": frequency, "phase_deg": phase,
+                "thetaOutput": range
+            }, "record": {"output": true}},
+            "R": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+            "HALF": block("gain", json!({"gain": 0.5})),
+            "AREA": block("integrator", json!({"initialValue": 0, "min": "-inf", "max": "inf"}))
+        }),
+        json!({
+            "ground": ["GND.ref", "V.n", "R.n"], "supply": ["V.p", "R.p"],
+            "theta": ["V.theta", "HALF.in", "AREA.in"]
+        }),
+    ))
+}
+
 #[test]
 fn observed_angle_steps_where_a_boundary_meets_its_reset() {
-    let circuit = |range: &str| {
-        observe(&circuit(
-            json!({
-                "GND": {"type": "ground", "parameters": {}},
-                "V": {"type": "sine", "parameters": {
-                    "amplitude_V": 1, "frequency_Hz": 1, "phase_deg": 0, "thetaOutput": range
-                }, "record": {"output": true}},
-                "R": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
-                "HALF": block("gain", json!({"gain": 0.5}))
-            }),
-            json!({
-                "ground": ["GND.ref", "V.n", "R.n"], "supply": ["V.p", "R.p"],
-                "theta": ["V.theta", "HALF.in"]
-            }),
-        ))
-    };
     let half = std::f64::consts::PI;
     for (range, reset, expected) in [
         ("zeroToTwoPi", 1.0, [2.0 * half, 0.0]),
         ("minusPiToPi", 0.5, [half, -half]),
     ] {
-        let observed = circuit(range);
+        let observed = angle(1.0, 0.0, range);
         let read = observed.reader(Evaluated);
         assert_eq!(read(reset, "V_theta"), expected);
         assert_eq!(read(reset, "HALF_out"), expected.map(|angle| angle / 2.0));
         assert!(observed.row(reset).pair() && !observed.row(reset + GRID).pair());
         // The waveform keeps the lower bound on both sides, as before.
         assert_eq!(sides(&observed.wave, reset, "V_theta"), [expected[1]; 2]);
+    }
+}
+
+#[test]
+fn observed_angle_of_a_negative_frequency_keeps_its_recorded_values() {
+    // The angle falls and jumps from 0 up to 2π. The solver computes no reset
+    // time for it: 1 s with phase 0, and 0.2 s and 1.2 s with phase 72 degrees.
+    let jump: SideSupport = Kept(KeptReason::UnlocatedJump);
+    for phase in [0.0, 72.0] {
+        let observed = angle(-1.0, phase, "zeroToTwoPi");
+        assert_eq!(observed.trace.rows.len(), 7);
+        for row in &observed.trace.rows {
+            for name in ["V_theta", "HALF_out", "AREA_out"] {
+                let support = observed.read(row.time, name).1;
+                assert_eq!(support, jump, "{name} at {} s, phase {phase}", row.time);
+            }
+        }
+    }
+    // Without a frequency the angle never moves.
+    let still = angle(0.0, 72.0, "zeroToTwoPi");
+    let read = still.reader(Evaluated);
+    for row in &still.trace.rows {
+        assert_eq!(read(row.time, "V_theta"), [std::f64::consts::TAU * 0.2; 2]);
+        assert!(!row.pair());
     }
 }
 
