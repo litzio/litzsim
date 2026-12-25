@@ -61,12 +61,13 @@ fn limited_phase(leg: usize, phase: f64) -> f64 {
 
 /// Cycle starts. While the latched frequency keeps its exact value, a start is
 /// the origin plus a whole number of periods, the product a fixed sampler clock
-/// uses. A new frequency makes the last start the origin and carries the
-/// rounding error of that sum into the next one.
+/// uses. A new frequency makes the last start the origin. The exact rounding
+/// error of adding the elapsed time to the old origin goes into the next sum,
+/// whichever of the two is larger. The product itself is rounded once.
 #[derive(Clone)]
 pub(super) struct CycleClock {
     origin: f64,
-    /// How far `origin` is above the unrounded sum.
+    /// How far `origin` is above the sum it rounds.
     excess: f64,
     /// Infinite, a zero period, before the first cycle.
     frequency: f64,
@@ -83,10 +84,13 @@ impl CycleClock {
         }
     }
 
+    /// The last start and how far it is above the sum it rounds.
     fn last(&self) -> (f64, f64) {
         let elapsed = self.cycles as f64 * self.frequency.recip() - self.excess;
         let start = self.origin + elapsed;
-        (start, (start - self.origin) - elapsed)
+        let added = start - self.origin;
+        let kept = start - added;
+        (start, (kept - self.origin) + (added - elapsed))
     }
 
     /// The end of a cycle at `frequency` that begins at the last start.

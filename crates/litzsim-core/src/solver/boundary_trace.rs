@@ -269,6 +269,22 @@ mod tests {
         }
     }
 
+    /// The elapsed time of the long run is far above the origin it adds to.
+    #[test]
+    fn a_long_run_after_one_cycle_keeps_the_rounding_error() {
+        const RUN: usize = 1_000_000;
+        let exact = Schedule::new(&[&[120_000][..], &vec![85_000; RUN], &[100_300]].concat());
+        let mut clock = CycleClock::new();
+        assert_eq!(clock.advance(120_000.0), exact.start(1));
+        for _ in 1..RUN {
+            clock.advance(85_000.0);
+        }
+        // The nearest f64 to the sum of the rounded products is one step off.
+        let origin = clock.advance(85_000.0);
+        assert_eq!(origin, exact.start(RUN + 1).next_up());
+        assert_eq!(clock.advance(100_300.0), exact.start(RUN + 2));
+    }
+
     const KP: f64 = 0.2;
     const KI: f64 = 500.0;
     const ERROR: f64 = 2.0;
