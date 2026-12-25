@@ -95,7 +95,10 @@ test("subcircuit actions present current block and port state and use paths retu
 test("subcircuit creation refusals tell the user how to correct each name or selection", async () => {
   const buck = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
   const system = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
+  const pfc = await call("inspect", { file: `${root}examples/pfc.litzsim` });
   const cases = [
+    [pfc, ["Tag_vac_1", "Tag_vac_2", "Tag_vac_4"], "Fold", undefined,
+      /^같은 이름의 라벨을 일부만 골라 다음 단자가 연결에서 떨어집니다: (\w+\.\w+(, )?)+\. 같은 이름의 라벨을 모두 함께 고르거나/],
     [buck, ["PI_I"], "1Loop", undefined,
       "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다."],
     [system, ["bus"], "Stage", "CLLC",
@@ -107,7 +110,59 @@ test("subcircuit creation refusals tell the user how to correct each name or sel
       ops: [{ op: "createSubcircuit", ids, name }],
     });
     assert.equal(response.ok, false);
-    assert.equal(subcircuitFailureText(response.error), message);
+    const shown = subcircuitFailureText(response.error);
+    if (message instanceof RegExp) assert.match(shown, message);
+    else assert.equal(shown, message);
+  }
+});
+
+test("common mistakes while drawing are refused with what to fix, by the terminal and block names on the drawing", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-refused-run-"));
+  try {
+    const file = path.join(folder, "buck.litzsim");
+    copyFileSync(`${root}examples/buck.litzsim`, file);
+    const buck = await call("inspect", { file });
+    const load = await apply(buck, [{ op: "createSubcircuit", ids: ["C1", "R1"], name: "Load" }]);
+    const failedRun = async (sheet, ops) => {
+      const { document, revision } = await apply(sheet, ops);
+      let run = await send("start", { file, document, expectedRevision: revision });
+      // The editor shows a refused start as a failed run.
+      if (!run.ok) run = { ...run, state: "failed" };
+      while (["running", "stopping"].includes(run.state)) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        run = await call("status", startRequest({ file, runId: run.runId }));
+      }
+      return editorNotices(null, run)[0].message;
+    };
+    assert.equal(await failedRun(buck, [{ op: "delete", id: "GND" }]),
+      "실행 실패 — 기준 접지가 없습니다. 접지를 놓고 회로의 0 V 기준이 될 곳에 연결하세요.");
+    for (const [sheet, pin] of [[buck, "C1.n"], [load, "X1.output"]]) {
+      assert.equal(await failedRun(sheet, [{ op: "disconnect", pin }]),
+        `실행 실패 — ${pin} 단자가 연결되어 있지 않습니다. 이 단자에 배선을 연결하세요.`);
+    }
+    assert.equal(await failedRun(buck, [{ op: "delete", id: "PWM" }]),
+      "실행 실패 — Q1.g에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.");
+
+    const outer = await apply(load, [{ op: "createSubcircuit", ids: ["X1", "VC"], name: "Outer" }]);
+    const refused = async ({ document, revision }, op, scope) =>
+      (await send("apply", { document, expectedRevision: revision, in: scope, ops: [op] })).error;
+    const removePort = { op: "delete", id: "output" };
+    assert.equal(failureText(await refused(load, removePort, "Load")),
+      "output 포트는 바깥에서 연결되어 있어 지울 수 없습니다. 먼저 이 블록들에서 output 단자의 연결을 끊으세요: X1");
+    assert.match(failureText(await refused(outer, removePort, "Load")), /: Outer\/X1$/);
+    assert.equal(failureText(await refused(outer, { op: "add", type: "subcircuit", definition: "Outer", grid: [-20, -20] }, "Load")),
+      "서브회로가 자기 자신을 포함하게 되어 놓을 수 없습니다. 이 정의를 쓰지 않는 블록을 놓으세요: Load → Outer → Load");
+    // The same reason codes on a variable or a definition do not read as a port or a block.
+    assert.match(failureText(await refused(load, { op: "removeSubcircuit", name: "Load" })), /^operationFailed: Load: /);
+
+    for (const [key, value, message] of [
+      ["timeStep_s", 0, "해석 간격은 0보다 커야 합니다."],
+      ["stopTime_s", 0, "종료 시각은 0보다 커야 합니다."],
+      ["outputStart_s", 10, "기록 시작은 0 이상이고 종료 시각보다 작아야 합니다."],
+      ["outputStep_s", buck.document.simulation.timeStep_s * 1.5, "저장 간격은 해석 간격의 양의 정수배여야 합니다."],
+    ]) assert.equal(expressionProblem(await refused(buck, { op: "setSimulation", key, value })), message);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 

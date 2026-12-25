@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { CORE_STOPPED, failureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
+import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
@@ -382,7 +382,7 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
       </table>
     </div>
     {errors.map(r => <div key={r.caseId} style={danger}>{value(r.requested.x)} · {stages[r.stage]} 실패 · {target.op.key && r.error?.message === target.op.key + " must be positive"
-      ? target.label + " 값은 0보다 커야 합니다." : failureText(r.error)}</div>)}
+      ? target.label + " 값은 0보다 커야 합니다." : runFailureText(r.error)}</div>)}
     {problem && <div role="alert" style={danger}>{failureText(problem)}</div>}
     {slope && rows.map(r => r.slopes.map(s => <div style={between} key={r.caseId}>
       <strong>{value(r.requested.x)}에서 {labels[s.measure]} 기울기</strong>

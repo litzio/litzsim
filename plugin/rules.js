@@ -1,7 +1,7 @@
 import { formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun, RUN_POLL_MS } from "./run-progress.js";
-import { ownEntry } from "./subcircuits.js";
+import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { clockTargetName } from "./clock-inputs.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
@@ -733,8 +733,8 @@ export function sourcePreviewRequest(document, partId) {
 
 /** The text a card shows for a core or Host failure; never empty. */
 export function failureText(failure) {
-  const clock = failure && clockFailureText(failure);
-  if (clock) return clock;
+  const known = failure && (clockFailureText(failure) ?? structureFailureText(failure));
+  if (known) return known;
   const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
   const code = failure?.code !== CORE_STOPPED && failure?.code;
   const diagnostic = [code, failure?.targetId, message].filter(Boolean).join(": ");
@@ -762,11 +762,31 @@ function clockFailureText({ reason, targetId: id, relatedIds = [] }) {
   }
 }
 
+// An edit refused because of how the file's subcircuit definitions use each other.
+// The core gives these reasons to variables too, so the path tells what was refused.
+function structureFailureText({ reason, path, targetId: id, uses = [], chain = [] }) {
+  if (reason === "inUse" && path?.startsWith("/subcircuits/") && path.endsWith(`/parts/${id}`)) {
+    return `${id} 포트는 바깥에서 연결되어 있어 지울 수 없습니다. 먼저 이 블록들에서 ${id} 단자의 연결을 끊으세요: ${uses.map(definitionUseLabel).join(", ")}`;
+  }
+  if (reason === "cycle" && path === `/subcircuits/${id}`) {
+    return `서브회로가 자기 자신을 포함하게 되어 놓을 수 없습니다. 이 정의를 쓰지 않는 블록을 놓으세요: ${chain.join(" → ")}`;
+  }
+  return null;
+}
+
 export function runFailureText(failure, fallback = failureText(failure)) {
   const id = failure.targetId;
   if (!id) return fallback;
   const related = failure.relatedIds ?? [];
+  // The core gives these two no reason. A missing ground has the target "ground", and
+  // only an unconnected terminal of a circuit that passed the edit checks has a terminal as target.
+  if (failure.code === "invalidCircuit" && !failure.reason) {
+    if (id === "ground") return "기준 접지가 없습니다. 접지를 놓고 회로의 0 V 기준이 될 곳에 연결하세요.";
+    if (id.includes(".")) return `${id} 단자가 연결되어 있지 않습니다. 이 단자에 배선을 연결하세요.`;
+  }
   switch (failure.reason) {
+    case "unconnectedSignalInput":
+      return `${related[0] ?? id}에 입력 신호가 없습니다. 이 단자에 신호 출력을 다시 연결하세요.`;
     case "disabledSignalDriver":
       return `${id}의 비활성으로 ${related[0] ?? "연결된 입력"}에 신호를 공급하는 소자가 없습니다.`;
     case "bypassedSignalDriver":
@@ -787,12 +807,14 @@ export function runFailureText(failure, fallback = failureText(failure)) {
 }
 
 export function subcircuitFailureText(failure) {
-  const { reason, targetId: id } = failure;
+  const { reason, targetId: id, relatedIds = [] } = failure;
   switch (reason) {
     case "invalidSubcircuitName":
       return "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다.";
     case "enclosingSubcircuitPort":
       return `${id} 포트는 현재 정의의 연결에 쓰이므로 옮길 수 없습니다. 이 포트를 선택에서 빼고 다시 시도하세요.`;
+    case "subcircuitLabelSplit":
+      return `같은 이름의 라벨을 일부만 골라 다음 단자가 연결에서 떨어집니다: ${relatedIds.join(", ")}. 같은 이름의 라벨을 모두 함께 고르거나 모두 선택에서 빼고 다시 시도하세요.`;
     default: {
       const detail = runFailureText(failure, failure.message ?? "");
       return `서브회로를 만들 수 없습니다. 회로 오류를 확인하고 다시 시도하세요.${detail ? ` (${detail})` : ""}`;
@@ -800,9 +822,18 @@ export function subcircuitFailureText(failure) {
   }
 }
 
+const SIMULATION_PROBLEMS = {
+  timeStep_s: "해석 간격은 0보다 커야 합니다.",
+  stopTime_s: "종료 시각은 0보다 커야 합니다.",
+  outputStart_s: "기록 시작은 0 이상이고 종료 시각보다 작아야 합니다.",
+  outputStep_s: "저장 간격은 해석 간격의 양의 정수배여야 합니다.",
+};
+
 export function expressionProblem(failure) {
   const clock = clockFailureText(failure);
   if (clock) return clock;
+  // A refused circuit setting has its key as target and no reason.
+  if (!failure.reason && Object.hasOwn(SIMULATION_PROBLEMS, failure.targetId)) return SIMULATION_PROBLEMS[failure.targetId];
   if (failure.reason === "inputOperators") {
     return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
   }
