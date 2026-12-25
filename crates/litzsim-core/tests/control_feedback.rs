@@ -1,7 +1,7 @@
 use litzsim_core::{
     circuit::{Document, Operation, apply},
-    solver::{Warning, simulate, simulate_with_warnings},
-    waves::Waveform,
+    solver::{SideTrace, Warning, simulate, simulate_with_sides, simulate_with_warnings},
+    waves::{self, Waveform},
 };
 use serde_json::{Value, json};
 
@@ -626,6 +626,27 @@ fn comparators_that_follow_a_chattering_one_also_warn_once() {
         let mut warned: Vec<_> = warnings.iter().flat_map(|w| &w.part_ids).collect();
         warned.sort();
         assert_eq!(warned, ids);
+
+        // Reading both sides of every time (#532) announces the same warnings
+        // in the same order.
+        let file = std::env::temp_dir().join(format!("litzsim-notices-{}", std::process::id()));
+        let document = document(circuit);
+        let [plain, observed] = [false, true].map(|sides| {
+            let run = |handle: &waves::StreamHandle| {
+                if sides {
+                    simulate_with_sides(&document, &mut SideTrace::default(), |_| false).unwrap();
+                } else {
+                    simulate_with_warnings(&document, |_| false).unwrap();
+                }
+                handle.take_notices()
+            };
+            let (notices, error) = waves::stream_staged(&file, run);
+            assert!(error.is_none());
+            // The file exists only if the rows filled a batch.
+            let _ = std::fs::remove_file(&file);
+            notices
+        });
+        assert_eq!((plain.len(), &plain), (ids.len(), &observed));
     }
 }
 

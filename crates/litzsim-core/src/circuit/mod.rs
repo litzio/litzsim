@@ -30,8 +30,8 @@ pub use edit::{
     check_revision, copy, is_parameter_value, is_simulation_value, is_variable_value,
     operation_schema, preview, preview_in, redo, undo,
 };
-pub(crate) use expression::ScalarEvaluator;
 pub use expression::{Detail as ExpressionDetail, catalog as expression_catalog};
+pub(crate) use expression::{Motion, ScalarEvaluator};
 pub(crate) use facts::{reach::signal_path, timing};
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;

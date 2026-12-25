@@ -812,6 +812,24 @@ pub(crate) struct ScalarProgram {
 
 const INLINE_SCALAR_SLOTS: usize = 32;
 
+/// The functions without a jump or a pole inside their domain. A new function
+/// counts as jumping until it is listed here.
+const CONTINUOUS: &[&str] = &[
+    "sin", "cos", "asin", "acos", "atan", "sinh", "cosh", "tanh", "sqr", "sqrt", "hypot", "exp",
+    "ln", "log10", "abs", "min", "max",
+];
+
+/// What an output does between the times that the solver locates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Motion {
+    /// It keeps its value.
+    Steady,
+    /// It moves without a jump.
+    Continuous,
+    /// It can jump at a time that the solver does not search for.
+    Jumps,
+}
+
 /// Trial and accepted evaluations share the immutable program and own their scratch space.
 #[derive(Clone)]
 pub(crate) struct ScalarEvaluator {
@@ -829,6 +847,47 @@ impl ScalarEvaluator {
         Self {
             program,
             scratch: std::cell::RefCell::new(scratch),
+        }
+    }
+
+    /// How the value moves between located events, when `steady` tells which
+    /// inputs change only at those events.
+    #[inline]
+    pub(crate) fn motion(&self, steady: impl Fn(usize) -> bool) -> Motion {
+        let mut held = vec![false; self.program.scratch_len];
+        let mut previous = &Instruction::Constant(0.0);
+        for (destination, instruction) in &self.program.instructions {
+            let at = *destination;
+            // In postorder the previous instruction is the last operand.
+            let grows = matches!(previous, Instruction::Constant(power) if *power > 0.0);
+            let (arity, continuous) = match *instruction {
+                Instruction::Constant(_) | Instruction::Read(_) => (0, true),
+                Instruction::Negate => (1, true),
+                Instruction::Binary(b'^') => (2, grows),
+                Instruction::Binary(op) => (2, op != b'/' || held[at + 1]),
+                Instruction::Call(function, arity) => (
+                    arity,
+                    match FUNCTIONS[function].names[0] {
+                        "pow" | "pwr" => grows,
+                        name => CONTINUOUS.contains(&name),
+                    },
+                ),
+            };
+            let constant = match *instruction {
+                Instruction::Read(ScalarSlot::Input(index)) => steady(index),
+                Instruction::Read(ScalarSlot::Time) => false,
+                _ => held[at..at + arity].iter().all(|&held| held),
+            };
+            if !constant && !continuous {
+                return Motion::Jumps;
+            }
+            held[at] = constant;
+            previous = instruction;
+        }
+        if held[0] {
+            Motion::Steady
+        } else {
+            Motion::Continuous
         }
     }
 
@@ -931,6 +990,44 @@ mod scalar_tests {
                     pair => panic!("{source}, x={x}: {pair:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn jumps_are_found_in_every_position_of_an_expression() {
+        // x moves between events and c keeps its value.
+        for (source, expected) in [
+            ("c+2", Motion::Steady),
+            ("sign(c)/c", Motion::Steady),
+            ("x+c", Motion::Continuous),
+            ("t", Motion::Continuous),
+            ("min(abs(x), 3)/7", Motion::Continuous),
+            ("x/c", Motion::Continuous),
+            ("c/x", Motion::Jumps),
+            ("1/t", Motion::Jumps),
+            ("x^2+pow(x, 0.5)", Motion::Continuous),
+            ("x^-1", Motion::Jumps),
+            ("2^x", Motion::Jumps),
+            ("pwr(x, c)", Motion::Jumps),
+            ("c*sin(1+sign(x))", Motion::Jumps),
+            ("tan(x)", Motion::Jumps),
+            ("floor(2*t)", Motion::Jumps),
+            ("atan2(c, x)", Motion::Jumps),
+            ("hypot(1, x, ceil(c))", Motion::Continuous),
+        ] {
+            let program = Expression::parse(source, false)
+                .unwrap()
+                .bind(|name| {
+                    Ok(match name {
+                        "x" => ScalarSlot::Input(0),
+                        "c" => ScalarSlot::Input(1),
+                        "t" => ScalarSlot::Time,
+                        _ => unreachable!("test name"),
+                    })
+                })
+                .unwrap();
+            let evaluator = ScalarEvaluator::new(std::sync::Arc::new(program));
+            assert_eq!(evaluator.motion(|input| input == 1), expected, "{source}");
         }
     }
 
