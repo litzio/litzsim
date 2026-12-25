@@ -245,6 +245,8 @@ struct Branches<'a> {
     count: usize,
     build: Value,
     point: OnceLock<Result<solver::BranchPoint<'a>, Value>>,
+    /// Found in the common interval. The solver of a branch does not send them.
+    warnings: Mutex<Vec<solver::Warning>>,
 }
 
 pub(super) fn build_info() -> Result<Value, Value> {
@@ -262,6 +264,7 @@ impl<'a> Branches<'a> {
             count,
             build,
             point: OnceLock::new(),
+            warnings: Mutex::default(),
         })
     }
 
@@ -275,8 +278,13 @@ impl<'a> Branches<'a> {
                 let mut next = Instant::now() + super::FIRST_PROGRESS;
                 // The first run can be pruned while other branches still need the prefix.
                 let prefix = run_path.with_file_name("common");
-                let (point, error) = waves::stream_private(&prefix, |_| {
-                    solver::BranchPoint::solve(&self.common.document, self.common.until, |time| {
+                let (point, error) = waves::stream_private(&prefix, |stream| {
+                    let received = || {
+                        let mut warnings = self.warnings.lock().unwrap();
+                        warnings.extend(super::solver_warnings(stream));
+                        warnings
+                    };
+                    let stop = |time| {
                         if self.progress.stopping() {
                             return true;
                         }
@@ -289,8 +297,13 @@ impl<'a> Branches<'a> {
                             return false;
                         }
                         next = Instant::now() + super::PROGRESS;
-                        self.progress.common_finished(time, &has_pending)
-                    })
+                        self.progress
+                            .common_finished(time, &received(), &has_pending)
+                    };
+                    let document = &self.common.document;
+                    let point = solver::BranchPoint::solve(document, self.common.until, stop);
+                    drop(received());
+                    point
                 });
                 if let Some(error) = error {
                     return Err(io_error(error));
@@ -301,11 +314,23 @@ impl<'a> Branches<'a> {
             .map_err(Clone::clone)
     }
 
+    /// Put the warnings of the solved common interval in the status of a branch.
+    fn report_common_warnings(&self, path: &Path) -> Result<State, Value> {
+        let _control = super::control(path)?;
+        let mut status: super::Status =
+            super::read_json(&path.join(super::STATUS)).map_err(io_error)?;
+        if status.add_warnings(&self.warnings.lock().unwrap()) {
+            super::write_status(path, &status).map_err(io_error)?;
+        }
+        Ok(status.state)
+    }
+
     fn solve(&self, run: &Admitted) -> Result<(), Value> {
-        let point = self.common_point(&run.path, |seen| seen < self.count)?;
-        if super::read_status(&run.path)?.state == State::Stopping {
+        let point = self.common_point(&run.path, |seen| seen < self.count);
+        if self.report_common_warnings(&run.path)? == State::Stopping {
             return Ok(());
         }
+        let point = point?;
         super::stage_simulation(&run.path, &Default::default(), |observe, limits| {
             point.resume(&run.resistances, limits, observe)
         })

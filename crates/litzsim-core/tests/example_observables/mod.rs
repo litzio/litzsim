@@ -1,6 +1,6 @@
 mod obc;
 
-use litzsim_core::{circuit, solver::simulate};
+use litzsim_core::{circuit, solver::simulate_with_warnings};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -53,7 +53,11 @@ fn observe(path: &Path) -> Result<ExampleObservables, String> {
     let document = circuit::open(path)
         .map_err(|error| format!("{error:?}"))?
         .document;
-    let wave = simulate(&document, || false).map_err(|error| format!("{error:?}"))?;
+    let (wave, warnings) =
+        simulate_with_warnings(&document, |_| false).map_err(|error| format!("{error:?}"))?;
+    if let Some(chatter) = warnings.iter().find(|w| w.code == "comparatorChatter") {
+        return Err(chatter.message.clone());
+    }
     let first = wave.rows().next().ok_or("no waveform rows")?;
     let last = wave.rows().next_back().unwrap();
     let stop_time_s = last[0];
