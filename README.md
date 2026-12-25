@@ -26,7 +26,24 @@ C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문�
 
 ## 외부 PC에서 설치하기
 
-LitzSim 화면에는 SDK 0.63.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
+Windows x64와 SDK 0.63.0 이상을 포함한 Litzio가 필요합니다.
+
+### 공식 배포처에서 설치하기
+
+1. Litzio에서 **설정 → 플러그인 → 공식 배포처**를 엽니다.
+2. **LitzSim**의 **설치**를 누르고 **신뢰하고 설치**를 선택합니다.
+3. 작업 막대에서 **LitzSim**을 엽니다. 처음에는 **예제**가 열립니다. 도면이 있는 카드를 눌러 사본을 만들거나 **새 회로…**로 파일을 만듭니다. 기존 회로는 Litzio에서 해당 폴더를 열고 탐색기에서 `.litzsim` 파일을 누르면 편집 탭에서 바로 열립니다.
+
+### Releases의 ZIP으로 설치하기
+
+1. [Releases](https://github.com/litzio/litzsim/releases/latest)에서 `litzsim-<버전>-win32-x64.zip`을 받아 새 폴더에 압축을 풉니다.
+2. Litzio에서 **설정 → 플러그인 → 기타 배포처 → 다른 방식으로 추가 → 로컬 폴더에서 추가…**를 열고, 압축을 푼 폴더를 선택합니다. `litzio-plugin.json`이 바로 들어 있는 폴더입니다.
+3. **설치된 플러그인** 탭에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
+4. 작업 막대에서 **LitzSim**을 엽니다.
+
+### 소스에서 빌드하기
+
+Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
 
 ```powershell
 git clone https://github.com/litzio/litzsim.git
@@ -34,9 +51,7 @@ cd litzsim
 cargo xtask plugin
 ```
 
-1. Litzio에서 **설정 → 플러그인 → 설치된 플러그인 → 다른 방식으로 추가 → 로컬 폴더에서 추가…**를 열고, 명령이 출력한 `target/plugin/litzsim/` 폴더를 선택합니다.
-2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
-3. 작업 막대에서 **LitzSim**을 엽니다. 처음에는 **예제**가 열립니다. 도면이 있는 카드를 눌러 사본을 만들거나 **새 회로…**로 파일을 만듭니다. 기존 회로는 Litzio에서 해당 폴더를 열고 탐색기에서 `.litzsim` 파일을 누르면 편집 탭에서 바로 열립니다.
+명령이 출력한 `target/plugin/litzsim/` 폴더를 [ZIP으로 설치할 때](#releases의-zip으로-설치하기)의 2번부터 같은 순서로 추가합니다.
 
 `cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.63.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
@@ -59,9 +74,18 @@ cargo xtask plugin
 
 ### 업데이트하기
 
-1. 등록할 때 사용한 저장소 폴더에서 `git pull`과 `cargo xtask plugin`을 실행합니다.
-2. Litzio Desktop의 **설정 → 플러그인**에서 **LitzSim 설정**을 열고 **업데이트 확인**을 누릅니다.
-3. 새 내용이 감지되면 **업데이트**를 누릅니다. 작업 막대에서 **LitzSim**을 열어 화면이 표시되는지 확인합니다.
+공식 배포처에서 설치했다면 다음 순서로 업데이트합니다.
+
+1. Litzio에서 **설정 → 플러그인 → 설치된 플러그인**의 **LitzSim 설정**을 열고 **업데이트 확인**을 누릅니다.
+2. 새 버전이 있으면 **업데이트**를 누릅니다.
+
+폴더로 추가했다면 새 폴더를 다시 추가합니다.
+
+1. Releases에서 새 ZIP을 받아 새 폴더에 압축을 풉니다. 소스에서 빌드했다면 저장소 폴더에서 `git pull`과 `cargo xtask plugin`을 실행합니다.
+2. **설치된 플러그인** 탭에서 **LitzSim**을 끕니다. 켜진 상태에서는 새 폴더를 추가할 수 없습니다.
+3. [처음 추가할 때](#releases의-zip으로-설치하기)의 2번부터 같은 순서로 새 폴더를 추가하고 켭니다.
+
+폴더로 추가한 LitzSim에서는 **업데이트**를 누르지 않습니다. 이 단추는 GitHub의 소스 폴더로 설치본을 바꿉니다. 소스 폴더에는 실행 파일 `bin/litzsim.exe`가 없어 예제와 회로가 열리지 않습니다.
 
 ## CLI 빌드와 빠른 시작
 

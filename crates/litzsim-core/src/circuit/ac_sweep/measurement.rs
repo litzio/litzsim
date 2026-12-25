@@ -2,7 +2,7 @@
 //! and later, read-only response changes. No waveform is needed for projection.
 use super::{Limit, Point, response};
 use crate::circuit::{
-    Document,
+    Document, phase_shift,
     step::ac_target::{self, Response, Selection},
 };
 use crate::solver::CommandTrace;
@@ -307,7 +307,8 @@ impl Spectrum {
                     || info
                         .sample_at
                         .as_deref()
-                        .is_some_and(|pin| pin.ends_with(".frequency") || pin.ends_with(".phase"))
+                        .and_then(|pin| pin.rsplit_once('.'))
+                        .is_some_and(|(_, pin)| phase_shift::is_input(pin))
                 {
                     let rms = amp(signal.full) / std::f64::consts::SQRT_2;
                     if signal.residual_rms > 0. && rms > 0. {

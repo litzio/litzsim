@@ -2,7 +2,7 @@ use super::clock_ref;
 use super::connections::{label_name, read_text};
 use super::library::unlimited;
 use super::migration::{OldProducts, ends_at_moved};
-use super::subcircuit::{in_definition, is_port};
+use super::subcircuit::{in_definition, is_port, state_path};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Caption, Circuit, Document, Error, InputList, IntegrationMethod, Mirror, Part, PartState,
@@ -1000,6 +1000,7 @@ fn apply_batch(
                         origins.remove(id.as_str());
                         edits.parts.remove(id);
                         edits.pasted.remove(id);
+                        edits.enabled.remove(id);
                     }
                 })
             }
@@ -1048,6 +1049,7 @@ fn apply_batch(
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
                 edits.pasted.remove(id);
+                edits.enabled.remove(id);
             }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 for place in edits.moved.values_mut() {
@@ -1072,6 +1074,9 @@ fn apply_batch(
                 }
                 if let Some(index) = edits.pasted.remove(id) {
                     edits.pasted.insert(new_id.clone(), index);
+                }
+                if let Some(index) = edits.enabled.remove(id) {
+                    edits.enabled.insert(new_id.clone(), index);
                 }
                 if let Some(parameters) = edits.parts.remove(id) {
                     edits.parts.insert(new_id.clone(), parameters);
@@ -1138,6 +1143,7 @@ fn apply_batch(
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
                 edits.pasted.remove(id);
+                edits.enabled.remove(id);
             }),
             Operation::SetParameter { id, key, .. } => next.0.apply(op).map(|()| {
                 edits
@@ -1145,6 +1151,9 @@ fn apply_batch(
                     .entry(id.clone())
                     .or_default()
                     .insert(key.clone(), index);
+            }),
+            Operation::SetState { id, state: None } => next.0.apply(op).map(|()| {
+                edits.enabled.insert(id.clone(), index);
             }),
             Operation::RenameVariable { name, new_name } => {
                 next.0.rename_variable(name, new_name).map(|()| {
@@ -1425,6 +1434,8 @@ struct EditPaths {
     parts: BTreeMap<String, BTreeMap<String, usize>>,
     variables: BTreeMap<String, usize>,
     pasted: BTreeMap<String, usize>,
+    /// Parts an operation returned to the active state.
+    enabled: BTreeMap<String, usize>,
     /// Blocks whose clock inputs an operation set, or that it added.
     clocks: BTreeMap<String, usize>,
     /// The last import that could replace a definition.
@@ -1533,12 +1544,25 @@ impl EditPaths {
                 };
                 matches.then_some(index)
             });
-        let pasted = error
-            .target_id
-            .as_ref()
-            .and_then(|id| self.pasted.get(id))
-            .copied();
-        match variable_edits.chain(parameter_edits).chain(pasted).max() {
+        // A block's state path marks an error inside its expanded body.
+        let expanded = |id: &String| paths.contains(&state_path(id));
+        let pasted = self
+            .pasted
+            .iter()
+            .filter(|(id, _)| Some(*id) == error.target_id.as_ref() || expanded(id));
+        let enabled = self.enabled.iter().filter(|(id, _)| expanded(id));
+        let placed = pasted.chain(enabled).map(|(_, &index)| index);
+        // A replaced definition breaks a block when no other edit does.
+        let imported = || {
+            let path = error.path.as_deref()?;
+            self.imported.filter(|_| path.starts_with("/subcircuits/"))
+        };
+        match variable_edits
+            .chain(parameter_edits)
+            .chain(placed)
+            .max()
+            .or_else(imported)
+        {
             Some(index) => operation_failed(error, index),
             None => error,
         }

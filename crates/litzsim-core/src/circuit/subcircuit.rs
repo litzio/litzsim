@@ -168,6 +168,35 @@ pub(super) fn in_definition(mut error: Error, name: &str) -> Error {
     error
 }
 
+/// Point an error inside block `id` at the block's parameters it depends on.
+/// Read the definition's formulas, which its numeric body no longer has.
+pub(super) fn blame_block<'a>(
+    mut error: Error,
+    id: &str,
+    name: &str,
+    definition: &Subcircuit,
+    keys: impl Iterator<Item = &'a String>,
+) -> Error {
+    let scope = definition_path(name);
+    let paths = error
+        .path
+        .iter()
+        .chain(&error.related_paths)
+        .filter_map(|path| path.strip_prefix(&scope).map(str::to_owned));
+    let mut source = Document::new().0;
+    source.variables = definition.variables.clone();
+    source.parts = definition.parts.clone();
+    let inputs = source.references().dependencies(paths);
+    for key in keys.filter(|key| inputs.contains(*key)) {
+        error = error.related_path(parameter_path(id, key));
+    }
+    error
+}
+
+pub(super) fn state_path(id: &str) -> String {
+    format!("/parts/{}/state", super::variables::pointer_token(id))
+}
+
 /// Name an error found while expanding a block by the expanded path ID.
 fn in_instance(mut error: Error, path: &str) -> Error {
     match &mut error.target_id {
@@ -344,15 +373,9 @@ impl Circuit {
             }
             .map_err(|error| in_definition(error, name))?;
         }
-        // The defaults can have a different order from a particular instance.
-        // Check after cycle detection, without requiring fully connected nets.
-        if self.subcircuits.values().any(|definition| {
-            definition.parts.values().any(|part| {
-                part.kind.known() == Some(PartKind::TransferFunction)
-                    && part.parameters.contains_key(super::variables::EXPRESSION)
-            })
-        }) {
-            self.validate_instance_transfers("")?;
+        // A draft's block values may still be formulas. The final batch checks them.
+        if !pending_clocks && self.expanded_blocks(false).next().is_some() {
+            self.validate_instances(&Arc::new(self.subcircuits.clone()), "")?;
         }
         Ok(())
     }
@@ -365,45 +388,65 @@ impl Circuit {
         })
     }
 
-    fn validate_instance_transfers(&self, prefix: &str) -> Result<(), Error> {
+    /// Check the bodies a run would expand, whose values can differ from the
+    /// definitions' defaults. Open ports are left to the run.
+    fn validate_instances(
+        &self,
+        definitions: &Arc<BTreeMap<String, Subcircuit>>,
+        prefix: &str,
+    ) -> Result<(), Error> {
         for (id, part) in self.expanded_blocks(false) {
-            let name = part.definition.as_deref().expect("validated block");
             let path = format!("{prefix}{id}");
-            let mut body = self.body(name)?;
-            // v22 checks an inactive transfer's instance parameters only when
-            // flattening for a run. Keep its definition defaults checked above.
-            body.parts.retain(|_, part| {
-                part.kind.known() != Some(PartKind::TransferFunction) || part.state.is_none()
-            });
-            // The numeric projection contains only scalar parameters, including defaults.
-            body.variables.extend(part.parameters.clone());
-            let resolved = body
-                .resolve()
-                .map_err(|error| in_instance(in_definition(error, name), &path));
-            if let Err(mut error) = resolved.and_then(|projection| {
-                let numeric = projection.map_or(body, |(numeric, _)| numeric);
-                numeric.validate_instance_transfers(&format!("{path}/"))
-            }) {
-                // Walk the original formulas, before numeric projection, from
-                // the failing expression or the nested block's affected inputs.
-                let scope = definition_path(name);
-                let paths = error
-                    .path
-                    .iter()
-                    .chain(&error.related_paths)
-                    .filter_map(|path| path.strip_prefix(&scope).map(str::to_owned));
-                let inputs = self.body(name)?.references().dependencies(paths);
-                for key in part.parameters.keys().filter(|key| inputs.contains(*key)) {
-                    let related = parameter_path(id, key);
-                    error = error.related_path(match &self.scope {
-                        Some(scope) => format!("{}{related}", definition_path(&scope.name)),
-                        None => related,
-                    });
-                }
-                return Err(error);
-            }
+            self.instance_body(definitions, id, &path, part)
+                .and_then(|body| body.validate_instances(definitions, &format!("{path}/")))
+                .map_err(|error| {
+                    let name = part.definition.as_deref().expect("validated block");
+                    let keys = part.parameters.keys();
+                    blame_block(
+                        in_definition(error, name),
+                        id,
+                        name,
+                        &definitions[name],
+                        keys,
+                    )
+                    .related_path(state_path(id))
+                })?;
         }
         Ok(())
+    }
+
+    /// The numeric body of block `id` with the block's values, checked like a
+    /// top-level circuit.
+    fn instance_body(
+        &self,
+        definitions: &Arc<BTreeMap<String, Subcircuit>>,
+        id: &str,
+        path: &str,
+        part: &Part,
+    ) -> Result<Self, Error> {
+        let name = part.definition.as_deref().expect("validated block");
+        let definition = &definitions[name];
+        let body = Self {
+            version: FILE_VERSION,
+            variables: instance_variables(id, name, definition, &part.parameters)?,
+            subcircuits: BTreeMap::new(),
+            math_programs: BTreeMap::new(),
+            parts: definition.parts.clone(),
+            nets: definition.nets.clone(),
+            layout: BTreeMap::new(),
+            bends: None,
+            routes: BTreeMap::new(),
+            simulation: self.simulation.clone(),
+            scope: Some(Arc::new(Scope {
+                name: name.into(),
+                definitions: definitions.clone(),
+            })),
+        };
+        let numeric = body
+            .resolve()
+            .map(|projection| projection.map_or(body, |(numeric, _)| numeric))
+            .and_then(|numeric| numeric.validate().map(|()| numeric));
+        numeric.map_err(|error| in_instance(in_definition(error, name), path))
     }
 
     /// Validate a block's definition and parameter names. Values are numbers
@@ -987,30 +1030,7 @@ fn expand(
         let part = circuit.parts.remove(&id).expect("block part");
         circuit.layout.remove(&id);
         let path = format!("{outer}{id}");
-        let name = part.definition.as_deref().expect("validated block");
-        let definition = &definitions[name];
-        let body = Circuit {
-            version: FILE_VERSION,
-            variables: instance_variables(&id, name, definition, &part.parameters)?,
-            subcircuits: BTreeMap::new(),
-            math_programs: BTreeMap::new(),
-            parts: definition.parts.clone(),
-            nets: definition.nets.clone(),
-            layout: BTreeMap::new(),
-            bends: None,
-            routes: BTreeMap::new(),
-            simulation: circuit.simulation.clone(),
-            scope: Some(Arc::new(Scope {
-                name: name.into(),
-                definitions: definitions.clone(),
-            })),
-        };
-        let resolved: Result<Circuit, Error> = (|| {
-            let numeric = body.resolve()?.map_or(body, |(numeric, _)| numeric);
-            numeric.validate()?;
-            Ok(numeric)
-        })();
-        let mut body = resolved.map_err(|error| in_instance(in_definition(error, name), &path))?;
+        let mut body = circuit.instance_body(definitions, &id, &path, &part)?;
         let body_inputs = expand(&mut body, definitions, &format!("{path}/"), expansion)?;
         inline(
             circuit,

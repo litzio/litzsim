@@ -109,4 +109,5 @@ python tools/site/fonts.py --sans PretendardVariable.woff2 --mono jetbrains-mono
 | 편집·값 팝오버·파형·측정·실행 관리 기능 | [사용 안내](../docs/README.md#사용-안내)의 각 문서 |
 | 네 가지 경계, 목표와 첫 시스템 | [제품 목적](../docs/purpose.md) |
 | 설치 순서, SDK 0.63.0, Rust 1.89 | [README](../README.md#외부-pc에서-설치하기) |
+| Releases의 Windows x64 ZIP, 공식 배포처에서 설치 | [배포 절차](../docs/rebuild.md#windows-x64-플러그인-배포), [공식 배포처의 외부 묶음 목록](https://github.com/litzio/plugins/blob/main/catalog-external.txt) |
 | 대조 점의 가로 위치 | 표의 값 `p`(%)에서 `(log10(p) + 4) × 20`% |

@@ -1,5 +1,5 @@
 //! Linked subcircuits: flattening, name scope and scoped edits.
-use litzsim_core::circuit::{Document, Error, Operation, apply, apply_in};
+use litzsim_core::circuit::{Document, Error, Operation, apply, apply_in, copy};
 use litzsim_core::{solver, waves::Waveform};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1797,4 +1797,168 @@ fn transfer_variables_follow_each_nested_instance_without_becoming_overrides() {
         rejected(&source).path.as_deref(),
         Some("/subcircuits/Drive/parts/S1/parameters/Gc")
     );
+}
+
+/// `Drive` uses `Stage` twice. `kb` of X1 reaches only S2.
+fn nested_stage(variables: Value, part: Value) -> Value {
+    let mut source = fixture("nested.litzsim");
+    source["variables"]["k_total"] = json!(1);
+    source["parts"]["X1"]["parameters"] = json!({"kb":"k_total"});
+    source["subcircuits"]["Drive"]["variables"] = json!({"ka":1,"kb":1});
+    source["subcircuits"]["Stage"]["variables"] = variables;
+    source["subcircuits"]["Stage"]["parts"]["G1"] = part;
+    source
+}
+
+#[test]
+fn edits_reject_block_values_that_a_run_would_refuse() {
+    let transfer = json!({"expression":"1/((k*100u*s+1)*(1m*s+1))","initialState":[0,0]});
+    for (kind, parameters, key, value) in [
+        ("transferFunction", transfer, "initialState", 0.0),
+        (
+            "transferFunction",
+            json!({"numerator":[1],"denominator":["k",1]}),
+            "denominator",
+            0.0,
+        ),
+        ("gain", json!({"gain":"1/k"}), "gain", 0.0),
+        ("limiter", json!({"min":"k","max":5}), "min", 9.0),
+        (
+            "resistor",
+            json!({"resistance_ohm":"k"}),
+            "resistance_ohm",
+            -1.0,
+        ),
+    ] {
+        for state in [None, Some("bypassed"), Some("disabled")] {
+            let mut part = json!({"type":kind,"parameters":parameters});
+            if let Some(state) = state {
+                part["state"] = json!(state);
+            }
+            let mut source = nested_stage(json!({"k":1}), part);
+            // The input drives the output directly, so every state leaves a runnable circuit.
+            let stage = &mut source["subcircuits"]["Stage"];
+            stage["nets"] = json!({"a":["in.p","out.p"]});
+            if kind == "resistor" {
+                stage["parts"]["GND"] = json!({"type":"ground","parameters":{}});
+                stage["nets"]["b"] = json!(["G1.p", "G1.n", "GND.ref"]);
+            } else {
+                stage["nets"]["a"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("G1.in"));
+            }
+            let original = document(&source);
+            original.flatten().unwrap();
+            let error = edit(
+                &original,
+                None,
+                json!([
+                    {"op":"setVariable","name":"k_total","value":value},
+                    {"op":"setParameter","id":"X1","key":"ka","value":1}
+                ]),
+            )
+            .unwrap_err();
+            let case = format!("{kind} {state:?} {error:?}");
+            assert_eq!(error.operation, Some(1), "{case}");
+            assert_eq!(error.target_id.as_deref(), Some("X1/S2/G1"), "{case}");
+            let path = format!("/subcircuits/Stage/parts/G1/parameters/{key}");
+            assert_eq!(error.path.as_deref(), Some(path.as_str()), "{case}");
+            // A file written with the same value reports the same place.
+            source["variables"]["k_total"] = json!(value);
+            assert_eq!(rejected(&source).path, error.path, "{case}");
+        }
+    }
+}
+
+#[test]
+fn block_variable_errors_name_the_operation() {
+    let transfer = json!({"type":"transferFunction","parameters":{"expression":"g/(s+1)"}});
+    for formula in ["tf([1],[k,1])", "1/k"] {
+        let mut source = nested_stage(json!({"k":1,"g":formula}), transfer.clone());
+        source["parts"]["X9"] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+        for (scope, target, batch) in [
+            (
+                None,
+                "X9",
+                json!([{"op":"setParameter","id":"X9","key":"k","value":0},
+                       {"op":"setParameter","id":"X1","key":"ka","value":2}]),
+            ),
+            (
+                None,
+                "X1/S2",
+                json!([{"op":"setVariable","name":"k_total","value":0},
+                       {"op":"setParameter","id":"X1","key":"ka","value":2}]),
+            ),
+            (
+                Some("Drive"),
+                "S1",
+                json!([{"op":"setVariable","name":"ka","value":0},
+                       {"op":"setVariable","name":"kb","value":2}]),
+            ),
+        ] {
+            let error = edit(&document(&source), scope, batch).unwrap_err();
+            let case = format!("{formula} {target} {error:?}");
+            assert_eq!(error.operation, Some(1), "{case}");
+            assert_eq!(error.code, "operationFailed", "{case}");
+            assert_eq!(error.target_id.as_deref(), Some(target), "{case}");
+            assert_eq!(
+                error.path.as_deref(),
+                Some("/subcircuits/Stage/variables/g"),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn block_changes_that_expose_bad_values_name_the_operation() {
+    let gain = json!({"type":"gain","parameters":{"gain":"1/k"}});
+    let mut source = nested_stage(json!({"k":1}), gain);
+    let runnable = document(&source);
+    let mut stage = source["subcircuits"]["Stage"].clone();
+    stage["variables"]["k"] = json!(2);
+    stage["parts"]["G1"]["parameters"]["gain"] = json!("1/(k-1)");
+    let error = edit(
+        &runnable,
+        None,
+        json!([
+            {"op":"importSubcircuit","replace":true,"bundle":{"Stage":stage},
+             "source":{"file":"stage.litzsim","definition":"Stage"}},
+            {"op":"setParameter","id":"R1","key":"resistance_ohm","value":2}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.operation, Some(1), "{error:?}");
+    assert_eq!(error.target_id.as_deref(), Some("X1/S1/G1"));
+
+    source["subcircuits"]["Drive"]["parts"]["S2"]["state"] = json!("disabled");
+    source["variables"]["k_total"] = json!(0);
+    let enable = |id| {
+        json!([
+            {"op":"setState","id":id,"state":null},
+            {"op":"setParameter","id":"Rs","key":"resistance_ohm","value":2}
+        ])
+    };
+    let error = edit(&document(&source), Some("Drive"), enable("S2")).unwrap_err();
+    assert_eq!(error.operation, Some(1), "{error:?}");
+    assert_eq!(error.target_id.as_deref(), Some("X1/S2/G1"));
+
+    let drive = &mut source["subcircuits"]["Drive"]["parts"];
+    drive["S2"].as_object_mut().unwrap().remove("state");
+    source["parts"]["X1"]["state"] = json!("disabled");
+    let mut batch = enable("X1");
+    batch[1]["id"] = json!("R1");
+    let error = edit(&document(&source), None, batch).unwrap_err();
+    assert_eq!(error.operation, Some(1), "{error:?}");
+    assert_eq!(error.target_id.as_deref(), Some("X1/S2/G1"));
+
+    let fragment = copy(&runnable, &["X1".into()]).unwrap();
+    let batch = json!([
+        {"op":"paste","fragment":fragment},
+        {"op":"setParameter","id":"R1","key":"resistance_ohm","value":2}
+    ]);
+    let error = edit(&document(&source), None, batch).unwrap_err();
+    assert_eq!(error.operation, Some(1), "{error:?}");
+    assert_eq!(error.target_id.as_deref(), Some("X2/S2/G1"));
 }

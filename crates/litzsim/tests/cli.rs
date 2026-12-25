@@ -5719,6 +5719,69 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
 }
 
 #[test]
+fn ac_sweep_measures_the_phase_a_third_leg_applies() {
+    let folder = TestDirectory::new("third-leg");
+    let file = "third-leg.litzsim";
+    let sweep = |phase: f64, peak: &str| {
+        let constant = |value: f64| json!({"type":"constant","parameters":{"value":value}});
+        let nmos = json!({"type":"nmos","parameters":{"onResistance_ohm":0.001}});
+        // Legs one and three put a 180 V bridge on 10 ohms.
+        let circuit = json!({
+            "version": 31, "layout": {},
+            "simulation": {"timeStep_s": 1e-7, "stopTime_s": 1e-4},
+            "parts": {
+                "V": {"type":"dc","parameters":{"voltage_V":180},"record":{"current":true}},
+                "G": {"type":"ground","parameters":{}},
+                "R": {"type":"resistor","parameters":{"resistance_ohm":10}},
+                "QA": nmos, "QB": nmos, "QE": nmos, "QF": nmos,
+                "F": constant(100_000.), "P2": constant(0.), "P3": constant(phase),
+                "PWM": {"type":"phaseShiftPwm","parameters":{
+                    "deadTime_s":0,"minFrequency_Hz":50_000,"maxFrequency_Hz":200_000,"legs":3}}
+            },
+            "nets": {
+                "p": ["V.p","QA.d","QE.d"], "n": ["V.n","G.ref","QB.s","QF.s"],
+                "a": ["QA.s","QB.d","R.p"], "b": ["QE.s","QF.d","R.n"],
+                "f": ["F.out","PWM.frequency"], "ph2": ["P2.out","PWM.phase"],
+                "ph3": ["P3.out","PWM.phase3"],
+                "gA": ["PWM.gateA","QA.g"], "gB": ["PWM.gateB","QB.g"],
+                "gE": ["PWM.gateE","QE.g"], "gF": ["PWM.gateF","QF.g"]
+            }
+        });
+        std::fs::write(folder.0.join(file), circuit.to_string()).unwrap();
+        let args = [
+            "ac-sweep",
+            file,
+            "--pin",
+            "PWM.phase3",
+            "--output",
+            "V_A",
+            "--peak",
+            peak,
+            "--from-hz",
+            "1000",
+            "--to-hz",
+            "1000",
+        ];
+        let result = folder.run(&args, true);
+        let row = result["rows"][0].clone();
+        assert_eq!(row["sampleAt"], "PWM.phase3");
+        assert_eq!(row["warnings"], json!([]));
+        assert!(row["commandSnr_dB"]["TuneAc1_out"].as_f64().unwrap() > 13.);
+        row
+    };
+    // The source feeds 18 A for phase/180 of each cycle: 0.1 A per degree.
+    // The current into its positive terminal is negative.
+    let row = sweep(90., "2");
+    let gain = 10f64.powf(row["gain_dB"].as_f64().unwrap() / 20.);
+    assert!((gain / 0.1 - 1.).abs() <= 0.01, "{gain} A/deg");
+    assert!(row["phase_deg"].as_f64().unwrap().abs() > 175.);
+    // The leg wraps past 180 degrees, but the accepted command has no jump.
+    let row = sweep(175., "10");
+    let peak = row["referenceAmplitude"].as_f64().unwrap();
+    assert!((peak / 10. - 1.).abs() <= 0.01, "{peak} deg");
+}
+
+#[test]
 fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
     let folder = TestDirectory::new("ac-collision");
     let mut buck: Value =

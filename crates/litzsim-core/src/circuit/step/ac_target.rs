@@ -6,7 +6,7 @@ use super::{
     AnalysisView, Document, Error, Network, number, reaches, refusal, tuning,
     tuning_copy::{InnerLoop, OperatingPoint, Role, pi_clock},
 };
-use crate::circuit::PartKind;
+use crate::circuit::{PartKind, phase_shift::PHASES};
 use crate::{solver, waves::Channel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -237,26 +237,37 @@ impl<'a> Network<'a> {
         } else {
             (drive.as_str(), None)
         };
-        let pins: &[&str] = match parts[sink].kind() {
+        let commands = |pins: &[&'static str]| -> Vec<_> {
+            let moved = |&pin: &&'static str| {
+                let source = self.driver(sink, pin).ok()?;
+                (source == pi || self.signal(pi, source)).then_some((source, pin))
+            };
+            pins.iter().filter_map(moved).collect()
+        };
+        let mut found = commands(match parts[sink].kind() {
             PartKind::Sum => &["in1", "in2"],
             PartKind::Comparator => &["plus", "minus"],
-            PartKind::PhaseShiftPwm => &["frequency", "phase"],
+            PartKind::PhaseShiftPwm => &["frequency", PHASES[0]],
             _ => &["duty"],
-        };
-        let mut commands = pins.iter().filter_map(|pin| {
-            let source = self.driver(sink, pin).ok()?;
-            (source == pi || self.signal(pi, source)).then_some((source, *pin))
         });
-        let Some((cmd, pin)) = commands.next() else {
-            return Err(refusal(pi, "missingCommand", "조작량을 찾지 못했습니다."));
-        };
-        if commands.next().is_some() {
-            return Err(refusal(
-                pi,
-                "ambiguousCommand",
-                "조작량이 여러 개입니다. 신호선을 선택하세요.",
-            ));
+        // The third and later legs count only when the PI moves neither input above,
+        // so they never change or refuse the command of a loop that already has one.
+        if found.is_empty()
+            && let Some(legs) = parts[sink].phase_shift_legs()
+        {
+            found = commands(&PHASES[1..legs - 1]);
         }
+        let (cmd, pin) = match found[..] {
+            [] => return Err(refusal(pi, "missingCommand", "조작량을 찾지 못했습니다.")),
+            [command] => command,
+            _ => {
+                return Err(refusal(
+                    pi,
+                    "ambiguousCommand",
+                    "조작량이 여러 개입니다. 신호선을 선택하세요.",
+                ));
+            }
+        };
         // Stop at the selected command, before the comparator or inner error sum.
         // A second input reachable from the stage without this PI is feedback.
         let feedback_merge = self.links.upstream.iter().find_map(|(&id, inputs)| {

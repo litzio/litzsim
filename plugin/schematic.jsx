@@ -9,9 +9,11 @@ import { SCHEMATIC_FONT } from "./vendor/litzsim-schematic-sans/font.js";
 // These two values are the documented exception to Litzio color tokens.
 const INK = "#000";
 const PAPER = "#fff";
-const ACCENT = "var(--id-color-accent)";
+// The dark theme's accent is a pale color for dark surfaces. Mirroring its lightness gives about the depth
+// of the light accent in the same hue. Light accents are below the mirror point and stay as they are.
+const ACCENT = "oklch(from var(--id-color-accent) min(l, 1.3 - l) c h)";
 const LABEL_PEER = "var(--id-color-highlight-pink-paper)";
-const WARNING = "var(--id-color-warning)";
+const WARNING = "var(--id-color-warning-paper)";
 // A block that a run cut at its limit: a pale tint in the hue of the theme-independent paper token, apart from
 // the orange of warnings and the pink of a selection. Mixing the dark token with white alone turns khaki.
 const LIMITED = "oklch(from var(--id-color-highlight-amber-paper) 0.95 0.11 h)";
@@ -257,7 +259,8 @@ export function Schematic({
     </circle>), [layout.pins, pendingPin]);
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
     viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
-    style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
+    // The browser draws the focus ring of a net label for the light scheme, like the paper under it.
+    style={{ display: "block", background: PAPER, colorScheme: "light", touchAction: "none", userSelect: "none" }}
     onPointerDownCapture={onPointerStart} onPointerDown={onBackgroundDown} onPointerMove={onPointerMove}
     onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClick={onClick}>
     <defs>
@@ -282,7 +285,7 @@ export function Schematic({
       <rect key={symbol.id} data-label-peer={symbol.id} {...boxProps(symbol.bounds, 4)}
         rx={3} fill={LABEL_PEER} fillOpacity={0.3} stroke={LABEL_PEER} strokeOpacity={1} strokeWidth={2} pointerEvents="none" />)}
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
-      <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
+      <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill={ACCENT} fillOpacity={0.05}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
     {diagnosticParts && layout.symbols.filter(symbol => diagnosticParts.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} data-diagnostic-part={symbol.id} {...boxProps(symbol.bounds, 2)}
