@@ -430,14 +430,14 @@
     <section class="install" id="install" aria-labelledby="install-title">
       <div class="wrap">
         <p class="eyebrow">Install</p>
-        <h2 id="install-title">Build from source and<br>register it in Litzio.</h2>
-        <p class="section-lede">On Windows x64, clone the repository, build the plugin, and add the resulting folder to Litzio. The plugin requires <b>Litzio with SDK 0.63.0 or later</b>.</p>
+        <h2 id="install-title">Install it<br>inside Litzio.</h2>
+        <p class="section-lede">Open <b>Settings → Plugins → Official source</b> (설정 → 플러그인 → 공식 배포처), click <b>Install</b> (설치) for <b>LitzSim</b>, and choose <b>Trust and install</b> (신뢰하고 설치). To add the package from Releases or a folder built from source, follow the steps below. The plugin requires Windows x64 and <b>Litzio with SDK 0.63.0 or later</b>.</p>
 
         <div class="install-grid">
           <ol class="steps">
             <li>
-              <b>Build the plugin</b>
-              <p>If Rust is not installed, install <a href="https://rustup.rs/">rustup</a>, then run this in PowerShell.</p>
+              <b>Download the package or build from source</b>
+              <p>Download the Windows x64 ZIP from <a href="https://github.com/litzio/litzsim/releases">Releases</a> and extract it. To build from source, run the commands below in PowerShell. If Rust is not installed, install <a href="https://rustup.rs/">rustup</a> first.</p>
               <div class="code" data-copy>
                 <pre><code>git clone https://github.com/litzio/litzsim.git
 cd litzsim
@@ -446,7 +446,7 @@ cargo xtask plugin</code></pre>
             </li>
             <li>
               <b>Add it to Litzio</b>
-              <p>In <b>Settings → Plugins → Add plugin…</b> (설정 → 플러그인 → 플러그인 추가…), choose the <code>target/plugin/litzsim/</code> folder the command printed.</p>
+              <p>In <b>Settings → Plugins → More ways to add → Add from local folder…</b> (설정 → 플러그인 → 다른 방식으로 추가 → 로컬 폴더에서 추가…), choose the extracted folder or the <code>target/plugin/litzsim/</code> folder the build command printed.</p>
             </li>
             <li>
               <b>Turn it on</b>
@@ -492,7 +492,7 @@ cargo xtask plugin</code></pre>
             <h3>Early development</h3>
             <ul class="ticks">
               <li>The Rust rebuild supports circuit creation and editing in Litzio. You can start and stop simulations and view waveforms from completed runs.</li>
-              <li>Build the current version from source on Windows x64, the tested platform. A packaged release is not yet available.</li>
+              <li>Install LitzSim from the official source in Litzio or from the package on <a href="https://github.com/litzio/litzsim/releases">Releases</a>, or build it from source. Windows x64 is the tested platform.</li>
               <li>Accuracy was compared with the reference tool on the circuits and spans listed above. No speed criterion has been set.</li>
             </ul>
           </div>

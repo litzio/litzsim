@@ -430,14 +430,14 @@
     <section class="install" id="install" aria-labelledby="install-title">
       <div class="wrap">
         <p class="eyebrow">설치</p>
-        <h2 id="install-title">소스에서 빌드해<br>Litzio에 등록합니다.</h2>
-        <p class="section-lede">Windows x64에서 저장소를 복제해 플러그인을 빌드하고, 그 폴더를 Litzio에 추가하세요. 플러그인에는 <b>SDK 0.63.0 이상을 포함한 Litzio</b>가 필요합니다.</p>
+        <h2 id="install-title">Litzio에서<br>바로 설치합니다.</h2>
+        <p class="section-lede"><b>설정 → 플러그인 → 공식 배포처</b>에서 <b>LitzSim</b>의 <b>설치</b>를 누르고 <b>신뢰하고 설치</b>를 고르세요. Releases에서 받은 묶음이나 소스에서 빌드한 폴더는 아래 순서로 추가합니다. Windows x64와 <b>SDK 0.63.0 이상을 포함한 Litzio</b>가 필요합니다.</p>
 
         <div class="install-grid">
           <ol class="steps">
             <li>
-              <b>플러그인 빌드</b>
-              <p>Rust가 없다면 <a href="https://rustup.rs/">rustup</a>을 설치하고 PowerShell에서 실행합니다.</p>
+              <b>묶음을 받거나 빌드하기</b>
+              <p><a href="https://github.com/litzio/litzsim/releases">Releases</a>에서 Windows x64 ZIP을 받아 압축을 풉니다. 소스에서 빌드하려면 아래 명령을 PowerShell에서 실행합니다. Rust가 없다면 <a href="https://rustup.rs/">rustup</a>을 먼저 설치합니다.</p>
               <div class="code" data-copy>
                 <pre><code>git clone https://github.com/litzio/litzsim.git
 cd litzsim
@@ -446,7 +446,7 @@ cargo xtask plugin</code></pre>
             </li>
             <li>
               <b>Litzio에 추가</b>
-              <p><b>설정 → 플러그인 → 플러그인 추가…</b>에서 명령이 출력한 <code>target/plugin/litzsim/</code> 폴더를 고릅니다.</p>
+              <p><b>설정 → 플러그인 → 다른 방식으로 추가 → 로컬 폴더에서 추가…</b>에서 압축을 푼 폴더나 빌드 명령이 출력한 <code>target/plugin/litzsim/</code> 폴더를 고릅니다.</p>
             </li>
             <li>
               <b>켜기</b>
@@ -492,7 +492,7 @@ cargo xtask plugin</code></pre>
             <h3>초기 개발 버전</h3>
             <ul class="ticks">
               <li>Rust로 재구축 중인 LitzSim 플러그인에서 회로를 만들고 편집하거나 실행을 시작·중지하고 완료된 파형을 볼 수 있습니다.</li>
-              <li>현재 설치 방식은 소스 빌드이며, 확인된 환경은 Windows x64입니다. 패키지 릴리스는 아직 없습니다.</li>
+              <li>Litzio의 공식 배포처나 <a href="https://github.com/litzio/litzsim/releases">Releases</a>의 묶음으로 설치하거나 소스에서 빌드할 수 있습니다. 확인된 환경은 Windows x64입니다.</li>
               <li>정확도는 위에 적은 회로와 구간에서 기준 도구와 대조했습니다. 속도 합격선은 정하지 않았습니다.</li>
             </ul>
           </div>
