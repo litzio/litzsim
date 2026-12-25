@@ -970,6 +970,15 @@ test("clock properties show core inheritance and conflicts, and an override repl
 
   const single = await open("buck-voltage-loop");
   assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0°");
+
+  const feedback = "현재: 매 해석 스텝 · 되먹임 고리 안에서 예측한 뒤 한 번 수정";
+  const oscillator = await open("integrator-oscillator");
+  assert.equal(inheritedClockText(property(oscillator, "Velocity").inherited), feedback);
+  const pll = await open("sogi-pll");
+  for (const id of ["V1", "V2", "PIB", "TH"]) assert.equal(inheritedClockText(property(pll, id).inherited), feedback, id);
+  // An open input inside the loop still asks for the wiring.
+  const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
+  assert.equal(inheritedClockText(property(cut, "V1").inherited), "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.");
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {

@@ -699,6 +699,7 @@ function clockDescription(clock) {
 export function inheritedClockText(inherited) {
   switch (inherited.state) {
     case "continuous": return "현재: 매 해석 스텝";
+    case "feedback": return "현재: 매 해석 스텝 · 되먹임 고리 안에서 예측한 뒤 한 번 수정";
     case "sampled": return `현재: ${clockDescription(inherited.clock)}`;
     case "conflict":
       return `${inherited.clocks.map(clockDescription).join(" / ")} · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.`;

@@ -4,8 +4,8 @@ use super::limits::{self, LimitedQuantity, Side};
 use super::phase_shift_pwm;
 use super::same_clock_time;
 use crate::circuit::timing::{
-    DigitalSettings, Schedule, TickClock, evaluation_order, immediate_inputs, resolve_timing,
-    schedule,
+    DigitalSettings, Schedule, TickClock, cut_feedback_inputs, evaluation_order,
+    feedback_components, immediate_inputs, resolve_timing, schedule,
 };
 use crate::circuit::{
     Document, Error, MAX_TRANSFER_ORDER, PHASE_SHIFT_GATES, Part, PartKind, PinKind,
@@ -3675,48 +3675,28 @@ fn feedback_order(
     graph: &[(&str, &[usize])],
     blocks: &[Block<'_>],
 ) -> Result<FeedbackOrder, Error> {
-    let mut component_of = vec![None; graph.len()];
     // Preserve the original order for circuits without control-graph cycles.
-    if let Ok(order) = evaluation_order(graph, true) {
+    if let Ok(order) = evaluation_order(graph) {
         return Ok(FeedbackOrder {
             blocks: order,
             components: Vec::new(),
-            component_of,
+            component_of: vec![None; graph.len()],
         });
     }
 
-    let components = strongly_connected_components(graph);
-    for (component, members) in components.iter().enumerate() {
-        if members.len() > 1 || graph[members[0]].1.contains(&members[0]) {
-            for &member in members {
-                component_of[member] = Some(component);
-            }
-        }
-    }
+    let (components, mut component_of) = feedback_components(graph);
     // Cut only incoming edges within a component at a non-feedthrough state.
     // Running the same cycle check again keeps the diagnostic for every
     // remaining algebraic cycle, even inside a larger component with state.
-    let cut_inputs: Vec<Vec<_>> = graph
-        .iter()
-        .enumerate()
-        .map(|(i, &(_, inputs))| {
-            inputs
-                .iter()
-                .copied()
-                .filter(|&driver| {
-                    !blocks[i].equation.breaks_feedback()
-                        || component_of[i].is_none()
-                        || component_of[driver] != component_of[i]
-                })
-                .collect()
-        })
-        .collect();
+    let cut_inputs = cut_feedback_inputs(graph, &component_of, |index| {
+        blocks[index].equation.breaks_feedback()
+    });
     let cut_graph: Vec<_> = graph
         .iter()
         .zip(&cut_inputs)
         .map(|(&(id, _), inputs)| (id, inputs.as_slice()))
         .collect();
-    let cut_order = evaluation_order(&cut_graph, true)?;
+    let cut_order = evaluation_order(&cut_graph)?;
     let mut ordered = vec![Vec::new(); components.len()];
     let mut groups = Vec::new();
     for (component, members) in components.iter().enumerate() {
@@ -3762,56 +3742,6 @@ fn feedback_order(
         components: groups,
         component_of,
     })
-}
-
-/// Iterative Kosaraju traversal, with drivers' components before consumers.
-fn strongly_connected_components(graph: &[(&str, &[usize])]) -> Vec<Vec<usize>> {
-    let mut consumers = vec![Vec::new(); graph.len()];
-    let mut visited = vec![false; graph.len()];
-    let mut finish = Vec::with_capacity(graph.len());
-    for (index, &(_, inputs)) in graph.iter().enumerate() {
-        for &driver in inputs {
-            consumers[driver].push(index);
-        }
-        if visited[index] {
-            continue;
-        }
-        visited[index] = true;
-        let mut stack = vec![(index, inputs.iter())];
-        while let Some((node, inputs)) = stack.last_mut() {
-            if let Some(&driver) = inputs.next() {
-                if !visited[driver] {
-                    visited[driver] = true;
-                    stack.push((driver, graph[driver].1.iter()));
-                }
-            } else {
-                finish.push(*node);
-                stack.pop();
-            }
-        }
-    }
-    visited.fill(false);
-    let mut components = Vec::new();
-    for index in finish.into_iter().rev() {
-        if visited[index] {
-            continue;
-        }
-        let mut members = Vec::new();
-        let mut pending = vec![index];
-        visited[index] = true;
-        while let Some(node) = pending.pop() {
-            members.push(node);
-            for &consumer in &consumers[node] {
-                if !visited[consumer] {
-                    visited[consumer] = true;
-                    pending.push(consumer);
-                }
-            }
-        }
-        components.push(members);
-    }
-    components.reverse();
-    components
 }
 
 #[cfg(test)]

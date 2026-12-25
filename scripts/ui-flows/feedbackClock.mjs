@@ -1,0 +1,46 @@
+import { join } from "node:path";
+import { button, start } from "../ui-actions.mjs";
+
+export const feature = "되먹임 고리 안 블록의 갱신 시점 안내";
+export const expected = "두 적분기 진동자와 SOGI-PLL의 적분기·PI는 고리 안의 갱신 방식을 보이고, 고리의 입력을 끊으면 신호 연결을 확인하라고 안내하며, 되돌리면 갱신 방식이 돌아온다";
+export const files = ["plugin/properties.jsx", "plugin/rules.js"];
+
+const FEEDBACK = "현재: 매 해석 스텝 · 되먹임 고리 안에서 예측한 뒤 한 번 수정";
+const CHECK_WIRING = "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
+
+export async function run(page, work, log, expect, evidence) {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  function sheet(name) {
+    const circuit = page.getByRole("tabpanel", { name: new RegExp(`^${name}\\.litzsim(?:,|$)`) });
+    const part = id => circuit.locator(`[data-part="${id}"]`);
+    async function shows(id, text, capture) {
+      await part(id).click();
+      await expect(circuit.getByText(text, { exact: true }), `${name} ${id}`).toBeVisible();
+      await expect(circuit.getByText(text === FEEDBACK ? CHECK_WIRING : FEEDBACK, { exact: true })).toHaveCount(0);
+      await page.screenshot({ path: join(evidence, capture + ".png") });
+    }
+    return { circuit, part, shows };
+  }
+
+  await start(page, work, "두 적분기로 만든 조화 진동자 사본 만들기");
+  const oscillator = sheet("integrator-oscillator");
+  await button(oscillator.circuit, "전체 보기").click();
+  await oscillator.shows("Velocity", FEEDBACK, "oscillator-velocity");
+  await oscillator.shows("Position", FEEDBACK, "oscillator-position");
+
+  await button(oscillator.circuit, "예제…").click();
+  await button(page, "단상 SOGI-PLL의 위상 추적 사본 만들기").click();
+  await button(page.getByRole("dialog"), "만들기").click();
+  const pll = sheet("sogi-pll");
+  await button(pll.circuit, "전체 보기").click();
+  await pll.shows("V1", FEEDBACK, "pll-integrator");
+  await pll.shows("PIB", FEEDBACK, "pll-pi");
+  // Without the sensor the loop's error block has an open input.
+  await pll.part("U").click();
+  await page.keyboard.press("Delete");
+  await expect(pll.part("U")).toHaveCount(0);
+  await pll.shows("V1", CHECK_WIRING, "pll-open-input");
+  await button(pll.circuit, "되돌리기").click();
+  await expect(pll.part("U")).toHaveCount(1);
+  await pll.shows("V1", FEEDBACK, "pll-restored");
+}

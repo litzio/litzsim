@@ -1,4 +1,8 @@
-use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
+use litzsim_core::{
+    circuit::{Document, Operation, apply},
+    solver::simulate,
+    waves::Waveform,
+};
 use serde_json::{Value, json};
 
 fn document(value: &Value) -> Document {
@@ -135,6 +139,81 @@ fn clocked_and_switching_blocks_in_a_continuous_component_are_rejected() {
             .contains("at Acceleration does not support switching"),
         "{error:?}"
     );
+}
+
+/// The clock hint names the loop exactly when the solver runs it as one.
+#[test]
+fn clock_hints_report_feedback_only_for_loops_the_solver_runs() {
+    let state = |value: &Value, id: &str| {
+        let sheet = document(value);
+        let drawing = serde_json::to_value(litzsim_core::layout::layout(&sheet).unwrap()).unwrap();
+        drawing["inheritedClocks"][id]["state"].clone()
+    };
+    let integrator =
+        json!({"type": "integrator", "parameters": {"initialValue": 0, "min": -10, "max": 10}});
+    let pi = json!({"type": "pi", "parameters": {"kp": 1, "ki": 1, "initialIntegral": 0, "min": -10, "max": 10}});
+    let clock = json!({"mode": "fixed", "frequency_Hz": 100.0, "phase_deg": 0.0});
+
+    // A PI joins the loop when another block holds its state. "After" only reads the loop.
+    let mut running = first_order(integrator.clone());
+    running["parts"]["Drive"] = pi.clone();
+    running["parts"]["After"] = integrator.clone();
+    running["nets"]["rate"] = json!(["Error.out", "Drive.in"]);
+    running["nets"]["drive"] = json!(["Drive.out", "State.in"]);
+    running["nets"]["feedback"] = json!(["State.out", "Error.in2", "After.in"]);
+    simulate(&document(&running), || false).unwrap();
+    assert_eq!(state(&running, "State"), "feedback");
+    assert_eq!(state(&running, "Drive"), "feedback");
+    assert_eq!(state(&running, "After"), "continuous");
+
+    // Inside a definition the loop takes its reference from a port.
+    let source = document(&running);
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op": "createSubcircuit", "ids": ["Error", "Drive", "State"], "name": "Loop"}
+    ]))
+    .unwrap();
+    let folded = apply(&source, &source.revision(), &ops).unwrap().document;
+    let body = folded.scoped("Loop").unwrap();
+    let drawing = serde_json::to_value(litzsim_core::layout::layout(&body).unwrap()).unwrap();
+    assert_eq!(drawing["inheritedClocks"]["State"]["state"], "feedback");
+
+    let mut held = running.clone();
+    held["parts"]["State"] =
+        json!({"type": "transferFunction", "parameters": {"expression": "1/(s+1)"}});
+    simulate(&document(&held), || false).unwrap();
+    assert_eq!(state(&held, "Drive"), "feedback");
+
+    let mut direct = running.clone();
+    direct["parts"]["State"] =
+        json!({"type": "transferFunction", "parameters": {"expression": "(s+2)/(s+1)"}});
+    let mut clocked_input = running.clone();
+    clocked_input["parts"]["Reference"] = json!({"type": "step", "parameters": {
+        "before": 0, "after": 1, "stepTime_s": 1, "sampleClock": clock
+    }});
+    let mut clocked_member = running.clone();
+    clocked_member["parts"]["State"]["parameters"]["sampleClock"] = clock;
+    let mut open = running.clone();
+    open["nets"].as_object_mut().unwrap().remove("reference");
+    let mut disabled = running.clone();
+    disabled["version"] = json!(31);
+    disabled["parts"]["State"]["state"] = json!("disabled");
+    let mut switching = running.clone();
+    switching["parts"]["Error"] = json!({"type": "comparator", "parameters": {}});
+    switching["nets"]["reference"] = json!(["Reference.out", "Error.plus", "TF.in"]);
+    switching["nets"]["feedback"] = json!(["State.out", "Error.minus", "After.in"]);
+    for (name, refused, reason) in [
+        ("direct", direct, "Algebraic loop"),
+        ("clocked input", clocked_input, "requires unclocked"),
+        ("clocked member", clocked_member, "requires unclocked"),
+        ("open", open, "Unconnected signal input"),
+        ("disabled", disabled, "without a signal driver"),
+        ("switching", switching, "does not support switching"),
+    ] {
+        let error = simulate(&document(&refused), || false).unwrap_err();
+        assert!(error.message.contains(reason), "{name}: {error:?}");
+        assert_eq!(state(&refused, "Drive"), Value::Null, "{name}");
+        assert_eq!(state(&refused, "After"), Value::Null, "{name}");
+    }
 }
 
 #[test]
