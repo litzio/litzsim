@@ -3317,6 +3317,29 @@ impl<'a> Control<'a> {
             .collect()
     }
 
+    /// The blocks whose values reach `outputs` in the first electrical
+    /// solution. A deferred block has no value yet. A state, a held output or
+    /// a clock with a later tick does not pass its input on at zero. Call it
+    /// before the blocks are prepared, which advances the clocks.
+    pub(super) fn read_at_zero(&self, outputs: impl Iterator<Item = usize>) -> Vec<bool> {
+        let mut read = vec![false; self.blocks.len()];
+        let mut pending: Vec<_> = outputs.collect();
+        while let Some(index) = pending.pop() {
+            let block = &self.blocks[index];
+            if block.deferred || std::mem::replace(&mut read[index], true) {
+                continue;
+            }
+            let passes = match &block.clock {
+                Some(clock) => same_clock_time(clock.next(), 0.0),
+                None => !block.held && !block.equation.breaks_feedback(),
+            };
+            if passes {
+                pending.extend(&block.inputs);
+            }
+        }
+        read
+    }
+
     /// Only inspect committed values. A zero output alone cannot distinguish
     /// a legitimate zero from an aborted formula.
     pub(super) fn division_warning(

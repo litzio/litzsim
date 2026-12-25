@@ -151,8 +151,21 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         let end = self.step.min(self.stop);
         let mut first = self.state.clone();
         let pending = first.prepare(&self.sampled, end, |_, _| {})?;
-        if let Some(c) = &mut self.state.graph {
-            c.apply_initial_states();
+        let mut read = Vec::new();
+        if let (Some(c), Some(state)) = (&first.graph, &mut self.state.graph) {
+            read = state.read_at_zero(devices.iter().filter_map(|d| match d.kind {
+                Kind::SignalSource { input, .. } => Some(input),
+                Kind::Resistance { input, .. } => {
+                    input.filter(|&input| c.resistance(d.id, input, 0.).is_ok())
+                }
+                Kind::Nmos(Drive { gate, .. }) => match gate {
+                    Gate::Clock(clock) => Some(first.clocks[clock].output),
+                    Gate::Comparator { output, .. } => Some(output),
+                    Gate::Digital { .. } => None,
+                },
+                _ => None,
+            }));
+            state.apply_initial_states();
         }
         let command = &mut self.command;
         self.pending = self.state.prepare(&self.sampled, end, |id, duty| {
@@ -167,6 +180,18 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             }
             update_resistances(devices, &self.resistors, c, 0., true, |_| {})?;
             hold_unknown_inverted_gates(devices, c, &pending);
+            // The update at zero reports the divisions in `state`. Report here
+            // what only the first solution read, once for each block.
+            let warnings = &mut self.state.division_warnings;
+            self.state.unchecked_divisions.retain(|&index| {
+                let warning = c
+                    .division_warning(index, 0., self.step)
+                    .filter(|_| read[index])
+                    .filter(|_| state.division_warning(index, 0., self.step).is_none());
+                let checked = warning.is_some();
+                warnings.extend(warning);
+                !checked
+            });
         }
         update_drives(devices, &first.clocks, Sample::step(0., 0.), |_| {});
         Ok(first.graph)

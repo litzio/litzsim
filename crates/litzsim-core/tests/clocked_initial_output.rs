@@ -1,7 +1,7 @@
 //! What a PI or an integrator on a clock gives before its first tick.
 
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::simulate;
+use litzsim_core::solver::{simulate, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -388,6 +388,226 @@ fn a_constant_power_load_starts_without_a_command() {
             1.0
         };
         assert!((current / (0.5 * share) - 1.0).abs() < 1e-2, "{current}");
+    }
+}
+
+/// `X` divides 5 by a held 10. Its clock ticks at 5 us, so the first solution
+/// still divides by zero. That is reported once if the solution read `X`, even
+/// though every later reader and the record of `X` see 0.5.
+#[test]
+fn a_division_by_zero_in_the_first_solution_is_reported() {
+    let late = |mut block: Value| {
+        block["parameters"]["sampleClock"] = sampler(180.0)["parameters"]["soc"].clone();
+        block
+    };
+    let hold = |initial: f64| {
+        json!({"type": "pi", "parameters": {
+            "kp": 0, "ki": 0, "min": 0, "max": 20, "initialIntegral": initial
+        }})
+    };
+    let integrator = json!({"type": "integrator", "parameters": {
+        "min": 0, "max": 20, "initialValue": 10
+    }});
+    let divide = json!({"type": "multiply", "record": {"output": true}, "parameters": {
+        "inputs": "*/", "iconShape": "rectangular"
+    }});
+    let formula = json!({"type": "mathFunction", "record": {"output": true}, "parameters": {
+        "inputCount": 2, "expression": "x1/x2"
+    }});
+    let source = json!({"Y": {"type": "signalCurrent", "parameters": {}}});
+    let direct = json!({"x": ["X.out", "Y.in"]});
+    let gate = |name: &str, block: Value, second: Option<Value>| {
+        let mut parts = json!({"Q": {"type": "nmos", "parameters": {"onResistance_ohm": 1}}});
+        parts["W"] = block;
+        let mut nets = json!({"x": ["X.out", name], "w": ["W.out", "Q.g"]});
+        if let Some(second) = second {
+            parts["T"] = second;
+            nets["t"] = json!(["T.out", "W.minus"]);
+        }
+        (parts, nets)
+    };
+    let through = |block: Value| {
+        let mut parts = source.clone();
+        parts["Z"] = block;
+        (
+            parts,
+            json!({"x": ["X.out", "Z.in"], "z": ["Z.out", "Y.in"]}),
+        )
+    };
+    let (duty, duty_nets) = gate(
+        "W.duty",
+        json!({"type": "dutyPwm", "parameters": {"frequency_Hz": 100_000}}),
+        None,
+    );
+    let (compare, compare_nets) = gate(
+        "W.plus",
+        json!({"type": "comparator", "parameters": {}}),
+        Some(constant(1.0)),
+    );
+    let (slow, slow_nets) = through(late(hold(0.0)));
+    let (state, state_nets) = through(transfer("1000/(s+1000)", &[1e-2]));
+    let huge = 10.0 - 5e8;
+    for (name, held, divider, sampled, parts, nets, first, reports) in [
+        (
+            "a PI",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &source,
+            &direct,
+            huge,
+            1,
+        ),
+        (
+            "an integrator",
+            late(integrator.clone()),
+            &divide,
+            false,
+            &source,
+            &direct,
+            huge,
+            1,
+        ),
+        (
+            "a formula",
+            late(hold(10.0)),
+            &formula,
+            false,
+            &source,
+            &direct,
+            10.0,
+            1,
+        ),
+        // The denominator is zero after the first solution too.
+        (
+            "a zero state",
+            late(hold(0.0)),
+            &divide,
+            false,
+            &source,
+            &direct,
+            huge,
+            1,
+        ),
+        // The command waits for a sampler, so the source is at zero.
+        (
+            "a sampler",
+            hold(10.0),
+            &divide,
+            true,
+            &source,
+            &direct,
+            10.0,
+            0,
+        ),
+        // The first solution reads the state of `Z` and not `X`.
+        (
+            "a later clock",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &slow,
+            &slow_nets,
+            10.0,
+            0,
+        ),
+        (
+            "a state",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &state,
+            &state_nets,
+            0.0,
+            0,
+        ),
+        (
+            "a duty",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &duty,
+            &duty_nets,
+            5.0,
+            1,
+        ),
+        (
+            "a comparator",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &compare,
+            &compare_nets,
+            5.0,
+            1,
+        ),
+        (
+            "a resistance",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &json!({"R": {"type": "variableResistor", "parameters": {}}}),
+            &json!({"x": ["X.out", "R.r"]}),
+            10.0,
+            1,
+        ),
+        (
+            "only the record",
+            late(hold(10.0)),
+            &divide,
+            false,
+            &json!({}),
+            &json!({}),
+            10.0,
+            0,
+        ),
+    ] {
+        let mut circuit = circuit(
+            json!({
+                "GND": {"type": "ground", "parameters": {}},
+                "V": {"type": "dc", "parameters": {"voltage_V": 10}},
+                "RS": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+                "M": {"type": "voltageSensor", "parameters": {"gain": 1}}, "SM": sampler(0.0),
+                "E": constant(0.0), "B": constant(5.0), "K": held, "X": divider
+            }),
+            json!({
+                "v": ["V.p", "RS.p"], "m": ["M.out", "SM.in"],
+                "b": ["B.out", "X.in1"], "k": ["K.out", "X.in2"], "e": ["E.out", "K.in"]
+            }),
+            2e-6,
+        );
+        if sampled {
+            circuit["parts"]["S"] = sampler(180.0);
+            circuit["nets"]["e"] = json!(["E.out", "S.in"]);
+            circuit["nets"]["s"] = json!(["S.out", "K.in"]);
+        }
+        let all = circuit["parts"].as_object_mut().unwrap();
+        all.extend(parts.as_object().unwrap().clone());
+        let (mut node, mut ground) = (vec!["RS.n", "M.p"], vec!["GND.ref", "V.n", "M.n"]);
+        for (part, pins) in [
+            ("Y", ["Y.p", "Y.n"]),
+            ("Q", ["Q.d", "Q.s"]),
+            ("R", ["R.p", "R.n"]),
+        ] {
+            if all.contains_key(part) {
+                node.push(pins[0]);
+                ground.push(pins[1]);
+            }
+        }
+        let all = circuit["nets"].as_object_mut().unwrap();
+        all.extend(nets.as_object().unwrap().clone());
+        all.insert("node".into(), json!(node));
+        all.insert("gnd".into(), json!(ground));
+        let document = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
+        let (wave, warnings) = simulate_with_warnings(&document, |_| false).unwrap();
+        let sample = wave.rows().next().unwrap()[column(&wave, "SM_out")];
+        assert!((sample - first).abs() < 1e-6, "{name}: {sample}");
+        assert_eq!(warnings.len(), reports, "{name}: {warnings:?}");
+        for warning in warnings {
+            assert_eq!(warning.code, "divisionByZero");
+            assert_eq!(warning.part_ids, ["X"]);
+            assert!(warning.message.contains(" at 0 s"), "{}", warning.message);
+        }
     }
 }
 
