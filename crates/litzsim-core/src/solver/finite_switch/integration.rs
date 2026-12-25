@@ -442,6 +442,7 @@ impl<'a> Integration<'a> {
         time: f64,
         endpoint: &Endpoint,
         recorder: &mut Recorder,
+        observer: &mut impl Observer<'a>,
     ) -> Result<(), Error> {
         let controls = &mut updates.state;
         let Some(control) = &mut controls.graph else {
@@ -550,6 +551,13 @@ impl<'a> Integration<'a> {
             }
             let limits = recorder.observer(next);
             let read = read_for_devices(devices, &rows.x);
+            let at = Reading {
+                devices,
+                x: &rows.x,
+                control: Some(&*control),
+                time: next,
+            };
+            observer.before(at, control_time, false);
             if limits.left() {
                 recorder.push_row(devices, Some(control), next, &rows.x)?;
             }
@@ -607,6 +615,13 @@ impl<'a> Integration<'a> {
             if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
                 recorder.push_row(devices, Some(control), next, &rows.x)?;
             }
+            let at = Reading {
+                devices,
+                x: &rows.x,
+                control: Some(&*control),
+                time: next,
+            };
+            observer.after(at, limits, false);
             if last {
                 return Ok(());
             }

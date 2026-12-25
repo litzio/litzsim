@@ -4,6 +4,7 @@ mod control_update;
 mod events;
 mod integration;
 mod recording;
+pub(super) mod sides;
 use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};
@@ -11,6 +12,7 @@ use events::{Events, Interval};
 use integration::Integration;
 use limits::Limits;
 use recording::Recorder;
+use sides::{Observer, Reading};
 use std::collections::BTreeSet;
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
@@ -1408,7 +1410,7 @@ impl<'a> BranchPoint<'a> {
     ) -> Result<Self, Error> {
         let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
-        let (state, wave) = advance(state, None, Some(tick), None, &mut None, stop)?;
+        let (state, wave) = advance(state, None, Some(tick), None, &mut None, &mut (), stop)?;
         let before = source_paths(&state.electrical.devices, state.integration.applied_s);
         Ok(Self {
             state: std::sync::Mutex::new(state),
@@ -1430,6 +1432,7 @@ impl<'a> BranchPoint<'a> {
             None,
             None,
             limits,
+            &mut (),
             stop,
         )?);
         for warning in self.before.iter().rev() {
@@ -1473,11 +1476,12 @@ pub(crate) fn branch_tick(
     Ok(tick)
 }
 
-pub(super) fn simulate(
-    document: &Document,
+pub(super) fn simulate<'a>(
+    document: &'a Document,
     injection: Option<AcInjection<'_>>,
     command: Option<&mut CommandTrace<'_>>,
     limits: &mut Option<LimitReport>,
+    observer: &mut impl Observer<'a>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
     let mut state = initial(document, injection)?;
@@ -1486,7 +1490,7 @@ pub(super) fn simulate(
     {
         c.watch_command(reader, tone.block_id);
     }
-    advance(state, None, None, command, limits, should_stop).map(finish)
+    advance(state, None, None, command, limits, observer, should_stop).map(finish)
 }
 
 fn initial<'a>(
@@ -1567,6 +1571,7 @@ fn advance<'a>(
     until: Option<u64>,
     command: Option<&mut CommandTrace<'_>>,
     report: &mut Option<LimitReport>,
+    observer: &mut impl Observer<'a>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
     let (prefix, mut changes) = resume.unzip();
@@ -1605,6 +1610,16 @@ fn advance<'a>(
         let grid = events.next_grid(&integration, divisions);
         let limits =
             recorder.boundary(time, events.tick, events.on_grid, boundary.updates_drives());
+        // A restart expiry changes no output and has no row.
+        if boundary.updates_drives() {
+            let at = Reading {
+                devices: &electrical.devices,
+                x: &electrical.x,
+                control: updates.state.graph.as_ref(),
+                time,
+            };
+            observer.before(at, updates.state.control_time, boundary.closes());
+        }
         if limits.left() {
             recorder.push_row(
                 &electrical.devices,
@@ -1636,6 +1651,15 @@ fn advance<'a>(
                 &electrical.x,
             )?;
         }
+        if boundary.updates_drives() {
+            let at = Reading {
+                devices: &electrical.devices,
+                x: &electrical.x,
+                control: updates.state.graph.as_ref(),
+                time,
+            };
+            observer.after(at, limits, switching);
+        }
         if events.finish_boundary(settings.stop_time_s) {
             break;
         }
@@ -1643,7 +1667,14 @@ fn advance<'a>(
         let target = solver.prepare_interval(&mut electrical, time, &interval)?;
         let endpoint = solver.trial(&electrical, &updates, time, &interval, target)?;
         if updates.observing {
-            solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
+            solver.observe_interval(
+                &electrical,
+                &mut updates,
+                time,
+                &endpoint,
+                &mut recorder,
+                observer,
+            )?;
         }
         solver.accept(&mut electrical, &mut events, grid, endpoint);
     }
@@ -1856,7 +1887,8 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) = simulate(&circuit, None, None, &mut None, |_| false).unwrap();
+        let (wave, warnings, _) =
+            simulate(&circuit, None, None, &mut None, &mut (), |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

@@ -11,7 +11,7 @@ pub(super) struct Recorder {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Limits {
+pub(in crate::solver) enum Limits {
     Skip,
     Initial,
     Event,

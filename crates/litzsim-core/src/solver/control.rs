@@ -1,4 +1,5 @@
 pub(super) mod injection;
+pub(super) mod sides;
 use super::digital_pwm;
 use super::limits::{self, LimitedQuantity, Side};
 use super::phase_shift_pwm;
@@ -1017,6 +1018,21 @@ fn captured_input(
 }
 
 impl Block<'_> {
+    #[cfg(test)]
+    fn trace_commit(&self, interval: f64, output: f64) {
+        let state = match &self.equation {
+            Equation::Pi { state, .. } | Equation::Integrator { state, .. } => vec![*state],
+            Equation::TransferFunction(space) => space.state().to_vec(),
+            _ => return,
+        };
+        super::boundary_trace::committed(super::boundary_trace::Commit {
+            block: self.id.into(),
+            interval,
+            state,
+            output,
+        });
+    }
+
     fn take_evaluated_state(&mut self, evaluated: &Self) {
         match (&mut self.equation, &evaluated.equation) {
             (
@@ -2811,6 +2827,12 @@ impl<'a> Control<'a> {
                     interval,
                     include_unrecorded_changes,
                 )?;
+                #[cfg(test)]
+                if evaluation == Evaluation::Accept {
+                    for member in &*component {
+                        self.blocks[member.index].trace_commit(interval, self.values[member.index]);
+                    }
+                }
                 continue;
             }
             if matches!(evaluation, Evaluation::RightProbe { output, .. } if index == output) {
@@ -3026,14 +3048,8 @@ impl<'a> Control<'a> {
             }
             self.values[index] = value;
             #[cfg(test)]
-            if let (Evaluation::Accept, Equation::Pi { state, .. }) = (evaluation, &block.equation)
-            {
-                super::boundary_trace::committed(super::boundary_trace::Commit {
-                    block: block.id.into(),
-                    interval,
-                    state: *state,
-                    output: value,
-                });
+            if evaluation == Evaluation::Accept {
+                block.trace_commit(interval, value);
             }
         }
         if advanced {

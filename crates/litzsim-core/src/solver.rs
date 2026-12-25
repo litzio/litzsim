@@ -9,6 +9,7 @@ mod constitutive;
 mod control;
 pub use control::injection::{AcInjection, injection_reference_hz};
 pub(crate) use control::injection::{SweepControl, sweep_control};
+pub use control::sides::{KeptReason, Replays, SideSupport};
 mod digital_pwm;
 mod factor;
 mod finite_switch;
@@ -19,6 +20,7 @@ mod resonance;
 
 pub use finite_switch::BranchPoint;
 pub(crate) use finite_switch::branch_tick;
+pub use finite_switch::sides::{SideRow, SideTrace};
 pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 
@@ -393,7 +395,27 @@ pub fn simulate_with_limits(
             ));
         }
     };
-    finite_switch::simulate(document, request, command, limits, should_stop)
+    finite_switch::simulate(document, request, command, limits, &mut (), should_stop)
+}
+
+/// Solve the same run and also evaluate the left and right value of every
+/// recorded channel, to check them against the stored rows (#532). The solution,
+/// the waveform and the warnings are those of [`simulate_with_details`].
+pub fn simulate_with_sides(
+    document: &Document,
+    trace: &mut SideTrace,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    let flat = document.flatten()?;
+    let mut recorder = finite_switch::sides::SideRecorder::new(trace);
+    finite_switch::simulate(
+        flat.numeric(),
+        None,
+        None,
+        &mut None,
+        &mut recorder,
+        should_stop,
+    )
 }
 
 fn next_discontinuity(

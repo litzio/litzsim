@@ -1,5 +1,5 @@
 //! A record of what each accepted boundary did, for tests only. The hooks sit
-//! where the solver accepts a time, captures a sample, commits a PI state,
+//! where the solver accepts a time, captures a sample, commits a controller state,
 //! latches a phase-shift PWM command and drives a switch. Trials, sampler
 //! input evaluation and observation events between boundaries leave no entry.
 use super::Device;
@@ -18,13 +18,13 @@ pub(super) struct Boundary {
     pub switched: Vec<(String, bool)>,
 }
 
-/// A PI state advanced once over `interval`. A PI inside a feedback loop of
-/// control blocks alone takes another path and is not recorded.
+/// The state of a PI, an integrator or a transfer function advanced once over
+/// `interval`, alone or as a member of a feedback loop.
 #[derive(Clone, Debug)]
 pub(super) struct Commit {
     pub block: String,
     pub interval: f64,
-    pub state: f64,
+    pub state: Vec<f64>,
     pub output: f64,
 }
 
@@ -599,7 +599,7 @@ mod tests {
             let at = boundaries.iter().position(|b| b.time == 0.02).unwrap();
             let boundary = &boundaries[at];
             assert!(boundary.on_grid);
-            let (state, output) = (boundary.committed[0].state, boundary.committed[0].output);
+            let (state, output) = (boundary.committed[0].state[0], boundary.committed[0].output);
             assert!(close(output, state));
 
             // The sampler and the PWM of the same boundary both keep the value
@@ -817,5 +817,102 @@ mod tests {
             // The last cycle starts at the stop time.
             assert_eq!(cycle, CYCLES + 1, "{name}");
         }
+    }
+
+    /// Reading both sides of every time (#532) repeats the run: the same
+    /// accepted times, samples, latches and gates, and one commit of each state.
+    #[test]
+    fn observing_both_sides_adds_no_commit() {
+        use crate::solver::{SideTrace, simulate_with_sides};
+        let limits =
+            |max: f64| json!({"kp": 8, "ki": 1, "initialIntegral": 0, "min": -100, "max": max});
+        // u = t + 2·1(t ≥ 1) drives the states. The diode turns on at 0.6 s and
+        // W samples P at 5/8 s, both between the grid times.
+        let circuit = document(&json!({
+            "version": 33, "layout": {}, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
+            "parts": {
+                "GND": {"type": "ground", "parameters": {}},
+                "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1, "finalValue": 100}},
+                "STEP": {"type": "step", "parameters": {"stepTime_s": 1, "before": 0, "after": 2}},
+                "U": {"type": "sum", "parameters": {"inputs": "++", "iconShape": "round"}, "record": {"output": true}},
+                "P": {"type": "pi", "parameters": limits(100.0), "record": {"output": true}},
+                "P9": {"type": "pi", "parameters": limits(9.0), "record": {"output": true}},
+                "TF": {"type": "transferFunction", "parameters": {"numerator": [4, 1], "denominator": [1, 0]}, "record": {"output": true}},
+                "ERR": {"type": "sum", "parameters": {"inputs": "+-", "iconShape": "round"}},
+                "LP": {"type": "pi", "parameters": limits(100.0)},
+                "Y": {"type": "integrator", "parameters": {"initialValue": 0, "min": -100, "max": 100}, "record": {"output": true}},
+                "Z": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 0.5, "phase_deg": 180}}},
+                "W": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 0.5, "phase_deg": 112.5}}, "record": {"output": true}},
+                "LEVEL": {"type": "constant", "parameters": {"value": 0.6}},
+                "SHIFT": {"type": "sum", "parameters": {"inputs": "+-", "iconShape": "round"}},
+                "E": {"type": "signalVoltage", "parameters": {}},
+                "D": {"type": "diode", "parameters": {}, "record": {"current": true}},
+                "R": {"type": "resistor", "parameters": {"resistance_ohm": 1000}}
+            },
+            "nets": {
+                "ground": ["GND.ref", "E.n", "R.n"], "ramp": ["RAMP.out", "U.in1", "SHIFT.in1"],
+                "step": ["STEP.out", "U.in2"], "u": ["U.out", "P.in", "P9.in", "TF.in", "ERR.in1"],
+                "p": ["P.out", "Z.in", "W.in"], "error": ["ERR.out", "LP.in"],
+                "rate": ["LP.out", "Y.in"], "back": ["Y.out", "ERR.in2"],
+                "level": ["LEVEL.out", "SHIFT.in2"], "shift": ["SHIFT.out", "E.in"],
+                "input": ["E.p", "D.a"], "load": ["D.k", "R.p"]
+            }
+        }));
+        let (plain, expected) = traced(|| simulate(&circuit, || false).unwrap());
+        let mut trace = SideTrace::default();
+        let ((wave, ..), boundaries) =
+            traced(|| simulate_with_sides(&circuit, &mut trace, |_| false).unwrap());
+        assert_eq!(bits(&plain), bits(&wave));
+        // Debug prints every f64 so that it reads back to the same bits.
+        assert_eq!(format!("{expected:?}"), format!("{boundaries:?}"));
+
+        let mut commits = 0;
+        let mut control_time = 0.0;
+        for boundary in boundaries.iter().filter(|b| b.time > 0.0) {
+            let blocks: Vec<_> = boundary
+                .committed
+                .iter()
+                .map(|c| c.block.as_str())
+                .collect();
+            if !boundary.control {
+                assert!(blocks.is_empty(), "{boundary:?}");
+                continue;
+            }
+            let mut sorted = blocks.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                sorted,
+                ["LP", "P", "P9", "TF", "Y"],
+                "at {} s",
+                boundary.time
+            );
+            assert!(
+                boundary
+                    .committed
+                    .iter()
+                    .all(|c| c.interval == boundary.time - control_time)
+            );
+            control_time = boundary.time;
+            commits += 1;
+        }
+        // The six grid steps, and nothing for the diode or the sample at 5/8 s.
+        assert_eq!(commits, 6);
+        assert!(
+            boundaries
+                .iter()
+                .any(|b| !b.control && b.switched.is_empty() && b.time < 0.75)
+        );
+        assert!(trace.rows.iter().any(|row| row.time == 0.625));
+        let at = boundaries.iter().find(|b| b.time == 1.0).unwrap();
+        assert!(matches!(&at.captured[..], [(id, value)] if id == "Z" && *value == 8.625));
+        // P9 is cut on both sides and keeps the integral before the step.
+        let cut = at.committed.iter().find(|c| c.block == "P9").unwrap();
+        assert_eq!((&cut.state[..], cut.output), (&[0.375][..], 9.0));
+        // Y and TF as a cut or an open state: only Y hides its update input.
+        assert_eq!(trace.replays.mismatched, 0);
+        assert_eq!(
+            (trace.replays.reproduced, trace.replays.unverified),
+            (4 * 6, 6)
+        );
     }
 }
