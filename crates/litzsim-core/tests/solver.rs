@@ -63,16 +63,6 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
         resonant[0].recommended_step_s,
         Some(guidance.recommended_step_s)
     );
-    // A separate body diode adds no mode to the legs that already hold it.
-    let mut dropped = variable.clone();
-    for part in dropped["parts"].as_object_mut().unwrap().values_mut() {
-        if part["type"] == "nmos" {
-            part["parameters"]["bodyDiodeForwardVoltage_V"] = json!(0.7);
-        }
-    }
-    let same = warnings(&dropped);
-    assert_eq!(same[0].frequency_hz, resonant[0].frequency_hz);
-    assert_eq!(same[0].part_ids, resonant[0].part_ids);
     // Isolate the variable PWM ceiling by moving the bridge mode below it.
     for id in ["CAh", "CAl", "CBh", "CBl"] {
         variable["parts"][id]["parameters"]["capacitance_F"] = json!(1e-6);
@@ -86,6 +76,29 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
         assert!(litzsim_core::solver::step_guidance(&document(&buck)).is_none());
         assert!(warnings(&buck).is_empty());
     }
+}
+
+/// The body diodes of the PFC and CLLC legs would count as rectifiers of their
+/// own and leave too many states to search for the resonance.
+#[test]
+fn step_guidance_ignores_body_diode_forward_voltages() {
+    use litzsim_core::solver::step_guidance;
+    let mut system: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();
+    let before = step_guidance(&document(&system)).unwrap();
+    let mut count = 0;
+    for sheet in system["subcircuits"].as_object_mut().unwrap().values_mut() {
+        for part in sheet["parts"].as_object_mut().unwrap().values_mut() {
+            if part["type"] == "nmos" {
+                part["parameters"]["bodyDiodeForwardVoltage_V"] = json!(0.7);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 10);
+    let after = step_guidance(&document(&system)).unwrap();
+    assert_eq!(after.frequency_hz, before.frequency_hz);
+    assert_eq!(after.part_ids, before.part_ids);
 }
 
 #[test]
@@ -3142,7 +3155,7 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
 /// resistance, fed by `source` through 1 Ohm. Positive volts drive the drain.
 fn body_diode_circuit(source: Value, gate: f64) -> Value {
     json!({
-        "version": 32, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "V": source,

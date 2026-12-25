@@ -170,6 +170,7 @@ pub enum Operation {
         key: String,
         /// A number or expression in numeric slots, or the documented structured value.
         /// Use soc on sampler with fixed, pwm, onCenter, offCenter or pwmSoc.
+        /// frequency_Hz and phase_deg of a fixed soc also take expressions.
         /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
         /// Use sampleClock pwmIsr only on pi. pwmSoc and pwmIsr refer to a digitalPwm.
         /// A pwm value names a PWM on the sheet, a PWM inside a block as X2/PWM1,
@@ -588,7 +589,15 @@ pub fn is_parameter_value(key: &str, value: &Value) -> bool {
                 || (key == transfer::INITIAL_STATE && items.iter().all(Value::is_number))
         }
         Value::Object(_) => {
-            matches!(key, "soc" | "sampleClock") && SampleTiming::read("", key, value).is_ok()
+            let mut value = value.clone();
+            for &(owner, field, default) in PartKind::Sampler.definition().fields {
+                if owner == key
+                    && let Some(source @ Value::String(_)) = value.get_mut(field)
+                {
+                    *source = default.into();
+                }
+            }
+            matches!(key, "soc" | "sampleClock") && SampleTiming::read("", key, &value).is_ok()
         }
     }
 }
@@ -2317,12 +2326,10 @@ impl Circuit {
             }
         }
         for (id, entry) in &fragment.parts {
-            if let Some(timing) = entry.part.sample_timing(id)?
-                && let Some(pwm) = timing.pwm()
-                && clock_ref::head(pwm).is_none_or(|head| !fragment.parts.contains_key(head))
+            if let Some((pwm, digital)) = entry.part.followed_pwm(id)?
+                && clock_ref::head(&pwm).is_none_or(|head| !fragment.parts.contains_key(head))
             {
-                let pwm = clocks.get(pwm).map_or(pwm, String::as_str);
-                self.validate_pwm(id, pwm, timing.digital())?;
+                self.validate_pwm(id, clocks.get(&pwm).unwrap_or(&pwm), digital)?;
             }
         }
         Ok(())

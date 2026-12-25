@@ -28,7 +28,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=31 => {
+            17..=32 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -54,7 +54,8 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v29 -> v30 adds and, or and xor without changing existing blocks.
                 // v30 -> v31 leaves legs absent, which keeps a phase-shift PWM
                 // at two legs.
-                // v31 -> v32 leaves the forward voltage of every NMOS body diode
+                // v31 -> v32 keeps the numbers of every fixed sampling clock.
+                // v32 -> v33 leaves the forward voltage of every NMOS body diode
                 // absent, which keeps the diode conducting from zero volts.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());

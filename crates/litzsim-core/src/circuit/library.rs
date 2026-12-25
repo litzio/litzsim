@@ -38,6 +38,8 @@ pub struct PartDefinition {
     /// Grid offsets from the symbol center, in terminal order at rotation zero.
     pub pin_offsets: &'static [[i32; 2]],
     pub defaults: &'static [(&'static str, f64)],
+    /// Numbers inside a structured parameter: its key, the field and its default.
+    pub fields: &'static [(&'static str, &'static str, f64)],
     pub measurement: Option<Measurement>,
     /// Terminals in recording polarity. None means there are no optional signals.
     pub recording_pins: Option<[&'static str; 2]>,
@@ -74,9 +76,63 @@ impl PinKind {
     }
 }
 
+/// A place that takes a number or an expression: a parameter, or a number
+/// inside a structured parameter.
+#[derive(Clone, Copy)]
+pub(super) struct NumericSlot {
+    pub(super) key: &'static str,
+    pub(super) field: Option<&'static str>,
+    pub(super) default: f64,
+}
+
+impl NumericSlot {
+    /// The name that carries the unit.
+    pub(super) fn name(self) -> &'static str {
+        self.field.unwrap_or(self.key)
+    }
+
+    pub(super) fn get(self, parameters: &BTreeMap<String, Value>) -> Option<&Value> {
+        let value = parameters.get(self.key)?;
+        self.field.map_or(Some(value), |field| value.get(field))
+    }
+
+    pub(super) fn get_mut(self, parameters: &mut BTreeMap<String, Value>) -> Option<&mut Value> {
+        let value = parameters.get_mut(self.key)?;
+        match self.field {
+            Some(field) => value.get_mut(field),
+            None => Some(value),
+        }
+    }
+
+    pub(super) fn path(self, id: &str) -> String {
+        match self.field {
+            Some(field) => super::variables::field_path(id, self.key, field),
+            None => super::variables::parameter_path(id, self.key),
+        }
+    }
+}
+
 impl PartDefinition {
     pub(super) fn is_port(self) -> bool {
         self.port
+    }
+    /// Every place of this part that takes a number or an expression, except
+    /// the parts whose expressions have a syntax of their own.
+    pub(super) fn numeric_slots(self) -> impl Iterator<Item = NumericSlot> {
+        let parameters = self.defaults.iter().map(|&(key, default)| NumericSlot {
+            key,
+            field: None,
+            default,
+        });
+        parameters.chain(
+            self.fields
+                .iter()
+                .map(|&(key, field, default)| NumericSlot {
+                    key,
+                    field: Some(field),
+                    default,
+                }),
+        )
     }
     /// Where the output of a block that numbers its inputs with `inputCount` ends.
     pub(crate) fn output_offset(self) -> [i32; 2] {
@@ -522,6 +578,20 @@ impl PartKind {
             pins,
             pin_offsets,
             defaults,
+            fields: match kind {
+                Sampler => &[
+                    ("soc", "frequency_Hz", DEFAULT_CLOCK.0 as f64),
+                    ("soc", "phase_deg", DEFAULT_CLOCK.1 as f64),
+                ],
+                Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+                | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
+                | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
+                | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
+                | AlphaBetaToDq | DqToAlphaBeta | Gain | Limiter | Integrator | Pi
+                | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin
+                | Cos | Port | InputPort | OutputPort | Subcircuit => &[],
+            },
             measurement,
             recording_pins: match kind {
                 Nmos => Some(["d", "s"]),

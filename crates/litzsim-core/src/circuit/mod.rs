@@ -94,7 +94,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 32;
+const FILE_VERSION: i32 = 33;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -856,6 +856,9 @@ impl SampleTiming {
     pub(crate) fn read(id: &str, key: &str, value: &Value) -> Result<Self, Error> {
         let timing = Self::deserialize(value)
             .map_err(|error| Error::invalid(id, format!("Invalid {key}: {error}")))?;
+        let domain = |field: &str, message: &str| {
+            Error::invalid(id, message).at("domain", variables::field_path(id, key, field))
+        };
         match &timing {
             Self::Fixed {
                 frequency_hz,
@@ -866,13 +869,13 @@ impl SampleTiming {
                     || !(1.0 / frequency_hz).is_finite()
                     || 1.0 / frequency_hz == 0.0
                 {
-                    return Err(Error::invalid(
-                        id,
+                    return Err(domain(
+                        "frequency_Hz",
                         "Clock frequency and period must be positive and finite",
                     ));
                 }
                 if !(0.0..360.0).contains(phase_deg) {
-                    return Err(Error::invalid(id, "Clock phase_deg must be in [0, 360)"));
+                    return Err(domain("phase_deg", "Clock phase_deg must be in [0, 360)"));
                 }
             }
             Self::Pwm { position, .. } => validate_position(id, *position)?,
@@ -984,6 +987,23 @@ impl Part {
             Some(problem) => Err(Error::invalid(id, problem)),
             None => Ok(Some(timing)),
         }
+    }
+
+    /// The PWM this part's own clock follows, with whether it is a digital one.
+    /// An edit in progress can hold expressions whose variables a later edit
+    /// sets. A clock with one follows no PWM, and the final numbers are checked
+    /// on the numeric projection.
+    fn followed_pwm(&self, id: &str) -> Result<Option<(String, bool)>, Error> {
+        let unresolved = self.kind.definition().is_some_and(|definition| {
+            definition.numeric_slots().any(|slot| {
+                slot.field.is_some() && slot.get(&self.parameters).is_some_and(Value::is_string)
+            })
+        });
+        if unresolved {
+            return Ok(None);
+        }
+        let timing = self.sample_timing(id)?;
+        Ok(timing.and_then(|timing| Some((timing.pwm()?.to_owned(), timing.digital()))))
     }
 }
 

@@ -12,7 +12,7 @@ export const files = [
 
 // A resistor switched by one NMOS. The gate, the PWM and the enable signal wait for the logic block.
 const circuitFile = {
-  version: 32,
+  version: 33,
   simulation: { timeStep_s: 1e-7, stopTime_s: 5e-5 },
   parts: {
     V1: { type: "dc", parameters: { voltage_V: 10 } },
@@ -220,5 +220,5 @@ export async function run(page, work, log, expect, evidence) {
   await expect(circuit).toHaveCount(0);
   await expect.poll(() => stored().parts.XOR1?.parameters.inputCount, { message: "탭을 닫으며 저장한 입력 개수" }).toBe(4);
   expect(stored().parts.OR1.parameters.inputCount).toBe(5);
-  expect(stored().version).toBe(32);
+  expect(stored().version).toBe(33);
 }

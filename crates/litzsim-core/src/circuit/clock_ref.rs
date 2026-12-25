@@ -222,10 +222,10 @@ impl<'a> InputIndex<'a> {
                         need(name, inner.digital, id);
                     }
                 }
-            } else if let Ok(Some(timing)) = part.sample_timing(id)
-                && let Some(name) = timing.pwm().and_then(input_name)
+            } else if let Ok(Some((pwm, digital))) = part.followed_pwm(id)
+                && let Some(name) = input_name(&pwm)
             {
-                need(name, timing.digital(), id);
+                need(name, digital, id);
             }
         }
         inputs
@@ -433,10 +433,8 @@ impl Circuit {
         id: &str,
         part: &Part,
     ) -> Result<(), Error> {
-        if let Some(clock) = part.sample_timing(id)?
-            && let Some(pwm) = clock.pwm()
-        {
-            self.validate_pwm(id, pwm, clock.digital())?;
+        if let Some((pwm, digital)) = part.followed_pwm(id)? {
+            self.validate_pwm(id, &pwm, digital)?;
         }
         Ok(())
     }

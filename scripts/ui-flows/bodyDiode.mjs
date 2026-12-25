@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkTrace, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, runAgain, runPicker, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "NMOS 바디 다이오드 순방향 전압";
 export const expected = "속성에서 숫자와 변수를 받아 저장하고, 음수는 거절해 저장을 막으며, 입력 중 저장·되돌리기·선택 변경·실행 뒤에도 값이 맞고, 데드타임의 스위치 전압이 파형에 보이며, 0으로 돌아가면 파일에 남지 않는다";
@@ -76,9 +76,9 @@ export async function run(page, work, log, expect, evidence) {
   const voltage = circuit.getByRole("group", { name: "Q2 기록" }).getByRole("checkbox", { name: "전압" });
   await voltage.click();
   await expect(voltage).toBeChecked();
-  await button(circuit, "실행").click();
-  await waitForRun(circuit);
   await button(circuit, "파형 보기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · synchronous-buck.litzsim" });
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", /./);
+  await runAgain(circuit, wave);
   return checkTrace(page, wave, log, "Q2_V");
 }

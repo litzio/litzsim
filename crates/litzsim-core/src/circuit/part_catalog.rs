@@ -603,7 +603,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             "Use expression or the numerator/denominator pair in descending powers of s. An omitted initialState gives zero states.",
         ),
         Sampler => Some(
-            "soc samples at a fixed frequency or follows a PWM: {\"mode\":\"pwmSoc\",\"pwm\":\"DPWM1\"}. pwm is NAME on the same sheet, X2/DPWM1 inside block X2, or @sync for a clock input, only inside a definition.",
+            "soc samples at a fixed frequency or follows a PWM: {\"mode\":\"pwmSoc\",\"pwm\":\"DPWM1\"}. In fixed mode frequency_Hz and phase_deg also take expressions. pwm is NAME on the same sheet, X2/DPWM1 inside block X2, or @sync for a clock input, only inside a definition.",
         ),
         Integrator | Pi | Step | Ramp => Some(
             "sampleClock is optional. It updates at a fixed frequency or follows a PWM: {\"mode\":\"pwm\",\"pwm\":\"PWM1\",\"position\":0}. pwm is NAME on the same sheet, X2/PWM1 inside block X2, or @sync for a clock input, only inside a definition.",

@@ -87,12 +87,20 @@ test("a definition without a PWM can still start following one through a new clo
   assert.equal(pwm.startsInput(NEW_CLOCK_INPUT)({ [followed.key]: followed.clock }), followed.clock);
 });
 
+test("only a sampler's fixed clock takes expressions", () => {
+  const scalars = (key, clock) => clockFields({ key, clock, modes: [] }).filter(({ scalar }) => scalar).map(({ name }) => name);
+  const fixed = { mode: "fixed", frequency_Hz: "fsw", phase_deg: 0 };
+  assert.deepEqual(scalars("soc", fixed), ["frequency_Hz", "phase_deg"]);
+  assert.deepEqual(scalars("sampleClock", fixed), []);
+  assert.deepEqual(scalars("soc", { mode: "pwm", pwm: "PWM", position: 0 }), []);
+});
+
 test("a clock edit made while another is pending keeps what the other changed", () => {
   const modes = ["fixed", "pwm", "onCenter", "offCenter"].map(mode => ({ mode, ...mode !== "fixed" && { references: ["PWM", "PWM2"] } }));
   modes.push({ mode: "pwmSoc", references: ["DPWM"] });
   const clocks = [{ mode: "fixed", frequency_Hz: 1e4, phase_deg: 0 }, { mode: "pwm", pwm: "PWM", position: 0 },
     { mode: "onCenter", pwm: "PWM" }, { mode: "pwmSoc", pwm: "DPWM" }];
-  const edits = { soc: ["fixed", "pwm", "pwmSoc"], frequency_Hz: [2e4], phase_deg: [90], pwm: ["PWM2", NEW_CLOCK_INPUT],
+  const edits = { soc: ["fixed", "pwm", "pwmSoc"], frequency_Hz: [2e4, "fsw"], phase_deg: [90, "360/4"], pwm: ["PWM2", NEW_CLOCK_INPUT],
     mode: ["pwm", "onCenter", "offCenter"], position: [0.37] };
   const outcomes = {};
   for (const clock of clocks) {
