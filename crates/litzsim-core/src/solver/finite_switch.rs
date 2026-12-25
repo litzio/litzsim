@@ -1099,6 +1099,8 @@ fn bracket_root(
     mut before: f64,
     mut after: f64,
     width: f64,
+    // `after` came from another discretization than `evaluate`.
+    mut foreign_end: bool,
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<(f64, f64), Error> {
     let mut iteration = 0;
@@ -1121,6 +1123,15 @@ fn bracket_root(
         } else {
             hi = mid;
             after = value;
+            foreign_end = false;
+        }
+    }
+    // The interpolation below needs both margins from `evaluate`. A margin
+    // from another discretization moves its root estimate off the root.
+    if foreign_end {
+        after = evaluate(hi)?;
+        if after >= 0. {
+            return Ok((hi, after));
         }
     }
     // Refine the switched side with one checked interpolation. This also
@@ -1195,6 +1206,8 @@ fn crossing(
             margin_residual(device, left).expect("passive junction"),
             after,
             width,
+            // A first-stage margin is not a value of the search below.
+            hi != end,
             |at| {
                 let bits = at.to_bits();
                 if let Some((_, x)) = probes.iter().find(|(key, _)| *key == bits) {
@@ -1222,7 +1235,7 @@ fn crossing(
             if after >= 0. {
                 continue;
             }
-            (at, _) = bracket_root(at, end, before, after, width, test_right)?;
+            (at, _) = bracket_root(at, end, before, after, width, false, test_right)?;
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
@@ -1307,7 +1320,7 @@ fn comparator_edges<'a>(
     .min((end - start) / 16.);
     for &(index, output, high, after, before) in candidates.iter() {
         let sign = if high { 1. } else { -1. };
-        let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
+        let search = |at| {
             if electrical {
                 rows.solve_trial(
                     devices,
@@ -1319,7 +1332,16 @@ fn comparator_edges<'a>(
             }
             differences_at(at, &rows.x, differences)?;
             Ok(sign * differences[index])
-        })?;
+        };
+        let (hi, after) = bracket_root(
+            start,
+            end,
+            sign * before,
+            sign * after,
+            width,
+            false,
+            search,
+        )?;
         save_comparator_edge(
             &mut first,
             crossings,
@@ -1637,6 +1659,39 @@ fn advance<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_end_margin_does_not_move_the_accepted_root() {
+        // A body diode sees 6.8 V/ns in a 14.318 ns step. The root lies 7.9 ps
+        // before the first-stage time, inside the first secant offset, so the
+        // search never replaces the far end. The first-stage margin there is
+        // a tenth of the search function's value.
+        let width = 4e-11;
+        let hi = 1.4318e-8;
+        let root = hi - 7.9e-12;
+        let search = |at: f64| 6.8e9 * (root - at);
+        let stage_margin = search(hi) / 10.;
+        let (at, margin) = bracket_root(0., hi, search(0.), stage_margin, width, true, |at| {
+            Ok(search(at))
+        })
+        .unwrap();
+        assert!(margin < 0. && margin == search(at), "margin {margin}");
+        // The last interpolation aims 1% of the closed bracket past the root.
+        assert!(
+            at > root && at - root <= 0.01 * width,
+            "accepted {:e} s past the root",
+            at - root
+        );
+
+        // The search function may not have crossed where the stage did.
+        let late = |at: f64| 6.8e9 * (hi + 1e-12 - at);
+        let (at, margin) = bracket_root(0., hi, late(0.), stage_margin, width, true, |at| {
+            Ok(late(at))
+        })
+        .unwrap();
+        assert_eq!(at, hi);
+        assert!(margin > 0., "margin {margin}");
+    }
 
     #[test]
     fn rejected_cllc_crossings_do_not_fragment_the_grid() {
