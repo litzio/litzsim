@@ -705,7 +705,7 @@ mod tests {
         }});
         let sine = |t: f64| (100.0 * std::f64::consts::PI * t).sin();
         type Case<'a> = (&'a str, Value, Value, &'a dyn Fn(usize, f64) -> f64);
-        let cases: [Case; 12] = [
+        let cases: [Case; 13] = [
             (
                 "sensor",
                 json!({"P": {"type": "voltageSensor", "parameters": {"gain": 3}}}),
@@ -813,6 +813,15 @@ mod tests {
                 }}}),
                 json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
                 &|_, _| 90.0,
+            ),
+            (
+                "clocked PI behind a gain",
+                json!({"K": sampler, "P": {"type": "gain", "parameters": {"gain": 2}},
+                    "I": {"type": "pi", "parameters": {
+                        "kp": KP, "ki": 0, "min": -100, "max": 100, "initialIntegral": 3
+                }}}),
+                json!({"error": ["K.in"], "k": ["K.out", "I.in"], "sample": ["I.out", "P.in"]}),
+                &|k, _| if k == 0 { 6.0 } else { 6.0 + 2.0 * ERROR * KP },
             ),
             // Without a sampler or a sensor the PI is calculated before the
             // initial solution, so the first cycle already has its first tick.

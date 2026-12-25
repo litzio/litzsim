@@ -2631,6 +2631,51 @@ impl<'a> Control<'a> {
             None,
             |_, _| unreachable!("sensor-independent block"),
         )?;
+        self.apply_initial_commands()
+    }
+
+    /// Pass the outputs of PIs and integrators on a clock through the
+    /// operators that feed signal sources, for the first electrical solution.
+    /// A command that also needs a sensor of that solution, or a block that
+    /// starts after it, stays at zero there.
+    fn apply_initial_commands(&mut self) -> Result<(), Error> {
+        let clocked = |block: &Block<'_>| {
+            block.clock.is_some()
+                && matches!(
+                    block.equation,
+                    Equation::Pi { .. } | Equation::Integrator { .. }
+                )
+        };
+        let mut from_clocked: Vec<_> = self.blocks.iter().map(clocked).collect();
+        // A sampler holds zero until its first sample.
+        let mut known: Vec<_> = self
+            .blocks
+            .iter()
+            .map(|block| {
+                !block.deferred || clocked(block) || matches!(block.equation, Equation::Sampler)
+            })
+            .collect();
+        let mut values = self.values.clone();
+        for &i in &self.source_path {
+            let block = &self.blocks[i];
+            if !block.inputs.iter().all(|&driver| known[driver]) {
+                continue;
+            }
+            from_clocked[i] = block.inputs.iter().any(|&driver| from_clocked[driver]);
+            if known[i] {
+                continue;
+            }
+            values[i] = block.equation.combinational_value(
+                block.id,
+                0.0,
+                |pin| values[block.inputs[pin]],
+                block.inputs.len(),
+            )?;
+            known[i] = true;
+            if from_clocked[i] {
+                self.values[i] = values[i];
+            }
+        }
         Ok(())
     }
 
