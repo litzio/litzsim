@@ -248,14 +248,20 @@ fn a_signal_source_starts_from_the_initial_state() {
     assert_close(&first_rows(pi(0.0, [0.0, 1.0]), None), &[0.0; 3]);
     let through = Some((gain(1.0), None));
     assert_close(&first_rows(pi(0.0, [0.0, 1.0]), through), &[0.0; 3]);
+    // A zero state is an initial state too, and the sum with it is known.
+    let offset = Some((sum(), Some(constant(0.1))));
+    assert_close(
+        &first_rows(pi(0.0, [0.0, 1.0]), offset),
+        &[0.1, 0.1, 0.1 * 0.011],
+    );
 }
 
 /// Only commands that are known before the first solution drive a source in
-/// it. The second input is a sampler, which holds zero until 5 us, or a
-/// sensor, which has no value yet.
+/// it. A sampler that is added to the PI holds a known zero until its first
+/// sample, at 5 us or at zero itself. A sensor has no value yet.
 #[test]
-fn a_command_that_needs_a_sensor_leaves_the_first_solution_at_zero() {
-    for (sensor, expected) in [(false, 0.3), (true, 0.0)] {
+fn the_first_solution_reads_a_sampler_as_zero_but_waits_for_a_sensor() {
+    for (sampled_at, expected) in [(Some(180.0), 0.3), (Some(0.0), 0.3), (None, 0.0)] {
         let mut circuit = circuit(
             json!({
                 "GND": {"type": "ground", "parameters": {}},
@@ -273,17 +279,7 @@ fn a_command_that_needs_a_sensor_leaves_the_first_solution_at_zero() {
             }),
             6e-6,
         );
-        let second = if sensor {
-            circuit["nets"]["gnd"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("B.n"));
-            circuit["nets"]["v"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("B.p"));
-            json!({"type": "voltageSensor", "parameters": {"gain": 1}})
-        } else {
+        let second = if let Some(phase_deg) = sampled_at {
             circuit["nets"]["e"]
                 .as_array_mut()
                 .unwrap()
@@ -298,7 +294,17 @@ fn a_command_that_needs_a_sensor_leaves_the_first_solution_at_zero() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!("LOAD.n"));
-            sampler(180.0)
+            sampler(phase_deg)
+        } else {
+            circuit["nets"]["gnd"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("B.n"));
+            circuit["nets"]["v"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("B.p"));
+            json!({"type": "voltageSensor", "parameters": {"gain": 1}})
         };
         connect(&mut circuit, Some((sum(), Some(second))), json!(["Y.in"]));
         let wave = run(&circuit);
