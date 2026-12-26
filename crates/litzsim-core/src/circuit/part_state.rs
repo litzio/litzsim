@@ -14,13 +14,13 @@ fn representative<'a>(merged: &BTreeMap<&'a str, &'a str>, mut net: &'a str) -> 
 
 /// Remove inactive devices from the expanded circuit and join bypassed terminals.
 /// Keep the first drawn net ID in a join, as for labels and subcircuit ports.
-/// With `refuse` false, what a run would refuse is left in the circuit as
-/// missing drivers, terminals and PWMs.
+/// Clock inspection collects inactive drivers instead of refusing incomplete wiring.
 pub(super) fn apply(
     circuit: &mut Circuit,
     open_inputs: &mut BTreeMap<String, String>,
-    refuse: bool,
+    inactive: Option<&mut BTreeMap<String, (String, bool)>>,
 ) -> Result<(), Error> {
+    let refuse = inactive.is_none();
     if circuit.parts.values().all(|part| part.state.is_none()) {
         return Ok(());
     }
@@ -131,7 +131,15 @@ pub(super) fn apply(
     }
     let connections = circuit.connections();
     connections.validate(circuit)?;
-    if !refuse {
+    if let Some(drivers) = inactive {
+        // Use the same joins and driver precedence as the run diagnostic below.
+        for (bypassed, outputs) in [(false, disabled_outputs), (true, bypassed_outputs)] {
+            for (net, id) in outputs {
+                if let Some(key) = connections.resolved_id(representative(&merged, net)) {
+                    drivers.entry(key.to_owned()).or_insert((id, bypassed));
+                }
+            }
+        }
         return Ok(());
     }
     if let Some(id) = disabled_grounds.first()
