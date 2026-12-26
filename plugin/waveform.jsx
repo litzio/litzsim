@@ -3,7 +3,7 @@ import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, defaultRun, formatValue, keepSignals, niceStep, panRange,
+  LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
@@ -70,7 +70,7 @@ const styles = {
   toolbar: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0, whiteSpace: "nowrap" },
   swatch: { width: "var(--space-4)", height: "var(--space-1)", borderRadius: "var(--id-radius-sm)" },
   canvas: { position: "absolute", inset: 0, width: "100%", height: "100%", display: "block", touchAction: "none", cursor: "crosshair", fontSize: "var(--font-size-xs)", fontFamily: "var(--font-family-sans)" },
-  readout: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
+  readout: { position: "relative", display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   facts: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-4)", fontVariantNumeric: "tabular-nums" },
   tableWrap: { overflow: "auto", maxHeight: "var(--layout-reading-preview-height)", border, borderRadius: "var(--id-radius-md)" },
   table: { width: "100%", borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" },
@@ -177,6 +177,11 @@ const WAVE_ICONS = {
   ChevronDown: [["path", { d: "m6 9 6 6 6-6", key: "qrunsl" }]],
   Check: [
     ["path", { d: "M20 6 9 17l-5-5", key: "1gmf2c" }],
+  ],
+  Info: [
+    ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
+    ["path", { d: "M12 16v-4", key: "1dtifu" }],
+    ["path", { d: "M12 8h.01", key: "e9boi3" }],
   ],
   CircleHelp: [
     ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
@@ -386,6 +391,16 @@ function HeaderDetail({ text, style, children }) {
   return <span className="litzsim-wave-detail" style={style}>
     {children(id)}
     <span id={id} className="litzsim-wave-hint" role="tooltip">{text}</span>
+  </span>;
+}
+
+function RecordingHint({ name }) {
+  const id = React.useId();
+  return <span className="litzsim-recording">
+    <span role="img" tabIndex={0} aria-label={name + " 파형 기록"} aria-describedby={id} title="">
+      <WaveIcon icon={WAVE_ICONS.Info} />
+    </span>
+    <span role="tooltip" id={id} className="litzsim-wave-hint">{LEFT_VALUE_HINT}</span>
   </span>;
 }
 
@@ -2066,6 +2081,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-signal-group::after { content: ""; flex: 1; border-bottom: var(--border-width) solid var(--id-color-border); }
       .litzsim-signal-group:enabled:hover { background: var(--id-color-surface-hover); cursor: pointer; }
       .litzsim-signal-group:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
+      /* Use the cell padding for the icon and anchor the hint outside the scrolling table. */
+      .litzsim-recording { display: inline-flex; width: 0; height: 0; vertical-align: middle; align-items: center; }
+      .litzsim-recording > [role="img"] { display: flex; flex: none; width: 14px; height: 14px;
+        margin-inline-start: var(--space-1); color: var(--id-color-text-muted); cursor: help; }
+      .litzsim-recording .litzsim-wave-hint { inset-block: auto 100%; font-weight: normal; }
+      .litzsim-recording > :is(:hover, :focus) + .litzsim-wave-hint { visibility: visible; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;
@@ -2161,7 +2182,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             {READOUT.map(([key]) => (key === "signal"
               ? <th key={key} scope="row" style={styles.th} title={row.signal}><span style={styles.inline}>
                 {[...row.colors].map(color => <span key={color} aria-hidden="true" style={{ ...styles.swatch, background: color }} />)}
-                {row.label}</span></th>
+                {row.label}</span>
+                {run?.recording?.keptChannels.includes(row.signal) && <RecordingHint name={row.signal} />}
+              </th>
               : <td key={key} style={styles.td}>{row[key]}</td>))}
           </tr>)}</tbody>
         </table>

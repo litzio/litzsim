@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { editorRequest } from "./compensator.jsx";
 import { isComposing } from "./field-edits.js";
+import { recordingDetail } from "./plot.js";
 import { changesFromPrevious, changesToCurrent } from "./run-changes.js";
 
 const line = "var(--border-width) solid var(--id-color-border-subtle)";
@@ -97,6 +98,7 @@ function RunTable({ ui, adapter, runs, describe, runId, circuit, onChoose, onNam
   const compared = useCurrentComparison(adapter, circuit, runs, base === "current");
   const at = Math.max(0, runs.findIndex(run => run.runId === active));
   const activeId = runs[at]?.runId;
+  const detail = recordingDetail(runs[at]);
   // Start on the run being shown. The Host keeps focus that is already inside the popover.
   useLayoutEffect(() => rows.current.get(activeId)?.focus(), []);
   const clock = id => {
@@ -162,6 +164,10 @@ function RunTable({ ui, adapter, runs, describe, runId, circuit, onChoose, onNam
         })}</tbody>
       </table>
     </div>
+    {detail && <div role="status" style={{ overflowWrap: "anywhere", maxHeight: "20vh", overflow: "auto", padding: "var(--space-2)" }}>
+      <strong>{clock(activeId)} 파형 기록</strong>
+      <div>{detail}</div>
+    </div>}
   </div>;
 }
 
