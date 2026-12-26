@@ -104,6 +104,7 @@ impl<'a> Selection<'a> {
                 "blockId",
                 "goal",
                 "goalCrossing",
+                "predictionMethod",
                 "draftRevision",
                 "draftTargets",
                 "warningMessages",

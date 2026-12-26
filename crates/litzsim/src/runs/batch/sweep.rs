@@ -166,7 +166,8 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
     for key in ["from_Hz", "to_Hz", "perDecade", "points", "jobs"] {
         settings.as_object_mut().unwrap().remove(key);
     }
-    let analysis = Analysis::new(channels, loop_gain, &limits, selection.as_ref(), cycles);
+    let mut analysis = Analysis::new(channels, loop_gain, &limits, selection.as_ref(), cycles);
+    analysis.observe_feedback(&mut doc, id);
     parallel_rows(
         progress,
         &mut rows,

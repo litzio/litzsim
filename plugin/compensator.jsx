@@ -188,7 +188,7 @@ export function CompensatorRow({ ui, tuning, target }) {
   const scope = fields.find(f => Object.hasOwn(draft.values, f.identity));
   const messages = [error && (tuning.stepLoop ? stepMessage(error) : acMessage(error)), ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
     ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
-    catalog.advisoryMessage,
+    preview?.advisoryMessage ?? catalog.advisoryMessage,
     ...(catalog.excluded ?? []).filter(e => !target?.blockId || target.blockId === e.blockId)
       .map(e => e.blockId + " · " + (["feedback", "outsideLoop"].includes(e.reason) ? stepMessage(e) : acMessage(e)))].filter(Boolean);
   if (unavailable && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");

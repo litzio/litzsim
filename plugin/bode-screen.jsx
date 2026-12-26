@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { coreCall, postSignal, fileName, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
-import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
+import { formatValue, niceStep, ticks, tickLabels } from "./plot.js";
 import { Location, Signals, PairError } from "./ac-sweep.jsx";
-import { acMessage, directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
+import { bodeRange, crossingStatus, acMessage, directTarget, pairOf, responseNames, signalName, acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
 import { RUN_POLL_MS } from "./run-progress.js";
 import { CompensatorRow, useCompensator } from "./compensator.jsx";
@@ -15,7 +15,6 @@ const colors = ["var(--id-color-accent-blue)", "color-mix(in srgb, var(--id-colo
 const surface = "var(--id-color-surface)";
 const rowStyle = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" };
 const number = (value, unit = "") => Number.isFinite(value) ? value.toFixed(2) + unit : "—";
-const missing = { none: "교차 없음", measuring: "측정 중", notApplicable: "해당 없음" };
 
 export default function BodeScreen({ ui, invoke, channel, openScreen, fileOpen }) {
   const file = fileOpen?.path;
@@ -207,7 +206,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
         {prior ? <br /> : " "}
         {prior && <>{numberOrStatus(prior.summary[key], unit)} → </>}
         <b style={{ color: prediction ? colors[0] : "var(--id-color-text)", fontSize: "var(--font-size-sm)" }}>
-          {numberOrStatus(shown.summary[key], unit, status)}</b>
+          {numberOrStatus(shown.summary[key], unit, status, shown.summary.incomplete)}</b>
       </div>)}
     </div>}
     {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : acMessage(result.error)}</div>}
@@ -249,8 +248,8 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
   </div>;
 }
 
-function numberOrStatus(value, unit, status) {
-  return value == null ? missing[status] ?? "교차 없음" : number(value, unit);
+function numberOrStatus(value, unit, status, incomplete) {
+  return value == null ? crossingStatus(status, incomplete) : number(value, unit);
 }
 
 // Only axis coordinates and ticks are generated here. All markers use core rows or crossings.
@@ -297,9 +296,7 @@ function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
     const hz = index ? summary.gainCrossover_Hz : summary.phaseCrossover_Hz;
     const margin = index ? summary.phaseMargin_deg : summary.gainMargin_dB;
     const arrow = result.settings.mode === "loop" && Number.isFinite(hz) && Number.isFinite(margin);
-    const range = [...shown.rows, ...(prior?.rows ?? [])].map(r => [r[key], r[key]]);
-    if (arrow) range.push([reference, reference]);
-    const [low, high] = autoRange(range);
+    const [low, high] = bodeRange([...shown.rows, ...(prior?.rows ?? [])], key, arrow ? reference : null);
     const y = value => top + (high - value) / (high - low) * (end - top);
     const step = niceStep(high - low, Math.max(2, (end - top) / 26));
     const levels = ticks(low, high, step) ?? [];

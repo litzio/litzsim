@@ -1,5 +1,18 @@
+import { autoRange } from "./plot.js";
 import { matchesCircuit } from "./rules.js";
 import { stepMessage } from "./step-response.js";
+
+export function bodeRange(rows, key, reference) {
+  const range = rows.map(r => [r[key] ?? null, r[key] ?? null]);
+  if (reference != null) range.push([reference, reference]);
+  return autoRange(range);
+}
+
+const missing = { none: "교차 없음", measuring: "측정 중", notApplicable: "해당 없음" };
+
+export function crossingStatus(status, incomplete) {
+  return incomplete ? "확정 불가" : missing[status] ?? "교차 없음";
+}
 
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
