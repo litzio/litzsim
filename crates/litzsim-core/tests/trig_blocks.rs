@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 const VALUE_TOLERANCE: f64 = 1e-14;
-const EDGE_TOLERANCE_S: f64 = 1e-12;
 
 fn run(value: Value) -> Waveform {
     let document = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
@@ -95,7 +94,6 @@ fn atan2_matches_quadrants_axes_and_signed_zero() {
 }
 
 #[test]
-#[ignore = "#269: two trigonometric crossings inside one step are missed"]
 fn comparator_finds_two_crossings_within_one_step() {
     // sin(pi*t) and cos(2*pi*t) meet 1/2 at t = 1/6 and 5/6.
     // atan2(u, 1) meets (pi/4)*u at u = 0 and 1, with u = 2*t - 1/2.
@@ -128,27 +126,12 @@ fn comparator_finds_two_crossings_within_one_step() {
             case["nets"]["y"] = json!(["SHIFT.out", "TRIG.y", "REF.in"]);
             case["nets"]["x"] = json!(["X.out", "TRIG.x"]);
         }
-        let doc = Document::from_bytes(&serde_json::to_vec(&case).unwrap()).unwrap();
-        let wave = simulate(&doc, || false).unwrap();
-        let output = column(&wave, "CMP_out");
-        let mut rows = wave.rows();
-        let mut level = rows.next().unwrap()[output];
-        let mut edges = Vec::new();
-        for row in rows {
-            if row[output] != level {
-                level = row[output];
-                edges.push((row[0], level));
-            }
-        }
-        assert_eq!(edges.len(), 2, "{kind}: {edges:?}");
-        for ((time, level), (expected_time, expected_level)) in
-            edges.into_iter().zip(times.into_iter().zip(levels))
-        {
-            assert_eq!(level, expected_level, "{kind} at {time}");
-            assert!(
-                (time - expected_time).abs() <= EDGE_TOLERANCE_S,
-                "{kind}: {time} vs {expected_time}"
-            );
-        }
+        super::pulse_edges(
+            case,
+            "CMP_out",
+            [0.01, 1.],
+            None,
+            [(times[0], levels[0]), (times[1], levels[1])],
+        );
     }
 }
