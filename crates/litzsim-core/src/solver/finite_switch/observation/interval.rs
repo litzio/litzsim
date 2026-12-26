@@ -89,9 +89,12 @@ impl Fixture {
         devices: &[Device],
         time: f64,
         left: &Side,
-        s: &consistent::Solution,
+        parallel: &Result<consistent::Solution, consistent::Failure>,
     ) -> Result<Pulse, Unsupported> {
         use Unsupported::*;
+        let s = parallel
+            .as_ref()
+            .map_err(|&reason| Initialization(reason))?;
         // The contact fixture includes its sources. The OBC projection
         // ends at the held link and L1, upstream grid AC is outside it.
         // A ramp corner need not be a switched boundary. Even a zero

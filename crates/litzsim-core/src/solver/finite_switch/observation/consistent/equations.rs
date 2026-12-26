@@ -613,4 +613,20 @@ fn cut_back_substitution_follows_pivots_instead_of_node_numbers() {
     assert_eq!(x[0], 1.);
     assert!((x[0] - 200. * x[2]).abs() < 1e-14);
     assert!((x[1] - 0.005 * x[2]).abs() < 1e-14);
+
+    // Pivot 2 needs the value of pivot 1. Descending node order
+    // would evaluate it too early, leaving x[2] at zero.
+    let mut coupled = Basis::new(3, true);
+    for terms in [vec![(1, 1.), (2, -200.)], vec![(1, 1.), (0, -1.)]] {
+        assert!(
+            coupled
+                .insert(&Row { terms, rhs: 0. }, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let x = coupled.cut(0);
+    assert_eq!(x[0], 1.);
+    assert!((x[1] - x[0]).abs() < 1e-14);
+    assert!((x[1] - 200. * x[2]).abs() < 1e-14);
 }
