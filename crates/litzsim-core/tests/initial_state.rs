@@ -432,7 +432,6 @@ fn feedback_start_and_continuity() {
     }
 }
 #[test]
-#[ignore = "#879: the initial current of the source-connected capacitor is zero"]
 fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
     let input = json!({"version":19,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
@@ -450,6 +449,95 @@ fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
             .abs()
             < 1e-12
     );
+}
+
+fn initial_wave(input: &Value) -> Waveform {
+    let document = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+    simulate(&document, || false).unwrap()
+}
+
+#[test]
+fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() {
+    let mut input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10},"record":{"current":true}},
+        "C1":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}},
+        "C2":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":2e-6,"esr_ohm":0},"record":{"current":true}}},
+        "nets":{"bus":["V.p","C1.p"],"mid":["C1.n","C2.n"],"ground":["G.ref","V.n","C2.p"]}});
+    let wave = initial_wave(&input);
+    let row = wave.rows().next().unwrap();
+    let current = 10. * std::f64::consts::TAU * 1000. / (1. / 1e-6 + 1. / 2e-6);
+    for (name, sign) in [("C1_A", 1.), ("C2_A", -1.), ("V_A", -1.)] {
+        assert!((row[channel(&wave, name)] - sign * current).abs() < 1e-9);
+    }
+
+    // Two independent loops share C1. The two 2 µF branches in parallel
+    // make 4 µF in series with 1 µF, and split the current equally.
+    input["parts"]["C3"] = input["parts"]["C2"].clone();
+    input["nets"]["mid"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("C3.n"));
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("C3.p"));
+    let wave = initial_wave(&input);
+    let row = wave.rows().next().unwrap();
+    let current = 10. * std::f64::consts::TAU * 1000. / (1. / 1e-6 + 1. / 4e-6);
+    for (name, fraction) in [("C1_A", 1.), ("C2_A", -0.5), ("C3_A", -0.5), ("V_A", -1.)] {
+        assert!((row[channel(&wave, name)] - fraction * current).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn conflicting_dc_start_keeps_the_probe_and_restart_currents() {
+    let input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"dc","parameters":{"voltage_V":5}},
+        "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
+        "nets":{"bus":["V.p","C.p"],"ground":["G.ref","V.n","C.n"]}});
+    let wave = initial_wave(&input);
+    let current = channel(&wave, "C_A");
+    // The probe sees the entire jump. The first BE half step charges C,
+    // so the recorded end of the second half step already sees zero.
+    let peak = 1e-6 * 5. / (1e-6 * 1e-4);
+    assert_eq!(wave.rows().count(), 11);
+    for (i, row) in wave.rows().enumerate() {
+        assert!((row[0] - i as f64 * 1e-6).abs() < 1e-15);
+        let expected = if i == 0 { peak } else { 0. };
+        assert!((row[current] - expected).abs() <= 1e-9_f64.max(expected * 1e-12));
+    }
+}
+
+#[test]
+fn initial_capacitor_current_reaches_the_first_sample_and_pwm_latch() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-voltage-loop.litzsim")).unwrap();
+    input.as_object_mut().unwrap().remove("routes");
+    input["simulation"]["stopTime_s"] = json!(1e-6);
+    input["parts"]["VS"] = json!({"type":"currentSensor","parameters":{"gain":40}});
+    input["parts"]["VX"] =
+        json!({"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10}});
+    input["parts"]["CX"] = json!({"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}});
+    for net in input["nets"].as_object_mut().unwrap().values_mut() {
+        let pins = net.as_array_mut().unwrap();
+        pins.retain(|pin| pin != "VS.p" && pin != "VS.n");
+        if pins.contains(&json!("V1.n")) {
+            pins.extend([json!("VX.n"), json!("CX.n")]);
+        }
+    }
+    input["nets"]["aux"] = json!(["VX.p", "VS.p"]);
+    input["nets"]["cap"] = json!(["VS.n", "CX.p"]);
+    let wave = initial_wave(&input);
+    let row = wave.rows().next().unwrap();
+    let current = 1e-6 * 10. * std::f64::consts::TAU * 1000.;
+    let error = 2.5 - 40. * current;
+    assert!((row[channel(&wave, "CX_A")] - current).abs() < 1e-9);
+    assert!((row[channel(&wave, "ERR_out")] - error).abs() < 1e-9);
+    // Negative error and zero integral clamp the duty to its lower limit.
+    assert_eq!(row[channel(&wave, "PI_out")], 0.);
+    assert_eq!(row[channel(&wave, "PWM_out")], 0.);
 }
 
 #[test]
@@ -625,7 +713,6 @@ fn buck_with_sine_capacitor(frequency: u32) -> Value {
 }
 
 #[test]
-#[ignore = "#879: source-connected capacitor current depends on the switching history"]
 fn review_sine_capacitor_history_is_independent_of_buck_edges() {
     for frequency in [9500, 10000] {
         let input = buck_with_sine_capacitor(frequency);
