@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
 import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
-import { parameterFields, valueParameters } from "./value-fields.js";
+import { numericTargets, valueParameters } from "./value-fields.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
 import { observeRun, RUN_REVEAL_MS } from "./run-progress.js";
 
@@ -33,10 +33,9 @@ function targets(document, scope, layout) {
     const part = body.parts[id];
     if (!part || part.type === "transferFunction") continue;
     const parameters = valueParameters(document, part, ownEntry(layout.resolvedParameters, id));
-    for (const field of parameterFields({ ...part, parameters }, symbol)) {
-      if (!field.scalar || field.textExpression || field.options) continue;
+    for (const field of numericTargets({ ...part, parameters }, symbol)) {
       const key = field.name;
-      const resolved = ownEntry(ownEntry(layout.resolvedParameters, id), key);
+      const resolved = field.read(ownEntry(layout.resolvedParameters, id));
       // The only resolved text is inf or -inf, an unlimited limit that a sweep can replace with numbers.
       if (field.value !== undefined && !Number.isFinite(resolved) && typeof resolved !== "string") continue;
       items.push({ op: { op: "setParameter", id, key, in: scope }, label: id + " · " + field.label,

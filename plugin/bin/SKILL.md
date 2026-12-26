@@ -31,7 +31,7 @@ NMOS의 바디 다이오드는 기본으로 0 V부터 도통한다. 데드타임
 
 제어 배선은 `inspect FILE --json --only signalFlow`로 출력 단자에서 입력 단자들까지 따라간다. `inspect`, `layout`, `apply`의 `--only`에는 `quality,issues`처럼 최상위 필드 이름을 쉼표로 구분해 넘긴다. 편집 뒤 영수증과 새 문서 revision만 필요하면 `apply`에 `--only receipt`를 붙인다.
 
-PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency_Hz`와 `phase_deg`에 숫자 대신 회로 변수나 수식(`"fsw"`, `"360/4"`)을 적을 수 있다. `sampleClock`에는 숫자만 적는다.
+PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency_Hz`와 `phase_deg`에 숫자 대신 회로 변수나 수식(`"fsw"`, `"360/4"`)을 적을 수 있다. `sampleClock`에는 숫자만 적는다. 샘플러의 **샘플링 시점**이 **고정 주파수**일 때만 **값을 변수로 만들기…**와 **스윕 → 바꿀 값**에서 **주파수**(Hz)와 **위상**(°)을 고를 수 있다. 편집과 스윕에서 한 값만 바꾸려면 `setParameter`의 `key`에 `soc.frequency_Hz` 또는 `soc.phase_deg`를 쓴다.
 
 샘플러의 `soc`와 PI·적분기·계단·램프의 `sampleClock`이 따르는 PWM은 서브회로 경계를 넘을 수 있다. `pwm`에는 같은 도면의 `DPWM1`, 블록 안의 `X2/DPWM1`, 정의 안에서만 쓰는 시계 입력 `@sync` 중 하나를 적는다. `createSubcircuit`은 이 값을 알아서 맞추므로 제어기만 묶거나 PWM만 묶어도 된다. 화면에서는 `@sync`가 **블록의 시계 입력 sync**로, 블록의 `clockInputs`가 블록 속성의 **따르는 PWM**으로 보이므로 사용자에게는 이 이름으로 설명한다. 블록이 따르는 PWM은 `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}`로 바꾸고, `inspect`의 `subcircuits.이름.clockInputs`와 `instances`의 `clockInputs`에서 확인한다. 거절되면 `error.reason`과 `validClockTargets`(고를 수 있는 PWM)를 읽고 고친다. 거절을 피하려고 `sampleClock`을 지우거나 고정 주파수로 바꾸면 표본 시각이 달라지므로 사용자에게 먼저 확인한다.
 
