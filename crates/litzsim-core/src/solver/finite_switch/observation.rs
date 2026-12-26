@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 
 mod cases;
+mod consistent;
 
 #[derive(Default)]
 struct Trace {
@@ -15,6 +16,7 @@ struct Trace {
     order: Vec<Key>,
     attempts: Vec<Attempt>,
     transitions: Vec<Transition>,
+    outcomes: BTreeMap<Result<(), consistent::Failure>, usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -37,6 +39,9 @@ struct Transition {
     left: Side,
     right: Side,
     attempts: Vec<Attempt>,
+    parallel: Result<consistent::Solution, consistent::Failure>,
+    commands: Result<Vec<(usize, consistent::Command)>, consistent::Failure>,
+    branches: Vec<(String, usize)>,
 }
 
 struct Side {
@@ -187,6 +192,7 @@ pub(super) fn after(
     before: Option<(Vec<Device>, Vec<f64>)>,
     e: &Electrical,
     switched: bool,
+    control: Option<&Control>,
 ) {
     record(|t| {
         let time = events.time;
@@ -202,10 +208,32 @@ pub(super) fn after(
             switched,
             modes: if switched { modes(&e.devices) } else { vec![] },
         });
-        if switched && let Some((devices, x)) = before {
+        if switched && let Some((mut devices, x)) = before {
+            let left = side(&devices, &x, time);
+            // Use new drives and commands but never a source-conflict
+            // correction that the product has already applied on the right.
+            for (d, right) in devices.iter_mut().zip(&e.devices) {
+                if d.storage().is_none() {
+                    d.clone_from(right);
+                }
+            }
+            let commands = consistent::commands(&devices, time, control);
+            let parallel = commands
+                .as_ref()
+                .map_err(|e| *e)
+                .and_then(|cmd| consistent::solve(&devices, e.x.len(), &e.gauges, cmd));
+            *t.outcomes
+                .entry(parallel.as_ref().map(|_| ()).map_err(|e| *e))
+                .or_default() += 1;
             let transition = Transition {
                 time,
-                left: side(&devices, &x, time),
+                left,
+                parallel,
+                commands,
+                branches: devices
+                    .iter()
+                    .filter_map(|d| Some((d.id.to_owned(), d.branch?)))
+                    .collect(),
                 right: side(&e.devices, &e.x, time),
                 attempts: std::mem::take(&mut t.attempts),
             };
@@ -238,6 +266,15 @@ fn paired(doc: &Document, retain: bool) -> (Waveform, Vec<Transition>) {
     };
     let (a, wa, ta) = run(false);
     let (b, wb, tb) = run(true);
+    assert_eq!(
+        tb.outcomes.values().sum::<usize>(),
+        ta.order.iter().filter(|k| k.switched).count()
+    );
+    if !retain {
+        assert!(tb.outcomes.keys().all(Result::is_ok), "{:?}", tb.outcomes);
+    } else if tb.outcomes.keys().any(Result::is_err) {
+        eprintln!("parallel outcomes {:?}", tb.outcomes);
+    }
     assert_eq!(wa, wb);
     assert_eq!((ta.solves, ta.factors), (tb.solves, tb.factors));
     assert_eq!(ta.order.len(), tb.order.len());
@@ -269,6 +306,7 @@ fn observation_preserves_examples_and_fixtures() {
                 visit(&p);
             } else if p.extension().is_some_and(|x| x == "litzsim") {
                 let doc = Document::from_bytes(&std::fs::read(&p).unwrap()).unwrap();
+                eprintln!("checking {}", p.file_name().unwrap().to_string_lossy());
                 paired(&doc, false);
             }
         }
