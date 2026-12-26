@@ -222,3 +222,37 @@ fn comparator_does_not_switch_on_sine_contact() {
         assert!(wave.rows().all(|row| row[output] == 0.));
     }
 }
+
+#[test]
+fn comparator_tracks_crossings_at_large_clock_times() {
+    let phase = 0.5_f64.asin() / TAU;
+    for start in [512., 1024., 4096.] {
+        // Delay a 1 Hz half-cycle instead of simulating thousands of cycles.
+        // Split the falling flank at 3/8 or put both edges in one step.
+        for step in [start + 0.375, start + 0.5] {
+            let mut case = ramp_comparator("sin", TAU, "in");
+            case["parts"]["RAMP"]["parameters"]["startTime_s"] = json!(start);
+            case["simulation"] = json!({"timeStep_s": step, "stopTime_s": start + 0.5});
+            let wave = run(case);
+            let output = column(&wave, "CMP_out");
+            let mut level = 0.;
+            let mut edges = Vec::new();
+            for row in wave.rows() {
+                if row[output] != level {
+                    level = row[output];
+                    edges.push(row[0]);
+                }
+            }
+            assert_eq!(edges.len(), 2);
+            for (actual, expected) in edges
+                .into_iter()
+                .zip([start + phase, start + (0.5 - phase)])
+            {
+                assert!(
+                    (actual - expected).abs() <= 8. * (expected.next_up() - expected),
+                    "step {step}, {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
