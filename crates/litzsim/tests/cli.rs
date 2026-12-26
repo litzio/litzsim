@@ -1591,6 +1591,32 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
         run["error"]["relatedIds"][0]
     );
 
+    // A port on the outer block, not its inner consumer, needs wiring.
+    let mut nested = minimal.clone();
+    nested["parts"]["K"] = json!({"type":"gain","parameters":{"gain":1}});
+    nested["nets"] = json!({"r":["Ref.out","K.in"],"k":["K.out","PI.in"]});
+    fold("nested.litzsim", &nested, "Gain", &["K"]);
+    let file = folder.0.join("nested.litzsim");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["nets"].as_object_mut().unwrap().remove("r");
+    std::fs::write(file, saved.to_string()).unwrap();
+    let hint = folder.run(
+        &[
+            "layout",
+            "nested.litzsim",
+            "--json",
+            "--only",
+            "inheritedClocks",
+        ],
+        true,
+    );
+    let run = folder.run(&["run", "nested.litzsim", "nested.litzwave"], false);
+    assert_eq!(run["error"]["relatedIds"], json!(["X1.r"]));
+    assert_eq!(
+        hint["inheritedClocks"]["PI"]["pin"],
+        run["error"]["relatedIds"][0]
+    );
+
     let drawing = fold("minimal.litzsim", &minimal, "Source", &["Ref"]);
     assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "continuous");
     folder.run(&["run", "minimal.litzsim", "minimal.litzwave"], true);
@@ -2064,6 +2090,18 @@ fn run_rejections_keep_the_english_diagnostic_and_identify_the_cause() {
         "A drives Q1.g but inverts REF.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output",
         "invalidGateInverterInput",
         json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A"]}),
+    );
+    let mut two_not = x.clone();
+    two_not["parts"]["B"] = json!({"type":"not","parameters":{}});
+    two_not["nets"]["between"] = json!(["A.out", "B.in"]);
+    two_not["nets"]["driver"] = json!(["B.out", "Q1.g"]);
+    check(
+        &two_not,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g but inverts REF.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output",
+        "invalidGateInverterInput",
+        json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A", "B"]}),
     );
     x["parts"]["A"] = json!({"type":"and","parameters":{"inputCount":2}});
     x["nets"]["duty"] = json!(["PI.out", "PWM.duty", "A.in1"]);

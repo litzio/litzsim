@@ -15,7 +15,7 @@ import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECOR
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText, sweepWarningText,
-  recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
+  recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runFailureText, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, exampleGroups, expressionProblem, settingProblem, sweepInterval, waveViewSession, waveViewSettings,
@@ -979,13 +979,25 @@ test("clock properties show core inheritance and conflicts, and an override repl
   const broken = await apply(oscillator, [{ op: "disconnect", pin: "Velocity.in" }]);
   assert.equal(inheritedClockText(property(broken, "Velocity").inherited),
     "갱신 시점을 알 수 없습니다. Velocity.in 단자의 연결을 확인하세요.");
+  const blocks = ["Error", "I", "PI"];
+  assert.equal(inheritedClockText({ state: "algebraicLoop", blocks }),
+    "Error, I, PI 고리에서 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣으세요.");
+  assert.equal(inheritedClockText({ state: "clockedFeedback", blocks, source: "R" }),
+    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
+  assert.equal(inheritedClockText({ state: "definitionOnly", update: { state: "feedback" } }),
+    "이 정의만 보면 매 해석 스텝마다 되먹임 고리 안에서 예측한 뒤 한 번 수정합니다. 블록에 들어오는 입력에 따라 달라질 수 있습니다.");
+  assert.equal(inheritedClockText({ state: "definitionOnly", update: { state: "continuous" } }),
+    "이 정의만 보면 매 해석 스텝마다 갱신합니다. 블록에 들어오는 입력에 따라 달라질 수 있습니다.");
+  assert.equal(inheritedClockText({ state: "inactiveDriver", driver: "K", pin: "PI.in", bypassed: true }),
+    "통과 상태인 K 블록에서 PI.in 단자로 신호가 오지 않습니다. K 블록의 입력 연결을 확인하세요.");
   // An open input inside the loop still asks for the wiring.
   const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
-  const checkWiring = "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
+  const checkWiring = "갱신 시점을 알 수 없습니다. ERR.in1 단자의 연결을 확인하세요.";
   assert.equal(inheritedClockText(property(cut, "V1").inherited), checkWiring);
-  // So does a disabled source outside the loop. A bypassed block itself has no update to describe.
+  // A disabled source is wired, but cannot drive the input.
   const set = (sheet, id, state) => apply(sheet, [{ op: "setState", id, state }]);
-  assert.equal(inheritedClockText(property(await set(pll, "U", "disabled"), "V1").inherited), checkWiring);
+  assert.equal(inheritedClockText(property(await set(pll, "U", "disabled"), "V1").inherited),
+    "U 블록이 ERR.in1 단자에 신호를 보내지 않습니다. U 블록의 상태를 활성으로 바꾸세요.");
   const passed = await set(oscillator, "Velocity", "bypassed");
   assert.equal(inheritedClockText(property(passed, "Velocity").inherited), null);
   assert.equal(inheritedClockText(property(passed, "Position").inherited), feedback);
@@ -1270,7 +1282,7 @@ test("coordinate transform choices and optional terminals follow the core layout
   assert.deepEqual(enabled.layout.issues, []);
 });
 
-test("a NOT of a continuous signal on a gate fails the run with the core diagnostic", async () => {
+test("a NOT of a continuous signal on a gate fails the run with the rejected output and the allowed signals", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-not-gate-"));
   try {
     const file = path.join(folder, "synchronous-buck.litzsim");
@@ -1291,8 +1303,8 @@ test("a NOT of a continuous signal on a gate fails the run with the core diagnos
     }
     assert.equal(status.state, "failed");
     const [card] = editorNotices(null, status, null);
-    assert.equal(card.message, "실행 실패 — invalidCircuit: NOT1: NOT1 drives Q2.g but inverts CMD.out: "
-      + "a NOT driving a gate requires a PWM, comparator or digital PWM gate output");
+    assert.equal(card.message, "실행 실패 — Q2.g 게이트는 CMD.out에서 NOT1 블록을 거쳐 온 신호를 받을 수 없습니다. "
+      + "NOT에는 PWM·비교기 출력 또는 디지털 PWM의 게이트 출력을 연결하세요.");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -1824,7 +1836,7 @@ test("a refused connection is shown with the core's reason before release and re
   const op = connectOp(source, target);
   const check = await checkConnection(probe(sheet), op);
   assert.equal(check.ok, false);
-  assert.match(check.message, /Cannot connect signal and electrical terminals/);
+  assert.match(check.message, /R1\.p.*SUM2\.in2.*전기 단자.*신호 단자/);
   assert.equal(wireHint({ source, target, mode: "drag" }, check), `연결할 수 없음 · ${check.message}`);
   // Releasing sends the same edit; the core refuses it with the same diagnostic and the sheet is kept.
   const released = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops: [op] });
@@ -1835,7 +1847,7 @@ test("a refused connection is shown with the core's reason before release and re
   const constant = wireSource(sheet.layout, { pin: "CONST1.out" });
   const driven = wireTarget(sheet.layout, [176, 128], constant);
   const twoOutputs = await checkConnection(probe(sheet), connectOp(constant, driven));
-  assert.match(twoOutputs.message, /Signal net has multiple outputs/);
+  assert.match(twoOutputs.message, /CONST1\.out.*SUM1\.out.*출력은 하나만 남기세요/);
 
   // An accepted connection that shorts a voltage source says so before release.
   const circuit = await apply(await rc(), []);
@@ -2259,6 +2271,47 @@ test("the waveform window opens the newest completed run of the circuit folder a
     assert.deepEqual((await call("runs", { file })).runs, []);
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("circuit errors use terminal IDs and signal order, including through coreCall", async () => {
+  const check = async (reason, relatedIds, expected, more = {}) => {
+    const error = { reason, relatedIds, targetId: "X1", message: "Core text", ...more };
+    const refused = await coreCall(async () => ({ ok: false, error }))("apply").catch(e => e);
+    assert.equal(failureText(refused), expected);
+    assert.equal(runFailureText(error, null), expected);
+    assert.equal(expressionProblem(refused), expected);
+  };
+  await check("multipleSignalOutputs", ["K.out", "PWM.out"],
+    "K.out, PWM.out 두 출력이 같은 신호선에 연결되어 있습니다. 출력은 하나만 남기세요.");
+  await check("mixedTerminalDomains", ["PI.out", "V1.p"],
+    "PI.out, V1.p 중 하나는 전기 단자이고 다른 하나는 신호 단자입니다. 같은 종류의 단자끼리 연결하세요.");
+  await check("injectionRequiresSignal", ["V1.p", "INJ.in"],
+    "V1.p, INJ.in 사이에 전기선이 연결되어 있습니다. AC 주입에는 신호선을 연결하세요.");
+  await check("invalidGateDriver", ["Q1.g", "K.out", "ZOH_V"],
+    "Q1.g 게이트는 K.out의 신호를 받을 수 없습니다. PWM 또는 비교기 출력을 연결하세요.");
+  await check("invalidGateInverterInput", ["Q1.g", "K.out"],
+    "Q1.g 게이트는 K.out에서 N2 → N1 블록을 거쳐 온 신호를 받을 수 없습니다. NOT에는 PWM·비교기 출력 또는 디지털 PWM의 게이트 출력을 연결하세요.",
+    { chain: ["N2", "N1"] });
+  await check("invalidGateLogicInput", ["X/Q1.g", "X/PI.out"],
+    "X/Q1.g 게이트는 X/PI.out에서 X/B → X/A 블록을 거쳐 온 신호를 받을 수 없습니다. 논리 블록에는 PWM·비교기 출력, 디지털 PWM·위상천이 PWM의 게이트 출력 또는 상수를 연결하세요.",
+    { chain: ["X/B", "X/A"] });
+  await check("idealVoltageLoop", ["V1"],
+    "V1의 양쪽 단자가 같은 마디에 연결되어 있습니다. 연결을 확인하거나 직렬 저항을 넣으세요.");
+  await check("idealVoltageLoop", ["V2", "V1"],
+    "V2, V1 소자가 저항 없이 한 고리로 이어져 있습니다. 연결을 확인하거나 고리에 직렬 저항을 넣으세요.");
+  await check("invalidResistance", ["R1.r"],
+    "R1.r의 저항값(0 Ω)을 사용할 수 없습니다. 0보다 큰 유한한 저항값을 입력하세요.", { actual: 0 });
+  await check("invalidResistance", ["R1.r"],
+    "R1.r의 저항값을 사용할 수 없습니다. 0보다 큰 유한한 저항값을 입력하세요.", { actual: null });
+  await check("clockPositionOutOfRange", [], "주기 내 위치는 0 이상 1 이하여야 합니다.");
+  for (const key of ["soc", "sampleClock"]) {
+    await check("domain", [], "위상은 0° 이상 360° 미만이어야 합니다.", { path: `/parts/X1/parameters/${key}/phase_deg` });
+  }
+  for (const reason of [undefined, "unknown", "domain", "invalidGateDriver", "idealVoltageLoop"]) {
+    const error = { reason, targetId: "X1", path: "/parts/X1/parameters/phase_deg", message: "Core text" };
+    assert.equal(runFailureText(error), "X1: Core text");
+    assert.match(expressionProblem(error), /^Core text/);
   }
 });
 
