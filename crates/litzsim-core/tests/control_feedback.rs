@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::{Document, Operation, apply},
-    solver::{SideTrace, Warning, simulate, simulate_with_sides, simulate_with_warnings},
+    solver::{Warning, simulate, simulate_with_warnings},
     waves::{self, Waveform},
 };
 use serde_json::{Value, json};
@@ -381,9 +381,11 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
     let x = samples(&wave, "State_out");
     let sensed = samples(&wave, "Sensor_out");
     let voltage = samples(&wave, "Drive_V");
-    assert_eq!(sensed[0], (0.0, 0.0));
+    // The sensor output shows the initial 1 V, but the startup read came before
+    // that solution. The derivative at zero is then -1, and the first prediction
+    // gives x=0.9.
+    assert_eq!(sensed[0], (0.0, 1.0));
     assert_eq!(voltage[0], (0.0, 1.0));
-    // The startup derivative is -1; the first prediction gives x=0.9.
     // At 0.1 s the sensor reads the held 1 V, so the new derivative is -1.9.
     assert_eq!(sensed[1], (0.1, 1.0));
     assert!((x[1].1 - 0.855).abs() < 1e-14, "{x:?}");
@@ -627,26 +629,17 @@ fn comparators_that_follow_a_chattering_one_also_warn_once() {
         warned.sort();
         assert_eq!(warned, ids);
 
-        // Reading both sides of every time (#532) announces the same warnings
-        // in the same order.
+        // The holder of a streamed waveform hears each of them once.
         let file = std::env::temp_dir().join(format!("litzsim-notices-{}", std::process::id()));
         let document = document(circuit);
-        let [plain, observed] = [false, true].map(|sides| {
-            let run = |handle: &waves::StreamHandle| {
-                if sides {
-                    simulate_with_sides(&document, &mut SideTrace::default(), |_| false).unwrap();
-                } else {
-                    simulate_with_warnings(&document, |_| false).unwrap();
-                }
-                handle.take_notices()
-            };
-            let (notices, error) = waves::stream_staged(&file, run);
-            assert!(error.is_none());
-            // The file exists only if the rows filled a batch.
-            let _ = std::fs::remove_file(&file);
-            notices
+        let (notices, error) = waves::stream_staged(&file, |handle: &waves::StreamHandle| {
+            simulate_with_warnings(&document, |_| false).unwrap();
+            handle.take_notices()
         });
-        assert_eq!((plain.len(), &plain), (ids.len(), &observed));
+        assert!(error.is_none());
+        // The file exists only if the rows filled a batch.
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(notices.len(), ids.len());
     }
 }
 

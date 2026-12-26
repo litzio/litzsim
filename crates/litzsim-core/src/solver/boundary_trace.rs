@@ -3,6 +3,7 @@
 //! latches a phase-shift PWM command and drives a switch. Trials, sampler
 //! input evaluation and observation events between boundaries leave no entry.
 use super::Device;
+use super::control::sides::KeptReason;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -48,6 +49,57 @@ struct Trace {
 
 thread_local! {
     static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+}
+
+/// What the evaluation of both sides of the recorded outputs did (#532). In this
+/// trace every boundary is evaluated and compared with a repeated update.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Sides {
+    /// Why each output of a stored time keeps its former values.
+    pub kept: BTreeMap<(u64, usize), Option<KeptReason>>,
+    /// States whose repeated update gives the accepted bits.
+    pub reproduced: u64,
+    /// States whose repeated update does not.
+    pub mismatched: u64,
+    /// States whose update input the loop does not show.
+    pub unverified: u64,
+}
+
+thread_local! {
+    static SIDES: RefCell<Option<(bool, Sides)>> = const { RefCell::new(None) };
+}
+
+/// Run `work` and return the reasons that it has recorded. With `exhaustive`,
+/// evaluate both sides also where nothing steps, and check the updates.
+pub(super) fn with_sides<T>(exhaustive: bool, work: impl FnOnce() -> T) -> (T, Sides) {
+    SIDES.set(Some((exhaustive, Sides::default())));
+    let result = work();
+    (result, SIDES.take().expect("trace").1)
+}
+
+pub(super) fn exhaustive() -> bool {
+    SIDES.with_borrow(|sides| matches!(sides, Some((true, _))))
+}
+
+pub(super) fn kept(time: f64, output: usize, reason: Option<KeptReason>) {
+    SIDES.with_borrow_mut(|sides| {
+        if let Some((_, sides)) = sides {
+            sides.kept.insert((time.to_bits(), output), reason);
+        }
+    });
+}
+
+/// `None` if the update used an input that the loop does not show.
+pub(super) fn repeated(reproduced: Option<bool>) {
+    SIDES.with_borrow_mut(|sides| {
+        if let Some((_, sides)) = sides {
+            *match reproduced {
+                Some(true) => &mut sides.reproduced,
+                Some(false) => &mut sides.mismatched,
+                None => &mut sides.unverified,
+            } += 1;
+        }
+    });
 }
 
 fn record(entry: impl FnOnce(&mut Trace)) {
@@ -819,11 +871,10 @@ mod tests {
         }
     }
 
-    /// Reading both sides of every time (#532) repeats the run: the same
+    /// Evaluating both sides of every time (#532) repeats the run: the same
     /// accepted times, samples, latches and gates, and one commit of each state.
     #[test]
     fn observing_both_sides_adds_no_commit() {
-        use crate::solver::{SideTrace, simulate_with_sides};
         let limits =
             |max: f64| json!({"kp": 8, "ki": 1, "initialIntegral": 0, "min": -100, "max": max});
         // u = t + 2·1(t ≥ 1) drives the states. The diode turns on at 0.6 s and
@@ -859,9 +910,8 @@ mod tests {
             }
         }));
         let (plain, expected) = traced(|| simulate(&circuit, || false).unwrap());
-        let mut trace = SideTrace::default();
-        let ((wave, ..), boundaries) =
-            traced(|| simulate_with_sides(&circuit, &mut trace, |_| false).unwrap());
+        let ((wave, boundaries), sides) =
+            with_sides(true, || traced(|| simulate(&circuit, || false).unwrap()));
         assert_eq!(bits(&plain), bits(&wave));
         // Debug prints every f64 so that it reads back to the same bits.
         assert_eq!(format!("{expected:?}"), format!("{boundaries:?}"));
@@ -902,17 +952,14 @@ mod tests {
                 .iter()
                 .any(|b| !b.control && b.switched.is_empty() && b.time < 0.75)
         );
-        assert!(trace.rows.iter().any(|row| row.time == 0.625));
+        assert!(wave.rows().any(|row| row[0] == 0.625));
         let at = boundaries.iter().find(|b| b.time == 1.0).unwrap();
         assert!(matches!(&at.captured[..], [(id, value)] if id == "Z" && *value == 8.625));
         // P9 is cut on both sides and keeps the integral before the step.
         let cut = at.committed.iter().find(|c| c.block == "P9").unwrap();
         assert_eq!((&cut.state[..], cut.output), (&[0.375][..], 9.0));
         // Y and TF as a cut or an open state: only Y hides its update input.
-        assert_eq!(trace.replays.mismatched, 0);
-        assert_eq!(
-            (trace.replays.reproduced, trace.replays.unverified),
-            (4 * 6, 6)
-        );
+        assert_eq!(sides.mismatched, 0);
+        assert_eq!((sides.reproduced, sides.unverified), (4 * 6, 6));
     }
 }

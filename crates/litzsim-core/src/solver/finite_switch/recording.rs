@@ -1,129 +1,324 @@
-//! Waveform sampling reads the solution on either side of an event.
-//! The solver owns all transitions, including retention of observer state.
+//! The rows of the waveform: one at each stored time, or a left and a right one
+//! where a channel steps. The solver shows each boundary before and after it
+//! updates. Nothing read here goes back to it.
 use super::*;
+use crate::solver::control::sides::{Kept, Settled, Sides};
+use crate::waves;
 
-pub(super) struct Recorder {
-    pub(super) wave: Waveform,
+/// What the solver shows at one boundary.
+#[derive(Clone, Copy)]
+pub(super) struct Reading<'r, 'a> {
+    pub devices: &'r [Device<'a>],
+    pub x: &'r [f64],
+    pub control: Option<&'r Control<'a>>,
+    pub time: f64,
+}
+
+impl Reading<'_, '_> {
+    fn sense(&self) -> impl Fn(usize, RecordQuantity) -> f64 + '_ {
+        read_for_devices(self.devices, self.x)
+    }
+}
+
+/// How a boundary has changed the solver.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Changes<'r> {
+    /// The control outputs before the update, if the boundary updated them.
+    pub held: Option<&'r [f64]>,
+    /// The electrical solution was solved again.
+    pub switched: bool,
+}
+
+/// The recorded channels, with what their next row needs from earlier times.
+/// Each branch of a run continues from its own copy.
+#[derive(Clone)]
+pub(super) struct Channels<'a> {
     probes: Vec<(usize, RecordQuantity)>,
+    /// `None` without a recorded control output.
+    sides: Option<Sides<'a>>,
+    event: Event,
+}
+
+/// Both sides of the last time that was read with an event.
+#[derive(Clone)]
+struct Event {
+    time: f64,
+    values: [Vec<f64>; 2],
+    /// The former recorded left values of the control outputs.
+    former: Vec<f64>,
+    kept: Vec<Kept>,
+    switched: bool,
+}
+
+pub(super) struct Recorder<'a> {
+    pub wave: Waveform,
+    channels: Channels<'a>,
+    /// The left values of the electrical channels at the present boundary.
+    left: Vec<f64>,
+    right: Vec<f64>,
+    /// How many outputs keep their former values at every later time.
+    lasting: usize,
     start: f64,
     stop: f64,
     stride: Option<u64>,
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::solver) enum Limits {
-    Skip,
-    Initial,
-    Event,
+impl<'a> Channels<'a> {
+    /// Choose the channels of a run, and name them in the order of the columns.
+    fn new(state: &State<'a>) -> (Self, Vec<Channel>) {
+        let selected = waves::take_selection();
+        let mut names = Vec::new();
+        let mut keep = |channel: Channel| {
+            let keep = selected
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&channel.name));
+            if keep {
+                names.push(channel);
+            }
+            keep
+        };
+        let mut probes = Vec::new();
+        for (index, device) in state.electrical.devices.iter().enumerate() {
+            for quantity in [RecordQuantity::Voltage, RecordQuantity::Current] {
+                if device.record.enabled(quantity) {
+                    let unit = quantity.unit();
+                    let name = Channel::part_name(device.id, unit);
+                    if keep(Channel {
+                        name,
+                        unit: unit.into(),
+                    }) {
+                        probes.push((index, quantity));
+                    }
+                }
+            }
+        }
+        let sides = state.controls.graph.as_ref().and_then(|control| {
+            let outputs: Vec<_> = std::iter::zip(control.channels(), control.channel_outputs())
+                .filter_map(|(channel, output)| keep(channel).then_some(output))
+                .collect();
+            (!outputs.is_empty()).then(|| Sides::new(control, outputs))
+        });
+        let event = Event {
+            time: f64::NAN,
+            values: Default::default(),
+            former: Vec::new(),
+            kept: Vec::new(),
+            switched: false,
+        };
+        let channels = Self {
+            probes,
+            sides,
+            event,
+        };
+        (channels, names)
+    }
 }
 
-impl Limits {
-    pub(super) fn left(self) -> bool {
-        matches!(self, Self::Event)
-    }
-
-    pub(super) fn right(self, changed: bool) -> bool {
-        matches!(self, Self::Initial) || self.left() && changed
-    }
-}
-
-impl Recorder {
-    pub(super) fn new(state: &State<'_>, prefix: Option<&Waveform>) -> Result<Self, Error> {
+impl<'a> Recorder<'a> {
+    pub fn new(state: &mut State<'a>, prefix: Option<&Waveform>) -> Result<Self, Error> {
         let settings = &state.document.circuit().simulation;
-        let devices = &state.electrical.devices;
         let start = state.document.output_start_s();
         let stop = settings.stop_time_s;
         let stride = settings.output_step_s.map(|output| {
             ((output / settings.time_step_s).round() as u64).saturating_mul(state.divisions)
         });
-        let probes = devices
-            .iter()
-            .enumerate()
-            .flat_map(|(i, d)| {
-                [RecordQuantity::Voltage, RecordQuantity::Current]
-                    .into_iter()
-                    .filter(move |&q| d.record.enabled(q))
-                    .map(move |q| (i, q))
-            })
-            .collect::<Vec<_>>();
-        let wave = if let Some(prefix) = prefix {
-            prefix
+        let (channels, wave) = if let Some(prefix) = prefix {
+            let wave = prefix
                 .branch()
-                .map_err(|e| Error::new("ioError", e.to_string()))?
+                .map_err(|e| Error::new("ioError", e.to_string()))?;
+            (state.channels.take().expect("a solved prefix"), wave)
         } else {
-            let channels = probes.iter().map(|&(i, q)| {
-                let unit = q.unit();
-                Channel {
-                    name: Channel::part_name(devices[i].id, unit),
-                    unit: unit.into(),
-                }
-            });
-            let mut wave = Waveform::new(
-                channels.chain(state.controls.graph.iter().flat_map(Control::channels)),
-            );
+            let (channels, names) = Channels::new(state);
+            let mut wave = Waveform::new(names);
             check_channel_names(&wave, state.has_signal_probes)?;
             let output_step = state.integration.applied_s * stride.unwrap_or(1).max(1) as f64;
             wave.reserve_rows((((stop - start) / output_step) as usize).saturating_add(1));
-            wave
+            (channels, wave)
         };
-
         Ok(Self {
             wave,
-            probes,
+            channels,
+            left: Vec::new(),
+            right: Vec::new(),
+            lasting: 0,
             start,
             stop,
             stride,
         })
     }
 
-    // Zero has only the initialized right limit. At subsequent boundaries
-    // emit the left limit and add the right one only for a change.
-    pub(super) fn boundary(&self, time: f64, tick: u64, on_grid: bool, event: bool) -> Limits {
-        if time == 0. && self.start == 0. {
-            Limits::Initial
-        } else if time != 0.
-            && event
-            && time >= self.start
-            && (time == self.stop
+    pub fn finish(self) -> (Waveform, Channels<'a>) {
+        (self.wave, self.channels)
+    }
+
+    /// Whether a row belongs to this boundary of the run.
+    pub fn stores(&self, time: f64, tick: u64, on_grid: bool) -> bool {
+        time >= self.start
+            && (time == 0.0
+                || time == self.stop
                 || self
                     .stride
                     .is_none_or(|stride| on_grid && tick % stride == 0))
-        {
-            Limits::Event
-        } else {
-            Limits::Skip
+    }
+
+    /// Events between the boundaries add no row with an explicit output step.
+    pub fn stores_between(&self, time: f64) -> bool {
+        self.stride.is_none() && time >= self.start
+    }
+
+    /// Read the left side, before anything of this boundary happens. `closes`
+    /// tells whether it updates the controls accepted at `control_time`.
+    #[inline]
+    pub fn before(&mut self, at: Reading<'_, 'a>, control_time: f64, closes: bool, stored: bool) {
+        if stored {
+            self.left.clear();
+            let probes = self.channels.probes.iter();
+            self.left
+                .extend(probes.map(|&(i, quantity)| at.devices[i].signal(quantity, at.x)));
+        }
+        if let (Some(sides), Some(control)) = (&mut self.channels.sides, at.control) {
+            sides.before(control, at.time, control_time, closes, at.sense());
         }
     }
 
-    // Interior observer events never add rows with an explicit output step.
-    // A closing endpoint is handled by boundary(), even when it has observers.
-    pub(super) fn observer(&self, time: f64) -> Limits {
-        if self.stride.is_none() && time >= self.start {
-            Limits::Event
-        } else {
-            Limits::Skip
-        }
-    }
-
-    pub(super) fn push_row(
+    /// Read the right side and store the rows of this time.
+    #[inline]
+    pub fn after(
         &mut self,
-        devices: &[Device<'_>],
-        control: Option<&Control<'_>>,
-        time: f64,
-        x: &[f64],
+        at: Reading<'_, 'a>,
+        changes: Changes<'_>,
+        stored: bool,
     ) -> Result<(), Error> {
-        let signals = self
-            .probes
-            .iter()
-            .map(|&(index, quantity)| devices[index].signal(quantity, x))
-            .chain(
-                control
-                    .into_iter()
-                    .flat_map(|control| control.recorded_values(time)),
-            );
-        if !self.wave.push(time, signals) {
-            return Err(Error::new("simulationFailed", "Non-finite waveform value"));
+        let Changes { held, switched } = changes;
+        let settled = at.control.map(|control| Settled {
+            control,
+            held,
+            time: at.time,
+            switched,
+            stored,
+        });
+        // Skipped times still move what later rows depend on.
+        let evaluated = match (&mut self.channels.sides, settled) {
+            (Some(sides), Some(settled)) => sides.after(settled, at.sense()),
+            _ => false,
+        };
+        if !stored {
+            return Ok(());
         }
-        Ok(())
+        let again = self.channels.event.time == at.time;
+        let finite = if evaluated || switched || again {
+            self.store_event(at, settled, evaluated, switched, again)
+        } else {
+            self.store_steady(at.time, settled)
+        };
+        if finite {
+            Ok(())
+        } else {
+            Err(Error::new("simulationFailed", "Non-finite waveform value"))
+        }
+    }
+
+    /// Without an event the electrical values are those of the left side, and
+    /// only an output that keeps its former values can differ between the sides.
+    #[inline]
+    fn store_steady(&mut self, time: f64, settled: Option<Settled<'_, 'a>>) -> bool {
+        let Self {
+            wave,
+            channels,
+            left,
+            right,
+            lasting,
+            ..
+        } = self;
+        let electrical = left.len();
+        let mut pair = false;
+        for (sides, settled) in channels.sides.iter().zip(settled) {
+            pair = sides.steady(settled, left, right);
+            if *lasting != sides.lasting().len() {
+                *lasting = sides.lasting().len();
+                for &output in sides.lasting() {
+                    wave.keep_former(1 + electrical + output);
+                }
+            }
+            #[cfg(test)]
+            for output in 0..sides.len() {
+                boundary_trace::kept(time, output, sides.kept(output, false));
+            }
+        }
+        if pair {
+            wave.push_pair(time, left.iter().copied(), right.iter().copied())
+        } else {
+            wave.push(time, left.iter().copied())
+        }
+    }
+
+    /// Two rows if the circuit switched or a channel steps, and otherwise one.
+    /// Several events of one time join their outer sides.
+    #[inline(never)]
+    fn store_event(
+        &mut self,
+        at: Reading<'_, 'a>,
+        settled: Option<Settled<'_, 'a>>,
+        evaluated: bool,
+        switched: bool,
+        again: bool,
+    ) -> bool {
+        let Channels {
+            probes,
+            sides,
+            event,
+        } = &mut self.channels;
+        // Time zero has only a right side.
+        let started = at.time == 0.0;
+        event.time = at.time;
+        event.switched = switched && !started || again && event.switched;
+        let [left, right] = &mut event.values;
+        right.clear();
+        right.extend(
+            probes
+                .iter()
+                .map(|&(i, quantity)| at.devices[i].signal(quantity, at.x)),
+        );
+        if !again {
+            left.clear();
+            left.extend_from_slice(if started { right } else { &self.left });
+            event.former.clear();
+            event.kept.clear();
+        }
+        for (sides, settled) in sides.iter().zip(settled) {
+            for output in 0..sides.len() {
+                let kept = sides.kept(output, evaluated);
+                let mut former = [0, 1].map(|side| sides.former(settled, side, output));
+                if started {
+                    former[0] = former[1];
+                }
+                if !again {
+                    left.push(sides.side(settled, evaluated, 0, output));
+                    event.former.push(former[0]);
+                    event.kept.push(None);
+                }
+                right.push(sides.side(settled, evaluated, 1, output));
+                let joined = &mut event.kept[output];
+                *joined = kept.max(*joined);
+                if joined.is_some() {
+                    let column = probes.len() + output;
+                    left[column] = event.former[output];
+                    right[column] = former[1];
+                    self.wave.keep_former(1 + column);
+                }
+                #[cfg(test)]
+                boundary_trace::kept(at.time, output, *joined);
+            }
+        }
+        if again {
+            self.wave.withdraw(at.time);
+        }
+        if event.switched || left != right {
+            let sides = [&*left, right].map(|side| side.iter().copied());
+            let [left, right] = sides;
+            self.wave.push_pair(at.time, left, right)
+        } else {
+            self.wave.push(at.time, right.iter().copied())
+        }
     }
 }

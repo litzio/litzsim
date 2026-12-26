@@ -641,7 +641,7 @@ fn labels_match_wired_direct_sensor_feedback() {
 }
 
 #[test]
-fn direct_voltage_sensor_reads_the_left_limit_on_and_off_grid() {
+fn direct_voltage_sensor_reads_the_solution_of_its_row_on_and_off_grid() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     let edge = 50e-6;
     value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 3}});
@@ -670,11 +670,10 @@ fn direct_voltage_sensor_reads_the_left_limit_on_and_off_grid() {
         let pair = [pair[0], pair[pair.len() - 1]];
         assert!((pair[0][measured] - 5.0).abs() <= limit);
         assert!(pair[1][measured].abs() <= limit);
-        let previous = 30.0;
-        assert!((pair[0][control] - previous).abs() <= 6.0 * limit);
-        assert_eq!(pair[1][control], 2.0 * (3.0 * pair[0][measured]));
-        let final_row = wave.rows().last().unwrap();
-        assert!((final_row[control] - 6.0 * final_row[measured]).abs() < 1e-12);
+        // 6·5 V before the edge and 6·0 V after it.
+        for row in wave.rows() {
+            assert_eq!(row[control], 2.0 * (3.0 * row[measured]));
+        }
     }
 }
 
@@ -1463,7 +1462,7 @@ fn signal_probe_records_the_drivers_bits_with_or_without_output_recording() {
 }
 
 #[test]
-fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
+fn sensors_match_the_meters_on_both_sides_of_pwm_edges() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     value["simulation"]["stopTime_s"] = json!(160e-6);
     for (id, kind, gain) in [("VS1", "voltageSensor", 3.0), ("CS1", "currentSensor", 2.0)] {
@@ -1488,40 +1487,28 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
     let limit = 2.0 * (5.0 * 50e-6 / 1e-3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
     let wave = simulate(&document(&value), || false).unwrap();
     let [vg, am, vs, cs] = ["VG_V", "AM1_A", "VS1_out", "CS1_out"].map(|name| channel(&wave, name));
-    let mut rows = wave.rows().peekable();
-    let mut updates = 0;
-    let mut held = [0.0; 2];
-    while let Some(left) = rows.next() {
-        let time = left[0];
-        let right = if rows.peek().is_some_and(|row| row[0] == time) {
-            rows.next().unwrap()
-        } else {
-            left
-        };
-        if time > 0.0 {
-            assert_eq!([left[vs], left[cs]], held);
-        }
-        // The default kernel samples the sensors on the 0.1 us grid. At a
-        // natural diode event between grid rows it keeps the held value, and
-        // the next grid row checks the update.
-        if ((time / 1e-7).round() * 1e-7 - time).abs() > 1e-6 * 1e-7 {
-            assert!(rows.peek().is_none_or(|row| row[0] > time));
-            continue;
-        }
-        held = [3.0 * left[vg], -2.0 * left[am]];
-        updates += 1;
-        assert_eq!(right[vs], held[0]);
-        assert!((right[cs] - held[1]).abs() <= 1e-12);
-        held[1] = right[cs];
-        if (time - 50e-6).abs() < 1e-18 {
-            assert!((left[vg] - 5.0).abs() <= limit);
-            assert!(right[vg].abs() <= limit);
-            assert!((right[vs] - 15.0).abs() <= 3.0 * limit);
-            assert!(right[cs] < 0.0);
-        }
-        assert!(rows.peek().is_none_or(|row| row[0] > time));
+    // Every row, also at a natural diode event between grid times, holds the
+    // sensors of its own solution.
+    let mut times = 0;
+    let mut previous = f64::NAN;
+    for row in wave.rows() {
+        assert_eq!(row[vs].to_bits(), (3.0 * row[vg]).to_bits());
+        assert!((row[cs] + 2.0 * row[am]).abs() <= 1e-12);
+        times += usize::from(row[0] != previous);
+        previous = row[0];
     }
-    assert!(updates > 4);
+    assert!(times > 1600);
+    let edge: Vec<_> = wave
+        .rows()
+        .filter(|row| (row[0] - 50e-6).abs() < 1e-18)
+        .collect();
+    let [left, right] = edge[..] else {
+        panic!("two rows at the edge")
+    };
+    // 3·5 V before the edge and 3·0 V after it.
+    assert!((left[vs] - 15.0).abs() <= 3.0 * limit);
+    assert!(right[vs].abs() <= 3.0 * limit);
+    assert!(left[cs] < 0.0 && right[cs] < 0.0);
 }
 
 #[test]
@@ -1559,11 +1546,15 @@ fn off_grid_soc_reads_direct_sensor_and_gain_at_the_sample_time() {
     // Both SOCs read the sensor at 15 µs, directly or through the gain.
     assert_eq!(right[direct].to_bits(), (left[v] * 3.0).to_bits());
     assert_eq!(right[scaled].to_bits(), (right[direct] * 2.0).to_bits());
-    // The recording-only sensor and gain keep their accepted values in the
-    // SOC row, so the trace does not step back at the next boundary.
-    assert_eq!(right[sensor].to_bits(), left[sensor].to_bits());
-    assert_eq!(right[gain].to_bits(), left[gain].to_bits());
-    assert_ne!(right[scaled], right[gain]);
+    // Nothing switches, so the sensor and the gain have the same values at
+    // 15 µs in both rows. Only the samples step there, from their initial zero.
+    for row in [left, right] {
+        assert_eq!(row[sensor].to_bits(), (row[v] * 3.0).to_bits());
+        assert_eq!(row[gain].to_bits(), (row[sensor] * 2.0).to_bits());
+    }
+    assert_eq!(left[v].to_bits(), right[v].to_bits());
+    assert_eq!([left[direct], left[scaled]], [0.0, 0.0]);
+    assert!(right[scaled] > 0.0);
 }
 
 #[test]
@@ -1599,11 +1590,12 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
         .unwrap()
         .push(json!("VS.n"));
     let continued = at_edge(&mut value, false);
-    // PWM_out drops as the step changes. VS_out holds twice the left-limit switching node voltage.
+    // PWM_out drops as the step changes. VS_out is twice the switching node
+    // voltage of each side: 5 V before the edge and 0 V after it.
     assert_eq!(continued[0][2..4], [1.0, 0.0]);
     assert_eq!(continued[1][2..4], [0.0, 1.0]);
-    for row in &continued {
-        assert!((row[4] - 10.0).abs() <= 2.0 * limit);
+    for (row, sensed) in continued.iter().zip([10.0, 0.0]) {
+        assert!((row[4] - sensed).abs() <= 2.0 * limit);
     }
     assert_eq!(at_edge(&mut value, true), continued);
 }

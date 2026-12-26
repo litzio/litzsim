@@ -1971,14 +1971,19 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
         let integrated = column(&wave, &format!("{id}_out"));
         let gate = column(&wave, "CMP_out");
         // The unused PWM2 edge at 6 µs is an observation event. Its row shows
-        // the controls accepted at the gate rise, not a trial integral that
-        // the 10 µs boundary would step back from.
-        let edge = wave.rows().rfind(|row| row[0] == 0.5 / frequency).unwrap();
-        let accepted = wave.rows().rfind(|row| row[0] == rise).unwrap();
-        assert_eq!(edge[integrated], accepted[integrated]);
-        assert_eq!(edge[gate], 1.0);
-        let final_row = wave.rows().last().unwrap();
-        assert!((final_row[integrated] - 0.25).abs() < 1e-15);
+        // the integral up to 6 µs, 0.01 per µs. It is no update: the gate still
+        // rises at the same time, and the integral has its values at 10 and 25 µs.
+        assert_eq!(gate_edges(&wave, "CMP_out")[0].0, rise);
+        for (time, expected) in [
+            (rise, 1e4 * rise),
+            (0.5 / frequency, 0.06),
+            (10e-6, 0.1),
+            (25e-6, 0.25),
+        ] {
+            let row = wave.rows().rfind(|row| row[0] == time).unwrap();
+            assert!((row[integrated] - expected).abs() < 1e-15);
+            assert_eq!(row[gate], 1.0);
+        }
         value["parts"].as_object_mut().unwrap().remove("PWM2");
         value["parts"].as_object_mut().unwrap().remove(id);
     }
@@ -2053,8 +2058,10 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
     );
     let wave = simulate(&document(&value), || false).unwrap();
     let initial = wave.rows().next().unwrap();
-    // The startup read sees the freewheel diode. The accepted right
-    // limit sees the driven MOSFET. Each carries the inductor current.
+    // The startup read sees the freewheel diode at 0 V and turns the MOSFET
+    // on. The row shows the right limit with the driven MOSFET, where the sensor
+    // reads the supply. A second read there would turn the comparator off. The
+    // MOSFET carries the inductor current.
     let current = value["parts"]["L1"]["parameters"]["initialCurrent_A"]
         .as_f64()
         .unwrap();
@@ -2062,14 +2069,14 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
         .as_f64()
         .unwrap();
     let limit = 2.0 * (current + supply / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
-    assert!(
-        initial[column(&wave, "VS_out")].abs() <= limit,
-        "{initial:?}"
-    );
     assert_eq!(initial[column(&wave, "CMP1_out")], 1.0);
     assert!(
         (initial[column(&wave, "VSW_V")] - supply).abs() <= limit,
         "{initial:?}"
+    );
+    assert_eq!(
+        initial[column(&wave, "VS_out")],
+        initial[column(&wave, "VSW_V")]
     );
     assert_eq!(initial[column(&wave, "L1_A")], 1.85);
     assert_eq!(initial[column(&wave, "VC_V")], 5.0);
@@ -2123,9 +2130,13 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     assert!((left[vm] - 5.0).abs() <= edge_limit, "{left:?}");
     assert!((right[vm] - 12.0).abs() <= edge_limit, "{right:?}");
     assert_eq!([left[gate], right[gate]], [0.0, 1.0]);
-    assert_eq!(right[vs], left[vm]);
-    assert!((left[pi] - 5.05).abs() <= edge_limit * (1.0 + 1000.0 * step));
-    assert!((right[pi] - 5.075).abs() <= edge_limit * (1.0 + 1000.0 * edge));
+    // The integral is 1000·5·15 µs = 0.075 on both sides. The output adds the
+    // sensor of each side, while the update has read 5 V alone.
+    let pi_limit = edge_limit * (1.0 + 1000.0 * edge);
+    for (row, sensed) in [(left, 5.0), (right, 12.0)] {
+        assert_eq!(row[vs], row[vm]);
+        assert!((row[pi] - (sensed + 0.075)).abs() <= pi_limit);
+    }
     assert_eq!(left[i], right[i]);
     assert!(right[i] > 0.0);
     let next = full.rows().rfind(|row| row[0] == 2.0 * step).unwrap();

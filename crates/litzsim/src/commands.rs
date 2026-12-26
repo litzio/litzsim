@@ -871,7 +871,11 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
         "warnings": warnings,
         "integrationStep": integration_step,
         "limits": limits,
+        "recording": runs::recording(&wave.kept_channels().expect("a waveform just solved")),
     });
+    if let Ok(build) = runs::batch::build_info() {
+        response["build"] = build;
+    }
     if let Some(cycles) = solver_thread_cycles {
         response["solverThreadCycles"] = cycles.into();
     }

@@ -5588,6 +5588,9 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         include_bytes!("../../../examples/buck-dual-loop.litzsim"),
     )
     .unwrap();
+    // At 7100 Hz the two half windows of the loop gain differ by 0.155 dB and
+    // 1.6 degrees and those of the plant by 0.34 dB, at one, one half and one
+    // quarter of the example's step. The limits are 0.2 dB and 2 degrees.
     let sweep = folder.run(
         &[
             "ac-sweep",
@@ -5595,9 +5598,9 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
             "--block",
             "PI_I",
             "--from-hz",
-            "6300",
+            "7100",
             "--to-hz",
-            "6300",
+            "7100",
             "--points",
             "1",
         ],
@@ -8741,6 +8744,96 @@ fn run_list_does_not_compare_a_snapshot_the_run_did_not_solve() {
         assert_eq!(runs[1]["previous"]["relation"], "first");
         assert_eq!(runs[0]["previous"]["unavailable"], "previousSnapshot");
     }
+}
+
+/// Only the angle wrap that nothing locates keeps the former values. An old run
+/// without the field is unknown, which an empty list must not stand for.
+#[test]
+fn runs_name_the_channels_that_keep_former_values() {
+    use std::fs;
+    let folder = TestDirectory::new("recording");
+    let mut circuit: Value =
+        serde_json::from_str(include_str!("../../../examples/trig-control.litzsim")).unwrap();
+    circuit["parts"]["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":1}});
+    circuit["parts"]["V"] = json!({"type":"dc","parameters":{"voltage_V":1}});
+    circuit["parts"]["G"] = json!({"type":"ground","parameters":{}});
+    circuit["nets"]["p"] = json!(["V.p", "R.p"]);
+    circuit["nets"]["n"] = json!(["V.n", "R.n", "G.ref"]);
+    circuit["layout"] = json!({});
+    let write = |circuit: &Value| {
+        fs::write(folder.0.join("trig.litzsim"), circuit.to_string()).unwrap();
+    };
+    let start = || {
+        let started = folder.run(&["start", "trig.litzsim"], true);
+        started["runDirectory"].as_str().unwrap().to_owned()
+    };
+    let kept = json!({"convention":"leftRight","keptChannels":["ATAN21_out"]});
+
+    write(&circuit);
+    let direct = folder.run(&["run", "trig.litzsim", "trig.litzwave"], true);
+    assert_eq!(direct["recording"], kept);
+    let path = start();
+    let status = terminal(&folder, &path, "completed");
+    assert_eq!(status["recording"], kept);
+    assert_eq!(status["build"], direct["build"]);
+    // Both branches resume after the wrap, which only their common part holds.
+    let list = json!({
+        "version":1, "commonUntil_s":0.8,
+        "targets":{"r":{"op":"setParameter","id":"R","key":"resistance_ohm"}},
+        "cases":[{"caseId":"a","values":{"r":1}},{"caseId":"b","values":{"r":2}}],
+        "measures":[{"id":"y","channel":"ATAN21_out","stat":"average","from_s":0.9,"to_s":1}]
+    });
+    fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
+    let table = folder.run(
+        &[
+            "batch",
+            "trig.litzsim",
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "2",
+        ],
+        true,
+    );
+    for row in table["rows"].as_array().unwrap() {
+        let path = row["runDirectory"].as_str().unwrap();
+        assert_eq!(folder.run(&["status", path], true)["recording"], kept);
+    }
+
+    let file = PathBuf::from(&path).join("status.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("recording");
+    fs::write(&file, old.to_string()).unwrap();
+    let old = folder.run(&["status", &path], true);
+    assert!(old.get("recording").is_none(), "{old}");
+
+    // A stopped run names them for the part that it leaves.
+    circuit["simulation"]["stopTime_s"] = json!(1e9);
+    circuit["parts"]["RAMP1"]["parameters"]["finalValue"] = json!(1e12);
+    write(&circuit);
+    let path = start();
+    let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
+    loop {
+        let running = folder.run(&["status", &path], true);
+        if running["writtenTime"].as_f64().is_some_and(|t| t > 1.) {
+            assert_eq!(running["recording"], kept);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{running}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    folder.run(&["stop", &path], true);
+    assert_eq!(terminal(&folder, &path, "canceled")["recording"], kept);
+
+    circuit["parts"].as_object_mut().unwrap().remove("ATAN21");
+    for pins in circuit["nets"].as_object_mut().unwrap().values_mut() {
+        let pins = pins.as_array_mut().unwrap();
+        pins.retain(|pin| !pin.as_str().unwrap().starts_with("ATAN21."));
+    }
+    circuit["simulation"]["stopTime_s"] = json!(1);
+    write(&circuit);
+    let located = folder.run(&["run", "trig.litzsim", "located.litzwave"], true);
+    assert_eq!(located["recording"]["keptChannels"], json!([]));
 }
 
 #[test]

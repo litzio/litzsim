@@ -27,18 +27,17 @@ pub(super) struct ControlRun<'a, 'run, 'trace> {
     digital: Vec<usize>,
     pub physical: Vec<bool>,
     pub observing: bool,
-    held: Vec<f64>,
+    /// The control outputs before the last update.
+    pub held: Vec<f64>,
     commands: [Vec<f64>; 2],
     /// The command of each phase-shift PWM that starts a cycle at the boundary.
     cycles: Vec<Option<phase_shift_pwm::Command>>,
 }
 
-// A new output can require a right-hand row without a restart. Only
-// resistance changes and stepped sources mark blocks here. Gate commands
+// Only resistance changes and stepped sources mark blocks here. Gate commands
 // are checked against the actual drives after the load and natural events.
 #[derive(Default)]
 pub(super) struct ControlChanges {
-    pub control_changed: bool,
     resistors: Vec<usize>,
     sources: Vec<usize>,
 }
@@ -158,7 +157,6 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         let time = events.time;
         let elapsed = time - state.control_time;
         let clocks = &mut state.clocks;
-        let mut control_changed = false;
         self.held.clear();
         self.held.extend_from_slice(c.values());
         let read = read_for_devices(devices, left);
@@ -190,7 +188,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             for &(id, _, _) in &self.pending {
                 c.preserve_pwm_inputs(id, 0., 0., &read)?;
             }
-            c.capture(0., 0., false, &read)?;
+            c.capture(0., 0., &read)?;
             c.finish_initial(clocks, &mut probe, read)?;
             for &(id, index, output) in &self.pending {
                 let duty = c.duty(output);
@@ -206,12 +204,11 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                     c.preserve_pwm_inputs(id, time, elapsed, &read)?;
                 }
             }
-            control_changed |= c.capture(time, elapsed, time == self.stop, &read)?;
-            control_changed |= c.run_step(
+            c.capture(time, elapsed, &read)?;
+            c.run_step(
                 clocks,
                 time,
                 elapsed,
-                time == self.stop,
                 &events.crossings,
                 Some(&mut probe),
                 trial,
@@ -237,7 +234,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             }
         }
         for &index in &self.digital {
-            control_changed |= advance_digital(&mut clocks[index], c, time, time == self.stop)?.1;
+            advance_digital(&mut clocks[index], c, time)?;
         }
         for ((id, output, timer), &command) in state.phase_shift.iter_mut().zip(&self.cycles) {
             let at = timer.next_edge();
@@ -247,21 +244,19 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                 }
                 let gates = timer.advance(id, time, command, self.command.as_deref_mut())?;
                 let gates = &gates[..timer.gate_count()];
-                control_changed |= c.set_phase_shift_outputs(*output, gates, time == self.stop);
+                c.set_phase_shift_outputs(*output, gates);
             }
         }
         if latched {
-            control_changed |=
-                c.capture_after_latch(time, time == self.stop, read_for_devices(devices, left))?;
+            c.capture_after_latch(time, read_for_devices(devices, left))?;
         }
-        control_changed |= c.settle_scheduled_logic(time == self.stop);
+        c.settle_scheduled_logic();
         if let Some(trace) = &mut self.command
             && let Some(value) = c.take_command_read()
         {
             trace.record(time, value);
         }
         let changes = &mut self.changes;
-        changes.control_changed = control_changed;
         changes.resistors.clear();
         changes.sources.clear();
         update_comparator_gates(devices, c, time)?;

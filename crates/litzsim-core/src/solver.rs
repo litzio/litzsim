@@ -9,7 +9,6 @@ mod constitutive;
 mod control;
 pub use control::injection::{AcInjection, injection_reference_hz};
 pub(crate) use control::injection::{SweepControl, sweep_control};
-pub use control::sides::{KeptReason, Replays, SideSupport};
 mod digital_pwm;
 mod factor;
 mod finite_switch;
@@ -17,10 +16,11 @@ mod limits;
 mod phase_shift_pwm;
 mod preview;
 mod resonance;
+#[cfg(test)]
+mod side_tests;
 
 pub use finite_switch::BranchPoint;
 pub(crate) use finite_switch::branch_tick;
-pub use finite_switch::sides::{SideRow, SideTrace};
 pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 
@@ -395,27 +395,7 @@ pub fn simulate_with_limits(
             ));
         }
     };
-    finite_switch::simulate(document, request, command, limits, &mut (), should_stop)
-}
-
-/// Solve the same run and also evaluate the left and right value of every
-/// recorded channel, to check them against the stored rows (#532). The solution,
-/// the waveform and the warnings are those of [`simulate_with_details`].
-pub fn simulate_with_sides(
-    document: &Document,
-    trace: &mut SideTrace,
-    should_stop: impl FnMut(f64) -> bool,
-) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
-    let flat = document.flatten()?;
-    let mut recorder = finite_switch::sides::SideRecorder::new(trace);
-    finite_switch::simulate(
-        flat.numeric(),
-        None,
-        None,
-        &mut None,
-        &mut recorder,
-        should_stop,
-    )
+    finite_switch::simulate(document, request, command, limits, should_stop)
 }
 
 fn next_discontinuity(
@@ -436,19 +416,16 @@ fn next_discontinuity(
 }
 
 /// Run a digital PWM's load, gate and dead-time events after the control
-/// graph's SOC and ISR at this boundary. Returns whether a gate changed and
-/// whether a recorded output changed.
+/// graph's SOC and ISR at this boundary.
 fn advance_digital(
     clock: &mut Clock<'_>,
     control: &mut Control<'_>,
     time: f64,
-    include_unrecorded_changes: bool,
-) -> Result<(bool, bool), Error> {
+) -> Result<(), Error> {
     let digital = clock.digital.as_mut().expect("digital PWM");
-    let switched = digital.advance(clock.id, time, control.shadow(clock.output))?;
-    let recorded =
-        control.set_digital_outputs(clock.output, digital.outputs(), include_unrecorded_changes);
-    Ok((switched, recorded))
+    digital.advance(clock.id, time, control.shadow(clock.output))?;
+    control.set_digital_outputs(clock.output, digital.outputs());
+    Ok(())
 }
 
 fn read_for_devices<'a>(
