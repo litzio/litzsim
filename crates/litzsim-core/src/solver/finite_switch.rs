@@ -306,6 +306,7 @@ struct Rows {
     key: Vec<u64>,
     factors: FactorCache,
     instant_factors: FactorCache,
+    loops: Vec<initial_loops::Loop>,
     trial_factor: factor::Factors,
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
@@ -418,6 +419,7 @@ impl Rows {
             key: Vec::new(),
             factors: FactorCache::default(),
             instant_factors: FactorCache::default(),
+            loops: initial_loops::find(devices, size),
             trial_factor: factor::Factors::default(),
             trial_key: None,
             trial_width: None,
@@ -728,18 +730,21 @@ impl Rows {
         if pinned {
             self.key.extend(self.pinned.iter().map(|&p| u64::from(p)));
         }
-        // A later instantaneous solve can have the same modes and widths
-        // but must not reuse the differentiated startup equations.
-        let startup = instant && sample.time == 0.;
-        if startup {
-            self.key.push(u64::MAX);
-        }
+        // Loop consistency depends on the instantaneous RHS. Look up
+        // factors only after identifying the differentiated rows.
+        let check_loops = instant
+            && self
+                .loops
+                .iter()
+                .any(|circuit| sample.time == 0. || circuit.sine);
         let cache = if instant {
             &mut self.instant_factors
         } else {
             &mut self.factors
         };
-        let cached = cacheable.then(|| cache.find(&self.key)).flatten();
+        let mut cached = (cacheable && !check_loops)
+            .then(|| cache.find(&self.key))
+            .flatten();
         let short_tr = UNIFORM_TR
             && !cacheable
             && self.x.len() <= SHORT_TR_MAX_DIMENSION
@@ -851,17 +856,25 @@ impl Rows {
                 constitutive::assemble(self, d, sample);
             }
         }
-        if startup {
-            initial_loops::stamp(
-                devices,
-                sample.h,
-                self.stamp_matrix.then_some(&mut self.a),
-                &mut self.b,
-            );
+        let loop_start = self.key.len();
+        if check_loops {
+            self.key.push(u64::MAX);
+            for circuit in &self.loops {
+                if let Some(row) =
+                    circuit.stamp(devices, sample, &mut self.a, &mut self.b, &self.pinned)
+                {
+                    self.key.push(row as u64);
+                }
+            }
+            cached = self.instant_factors.find(&self.key);
         }
         if pinned {
             for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {
-                self.b[i] = self.pin_values[i];
+                // A direct source loop already set i = C dv/dt. Its
+                // matrix row is the same unit row as the pin.
+                if !self.key[loop_start..].contains(&(i as u64)) {
+                    self.b[i] = self.pin_values[i];
+                }
             }
         }
         if rotate {

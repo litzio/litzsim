@@ -521,10 +521,10 @@ fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
             break rows.next().unwrap();
         }
     };
-    // Bound by C times the largest source slope without requiring a zero
-    // right current while positive-time observation remains unresolved.
     let peak = 1e-6 * 10. * std::f64::consts::TAU * 1000.;
     assert!(right[channel(&wave, "C_A")].abs() <= peak + 1e-6);
+    let expected = peak * (std::f64::consts::TAU * 1000. * right[0]).cos();
+    assert!((right[channel(&wave, "C_A")] - expected).abs() < 1e-9);
 }
 
 #[test]
