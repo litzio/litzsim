@@ -10,12 +10,16 @@ impl Control<'_> {
         clocks: &[super::super::Clock<'_>],
     ) -> Result<(), Error> {
         let block = &self.blocks[i];
+        // Signal sources keep held blocks in the evaluation order for
+        // jump propagation. That must not publish a gate before its latch.
+        if block.held {
+            return Ok(());
+        }
         let input = |pin: usize| self.values[block.inputs[pin]];
         let known = |pin: usize| self.initially_known(block.inputs[pin]).then(|| input(pin));
         let ready = block.inputs.iter().all(|&j| self.initially_known(j));
         let value = match &block.equation {
             Equation::Sensor(_, gain, _) => (*gain == 0.).then_some(0.),
-            Equation::Sampler => Some(0.),
             // A clocked command is held at zero until its first real tick.
             // Its time function is not the pre-tick output.
             Equation::Step { .. } | Equation::Ramp { .. }

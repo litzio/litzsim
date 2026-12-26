@@ -1722,7 +1722,6 @@ impl<'a> Control<'a> {
             let deferred = matches!(
                 block.equation,
                 Equation::Sensor(..)
-                    | Equation::Sampler
                     | Equation::Logic {
                         scheduled: true,
                         ..
@@ -2837,6 +2836,12 @@ impl<'a> Control<'a> {
         grid_end: f64,
         clocks: &[super::Clock<'_>],
     ) -> Result<(), Error> {
+        // Held blocks may be absent from order. The sampler's pre-capture
+        // zero is known even when its sensor input has not been solved.
+        for sampler in &self.samplers {
+            self.blocks[sampler.index].deferred = false;
+            self.values[sampler.index] = 0.;
+        }
         // The compiler orders each feedback component with its state
         // inputs cut. No prediction, correction or clock advance at t=0.
         for position in 0..self.order.len() {

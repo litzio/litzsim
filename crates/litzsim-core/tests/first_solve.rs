@@ -692,3 +692,92 @@ fn step_and_ramp_hold_zero_until_their_first_scheduled_tick() {
         }
     }
 }
+
+fn sampled_bridge() -> Value {
+    circuit(
+        json!({
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":12}},
+            "H":{"type":"nmos","parameters":{},"record":{"voltage":true}},
+            "L":{"type":"nmos","parameters":{}},
+            "M":{"type":"voltageSensor","parameters":{"gain":1}},
+            "S":sampler(0.),
+            "N":{"type":"not","parameters":{}}
+        }),
+        json!({
+            "bus":["V.p","H.d"], "ground":["G.ref","V.n","L.s","M.n"],
+            "node":["H.s","L.d","M.p"], "sense":["M.out","S.in"],
+            "low":["N.out","L.g"]
+        }),
+        1e-6,
+    )
+}
+
+// A load that stays at zero throughout the run must not change startup.
+fn compare_startup(mut c: Value, expected: f64, quiet: bool) {
+    let observe = |v: &Value| {
+        let d = Document::from_bytes(v.to_string().as_bytes()).unwrap();
+        let (w, warnings) = simulate_with_warnings(&d, |_| false).unwrap();
+        let first = w.rows().next().unwrap().to_vec();
+        let sample = first[column(&w, "S_out")];
+        (first, sample, serde_json::to_value(warnings).unwrap())
+    };
+    let plain = observe(&c);
+    c["parts"]["I"] = json!({"type":"signalCurrent","parameters":{"gain":1}});
+    c["parts"]["ST"] =
+        json!({"type":"step","parameters":{"stepTime_s":0.001,"before":0,"after":1}});
+    c["nets"]["load"] = json!(["ST.out", "I.in"]);
+    c["nets"]["bus"].as_array_mut().unwrap().push(json!("I.p"));
+    c["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("I.n"));
+    assert_eq!(plain, observe(&c));
+    assert!((plain.1 - expected).abs() < 1e-9, "{plain:?}");
+    if quiet {
+        assert_eq!(plain.2, json!([]));
+    }
+}
+
+#[test]
+fn sampler_zero_drives_the_bridge_before_capture_with_or_without_a_source() {
+    let mut c = sampled_bridge();
+    c["parts"]["K"] =
+        json!({"type":"mathFunction","parameters":{"expression":"0.3+0.02*x","inputCount":1}});
+    c["parts"]["P"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":100000}});
+    c["nets"]["sample"] = json!(["S.out", "K.in1"]);
+    c["nets"]["command"] = json!(["K.out", "P.duty"]);
+    c["nets"]["high"] = json!(["P.out", "H.g", "N.in"]);
+    // Before capture K = 0.3, so the high switch conducts.
+    compare_startup(c, 12., true);
+}
+
+#[test]
+fn inverted_scheduled_gates_stay_open_before_capture_with_or_without_a_source() {
+    for digital in [false, true] {
+        let mut c = sampled_bridge();
+        if digital {
+            c["parts"]["P"] = json!({"type":"digitalPwm","parameters":{
+                "frequency_Hz":100000,"socEvent":"zero","isrDelay_s":0,
+                "shadowLoad":"zero","deadTime_s":0,"initialDuty":0.3}});
+            c["parts"]["D"] = constant(0.3);
+            c["nets"]["duty"] = json!(["D.out", "P.duty"]);
+        } else {
+            c["parts"]["P"] = json!({"type":"phaseShiftPwm","parameters":{
+                "minFrequency_Hz":50000,"maxFrequency_Hz":150000,"deadTime_s":0}});
+            c["parts"]["F"] = constant(100000.);
+            c["parts"]["A"] = constant(180.);
+            c["nets"]["freq"] = json!(["F.out", "P.frequency"]);
+            c["nets"]["phase"] = json!(["A.out", "P.phase"]);
+        }
+        c["nets"]["high"] = json!(["P.gateA", "H.g", "N.in"]);
+        // Equal off resistances divide the bus in half.
+        compare_startup(c.clone(), 6., false);
+        c["parts"]["Or"] = json!({"type":"or","parameters":{"inputCount":2}});
+        c["parts"]["Zero"] = constant(0.);
+        c["nets"]["high"] = json!(["P.gateA", "H.g", "Or.in1"]);
+        c["nets"]["zero"] = json!(["Zero.out", "Or.in2"]);
+        c["nets"]["logic"] = json!(["Or.out", "N.in"]);
+        compare_startup(c, 6., false);
+    }
+}
