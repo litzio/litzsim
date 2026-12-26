@@ -299,6 +299,8 @@ impl From<Error> for StageError {
 }
 
 struct Rows {
+    #[cfg(test)]
+    trial_solves: usize,
     a: factor::MatrixBuffer,
     b: Vec<f64>,
     x: Vec<f64>,
@@ -411,6 +413,8 @@ impl Rows {
             })
             .collect();
         Self {
+            #[cfg(test)]
+            trial_solves: 0,
             a: factor::MatrixBuffer::new(size),
             b: vec![0.; size],
             x: vec![0.; size],
@@ -574,6 +578,10 @@ impl Rows {
     ) -> Result<(), Error> {
         let at = Some(sample.time.to_bits());
         if *solved_at != at {
+            #[cfg(test)]
+            {
+                self.trial_solves += 1;
+            }
             self.solve(devices, sample, method, control)?;
             *solved_at = at;
         }
@@ -1785,6 +1793,98 @@ mod tests {
     }
 
     #[test]
+    fn resistive_bridge_crossings_finish_with_and_without_forward_drop() {
+        for vf in [0.7, 0.] {
+            let mut circuit = serde_json::json!({
+                "version":33, "layout":{},
+                "simulation":{"timeStep_s":1e-8,"stopTime_s":0.002,"integrationMethod":"trapezoidal"},
+                "parts":{
+                    "G":{"type":"ground","parameters":{}},
+                    "S":{"type":"sine","parameters":{"amplitude_V":48.,"frequency_Hz":100000.}},
+                    "L":{"type":"inductor","parameters":{"inductance_H":1e-5,"initialCurrent_A":0.}},
+                    "R":{"type":"resistor","parameters":{"resistance_ohm":10.},"record":{"voltage":true}}
+                },
+                "nets":{
+                    "g":["G.ref","R.n","D3.a","D4.a"], "s":["S.p","L.p"],
+                    "o":["R.p","D1.k","D2.k"], "a":["L.n","D1.a","D3.k"], "b":["S.n","D2.a","D4.k"]
+                }
+            });
+            for name in ["D1", "D2", "D3", "D4"] {
+                circuit["parts"][name] =
+                    serde_json::json!({"type":"diode","parameters":{"forwardVoltage_V":vf}});
+            }
+            let doc = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
+            let wave = super::super::simulate(&doc, || false).unwrap();
+            assert_eq!(wave.rows().next_back().unwrap()[0], 0.002);
+        }
+    }
+
+    // Two parallel junctions see the same sine. A small Vf and a steep
+    // slope force several advancing trials before the voltage fits.
+    fn sine_crossing(pair: bool, veto_until: f64) -> Result<usize, Error> {
+        let device = |id, kind, branch| Device {
+            id,
+            kind,
+            p: Some(0),
+            n: None,
+            branch: Some(branch),
+            record: Record::default(),
+            series_resistance: 0.,
+            driven: false,
+            conducting: false,
+        };
+        let devices = [
+            device("S", Kind::Sine(1000., 1., 0.), 1),
+            device("D1", Kind::Diode(0.01), 2),
+            device("D2", Kind::Diode(0.01), 3),
+        ];
+        let mut search = JunctionSearch {
+            start_probe: false,
+            junctions: if pair { vec![1, 2] } else { vec![1] },
+            candidates: vec![],
+        };
+        let end = 0.2;
+        let mut rows = Rows::new(4, end, &devices);
+        let method = IntegrationMethod::BackwardEuler;
+        rows.solve(&devices, Sample::step(end, 0.), method, None)?;
+        let mut checks = 0;
+        let root = crossing(
+            &mut search,
+            &mut rows,
+            &devices,
+            &[0.; 4],
+            0.,
+            end,
+            method,
+            None,
+            &mut Some(end.to_bits()),
+            |_, at, _| {
+                checks += 1;
+                Ok(veto_until - at)
+            },
+        )?;
+        assert!(root.is_some());
+        if veto_until == 0. {
+            assert_eq!(checks, if pair { 2 } else { 1 });
+        }
+        Ok(rows.trial_solves)
+    }
+
+    #[test]
+    fn paired_junction_reuses_the_first_refinement() {
+        let single = sine_crossing(false, 0.).unwrap();
+        assert!(single > 1);
+        assert_eq!(sine_crossing(true, 0.).unwrap(), single);
+    }
+
+    #[test]
+    fn moved_crossing_rechecks_the_advancing_voltage() {
+        let error = sine_crossing(false, 0.1).unwrap_err();
+        assert_eq!(error.reason, Some("forwardRootResidual"));
+        assert_eq!(error.target_id.as_deref(), Some("D1"));
+    }
+
+    #[test]
     fn forward_voltage_budget_scales_with_the_rectifier_bus() {
         for bus in [5., 50.] {
             let mut input: serde_json::Value =
@@ -1811,6 +1911,25 @@ mod tests {
                 "bus {bus}, peak {peak}"
             );
         }
+    }
+
+    #[test]
+    fn one_tick_budget_needs_verified_signs_and_stays_capped() {
+        let t = 0.2_f64;
+        let check = |probe, m| {
+            forward_root::refine(
+                "D",
+                (t, 0.0001),
+                (t.next_up(), m),
+                1e-6,
+                probe,
+                None,
+                |_| unreachable!(),
+            )
+        };
+        assert_eq!(check(false, -0.0004).unwrap(), t.next_up());
+        assert!(check(true, -0.0004).is_err());
+        assert!(check(false, -0.251).is_err());
     }
 
     #[test]

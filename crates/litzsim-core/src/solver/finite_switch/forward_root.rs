@@ -2,29 +2,34 @@
 use super::{Device, Error, passive_junction};
 
 // Use the local rail span of two series junctions, not a remote bus.
+// Include the forward drops even when the load voltage vanishes.
 // If several paths meet, respect the smallest budget. Without a pair
 // use the voltage across this junction at the start of the interval.
 pub(super) fn limit(d: &Device, left: &[f64], devices: &[Device], junctions: &[usize]) -> f64 {
     let terminals = |d: &Device| {
-        let (sign, _) = passive_junction(d)?;
-        Some(if sign > 0. { (d.p, d.n) } else { (d.n, d.p) })
+        let (sign, vf) = passive_junction(d)?;
+        Some(if sign > 0. {
+            (d.p, d.n, vf)
+        } else {
+            (d.n, d.p, vf)
+        })
     };
-    let (a, k) = terminals(d).expect("passive junction");
+    let (a, k, vf) = terminals(d).expect("passive junction");
     let v = |node: Option<usize>| node.map_or(0., |i| left[i]);
     let span = junctions
         .iter()
         .filter_map(|&i| {
-            let (p, n) = terminals(&devices[i])?;
+            let (p, n, other_vf) = terminals(&devices[i])?;
             if p == k && n != a {
-                Some((v(a) - v(n)).abs())
+                Some((v(a) - v(n)).abs() + vf + other_vf)
             } else if n == a && p != k {
-                Some((v(p) - v(k)).abs())
+                Some((v(p) - v(k)).abs() + vf + other_vf)
             } else {
                 None
             }
         })
         .reduce(f64::min)
-        .unwrap_or_else(|| d.voltage(left).abs());
+        .unwrap_or_else(|| d.voltage(left).abs() + vf);
     (span / 1600.).clamp(1e-6, 0.25)
 }
 
@@ -89,6 +94,14 @@ pub(super) fn refine(
             probe = false;
         }
     }
+    // Only two consecutive representable times with verified opposite
+    // signs certify that no closer advancing endpoint exists. A startup
+    // probe is not such an endpoint. Keep the absolute safety cap.
+    let limit = if !probe && lo.1 >= 0. && lo.0.next_up() == hi.0 {
+        limit.max(lo.1 - hi.1).min(0.25)
+    } else {
+        limit
+    };
     if hi.1 < -limit {
         Err(failure(id, hi.0, hi.1, limit))
     } else {
