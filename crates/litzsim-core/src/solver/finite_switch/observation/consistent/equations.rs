@@ -2,7 +2,7 @@
 //! Never choose the rank from a resistance, capacitance or probe width.
 use super::*;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct Row {
     terms: Vec<(usize, f64)>,
     rhs: f64,
@@ -21,7 +21,27 @@ fn residual_scales_with_both_sides_of_each_equation() {
     assert_eq!(check(&[0., 2e-9]), Err(Failure::Residual));
 }
 
+// Remove cancellation relative to the operands. A small turns ratio
+// in isolation is still an independent coefficient.
+fn subtract(x: f64, y: f64) -> f64 {
+    let z = x - y;
+    if z.abs() <= 64. * f64::EPSILON * x.abs().max(y.abs()) {
+        0.
+    } else {
+        z
+    }
+}
+
 impl Row {
+    fn collect_terms(&mut self) {
+        let mut sums = BTreeMap::new();
+        for (k, a) in self.terms.drain(..) {
+            let v = sums.entry(k).or_insert(0.);
+            *v = subtract(*v, -a);
+        }
+        self.terms
+            .extend(sums.into_iter().filter(|(_, a)| *a != 0.));
+    }
     fn add(&mut self, index: Node, coefficient: f64) {
         if let Some(i) = index {
             self.terms.push((i, coefficient));
@@ -73,7 +93,7 @@ impl Basis {
             }
             if let Some((row, prior)) = &self.0[i] {
                 for j in i..v.len() {
-                    v[j] -= a * row[j];
+                    v[j] = subtract(v[j], a * row[j]);
                 }
                 combination.combine(prior, -a);
             } else {
@@ -108,7 +128,8 @@ impl Basis {
     }
 }
 
-pub(super) struct System {
+#[derive(Debug)]
+pub(in super::super) struct System {
     nodes: usize,
     original: Vec<Row>,
     rate: Vec<Row>,
@@ -146,7 +167,7 @@ impl System {
             gauge.add(Some(i), 1.);
             connected.insert(&gauge, None);
         }
-        let mut loops = vec![];
+        let mut ideal = vec![];
         for d in devices {
             if matches!(d.kind, Kind::Voltmeter) {
                 continue;
@@ -225,14 +246,36 @@ impl System {
                 connected.insert(&port, None);
                 if resistance != 0. {
                     row.add(Some(k), -resistance);
-                } else if let Some(combination) = voltage.insert(&port, Some(k)) {
-                    loops.push((k, combination));
+                } else {
+                    ideal.push(k);
                 }
             }
             system.original[k] = row;
         }
-        for (k, combination) in loops {
-            system.replace(k, combination)?;
+        // Keep independent source equations (especially a DC clamp) in
+        // the factored matrix. Recovering a zero source rate as the sum
+        // of large capacitor rates loses precision.
+        ideal.sort_by_key(|k| !system.rate[*k].terms.is_empty());
+        let mut failures = vec![];
+        for &k in &ideal {
+            if let Some(combination) = voltage.insert(&system.original[k], Some(k))
+                && let Err(f) = system.replace(k, combination)
+            {
+                failures.push(f);
+            }
+        }
+        // When source and storage disagree, distinguish intrinsic storage
+        // conflicts by also testing the network without imposed voltages.
+        if failures.contains(&Failure::ForcedVoltageJump) {
+            let mut stored = Basis(vec![None; nodes]);
+            for k in ideal {
+                if !system.sources.contains(&k)
+                    && let Some(row) = stored.insert(&system.original[k], Some(k))
+                    && let Err(f) = system.constraint(false, row)
+                {
+                    failures.push(f);
+                }
+            }
         }
         for i in 0..nodes {
             if connected.0[i].is_some() {
@@ -250,7 +293,20 @@ impl System {
                     }
                 }
             }
-            system.replace(i, combination)?;
+            if let Err(f) = system.replace(i, combination) {
+                failures.push(f);
+            }
+        }
+        if let Some(&failure) = failures.iter().min_by_key(|f| match f {
+            Failure::VoltageConflict => 0,
+            Failure::CurrentConflict => 1,
+            Failure::ForcedVoltageJump => 2,
+            Failure::ForcedCurrentJump => 3,
+            Failure::CirculatingCurrent => 4,
+            Failure::FloatingVoltage => 5,
+            _ => 6,
+        }) {
+            return Err(failure);
         }
         Ok(system)
     }
@@ -258,11 +314,16 @@ impl System {
     // Differentiate the dependent voltage sum or current balance once.
     // Retain its original equation for an independent check after solving.
     fn replace(&mut self, index: usize, combination: Row) -> Result<(), Failure> {
-        let cut = index < self.nodes;
+        let derivative = self.constraint(index < self.nodes, combination)?;
+        self.replacements.push((index, derivative));
+        Ok(())
+    }
+    fn constraint(&self, cut: bool, mut combination: Row) -> Result<Row, Failure> {
         let mut sum = 0.;
         let mut magnitude = 0.;
         let mut derivative = Row::default();
         let mut source = false;
+        combination.collect_terms();
         for (k, a) in combination.terms {
             source |= self.sources.contains(&k);
             let term = a * self.original[k].rhs;
@@ -270,6 +331,7 @@ impl System {
             magnitude += term.abs();
             derivative.combine(&self.rate[k], a);
         }
+        derivative.collect_terms();
         if sum.abs() > 1e-9_f64.max(magnitude * 1e-8) {
             if source && !derivative.terms.is_empty() {
                 return Err(if cut {
@@ -298,11 +360,10 @@ impl System {
                 Failure::CirculatingCurrent
             });
         }
-        self.replacements.push((index, derivative));
-        Ok(())
+        Ok(derivative)
     }
 
-    pub(super) fn solve(&self, modes: Vec<(bool, bool)>) -> Result<(Solution, Vec<f64>), Failure> {
+    pub(super) fn solve(self, modes: Vec<(bool, bool)>) -> Result<Solution, Failure> {
         let n = self.original.len();
         let mut a = factor::MatrixBuffer::new(n);
         let mut rhs = vec![0.; n];
@@ -331,6 +392,7 @@ impl System {
         }
         let mut s = Solution {
             x,
+            slope: vec![0.; n],
             modes,
             kcl: 0.,
             kvl: 0.,
@@ -338,26 +400,92 @@ impl System {
             ratio: 0.,
             cuts,
             loops: self.replacements.len() - cuts,
+            equations: self,
         };
-        for (i, row) in self.original.iter().enumerate() {
-            let peak = if i < self.nodes || self.held_current.contains(&i) {
+        let system = &s.equations;
+        for (i, row) in system.original.iter().enumerate() {
+            let peak = if i < system.nodes || system.held_current.contains(&i) {
                 &mut s.kcl
             } else {
                 &mut s.kvl
             };
             row.check(&s.x, peak, &mut s.ratio)?;
-            rhs[i] = self.rate[i].value(&s.x);
+            rhs[i] = system.rate[i].value(&s.x);
         }
-        for (i, row) in &self.replacements {
+        for (i, row) in &system.replacements {
             row.check(&s.x, &mut s.differentiated, &mut s.ratio)?;
             // The homogeneous choice for the free derivatives can change
             // loop currents and cut potentials, never a finite switch port.
             rhs[*i] = 0.;
         }
-        let mut slope = vec![0.; n];
-        if !factors.apply(&rhs, &mut slope) {
+        if !factors.apply(&rhs, &mut s.slope) {
             return Err(Failure::NonFinite);
         }
-        Ok((s, slope))
+        // One iterative refinement with the same factors. Subtracting
+        // large rates in the triangular solve can leave a nonzero tangent
+        // even on a node clamped to DC.
+        for (i, row) in system.original.iter().enumerate() {
+            let row = system
+                .replacements
+                .iter()
+                .find(|(k, _)| *k == i)
+                .map_or(row, |(_, r)| r);
+            for &(j, a) in &row.terms {
+                rhs[i] -= a * s.slope[j];
+            }
+        }
+        for &i in &system.gauges {
+            rhs[i] = -s.slope[i];
+        }
+        let mut delta = vec![0.; n];
+        if !factors.apply(&rhs, &mut delta) {
+            return Err(Failure::NonFinite);
+        }
+        for (dx, d) in s.slope.iter_mut().zip(delta) {
+            *dx += d;
+        }
+        Ok(s)
+    }
+    pub(in super::super) fn check_slope(&self, x: &[f64], slope: &[f64]) -> Result<(), Failure> {
+        // Validate the tangent against the system actually factored.
+        // Gauge rows constrain potential, not a redundant current balance.
+        // Original KCL/KVL and the compatibility conditions on x were
+        // checked above before replacing those rows for the tangent.
+        for (i, row) in self.original.iter().enumerate() {
+            if self.gauges.contains(&i) {
+                if !slope[i].is_finite() {
+                    return Err(Failure::NonFinite);
+                }
+                if slope[i].abs() > 1e-9 {
+                    return Err(Failure::Residual);
+                }
+                continue;
+            }
+            let replacement = self.replacements.iter().find(|(k, _)| *k == i);
+            let (terms, mut error, mut scale) = if let Some((_, r)) = replacement {
+                (&r.terms, 0., 0.)
+            } else {
+                let rate = &self.rate[i];
+                let scale = rate.rhs.abs()
+                    + rate
+                        .terms
+                        .iter()
+                        .map(|&(j, a)| (a * x[j]).abs())
+                        .sum::<f64>();
+                (&row.terms, rate.value(x), scale)
+            };
+            for &(j, a) in terms {
+                let term = a * slope[j];
+                error -= term;
+                scale += term.abs();
+            }
+            if !error.is_finite() || !scale.is_finite() {
+                return Err(Failure::NonFinite);
+            }
+            if error.abs() > 1e-9_f64.max(1e-8 * scale) {
+                return Err(Failure::Residual);
+            }
+        }
+        Ok(())
     }
 }

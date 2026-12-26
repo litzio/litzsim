@@ -8,6 +8,7 @@ mod integration;
 #[cfg(test)]
 mod observation;
 mod recording;
+mod sine;
 use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};

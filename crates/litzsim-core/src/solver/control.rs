@@ -2454,13 +2454,40 @@ impl<'a> Control<'a> {
                     start,
                     slope,
                     final_value,
-                } => Some(
-                    if time >= *start && ((time - start) * slope).abs() < final_value.abs() {
-                        *slope
-                    } else {
+                } => {
+                    // Use next_corner's clock. A rounded product can still
+                    // fall short of final_value at the end of the ramp.
+                    let pending = |at| at > time && !same_clock_time(time, at);
+                    Some(
+                        if *slope != 0. && !pending(*start) && pending(start + final_value / slope)
+                        {
+                            *slope
+                        } else {
+                            0.
+                        },
+                    )
+                }
+                Equation::Limiter { min, max } => slope(0).map(|rate| {
+                    let x = value(0);
+                    // Convert one clock tolerance to input units. At the
+                    // boundary retain only motion into the interval.
+                    let at = |limit: f64| {
+                        (x - limit).abs()
+                            <= crate::CLOCK_EPSILON
+                                * (x.abs().max(limit.abs()) + time.abs() * rate.abs())
+                    };
+                    if min == max {
                         0.
-                    },
-                ),
+                    } else if at(*min) {
+                        rate.max(0.)
+                    } else if at(*max) {
+                        rate.min(0.)
+                    } else if x < *min || x > *max {
+                        0.
+                    } else {
+                        rate
+                    }
+                }),
                 Equation::SineTheta { frequency, .. } => Some(std::f64::consts::TAU * frequency),
                 Equation::Gain(gain) => slope(0).map(|s| gain * s),
                 Equation::MathFunction(expr) => expr.right_slope(time, value, slope),
