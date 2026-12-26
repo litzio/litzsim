@@ -160,7 +160,12 @@ pub(super) fn in_definition(mut error: Error, name: &str) -> Error {
         Some(path) => path,
         None => prefix.clone(),
     });
-    for path in error.related_paths.iter_mut().chain(error.uses.iter_mut()) {
+    for path in error
+        .related_paths
+        .iter_mut()
+        .chain(&mut error.operation_paths)
+        .chain(error.uses.iter_mut())
+    {
         if relative(path) {
             path.insert_str(0, &prefix);
         }
@@ -186,9 +191,20 @@ pub(super) fn blame_block<'a>(
     let mut source = Document::new().0;
     source.variables = definition.variables.clone();
     source.parts = definition.parts.clone();
-    let inputs = source.references().dependencies(paths);
-    for key in keys.filter(|key| inputs.contains(*key)) {
-        error = error.related_path(parameter_path(id, key));
+    let references = source.references();
+    let inputs = references.dependencies(paths);
+    let operands = references.dependencies(
+        error
+            .operation_paths
+            .iter()
+            .filter_map(|path| path.strip_prefix(&scope).map(str::to_owned)),
+    );
+    for key in keys {
+        if inputs.contains(key) {
+            error = error.related_path(parameter_path(id, key));
+        } else if operands.contains(key) {
+            error.operation_paths.push(parameter_path(id, key));
+        }
     }
     error
 }

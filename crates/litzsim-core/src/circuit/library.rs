@@ -909,6 +909,20 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 "isrDelay_s" | "deadTime_s" if kind == DigitalPwm => {
                     error.related_parameter(id, "frequency_Hz")
                 }
+                "deadTime_s" | "maxFrequency_Hz" if kind == PhaseShiftPwm => {
+                    let mut error = error;
+                    let bound = if key == "maxFrequency_Hz" {
+                        "minFrequency_Hz"
+                    } else if number(key) >= 0.0 {
+                        "maxFrequency_Hz"
+                    } else {
+                        return Err(error);
+                    };
+                    error
+                        .operation_paths
+                        .push(super::variables::parameter_path(id, bound));
+                    error
+                }
                 _ => error,
             })
         }
