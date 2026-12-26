@@ -1561,7 +1561,8 @@ impl EditPaths {
                 parameters.iter().map(move |(key, &index)| (id, key, index))
             })
             .filter_map(|(id, key, index)| {
-                let path = parameter_path(id, key);
+                let path = sampler_field(key)
+                    .map_or_else(|| parameter_path(id, key), |slot| slot.path(id));
                 let matches = if paths.is_empty() {
                     Some(id) == error.target_id.as_ref()
                 } else {
@@ -1944,6 +1945,21 @@ impl Circuit {
                         part.parameters
                             .insert(key.clone(), numeric_parameter(id, key, value)?.into());
                     }
+                    return Ok(());
+                }
+                if part.kind.known() == Some(PartKind::Sampler)
+                    && let Some(slot) = sampler_field(key)
+                    && part
+                        .parameters
+                        .get(slot.key)
+                        .and_then(|soc| soc.get("mode"))
+                        .and_then(Value::as_str)
+                        == Some("fixed")
+                {
+                    let mut revised = part.clone();
+                    revised.parameters.get_mut(slot.key).unwrap()[slot.name()] = value.clone();
+                    self.validate_part_clock(id, &revised)?;
+                    self.parts.insert(id.clone(), revised);
                     return Ok(());
                 }
                 if key == "sampleClock" && part.supports_sample_clock() {
@@ -2479,6 +2495,15 @@ impl Circuit {
             }
         }
     }
+}
+
+// A scalar edit or sweep addresses one entry without replacing the rest of soc.
+fn sampler_field(key: &str) -> Option<super::library::NumericSlot> {
+    let field = key.strip_prefix("soc.")?;
+    PartKind::Sampler
+        .definition()
+        .numeric_slots()
+        .find(|slot| slot.key == "soc" && slot.field == Some(field))
 }
 
 /// Store the requested source and switch modes; the completed batch validates the pair.
