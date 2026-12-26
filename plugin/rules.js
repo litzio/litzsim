@@ -702,6 +702,23 @@ export function inheritedClockText(inherited) {
     return `갱신 시점을 알 수 없습니다. ${inherited.pin} 단자의 연결을 확인하세요.`;
   }
   switch (inherited.state) {
+    case "inactiveDriver":
+      if (inherited.bypassed) {
+        return `통과 상태인 ${inherited.driver} 블록에서 ${inherited.pin} 단자로 신호가 오지 않습니다. ${inherited.driver} 블록의 입력 연결을 확인하세요.`;
+      }
+      return `${inherited.driver} 블록이 ${inherited.pin} 단자에 신호를 보내지 않습니다. ${inherited.driver} 블록의 상태를 활성으로 바꾸세요.`;
+    case "algebraicLoop":
+      return `${inherited.blocks.join(", ")} 고리에서 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣으세요.`;
+    case "clockedFeedback":
+      return `${inherited.blocks.join(", ")} 되먹임 고리에 ${inherited.source} 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.`;
+    case "definitionOnly": {
+      const { update } = inherited;
+      const description = update.state === "feedback"
+        ? "매 해석 스텝마다 되먹임 고리 안에서 예측한 뒤 한 번 수정합니다."
+        : update.state === "continuous" ? "매 해석 스텝마다 갱신합니다."
+        : inheritedClockText(update).replace(/^현재: /, "갱신 시점은 ") + (update.state === "sampled" ? "입니다." : "");
+      return `이 정의만 보면 ${description} 블록에 들어오는 입력에 따라 달라질 수 있습니다.`;
+    }
     case "continuous": return "현재: 매 해석 스텝";
     case "inactive": return null;
     case "feedback": return "현재: 매 해석 스텝 · 되먹임 고리 안에서 예측한 뒤 한 번 수정";

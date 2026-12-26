@@ -2237,10 +2237,8 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     assert_eq!(full.rows().last().unwrap()[0], longer);
 }
 
-#[test]
-#[ignore = "#269: two product threshold crossings inside one step are missed"]
-fn product_crosses_comparator_threshold_twice_inside_one_step() {
-    let mut circuit = json!({
+fn product_case() -> serde_json::Value {
+    json!({
         "version":34, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
         "parts":{
             "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
@@ -2260,7 +2258,44 @@ fn product_crosses_comparator_threshold_twice_inside_one_step() {
             "threshold":["Threshold.out","Cmp.minus"], "gate":["Cmp.out","Q.g"],
             "supply":["V.p","R.p"], "load":["R.n","Q.d"], "return":["Q.s","GND.ref","V.n"]
         }
-    });
+    })
+}
+
+#[test]
+fn product_crosses_comparator_threshold_twice_inside_one_step() {
+    super::pulse_edges(
+        product_case(),
+        "Cmp_out",
+        [1e-6, 10e-6],
+        Some("Q_A"),
+        [(22.5e-6, 1.), (27.5e-6, 0.)],
+    );
+    // x(1-x) - (0.1155 + 0.32x) = -(x-0.33)(x-0.35).
+    let mut moving = product_case();
+    moving["parts"]["Threshold"]["parameters"]["value"] = json!(0.1155);
+    moving["parts"]["Shift"] =
+        json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    moving["parts"]["Slope"] = json!({"type":"gain","parameters":{"gain":0.32}});
+    moving["nets"]["x"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Slope.in"));
+    moving["nets"]["threshold"] = json!(["Threshold.out", "Shift.in1"]);
+    moving["nets"]["rise"] = json!(["Slope.out", "Shift.in2"]);
+    moving["nets"]["moving"] = json!(["Shift.out", "Cmp.minus"]);
+    super::pulse_edges(
+        moving,
+        "Cmp_out",
+        [1e-6, 10e-6],
+        Some("Q_A"),
+        [(16.5e-6, 1.), (17.5e-6, 0.)],
+    );
+}
+
+#[test]
+#[ignore = "Ideal-switch current assertion awaits separate model approval"]
+fn product_ideal_switch_current_matches_logic_level() {
+    let mut circuit = product_case();
     for method in ["backwardEuler", "trapezoidal"] {
         circuit["simulation"]["integrationMethod"] = json!(method);
         let (wave, warnings, step) = simulate_with_details(&document(&circuit), |_| false).unwrap();
