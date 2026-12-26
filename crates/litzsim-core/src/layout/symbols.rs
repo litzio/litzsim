@@ -349,11 +349,11 @@ fn control_block(
     body
 }
 
-/// A sum or multiply block. `placement` keeps division signs level on a turned block.
+/// A sum or multiply block. `placement` keeps minus and division signs level.
 fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
     let pitch = GRID_PITCH as i32;
     let column = list.output_column();
-    // The circle of the sources and sensors, on the 12-unit lead of every block.
+    // The circle of the sources and meters, on the 12-unit lead of every block.
     let radius = column * pitch - if column == 1 { 12 } else { 24 };
     let mut strokes = if list.round {
         vec![Stroke::Circle {
@@ -558,13 +558,30 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             strokes
         }
         VoltageSensor | CurrentSensor => {
-            let (meter, lead) = if kind == VoltageSensor {
-                (Voltmeter, [[20, 0], [32, 0]])
+            // Keep the old 40 by 40 envelope. The open head on the output
+            // lead turns with the body, unlike the upright measurement letter.
+            let mut body = vec![line(&[
+                [-20, -20],
+                [20, -20],
+                [20, 20],
+                [-20, 20],
+                [-20, -20],
+            ])];
+            if kind == VoltageSensor {
+                body.extend([
+                    line(&[[0, -32], [0, -20]]),
+                    line(&[[0, 20], [0, 32]]),
+                    line(&[[20, 0], [32, 0]]),
+                    line(&[[23, -4], [28, 0], [23, 4]]),
+                ]);
             } else {
-                (Ammeter, [[0, -20], [0, -32]])
-            };
-            let mut body = strokes(meter, false);
-            body.push(line(&lead));
+                body.extend([
+                    line(&[[-32, 0], [-20, 0]]),
+                    line(&[[20, 0], [32, 0]]),
+                    line(&[[0, -20], [0, -32]]),
+                    line(&[[-4, -23], [0, -28], [4, -23]]),
+                ]);
+            }
             body
         }
         Constant => control_block(kind, zero, [line(&[[-12, 0], [12, 0]])]),
@@ -1521,7 +1538,7 @@ pub(super) fn geometry<'a>(
             });
             meter_mark = Some(MeterMark {
                 at: at([0, -7]),
-                text: "A".into(),
+                text: if kind == CurrentSensor { "I" } else { "A" }.into(),
             });
         } else {
             meter_mark = Some(MeterMark {
