@@ -6,11 +6,15 @@ use std::cell::RefCell;
 
 mod cases;
 mod consistent;
+mod interval;
+use interval::{Fixture, Pulse, Unsupported};
 
 #[derive(Default)]
 struct Trace {
     enabled: bool,
     retain: bool,
+    fixture: Fixture,
+    pending: Option<(f64, Pulse)>,
     solves: usize,
     factors: usize,
     order: Vec<Key>,
@@ -36,6 +40,9 @@ struct Attempt {
 
 struct Transition {
     time: f64,
+    pulse: Result<Pulse, Unsupported>,
+    boundary_width: Option<f64>,
+    integral: Option<(f64, interval::Integral)>,
     left: Side,
     right: Side,
     attempts: Vec<Attempt>,
@@ -197,6 +204,26 @@ pub(super) fn after(
 ) {
     record(|t| {
         let time = events.time;
+        // Close at the next accepted boundary, even when no row is saved.
+        // A final transition never receives a fictitious interval.
+        // A source corner can end a window without changing a switch.
+        if let Some(edge) = t.transitions.last_mut()
+            && edge.boundary_width.is_none()
+        {
+            edge.boundary_width = Some(time - edge.time);
+        }
+        if let Some((start, pulse)) = t.pending.take() {
+            // Keep the actual horizon distinct from the short local test
+            // window. The latter never claims the rest of a long step.
+            let horizon = time - start;
+            let width = horizon.min(20. * pulse.tau());
+            let integral = pulse.integrate(0., width);
+            if t.retain {
+                let edge = t.transitions.last_mut().unwrap();
+                assert_eq!(edge.boundary_width, Some(horizon));
+                edge.integral = Some((width, integral));
+            }
+        }
         t.order.push(Key {
             time: time.to_bits(),
             control: events.boundary.closes(),
@@ -226,7 +253,14 @@ pub(super) fn after(
             *t.outcomes
                 .entry(parallel.as_ref().map(|_| ()).map_err(|e| *e))
                 .or_default() += 1;
+            let pulse = t.fixture.project(&devices, time, &left, &parallel);
+            if let Ok(p) = pulse {
+                t.pending = Some((time, p));
+            }
             let transition = Transition {
+                pulse,
+                boundary_width: None,
+                integral: None,
                 time,
                 left,
                 parallel,
@@ -253,10 +287,11 @@ pub(super) fn after(
     })
 }
 
-fn paired(doc: &Document, retain: bool) -> (Waveform, Vec<Transition>) {
+fn paired(doc: &Document, retain: bool, fixture: Fixture) -> (Waveform, Vec<Transition>) {
     let run = |enabled| {
         TRACE.set(Some(Trace {
             enabled,
+            fixture,
             retain,
             ..Trace::default()
         }));
@@ -308,7 +343,12 @@ fn observation_preserves_examples_and_fixtures() {
             } else if p.extension().is_some_and(|x| x == "litzsim") {
                 let doc = Document::from_bytes(&std::fs::read(&p).unwrap()).unwrap();
                 eprintln!("checking {}", p.file_name().unwrap().to_string_lossy());
-                paired(&doc, false);
+                let fixture = if p.file_name().unwrap() == "obc-switch.litzsim" {
+                    Fixture::Obc
+                } else {
+                    Fixture::Other
+                };
+                paired(&doc, false, fixture);
             }
         }
     }
