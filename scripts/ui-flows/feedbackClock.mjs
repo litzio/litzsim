@@ -96,7 +96,7 @@ export async function run(page, work, log, expect, evidence) {
     sampleClock: { mode: "fixed", frequency_Hz: 10, phase_deg: 0 }, stepTime_s: 0.625, before: 1, after: -1,
   } };
   const mixed = await checkLoop(direct, "mixed",
-    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
+    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
 
   for (const id of ["Error", "I"]) await mixed.part(id).click({ modifiers: ["Control"] });
   await mixed.part("I").click({ button: "right" });

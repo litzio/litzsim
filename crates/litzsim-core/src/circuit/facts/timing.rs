@@ -125,6 +125,8 @@ pub(crate) enum Update {
         pin: String,
     },
     InactiveDriver {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        bypassed: bool,
         driver: String,
         pin: String,
     },
@@ -207,7 +209,7 @@ pub(crate) fn inherited_clocks<'a>(
             let clocks = inherited_clocks_on_sheet(
                 &flat,
                 &connections,
-                Some(&drawn),
+                Some((&drawn, document)),
                 &ports,
                 report_open_inputs,
             )?;
@@ -227,7 +229,7 @@ pub(crate) fn inherited_clocks<'a>(
 fn inherited_clocks_on_sheet<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
-    drawn: Option<&Connections<'_>>,
+    drawing: Option<(&Connections<'_>, &Document)>,
     ports: &BTreeMap<String, String>,
     report_open_inputs: bool,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
@@ -237,6 +239,27 @@ fn inherited_clocks_on_sheet<'a>(
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
+    let drawn = drawing.map(|(nets, _)| nets);
+    // The drawing expands disabled blocks and does not join bypasses. Only the
+    // run expansion knows which driver actually left this net undriven.
+    let inactive = std::cell::LazyCell::new(|| {
+        let error = drawing?.1.flatten().err()?;
+        let bypassed = match error.reason? {
+            "disabledSignalDriver" => false,
+            "bypassedSignalDriver" => true,
+            _ => return None,
+        };
+        let pin = error.related_ids.into_iter().next()?;
+        let net = connections.net_of(&pin)?;
+        Some((
+            net,
+            Update::InactiveDriver {
+                driver: error.target_id?,
+                pin,
+                bypassed,
+            },
+        ))
+    });
     let mut open = vec![None; parts.len()];
     let mut from_port = vec![false; parts.len()];
     let inputs: Vec<Vec<_>> = parts
@@ -250,25 +273,24 @@ fn inherited_clocks_on_sheet<'a>(
                     let terminal = format!("{id}.{pin}");
                     let Some(output) = connections.driver(&terminal) else {
                         if report_open_inputs {
-                            let pin = connections
-                                .net_of(&terminal)
-                                .and_then(|net| ports.get(net))
-                                .cloned()
-                                .unwrap_or_else(|| terminal.clone());
-                            open[index].get_or_insert_with(|| {
-                                match drawn.and_then(|d| d.driver(&terminal)) {
-                                    Some(output) => Update::InactiveDriver {
-                                        driver: output.split_once('.').unwrap().0.to_owned(),
-                                        pin,
-                                    },
-                                    None => Update::Unresolved { pin },
-                                }
-                            });
+                            let net = connections.net_of(&terminal);
+                            if let Some((_, issue)) =
+                                inactive.as_ref().filter(|(key, _)| Some(*key) == net)
+                            {
+                                open[index] = Some(issue.clone());
+                            } else {
+                                let pin = net
+                                    .and_then(|net| ports.get(net))
+                                    .cloned()
+                                    .unwrap_or(terminal);
+                                open[index].get_or_insert(Update::Unresolved { pin });
+                            }
                         }
                         return None;
                     };
                     let (source, _) = output.split_once('.')?;
                     if report_open_inputs
+                        && clock_role(part) != ClockRole::Sampler
                         && document.circuit().parts[source].kind.known()
                             == Some(PartKind::InputPort)
                     {
@@ -331,16 +353,14 @@ fn inherited_clocks_on_sheet<'a>(
         );
         if refused == known {
             if let Some(mut causes) = causes {
-                // Walk in component order. A sampler or a fixed clock replaces
-                // an external clock, but cannot repair a missing input.
+                // A filter or a local clock replaces timing but still depends
+                // on its input in a loop closed outside the definition. Follow
+                // the solver's immediate edges (a sampler has none).
                 if from_port.contains(&true) {
                     for members in &components {
-                        let external = members.iter().any(|&i| {
-                            let part = parts[i].1;
-                            matches!(clock_role(part), ClockRole::Pass | ClockRole::Inherit)
-                                && !part.parameters.contains_key("sampleClock")
-                                && (from_port[i] || inputs[i].iter().any(|&d| from_port[d]))
-                        });
+                        let external = members
+                            .iter()
+                            .any(|&i| from_port[i] || graph[i].1.iter().any(|&d| from_port[d]));
                         for &i in members {
                             from_port[i] = external;
                         }
@@ -359,6 +379,7 @@ fn inherited_clocks_on_sheet<'a>(
                     if let Some(problem) = open[i].take().or_else(|| causes[i].take()) {
                         clocks.insert(id, problem);
                     } else if from_port[i]
+                        && !matches!(clocks.get(id), Some(Update::Conflict { .. }))
                         && let Some(update) = clocks.remove(id)
                     {
                         clocks.insert(
@@ -444,7 +465,9 @@ fn read_clocks<'a>(
                     causes[index] = Some(Update::AlgebraicLoop {
                         blocks: names(&cycles[cycle]),
                     });
-                } else if let Some(source) = clocked {
+                } else if members.iter().all(|&i| joins_feedback(parts[i].1))
+                    && let Some(source) = clocked
+                {
                     causes[index] = Some(Update::ClockedFeedback {
                         blocks: names(members),
                         source: parts[source].0.to_owned(),

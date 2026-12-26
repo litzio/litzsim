@@ -983,9 +983,13 @@ test("clock properties show core inheritance and conflicts, and an override repl
   assert.equal(inheritedClockText({ state: "algebraicLoop", blocks }),
     "Error, I, PI 고리에서 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣으세요.");
   assert.equal(inheritedClockText({ state: "clockedFeedback", blocks, source: "R" }),
-    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
+    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
   assert.equal(inheritedClockText({ state: "definitionOnly", update: { state: "feedback" } }),
     "이 정의만 보면 매 해석 스텝마다 되먹임 고리 안에서 예측한 뒤 한 번 수정합니다. 블록에 들어오는 입력에 따라 달라질 수 있습니다.");
+  assert.equal(inheritedClockText({ state: "definitionOnly", update: { state: "continuous" } }),
+    "이 정의만 보면 매 해석 스텝마다 갱신합니다. 블록에 들어오는 입력에 따라 달라질 수 있습니다.");
+  assert.equal(inheritedClockText({ state: "inactiveDriver", driver: "K", pin: "PI.in", bypassed: true }),
+    "통과 상태인 K 블록에서 PI.in 단자로 신호가 오지 않습니다. K 블록의 입력 연결을 확인하세요.");
   // An open input inside the loop still asks for the wiring.
   const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
   const checkWiring = "갱신 시점을 알 수 없습니다. ERR.in1 단자의 연결을 확인하세요.";

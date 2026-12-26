@@ -39,10 +39,10 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 | `state` | 의미와 확인할 곳 |
 | --- | --- |
-| `inactiveDriver` | `driver`의 상태 때문에 `pin`에 신호가 오지 않습니다. 구동원의 상태를 확인합니다. |
+| `inactiveDriver` | `driver`의 상태 때문에 `pin`에 신호가 오지 않습니다. 구동원의 상태를 확인합니다. `bypassed: true`이면 통과 블록의 입력 연결을 확인합니다. |
 | `algebraicLoop` | `blocks`의 블록이 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣어 계산 순서를 정할 수 있습니다. |
-| `clockedFeedback` | 연속 되먹임 고리(`blocks`)에 샘플링 시점이 지정된 블록 또는 입력(`source`)이 있습니다. 고리 안에 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제합니다. |
-| `definitionOnly` | `--in`으로 본 정의에서 입력 포트의 영향을 받습니다. `update`는 정의 안에서만 계산한 결과입니다. 예를 들어 `{"state":"definitionOnly","update":{"state":"feedback"}}`이면 바깥 입력에 따라 실행이 거절될 수도 있습니다. |
+| `clockedFeedback` | 연속 되먹임 고리(`blocks`)에 샘플링 시점이 지정된 블록 또는 입력(`source`)이 있습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제합니다. |
+| `definitionOnly` | `--in`으로 본 정의에서 입력 포트의 영향을 받습니다. 전달함수나 자체 샘플링 시점이 있는 PI를 거쳐도 바깥에서 고리가 닫힐 수 있습니다. 샘플러에서는 이 의존 관계가 끊깁니다. `update`는 정의 안에서만 계산한 결과입니다. 예를 들어 `{"state":"definitionOnly","update":{"state":"feedback"}}`이면 바깥 입력에 따라 실행이 거절될 수도 있습니다. |
 
 `litzsim layout FILE --json --only labelGroups`는 같은 시트에서 이름이 같은 네트 라벨이 둘 이상이면 묶음별로 소자 ID 배열을 반환합니다. 예를 들어 `control-signals-labels.litzsim`의 `labelGroups`는 `[["STEP_FROM","STEP_TO"]]`입니다. 해당 묶음이 없으면 이 필드는 생략됩니다.
 

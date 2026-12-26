@@ -703,11 +703,14 @@ export function inheritedClockText(inherited) {
   }
   switch (inherited.state) {
     case "inactiveDriver":
+      if (inherited.bypassed) {
+        return `통과 상태인 ${inherited.driver} 블록에서 ${inherited.pin} 단자로 신호가 오지 않습니다. ${inherited.driver} 블록의 입력 연결을 확인하세요.`;
+      }
       return `${inherited.driver} 블록이 ${inherited.pin} 단자에 신호를 보내지 않습니다. ${inherited.driver} 블록의 상태를 활성으로 바꾸세요.`;
     case "algebraicLoop":
       return `${inherited.blocks.join(", ")} 고리에서 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣으세요.`;
     case "clockedFeedback":
-      return `${inherited.blocks.join(", ")} 되먹임 고리에 ${inherited.source} 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.`;
+      return `${inherited.blocks.join(", ")} 되먹임 고리에 ${inherited.source} 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 입력 시점에 맞춘 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.`;
     case "definitionOnly": {
       const { update } = inherited;
       const description = update.state === "feedback"
