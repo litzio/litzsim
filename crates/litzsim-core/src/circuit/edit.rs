@@ -1682,12 +1682,13 @@ pub fn preview_in(
         !matches!(
             op,
             Operation::SetVariable { .. } | Operation::SetParameter { .. }
-        )
+        ) && !matches!(op, Operation::SetSimulation { key, .. }
+            if matches!(key.as_str(), "timeStep_s" | "outputStep_s"))
     }) {
         return Err(operation_failed(
             Error::new(
                 "invalidCircuit",
-                "Preview accepts setVariable and setParameter",
+                "Preview accepts setVariable, setParameter and simulation intervals",
             ),
             index,
         ));
