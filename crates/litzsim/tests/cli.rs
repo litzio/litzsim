@@ -2065,6 +2065,18 @@ fn run_rejections_keep_the_english_diagnostic_and_identify_the_cause() {
         "invalidGateInverterInput",
         json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A"]}),
     );
+    let mut two_not = x.clone();
+    two_not["parts"]["B"] = json!({"type":"not","parameters":{}});
+    two_not["nets"]["between"] = json!(["A.out", "B.in"]);
+    two_not["nets"]["driver"] = json!(["B.out", "Q1.g"]);
+    check(
+        &two_not,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g but inverts REF.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output",
+        "invalidGateInverterInput",
+        json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A", "B"]}),
+    );
     x["parts"]["A"] = json!({"type":"and","parameters":{"inputCount":2}});
     x["nets"]["duty"] = json!(["PI.out", "PWM.duty", "A.in1"]);
     x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "A.in2"]);
