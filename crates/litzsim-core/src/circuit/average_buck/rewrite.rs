@@ -53,15 +53,6 @@ pub(super) fn replace(
     for id in ["DV", "DI"] {
         add(id, "multiply", json!({"inputs":"**","iconShape":"round"}))
     }
-    if b.hold {
-        // A sampler would latch the preceding PI value, delaying the first pulse by T.
-        add(
-            "Latch",
-            "pi",
-            json!({"kp":1,"ki":0,"min":0,"max":1,"initialIntegral":0,
-            "sampleClock":{"mode":"pwm","pwm":b.pwm,"position":0}}),
-        );
-    }
 
     let gate = nets.net_of(&format!("{}.g", b.q));
     let sw = nets.net_of(&format!("{}.s", b.q));
@@ -83,17 +74,18 @@ pub(super) fn replace(
         for (anchor, extra) in [
             (format!("{}.p", b.dc), &["Vin.p", "Bus.p"][..]),
             (format!("{}.n", b.dc), &["Vin.n", "Bus.n", "Mid.n"][..]),
-            (
-                format!("{}.duty", b.pwm),
-                &[if b.hold { "Latch.in" } else { "Duty.in" }][..],
-            ),
+            (format!("{}.duty", b.pwm), &["Duty.in"][..]),
         ] {
             if pins.contains(&anchor) {
                 keep.extend(extra.iter().map(|p| format!("{prefix}{p}")))
             }
         }
         if keep.len() < 2 {
-            return Err(topology(id));
+            return Err(topology(if pins.contains(&format!("{}.d", b.q)) {
+                b.q
+            } else {
+                b.diode
+            }));
         }
         wiring.insert(id.clone(), json!(keep));
     }
@@ -113,9 +105,6 @@ pub(super) fn replace(
             Value::Array(pins.iter().map(|p| json!(format!("{prefix}{p}"))).collect()),
         );
     };
-    if b.hold {
-        wire("Held", &["Latch.out", "Duty.in"])
-    }
     wire("D", &["Duty.out", "DV.in1", "DI.in1"]);
     wire("V", &["Vin.out", "DV.in2"]);
     wire("I", &["IL.out", "DI.in2"]);
@@ -128,9 +117,8 @@ pub(super) fn replace(
     for id in parts.keys() {
         if let Some(old) = src.layout.get(id) {
             layout.insert(id.clone(), json!(old));
-        } else {
-            let (x, y) = match &id[prefix.len()..] {
-                "Latch" => (0, 1),
+        } else if let Some(suffix) = id.strip_prefix(&prefix) {
+            let (x, y) = match suffix {
                 "Duty" => (1, 1),
                 "Vin" => (1, 2),
                 "DV" => (2, 2),

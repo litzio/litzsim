@@ -96,7 +96,7 @@ fn average_buck_publishes_only_checked_new_files() {
             include_str!("../../../examples/buck-voltage-loop.litzsim"),
             1,
         ),
-        (include_str!("../../../examples/buck-dual-loop.litzsim"), 0),
+        (include_str!("../../../examples/buck-dual-loop.litzsim"), 1),
     ] {
         std::fs::write(&src, bytes).unwrap();
         let reply = dir.run(&["average-buck", file, out], true);
@@ -132,6 +132,36 @@ fn average_buck_publishes_only_checked_new_files() {
     assert_eq!(reply["error"]["reason"], "unsupportedBuckControl");
     assert_eq!(reply["error"]["targetId"], "CMP");
     assert!(!dst.exists());
+}
+
+#[test]
+fn average_buck_preserves_missing_placement() {
+    let dir = TestDirectory::new("buck-placement");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source.as_object_mut().unwrap().remove("routes");
+    source["layout"].as_object_mut().unwrap().remove("C1");
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    dir.run(&["average-buck", "in.litzsim", "out.litzsim"], true);
+    let copy: Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("out.litzsim")).unwrap()).unwrap();
+    assert!(copy["layout"].get("C1").is_none());
+    dir.run(&["run", "out.litzsim", "out.litzwave"], true);
+}
+
+#[test]
+fn average_buck_checks_destination_before_end_voltage_and_publishes_neither_failure() {
+    let dir = TestDirectory::new("buck-end-voltage");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source["simulation"]["stopTime_s"] = json!(50e-6);
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    let existing = dir.run(&["average-buck", "in.litzsim", "in.litzsim"], false);
+    assert_eq!(existing["error"]["code"], "fileExists");
+    let refused = dir.run(&["average-buck", "in.litzsim", "out.litzsim"], false);
+    assert_eq!(refused["error"]["reason"], "buckEndVoltage");
+    assert_eq!(refused["error"]["targetId"], "C1");
+    assert!(!dir.0.join("out.litzsim").exists());
 }
 
 #[test]

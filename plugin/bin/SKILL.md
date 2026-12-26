@@ -55,6 +55,8 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. `run`·`runs`의 실제 채널명을 쓰고 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.
 
+이상 직류 입력의 연속 도통 벅은 `average-buck FILE OUT`으로 새 평균 사본을 만든다. `comparison`의 주기별 최대 오차와 `warnings`를 알리고 리플·정밀 과도 응답은 원본에서 확인한다.
+
 ## AC 스윕
 
 사용자가 방법을 물으면 화면 이름으로 답한다. 도면에서 PI나 신호선을 우클릭 → **AC 스윕** → 교란 위치와 식 확인 → **AC 스윕 실행** → **보드선도** 탭.

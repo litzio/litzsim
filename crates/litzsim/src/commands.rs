@@ -289,6 +289,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, out] if cmd == "average-buck" => {
             let out = Path::new(out);
             check_extension(out, "litzsim")?;
+            circuit::check_new_file(out).map_err(core_error)?;
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
             let copy = litzsim_core::average_buck::prepare(&opened.document).map_err(core_error)?;
             let disk =

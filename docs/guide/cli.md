@@ -237,6 +237,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `clockPositionOutOfRange` | PWM 시계 위치가 0~1을 벗어났습니다. `path`가 위치 필드를 가리킵니다. |
 | `invalidResistance` | 가변 저항의 입력은 양의 유한한 저항값(Ω)이어야 합니다. `relatedIds`에 입력 단자가 옵니다. |
 | `unsupportedBuck` | 단일 벅의 연결·방향과 다르거나 지원하지 않는 소자가 있습니다. 아래 벅 관련 사유의 `targetId`는 확인할 소자입니다. |
+| `buckInputResistance` | 직류 전원의 `internalResistance_ohm`이 0이 아닙니다. 입력 전류를 평균으로 바꾸면 스위치 도통 중의 전압 강하를 재현할 수 없습니다. |
 | `multipleBuckSwitches`, `digitalBuckPwm` | 스위치가 여럿이거나 디지털 PWM을 씁니다. 동기 벅과 데드타임 지정도 제외합니다. |
 | `buckLoss` | NMOS 또는 다이오드에 도통 저항이나 순방향 강하를 지정했습니다. |
 | `unsupportedBuckControl`, `buckCurrentSample` | 구동 경로·속도·표본 시계가 지원 범위를 벗어나거나 전류를 켜짐 중앙에서 읽지 않습니다. |
@@ -618,7 +619,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 ### 벅 평균 사본
 
-고정 주파수 벅에서 출력 전압과 인덕터 전류의 느린 변화를 반복해서 살펴볼 때 씁니다. 처음 만들 때 원본과 사본을 종료 시각까지 모두 실행합니다. 대조를 통과해야 새 `.litzsim` 파일을 씁니다. 원본과 기존 파일은 덮어쓰지 않습니다.
+고정 주파수 벅에서 출력 전압과 인덕터 전류의 느린 변화를 반복해서 살펴볼 때 씁니다. 출력 경로에 파일이 있으면 실행 전에 `fileExists`로 거절합니다. 새 파일을 만들 때 원본과 사본을 종료 시각까지 모두 실행합니다. 대조를 통과해야 새 `.litzsim` 파일을 씁니다. 원본과 기존 파일은 덮어쓰지 않습니다.
 
 ```powershell
 $result = litzsim average-buck examples/buck.litzsim mean.litzsim | ConvertFrom-Json
@@ -631,8 +632,9 @@ if ($result.ok) {
 
 - 이상 직류 입력, 상단 NMOS 하나, 환류 다이오드, 직렬 L, 병렬 C와 저항 부하를 받습니다. 부하는 상수나 계단으로 구동하는 가변저항도 됩니다. `pwm` 고정 듀티 또는 `dutyPwm`과 느린 PI를 씁니다. 전압은 주기 시작, 전류는 켜짐 중앙에서 읽습니다. 예제는 `buck`, `buck-voltage-loop`, `buck-dual-loop`입니다.
 - 비교기·캐리어, 디지털 PWM(다이오드형 포함), 동기 벅, 명시적 스위치 손실·데드타임, 전류 골 표본, 부스트, 중점 프로브, 공유 게이트, 비활성 소자와 서브회로를 통한 경로는 거절합니다. PI는 표본 나이퀴스트 주파수에서 근사 루프 이득이 1 이상이면 거절합니다. 이 검사로 안정성이 보장되지는 않습니다.
-- 원본 기록 설정에 관계없이 처음부터 매 해석 행을 검사합니다. 전류가 0.1 mA를 넘지 않거나 넘은 뒤 다시 그 이하가 되면 거절합니다. 종료 직전 1 ms(짧으면 전체)의 출력 전압 시간 평균이 원본 대비 1%를 넘게 다르면 거절합니다.
-- 성공하면 `revision`, `diskRevision`과 함께 `comparison.endVoltageErrorPercent`에 종료 평균 전압 오차가 나옵니다. `voltage`와 `current` 각각에 종료 평균 쌍(`originalEndMean`, `copyEndMean`), 주기 평균의 최대 절대차 `maxDifference`(V, A), 해당 구간 `from_s`와 `to_s`, 원본 종료 평균 절댓값에 대한 백분율 `percentOfOriginalEndMean`이 나옵니다. 마지막에 남는 짧은 구간도 포함합니다. 둘 중 하나라도 2%를 넘으면 `warnings`에 `buckTransientDifference` 한 건이 나옵니다. 예를 들어 `buck`은 종료 평균 전압은 가깝지만 첫 주기 평균 전류가 약 17% 다릅니다.
+- 원본 기록 설정에 관계없이 처음부터 매 해석 행을 검사합니다. 전류가 0.1 mA를 넘지 않거나 넘은 뒤 다시 그 이하가 되면 거절합니다. 종료 직전의 출력 전압 시간 평균이 원본 대비 1%를 넘게 다르면 거절합니다. 평균 구간은 종료 시각에서 거꾸로 세어 마지막 1 ms와 실행 시간 안에 들어가는 최대 정수 주기입니다. 한 주기가 1 ms보다 길면 마지막 한 주기를 씁니다.
+- 성공하면 `revision`, `diskRevision`과 함께 `comparison.endVoltageErrorPercent`에 종료 평균 전압 오차가 나옵니다. `voltage`와 `current` 각각에 종료 평균 쌍(`originalEndMean`, `copyEndMean`), 주기 평균의 최대 절대차 `maxDifference`(V, A), 해당 구간 `from_s`와 `to_s`, 이 절대차를 원본 종료 평균 절댓값으로 나눈 백분율 `percentOfOriginalEndMean`이 나옵니다.
+- **경고는 주기별 상대 오차의 최댓값 `maxPercent`로 판단합니다.** 각 주기의 절대차를 원본의 종료 평균과 그 주기 및 앞뒤 각 50주기의 원본 시간 평균 중 절댓값이 작은 쪽으로 나눕니다. 분모는 그 채널의 전 구간 원본 주기 평균 절댓값 최댓값의 5% 이상으로 둡니다. 앞뒤 구간은 실제 실행 범위로 자르고 마지막 부분 주기도 길이에 맞게 포함합니다. 상대 오차가 최대인 구간(`percentFrom_s`, `percentTo_s`)과 그때의 분모 `denominator`(V, A)를 확인하세요. 최대 절대차와 시점이 다를 수 있습니다. 어느 채널이든 2%를 넘으면 `warnings`에 `buckTransientDifference` 한 건이 나옵니다.
 - 사본은 기존 신호 전원으로 중점 전압을 듀티 × 입력 전압, 입력 전류를 듀티 × 인덕터 전류로 만듭니다. 스위칭 리플은 사라지고 같은 초기 전류를 평균으로 읽습니다. 고정 PWM은 듀티 상수로 바뀌고 PI 회로의 PWM은 시계로 남습니다. 사라진 스위치의 기록과 고정 배선은 유지되지 않습니다. 해석 간격은 변환 당시 주기의 1/5이고 처음부터 매 행을 저장합니다. PWM 시계에 간격 경고가 나올 수 있습니다. 조건을 바꾸면 원본에서 다시 변환하세요. 리플·피크와 정밀한 과도 응답은 원본으로 확인합니다.
 
 ### PI 튜닝 사본

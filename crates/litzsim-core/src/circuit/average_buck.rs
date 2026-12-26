@@ -27,7 +27,6 @@ pub(crate) struct Buck<'a> {
     pub(crate) c: &'a str,
     pwm: &'a str,
     pub(crate) period: f64,
-    hold: bool,
 }
 
 impl Buck<'_> {
@@ -142,6 +141,18 @@ impl<'a> Trace<'a> {
             }
         }
         let dc = self.take("dc", q)?;
+        let resistance = parts[dc]
+            .parameters
+            .get("internalResistance_ohm")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.);
+        if resistance != 0. {
+            return Err(Error::invalid(
+                dc,
+                "Averaging requires a DC source with zero internal resistance.",
+            )
+            .with_reason("buckInputResistance"));
+        }
         let diode = self.take("diode", q)?;
         let l = self.take("inductor", q)?;
         let c = self.take("capacitor", q)?;
@@ -207,10 +218,9 @@ impl<'a> Trace<'a> {
             self.take("resistor", c)?
         };
         self.pair(load, out, ret)?;
-        let mut hold = false;
         if parts[pwm].kind.as_str() == "dutyPwm" {
             let pi = self.driver(pwm, "duty", &["pi"])?;
-            hold = self.feedback(pi, current, &clock, out, ret)?;
+            self.feedback(pi, current, &clock, out, ret)?;
         } else if parts[pwm]
             .parameters
             .keys()
@@ -234,7 +244,6 @@ impl<'a> Trace<'a> {
             c,
             pwm,
             period,
-            hold,
         })
     }
 
@@ -245,14 +254,12 @@ impl<'a> Trace<'a> {
         clock: &Clock,
         out: &str,
         ret: &str,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let parts = &self.doc.0.parts;
-        let hold = match timing::sample_update(self.doc, &self.nets, pi)? {
-            Some(timing::Update::Continuous) => true,
-            Some(timing::Update::Sampled { clock: t, .. }) => {
-                clock.require_start(pi, &t)?;
-                false
-            }
+        // The required feedback sampler propagates through the sum to the PI
+        // unless an explicit PI clock overrides it.
+        match timing::sample_update(self.doc, &self.nets, pi)? {
+            Some(timing::Update::Sampled { clock: t, .. }) => clock.require_start(pi, &t)?,
             _ => return Err(control(pi)),
         };
         let sum = self.driver(pi, "in", &["sum"])?;
@@ -302,7 +309,7 @@ impl<'a> Trace<'a> {
                 }
             }
         }
-        Ok(hold)
+        Ok(())
     }
 
     // Reject loops that still have unity gain at Nyquist under the high-frequency

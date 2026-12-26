@@ -12,16 +12,100 @@ const BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/solver/buck.litzs
 // Automatic editing and migration cases need the original required bends.
 const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.litzsim");
 
+fn dual_buck() -> Value {
+    serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ))
+    .unwrap()
+}
+
+fn averaged(value: &Value) -> Result<crate::average_buck::Copy, Error> {
+    crate::average_buck::prepare(
+        &Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap(),
+    )
+}
+
+#[test]
+fn average_buck_refuses_nonideal_supply_even_with_regulated_output() {
+    let mut source = dual_buck();
+    source["variables"]["Rs"] = json!(0.5);
+    source["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!("Rs");
+    let error = averaged(&source).err().unwrap();
+    assert_eq!(error.reason, Some("buckInputResistance"));
+    assert_eq!(error.target_id.as_deref(), Some("V1"));
+}
+
+#[test]
+fn average_buck_warns_about_oscillation_before_a_heavier_load() {
+    let mut source = dual_buck();
+    source["variables"]["Imax"] = json!(80);
+    source["variables"]["Imin"] = json!(0);
+    for (kp, load) in [(1., 0.2), (1.2, 0.1)] {
+        source["parts"]["PI_I"]["parameters"]["kp"] = json!(kp);
+        source["parts"]["LOAD"]["parameters"]["after"] = json!(load);
+        let copy = averaged(&source).unwrap();
+        let current = &copy.comparison["current"];
+        assert!(current["percentOfOriginalEndMean"].as_f64().unwrap() < 2.);
+        assert!(current["maxPercent"].as_f64().unwrap() > 2.);
+        assert!(current["percentFrom_s"].as_f64().unwrap() < 0.006);
+        assert_eq!(copy.warnings.len(), 1);
+        assert_eq!(copy.warnings[0]["targetId"], "L1");
+    }
+}
+
+#[test]
+fn average_buck_voltage_clock_must_start_the_period() {
+    let mut source: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-voltage-loop.litzsim"
+    ))
+    .unwrap();
+    // Keep the PI legal independently of the sampler's phase.
+    source["parts"]["PI"]["parameters"]["sampleClock"] =
+        json!({"mode":"pwm","pwm":"PWM","position":0});
+    source["parts"]["ZOH_V"]["parameters"]["soc"]["phase_deg"] = json!(90);
+    let error = averaged(&source).err().unwrap();
+    assert_eq!(error.reason, Some("unsupportedBuckControl"));
+    assert_eq!(error.target_id.as_deref(), Some("ZOH_V"));
+}
+
+#[test]
+fn average_buck_pi_clock_must_start_the_period() {
+    let mut source = dual_buck();
+    source["parts"]["PI_I"]["parameters"]["sampleClock"]["position"] = json!(0.1);
+    let error = averaged(&source).err().unwrap();
+    assert_eq!(error.reason, Some("unsupportedBuckControl"));
+    assert_eq!(error.target_id.as_deref(), Some("PI_I"));
+}
+
+#[test]
+fn average_buck_rejects_fast_current_loop() {
+    let mut source = dual_buck();
+    source["parts"]["PI_I"]["parameters"]["kp"] = json!(4);
+    let error = averaged(&source).err().unwrap();
+    assert_eq!(error.reason, Some("unsupportedBuckControl"));
+    assert_eq!(error.target_id.as_deref(), Some("PI_I"));
+}
+
+#[test]
+fn average_buck_whole_period_when_ripple_is_slower_than_one_millisecond() {
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/buck.litzsim")).unwrap();
+    source["variables"]["fsw"] = json!(500);
+    source["variables"]["L"] = json!(0.0066);
+    source["variables"]["Cout"] = json!(0.0003);
+    source["parts"]["L1"]["parameters"]["initialCurrent_A"] =
+        json!(2.5 - 7. * 5. / 12. / (2. * 0.0066 * 500.));
+    source["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(5);
+    source["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":0.1});
+    let result = averaged(&source).unwrap();
+    assert!((result.comparison["endWindowStart_s"].as_f64().unwrap() - 0.098).abs() < 1e-12);
+}
+
 #[test]
 fn average_buck_checks_full_resolution_conduction_and_the_feedback_clock() {
-    use crate::average_buck;
-    let example = include_bytes!("../../../../examples/buck-dual-loop.litzsim");
-    let mut source: Value = serde_json::from_slice(example).unwrap();
-    let prepare = |value: &Value| {
-        average_buck::prepare(&Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap())
-    };
-    let result = prepare(&source).unwrap();
-    assert!(result.warnings.is_empty());
+    let mut source = dual_buck();
+    let result = averaged(&source).unwrap();
+    assert_eq!(result.warnings.len(), 1);
     assert!(
         result.comparison["current"]["maxDifference"]
             .as_f64()
@@ -30,7 +114,7 @@ fn average_buck_checks_full_resolution_conduction_and_the_feedback_clock() {
     );
     assert_eq!(result.comparison["current"]["from_s"], 0.);
     source["parts"]["ZOH_I"]["parameters"]["soc"] = json!({"mode":"pwm","pwm":"PWM","position":0});
-    let error = prepare(&source).err().unwrap();
+    let error = averaged(&source).err().unwrap();
     assert_eq!(error.reason, Some("buckCurrentSample"));
     assert_eq!(error.target_id.as_deref(), Some("ZOH_I"));
 
@@ -40,10 +124,11 @@ fn average_buck_checks_full_resolution_conduction_and_the_feedback_clock() {
     light["simulation"]["outputStart_s"] = json!(0.001);
     light["simulation"]["outputStep_s"] = json!(1e-5);
     light["parts"]["L1"]["record"]["current"] = json!(false);
-    let error = prepare(&light).err().unwrap();
+    let error = averaged(&light).err().unwrap();
     assert_eq!(error.reason, Some("buckDiscontinuous"));
     assert!(error.actual.unwrap()["time_s"].as_f64().unwrap() < 0.001);
 }
+
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]

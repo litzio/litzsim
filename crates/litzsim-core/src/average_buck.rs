@@ -13,6 +13,8 @@ const END_WINDOW_S: f64 = 1e-3;
 const MAX_END_VOLTAGE_PERCENT: f64 = 1.;
 const ZERO_CURRENT_A: f64 = 1e-4;
 const WARN_PERCENT: f64 = 2.;
+const NEIGHBOR_CYCLES: usize = 50;
+const MIN_SCALE_FRACTION: f64 = 0.05;
 
 pub struct Copy {
     pub document: Document,
@@ -79,13 +81,57 @@ struct Peak {
     end: f64,
 }
 
+struct Cycle {
+    start: f64,
+    end: f64,
+    original: [f64; 2],
+    difference: [f64; 2],
+}
+
+// The largest relative discrepancy need not occur at the largest absolute one.
+fn relative_peak(cycles: &[Cycle], i: usize, end_mean: f64) -> Option<(Peak, f64)> {
+    let floor = MIN_SCALE_FRACTION
+        * cycles
+            .iter()
+            .map(|c| c.original[i].abs())
+            .fold(0., f64::max);
+    let mut peak = Peak::default();
+    let mut scale = 0.;
+    for (k, cycle) in cycles.iter().enumerate() {
+        let lo = k.saturating_sub(NEIGHBOR_CYCLES);
+        let hi = (k + NEIGHBOR_CYCLES).min(cycles.len() - 1);
+        let duration = cycles[hi].end - cycles[lo].start;
+        let local = cycles[lo..=hi]
+            .iter()
+            .map(|c| c.original[i] * ((c.end - c.start) / duration))
+            .sum::<f64>();
+        let denominator = end_mean.abs().min(local.abs()).max(floor);
+        let percent = cycle.difference[i] / denominator * 100.;
+        if !local.is_finite() || !percent.is_finite() {
+            return None;
+        }
+        if k == 0 || percent > peak.delta {
+            peak = Peak {
+                delta: percent,
+                start: cycle.start,
+                end: cycle.end,
+            };
+            scale = denominator;
+        }
+    }
+    Some((peak, scale))
+}
+
 fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<Value>), Error> {
     let names = [Channel::part_name(b.c, "V"), Channel::part_name(b.l, "A")];
     let a = simulate(original, b, &names)?;
     require_ccm(&a, b, &names[1])?;
     let z = simulate(copy, b, &names)?;
     let stop = original.circuit().simulation.stop_time_s;
-    let from = (stop - END_WINDOW_S).max(0.);
+    // Round down to full periods within 1 ms, or use one period at low frequency.
+    let available = stop.min(END_WINDOW_S) / b.period;
+    let count = (available * (1. + 8. * f64::EPSILON)).floor().max(1.);
+    let from = (stop - count * b.period).max(0.);
     let means = |wave: &Waveform, start, end| -> Result<[f64; 2], Error> {
         let m = wave
             .measure(&names, start, end)
@@ -117,6 +163,7 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
         );
     }
     let mut peaks = [Peak::default(); 2];
+    let mut cycles = Vec::new();
     let mut start = 0.;
     for k in 1u64.. {
         // Include a trailing partial cycle, folding roundoff at an exact boundary.
@@ -131,8 +178,15 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
         }
         let x = means(&a, start, end)?;
         let y = means(&z, start, end)?;
+        let difference = [(x[0] - y[0]).abs(), (x[1] - y[1]).abs()];
+        cycles.push(Cycle {
+            start,
+            end,
+            original: x,
+            difference,
+        });
         for (i, peak) in peaks.iter_mut().enumerate() {
-            let delta = (x[i] - y[i]).abs();
+            let delta = difference[i];
             if k == 1 || delta > peak.delta {
                 *peak = Peak { delta, start, end }
             }
@@ -142,19 +196,34 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
         }
         start = end;
     }
-    let ratios = [percent(peaks[0].delta, 0)?, percent(peaks[1].delta, 1)?];
-    let describe = |i: usize| {
-        json!({"channel":names[i],"originalEndMean":baseline[i],"copyEndMean":averaged[i],
-        "maxDifference":peaks[i].delta,"from_s":peaks[i].start,"to_s":peaks[i].end,"percentOfOriginalEndMean":ratios[i]})
+    let relative = |i: usize| relative_peak(&cycles, i, baseline[i]).ok_or_else(|| incomplete(b));
+    let ratios = [relative(0)?, relative(1)?];
+    let describe = |i: usize| -> Result<Value, Error> {
+        let (ratio, denominator) = ratios[i];
+        Ok(json!({
+            "channel": names[i], "originalEndMean": baseline[i], "copyEndMean": averaged[i],
+            "maxDifference": peaks[i].delta, "from_s": peaks[i].start, "to_s": peaks[i].end,
+            "percentOfOriginalEndMean": percent(peaks[i].delta,i)?,
+            "maxPercent": ratio.delta, "denominator": denominator,
+            "percentFrom_s": ratio.start, "percentTo_s": ratio.end
+        }))
     };
     let comparison = json!({"period_s":b.period,"endWindowStart_s":from,"stopTime_s":stop,"endVoltageErrorPercent":error,
-        "voltage":describe(0),"current":describe(1)});
+        "neighborCycles":NEIGHBOR_CYCLES,"minScaleFraction":MIN_SCALE_FRACTION,
+        "voltage":describe(0)?,"current":describe(1)?});
     let mut warnings = vec![];
-    let i = usize::from(ratios[1] > ratios[0]);
-    if ratios[i] > WARN_PERCENT {
+    let i = usize::from(ratios[1].0.delta > ratios[0].0.delta);
+    let (ratio, denominator) = ratios[i];
+    if ratio.delta > WARN_PERCENT {
         let message = format!(
-            "Cycle mean {} differs by up to {:.3}% at {:.6e}–{:.6e} s relative to the original final mean. Final mean output voltage error is {:.3}%. Check transients on the switching circuit.",
-            names[i], ratios[i], peaks[i].start, peaks[i].end, error
+            "Cycle mean {} differs by up to {:.3}% at {:.6e}–{:.6e} s (reference {:.6e} {}). Final mean output voltage error is {:.3}%. Check transients on the switching circuit.",
+            names[i],
+            ratio.delta,
+            ratio.start,
+            ratio.end,
+            denominator,
+            ["V", "A"][i],
+            error
         );
         warnings.push(json!({"code":"buckTransientDifference","message":message,"targetId":if i==0 {b.c}else{b.l}}));
     }

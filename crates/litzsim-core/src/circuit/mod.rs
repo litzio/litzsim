@@ -37,7 +37,9 @@ pub(crate) use facts::{reach::signal_path, timing};
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
-pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot, write_export};
+pub use file::{
+    Opened, SaveMode, check_new_file, open, open_if_changed, save, save_snapshot, write_export,
+};
 pub(crate) use input_list::InputList;
 pub(crate) use library::PinKind;
 pub use library::{
