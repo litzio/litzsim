@@ -86,7 +86,7 @@ pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
         TransferFunction | Gain | Sampler | Limiter | Integrator | Pi | Not | Sin | Cos => {
             Some(Bypass::SignalThrough)
         }
-        Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Capacitor
+        DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Capacitor
         | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
@@ -100,10 +100,10 @@ pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
 /// be omitted when the value is a default or too long for one line.
 pub(crate) fn has_value_label(kind: PartKind) -> bool {
     match kind {
-        Resistor | Inductor | Capacitor | Dc | Sine | Pwm | DutyPwm | DigitalPwm | TimedSwitch
-        | IdealTransformer | Constant | Gain | VoltageSensor | CurrentSensor | SignalVoltage
-        | SignalCurrent | Limiter | Pi | Step | Ramp | Carrier | PhaseShiftPwm | Sampler
-        | TransferFunction | MathFunction | Diode | Nmos => true,
+        Resistor | Inductor | Capacitor | DcCurrent | Dc | Sine | Pwm | DutyPwm | DigitalPwm
+        | TimedSwitch | IdealTransformer | Constant | Gain | VoltageSensor | CurrentSensor
+        | SignalVoltage | SignalCurrent | Limiter | Pi | Step | Ramp | Carrier | PhaseShiftPwm
+        | Sampler | TransferFunction | MathFunction | Diode | Nmos => true,
         // An integrator has no gain and its output limits rarely tell one
         // integrator from another. A variable resistor takes its value from a
         // signal and a block holds per-use overrides of its definition.
@@ -121,7 +121,7 @@ pub(super) fn validate_state(
 ) -> Result<(), Error> {
     if state == Some(PartState::Bypassed) && bypass(kind).is_none() {
         let advice = match kind {
-            Capacitor | Dc | Sine | SignalVoltage | SignalCurrent => {
+            Capacitor | DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent => {
                 ". Use disabled to exclude it from simulation"
             }
             Resistor | VariableResistor | Inductor | IdealTransformer | Ground | Diode | Nmos
@@ -571,13 +571,14 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         Diode => Some(KernelModels {
             finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), and forwardVoltage_V sets the turn-on threshold and fixed drop (default 0 V). Blocking uses 10 MΩ.",
         }),
-        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-        | Capacitor | IdealTransformer | Ground | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm
-        | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-        | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
-        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-        | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | And
-        | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
+        DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+        | Inductor | Capacitor | IdealTransformer | Ground | TimedSwitch | Pwm | DutyPwm
+        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
+        | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
+        | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => None,
     };
     let convention = match kind {
         Sine => Some(
@@ -633,10 +634,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         Subcircuit => Some(
             "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. If parts inside follow a PWM outside, inspect lists the definition's clockInputs and the block names a PWM for each: \"clockInputs\":{\"sync\":\"DPWM1\"}, or \"X2/DPWM1\" for a PWM inside block X2. Create from a selection with apply createSubcircuit, import a definition with litzsim import, or edit it with apply --in NAME.",
         ),
-        Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode | Nmos
-        | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
-        | VoltageSensor | CurrentSensor | Constant | AbcToAlphaBeta | AlphaBetaToAbc | Gain
-        | Limiter | AcInjection | Not => None,
+        DcCurrent | Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode
+        | Nmos | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter
+        | Ammeter | VoltageSensor | CurrentSensor | Constant | AbcToAlphaBeta | AlphaBetaToAbc
+        | Gain | Limiter | AcInjection | Not => None,
     };
     let output_recording = (matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc)
         || matches!(kind, Sine | Atan2))

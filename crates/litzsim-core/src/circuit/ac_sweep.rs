@@ -93,9 +93,9 @@ pub fn recording_for(
                     }
                 }
             }
-            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
-            | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
+            DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+            | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+            | Pwm | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | MathFunction
             | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port

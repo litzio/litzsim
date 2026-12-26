@@ -136,9 +136,9 @@ impl<'a> Network<'a> {
                 Sine => {
                     sine.get_or_insert(id);
                 }
-                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
-                | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+                DcCurrent | Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+                | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
                 | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
@@ -225,14 +225,14 @@ impl<'a> Network<'a> {
                 }
                 AcInjection => (),
                 TransferFunction if filters => (),
-                Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
-                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
-                | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
-                | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
-                | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
-                | AlphaBetaToDq | DqToAlphaBeta | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | Not | And | Or | Xor | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => {
+                DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor
+                | VariableResistor | Inductor | Capacitor | IdealTransformer | Ground | Diode
+                | Nmos | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier
+                | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
+                | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
+                | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Limiter
+                | Integrator | Pi | MathFunction | TransferFunction | Not | And | Or | Xor
+                | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
                     return Ok(Input {
                         source: id,
                         scale,

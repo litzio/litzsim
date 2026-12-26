@@ -11,6 +11,7 @@ export const CATEGORIES = [
   {
     id: "sources", label: "전원", parts: [
       { type: "dc", label: "직류 전압원", key: "V" },
+      { type: "dcCurrent", label: "직류 전류원" },
       { type: "sine", label: "사인 전압원", key: "S" },
       { type: "signalVoltage", label: "신호 입력 전압원" },
       { type: "signalCurrent", label: "신호 입력 전류원" },
@@ -202,6 +203,7 @@ export const PARAMETER_LABELS = {
   forwardVoltage_V: "순방향 전압",
   bodyDiodeForwardVoltage_V: "바디 다이오드 순방향 전압",
   esr_ohm: "ESR",
+  current_A: "전류",
   voltage_V: "전압",
   internalResistance_ohm: "내부 저항",
   amplitude_V: "진폭 (Peak)",
@@ -239,6 +241,7 @@ export const PARAMETER_LABELS = {
 
 const PARAMETER_ORDER = {
   sine: ["amplitude_V", "frequency_Hz", "phase_deg", "internalResistance_ohm", "thetaOutput"],
+  dcCurrent: ["current_A"],
   dc: ["voltage_V", "internalResistance_ohm"],
   capacitor: ["capacitance_F", "initialVoltage_V", "esr_ohm"],
   inductor: ["inductance_H", "initialCurrent_A", "dcr_ohm"],

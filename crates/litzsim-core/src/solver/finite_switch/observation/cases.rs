@@ -31,7 +31,7 @@ fn held_capacitors_at_closure() {
     // A 1 ps open interval limits 10 MΩ leakage to < 1e-9 of v0.
     for (top, v) in [(true, 0.), (true, -0.7), (true, 96.), (false, 96.)] {
         for h in [40e-9, 10e-9, 2.5e-9, 0.2e-9] {
-            let mut c = json!({"version":34,"layout":{},
+            let mut c = json!({"version":35,"layout":{},
                 "simulation":{"timeStep_s":h,"stopTime_s":h},
                 "parts":{
                     "G":{"type":"ground","parameters":{}},
@@ -97,7 +97,7 @@ fn check_initial(mut circuit: Value, expected: f64) {
 fn initial_feed_and_charge_sharing_currents() {
     // At zero width the inductor holds the 2 A input. Only the initial
     // currents belong here, not the subsequent redistribution or heat.
-    let mut c = json!({"version":34,"layout":{},
+    let mut c = json!({"version":35,"layout":{},
         "simulation":{"timeStep_s":40e-9,"stopTime_s":40e-9},
         "parts":{
             "G":{"type":"ground","parameters":{}},

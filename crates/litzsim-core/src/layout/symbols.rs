@@ -643,7 +643,7 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
-        Voltmeter | Sine => {
+        DcCurrent | Voltmeter | Sine => {
             let mut strokes = vec![
                 Stroke::Circle {
                     center: [0, 0],
@@ -653,6 +653,14 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 line(&[[0, -32], [0, -20]]),
                 line(&[[0, 20], [0, 32]]),
             ];
+            if kind == DcCurrent {
+                strokes.extend([
+                    line(&[[0, -10], [0, 10]]),
+                    Stroke::FilledTriangle {
+                        points: [[-5, 3], [5, 3], [0, 11]],
+                    },
+                ]);
+            }
             if kind == Sine {
                 strokes.extend([
                     Stroke::Cubic {
@@ -962,6 +970,7 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         Resistor => ("resistance_ohm", "Ω", 1.0),
         Inductor => ("inductance_H", "H", 1.0),
         Capacitor => ("capacitance_F", "F", 1.0),
+        DcCurrent => ("current_A", "A", 1.0),
         Dc => ("voltage_V", "V", 1.0),
         Sine => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
         Pwm | DutyPwm | DigitalPwm => ("frequency_Hz", "Hz", 1.0),
@@ -1490,9 +1499,9 @@ pub(super) fn geometry<'a>(
         Sin => Some("sin"),
         Cos => Some("cos"),
         Atan2 => Some("atan2"),
-        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
-        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+        | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+        | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Integrator | Multiply | Sum | Sampler | Limiter | Not | And | Or | Xor | Port
         | InputPort | OutputPort | Subcircuit | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq

@@ -699,7 +699,7 @@ test("library search retries Korean keyboard input and unfinished syllables afte
     ["tpstj", ["voltageSensor", "currentSensor"]],
     ["센ㅅ", ["voltageSensor", "currentSensor"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
-    ["dc", ["dc"]],
+    ["dc", ["dc", "dcCurrent"]],
     ["mosfet", ["nmos"]],
   ]) {
     assert.deepEqual(matches(query), expected, query);
@@ -712,7 +712,7 @@ test("library search retries Korean keyboard input and unfinished syllables afte
   assert.deepEqual(extraMatches("Qk Wk Ek Rk Tk dO dP"), ["빠 짜 따 까 싸 얘 예"]);
   assert.deepEqual(extraMatches("갑ㅅㄱㅗㅏ"), ["값과"]);
   assert.deepEqual(extraMatches("wkd"), ["장치"]);
-  assert.deepEqual(extraMatches("dc"), ["dc"], "a direct type match wins over ㅇㅊ");
+  assert.deepEqual(extraMatches("dc"), ["dc", "dcCurrent"], "a direct type match wins over ㅇㅊ");
 });
 
 test("every searchable library tile uses the same geometry as placing that part", async () => {
@@ -2477,7 +2477,7 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const types = groups => groups.flatMap(group => group.parts.map(tileId));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
-    ["sources", 5], ["passive", 5], ["switches", 3], ["control", 33], ["connections", 1], ["meters", 3],
+    ["sources", 6], ["passive", 5], ["switches", 3], ["control", 33], ["connections", 1], ["meters", 3],
   ]);
   assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
     ["센서", ["voltageSensor", "currentSensor"]],
