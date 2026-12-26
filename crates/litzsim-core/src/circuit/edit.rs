@@ -232,7 +232,7 @@ pub enum Operation {
     SetSimulation {
         /// timeStep_s, stopTime_s, outputStep_s, outputStart_s or integrationMethod.
         key: String,
-        /// Time in seconds, or "trapezoidal" / "backwardEuler" for integrationMethod.
+        /// Time in seconds (timeStep_s and outputStep_s also accept formulas), or "trapezoidal" / "backwardEuler" for integrationMethod.
         /// null removes outputStep_s (record every step) or outputStart_s (record from 0).
         value: Value,
     },
@@ -605,7 +605,8 @@ pub fn is_parameter_value(key: &str, value: &Value) -> bool {
 /// Whether the simulation setting `key` can be set to `value`.
 pub fn is_simulation_value(key: &str, value: &Value) -> bool {
     match key {
-        "timeStep_s" | "stopTime_s" | "outputStep_s" | "outputStart_s" => value.is_number(),
+        "timeStep_s" | "outputStep_s" => value.is_number() || value.is_string(),
+        "stopTime_s" | "outputStart_s" => value.is_number(),
         "integrationMethod" => IntegrationMethod::deserialize(value).is_ok(),
         _ => false,
     }
@@ -1184,11 +1185,9 @@ fn apply_batch(
                     edits.variables.insert(name.clone(), index);
                 })
             }
-            // Interactive edits report the failing operation. Operating points
-            // validate the final grid together with all other case values.
-            Operation::SetSimulation { .. } => {
-                next.0.apply(op).and_then(|()| next.0.simulation.validate())
-            }
+            Operation::SetSimulation { key, .. } => next.0.apply(op).map(|()| {
+                edits.simulation.insert(format!("/simulation/{key}"), index);
+            }),
             _ => next.0.apply(op),
         };
         result.map_err(|error| operation_failed(error, index))?;
@@ -1447,6 +1446,7 @@ fn operation_failed(mut error: Error, index: usize) -> Error {
 
 #[derive(Default)]
 struct EditPaths {
+    simulation: BTreeMap<String, usize>,
     port_edit: Option<usize>,
     parts: BTreeMap<String, BTreeMap<String, usize>>,
     variables: BTreeMap<String, usize>,
@@ -1589,6 +1589,11 @@ impl EditPaths {
             self.imported.filter(|_| path.starts_with("/subcircuits/"))
         };
         match variable_edits
+            .chain(
+                paths
+                    .iter()
+                    .filter_map(|path| self.simulation.get(path).copied()),
+            )
             .chain(parameter_edits)
             .chain(placed)
             .max()
@@ -2095,12 +2100,18 @@ impl Circuit {
                         Error::invalid(key, "expected positive finite simulation time")
                     })
                 };
+                let interval = || match value {
+                    Value::String(text) => Ok(super::Interval::Formula(text.clone())),
+                    _ => value
+                        .as_f64()
+                        .map(super::Interval::Seconds)
+                        .ok_or_else(|| super::Interval::type_error(key)),
+                };
                 match key.as_str() {
-                    "timeStep_s" => simulation.time_step_s = seconds()?,
-                    "stopTime_s" => simulation.stop_time_s = seconds()?,
                     "outputStep_s" if value.is_null() => simulation.output_step_s = None,
+                    "timeStep_s" | "outputStep_s" => simulation.set_interval(key, interval()?),
+                    "stopTime_s" => simulation.stop_time_s = seconds()?,
                     "outputStart_s" if value.is_null() => simulation.output_start_s = None,
-                    "outputStep_s" => simulation.output_step_s = Some(seconds()?),
                     "outputStart_s" => {
                         simulation.output_start_s = Some(value.as_f64().ok_or_else(|| {
                             Error::invalid(key, "expected a numeric recording start time")

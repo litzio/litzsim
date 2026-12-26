@@ -279,6 +279,27 @@ fn constant_resistance_matches_the_fixed_resistor_bits() {
 }
 
 #[test]
+fn recording_includes_the_rounded_start_tick() {
+    let mut circuit = json!({
+        "version": 33,
+        "parts": {"X": {"type": "constant", "parameters": {"value": 1}, "record": {"output": true}}},
+        "nets": {}, "layout": {"X": {"x": 0, "y": 0}},
+        "simulation": {"timeStep_s": 125e-9, "stopTime_s": 5e-6, "outputStep_s": 625e-9}
+    });
+    // Five ticks round just below the decimal start. Keep the original
+    // grid times, including the exact stop, without shifting the stride.
+    for (start, first) in [(625e-9, 1), (650e-9, 2)] {
+        circuit["simulation"]["outputStart_s"] = json!(start);
+        let wave = simulate(&document(&circuit), || false).unwrap();
+        assert!(
+            wave.rows()
+                .map(|row| row[0])
+                .eq((first..8).map(|i| f64::from(i * 5) * 125e-9).chain([5e-6]))
+        );
+    }
+}
+
+#[test]
 fn variable_resistance_uses_control_ticks_and_solves_both_limits() {
     let dt = 1.0 / 1024.0;
     let edge = 2.0 * dt;
@@ -2785,7 +2806,7 @@ fn rejects_a_loop_of_ideal_voltage_sources() {
 #[test]
 fn singular_circuit_messages_name_each_part_once() {
     let value = json!({
-        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 34, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "Q": {"type": "nmos", "parameters": {"bodyDiodeForwardVoltage_V": 0.7}},
@@ -3188,7 +3209,7 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
 /// resistance, fed by `source` through 1 Ohm. Positive volts drive the drain.
 fn body_diode_circuit(source: Value, gate: f64) -> Value {
     json!({
-        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 34, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "V": source,
