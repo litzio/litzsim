@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 
 const RC: &[u8] = include_bytes!("../../../examples/rc.litzsim");
 
+fn edit(document: &Document, ops: Value) -> Result<circuit::EditResult, Error> {
+    let ops: Vec<circuit::Operation> = serde_json::from_value(ops).unwrap();
+    circuit::apply(document, &document.revision(), &ops)
+}
+
 fn blank() -> Value {
     serde_json::to_value(Document::new()).unwrap()
 }
@@ -1407,10 +1412,7 @@ fn sampler_clock_expressions_report_one_value_everywhere() {
     assert_eq!(caption(&layout), caption(&numbers));
 
     // The variable can be defined later in the batch, and renamed.
-    let edit = |document: &Document, ops: Value| {
-        let ops: Vec<circuit::Operation> = serde_json::from_value(ops).unwrap();
-        circuit::apply(document, &document.revision(), &ops)
-    };
+
     let set = |frequency: &str, phase: &str| {
         json!({"op":"setParameter","id":"Z","key":"soc",
             "value":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}})
