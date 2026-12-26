@@ -760,9 +760,9 @@ function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], a
   const [first, second] = relatedIds;
   switch (reason) {
     case "timeStepLimitExceeded": {
-      const detail = Number.isFinite(actual?.applied_s) && Number.isFinite(actual.stopTime_s) && Number.isFinite(actual.steps);
-      const grid = detail ? `적용 해석 간격 ${actual.applied_s} s로 종료 시각 ${actual.stopTime_s} s까지 계산하면 ` : "";
-      const count = detail ? `(약 ${actual.steps.toExponential(3)})` : "";
+      const hasGrid = Number.isFinite(actual?.applied_s) && Number.isFinite(actual.stopTime_s);
+      const grid = hasGrid ? `적용 해석 간격 ${actual.applied_s} s로 종료 시각 ${actual.stopTime_s} s까지 계산하면 ` : "";
+      const count = Number.isFinite(actual?.steps) ? `(약 ${actual.steps.toExponential(3)})` : "";
       return `${grid}필요한 스텝 수${count}가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.`;
     }
     case "periodicEventLimitExceeded": {

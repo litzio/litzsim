@@ -2827,11 +2827,19 @@ test("the sheet draws with the font the core measured", async () => {
 
 test("time step limits omit missing or nonnumeric details in Korean", () => {
   const error = { code: "invalidCircuit", reason: "timeStepLimitExceeded", message: "English detail" };
-  const grid = { applied_s: 1e-30, stopTime_s: 0.005, steps: 5e27 };
-  for (const fields of [{}, { actual: null }, { actual: "bad" }, { actual: { ...grid, steps: "bad" } },
-    { actual: { ...grid, applied_s: null } }, { actual: { ...grid, stopTime_s: "bad" } }]) {
+  const grid = { applied_s: 1e-315, stopTime_s: 0.005 };
+  const plain = "필요한 스텝 수가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+  const withGrid = "적용 해석 간격 1e-315 s로 종료 시각 0.005 s까지 계산하면 " + plain;
+  const withCount = "필요한 스텝 수(약 5.000e+27)가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+  for (const [fields, expected] of [
+    [{}, plain], [{ actual: null }, plain], [{ actual: "bad" }, plain],
+    [{ actual: grid }, withGrid], [{ actual: { ...grid, steps: "bad" } }, withGrid],
+    [{ actual: { ...grid, steps: null } }, withGrid], [{ actual: { ...grid, steps: Infinity } }, withGrid],
+    [{ actual: { ...grid, applied_s: null, steps: 5e27 } }, withCount],
+    [{ actual: { ...grid, stopTime_s: "bad", steps: 5e27 } }, withCount],
+  ]) {
     const text = runFailureText({ ...error, ...fields });
-    assert.equal(text, "필요한 스텝 수가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.");
+    assert.equal(text, expected);
     assert.equal(failureText({ ...error, ...fields }), text);
     assert.equal(acMessage({ ...error, ...fields }), text);
   }
