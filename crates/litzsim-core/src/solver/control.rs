@@ -2446,6 +2446,108 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    // Right derivatives on the same path as source_values. The inputs
+    // omitted from source_path are held between accepted control updates.
+    #[cfg(test)]
+    pub(super) fn source_slope(&self, time: f64, input: usize, values: &[f64]) -> Option<f64> {
+        let mut slopes = vec![Some(0.); self.values.len()];
+        for &i in &self.source_path {
+            let block = &self.blocks[i];
+            let slope = |pin: usize| slopes[block.inputs[pin]];
+            let value = |pin: usize| values[block.inputs[pin]];
+            slopes[i] = match &block.equation {
+                Equation::Constant(_) | Equation::Step { .. } => Some(0.),
+                Equation::Ramp {
+                    start,
+                    slope,
+                    final_value,
+                } => {
+                    // Use next_corner's clock. A rounded product can still
+                    // fall short of final_value at the end of the ramp.
+                    let pending = |at| at > time && !same_clock_time(time, at);
+                    Some(
+                        if *slope != 0. && !pending(*start) && pending(start + final_value / slope)
+                        {
+                            *slope
+                        } else {
+                            0.
+                        },
+                    )
+                }
+                Equation::Limiter { min, max } => slope(0).map(|rate| {
+                    let x = value(0);
+                    // Convert one clock tolerance to input units. At the
+                    // boundary retain only motion into the interval.
+                    let at = |limit: f64| {
+                        (x - limit).abs()
+                            <= crate::CLOCK_EPSILON
+                                * (x.abs().max(limit.abs()) + time.abs() * rate.abs())
+                    };
+                    if min == max {
+                        0.
+                    } else if at(*min) {
+                        rate.max(0.)
+                    } else if at(*max) {
+                        rate.min(0.)
+                    } else if x < *min || x > *max {
+                        0.
+                    } else {
+                        rate
+                    }
+                }),
+                Equation::SineTheta { frequency, .. } => Some(std::f64::consts::TAU * frequency),
+                Equation::Gain(gain) => slope(0).map(|s| gain * s),
+                Equation::MathFunction(expr) => expr.right_slope(time, value, slope),
+                Equation::Transform(output) => (|| {
+                    let n = block.inputs.len();
+                    let rates = (0..n).map(slope).collect::<Option<Vec<_>>>()?;
+                    if !output.nonlinear() {
+                        return Some(output.value(|p| rates[p], n));
+                    }
+                    // Park and inverse Park are linear in the first two
+                    // inputs. Differentiating sin/cos shifts theta by pi/2.
+                    let fixed = output.value(|p| if p == 2 { value(p) } else { rates[p] }, n);
+                    let angular = output.value(
+                        |p| {
+                            if p == 2 {
+                                value(p) + std::f64::consts::FRAC_PI_2
+                            } else {
+                                value(p)
+                            }
+                        },
+                        n,
+                    );
+                    Some(fixed + angular * rates[2])
+                })(),
+                Equation::Sin => slope(0).map(|s| value(0).cos() * s),
+                Equation::Cos => slope(0).map(|s| -value(0).sin() * s),
+                Equation::Product(divides) => divides
+                    .iter()
+                    .enumerate()
+                    .try_fold((1., 0.), |(x, dx), (pin, divide)| {
+                        let y = value(pin);
+                        let dy = slope(pin)?;
+                        if *divide {
+                            if y == 0. {
+                                return None;
+                            }
+                            Some((x / y, (dx - (x / y) * dy) / y))
+                        } else {
+                            Some((x * y, dx * y + x * dy))
+                        }
+                    })
+                    .map(|(_, dx)| dx),
+                Equation::Sum(weights) => weights
+                    .iter()
+                    .enumerate()
+                    .map(|(pin, w)| slope(pin).map(|s| w * s))
+                    .sum(),
+                _ => None,
+            };
+        }
+        slopes[input]
+    }
+
     pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
         self.source_values(time, false, &self.values, values)
     }
