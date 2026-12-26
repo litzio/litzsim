@@ -175,7 +175,40 @@ fn clock_hints_report_feedback_only_for_loops_the_solver_runs() {
     let folded = apply(&source, &source.revision(), &ops).unwrap().document;
     let body = folded.scoped("Loop").unwrap();
     let drawing = serde_json::to_value(litzsim_core::layout::layout(&body).unwrap()).unwrap();
-    assert_eq!(drawing["inheritedClocks"]["State"]["state"], "feedback");
+    for id in ["State", "Drive"] {
+        assert_eq!(
+            drawing["inheritedClocks"][id],
+            json!({"state":"definitionOnly","update":{"state":"feedback"}})
+        );
+    }
+
+    // A filter stops the port clock but still participates in an outer loop.
+    let mut isolated = running.clone();
+    isolated["nets"]["reference"] = json!(["Reference.out", "TF.in"]);
+    isolated["nets"]["filtered"] = json!(["TF.out", "Error.in1"]);
+    let source = document(&isolated);
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op": "createSubcircuit", "ids": ["TF", "Error", "Drive", "State"], "name": "Filtered"}
+    ]))
+    .unwrap();
+    let folded = apply(&source, &source.revision(), &ops).unwrap().document;
+    let body = folded.scoped("Filtered").unwrap();
+    let drawing = serde_json::to_value(litzsim_core::layout::layout(&body).unwrap()).unwrap();
+    assert_eq!(
+        drawing["inheritedClocks"]["State"],
+        json!({"state":"definitionOnly","update":{"state":"feedback"}})
+    );
+    let mut sampled = isolated.clone();
+    sampled["parts"]["Error"] = json!({"type":"gain","parameters":{"gain":1}});
+    sampled["nets"]["filtered"] = json!(["TF.out", "Error.in"]);
+    sampled["nets"].as_object_mut().unwrap().remove("feedback");
+    sampled["nets"]["out"] = json!(["State.out", "After.in"]);
+    sampled["parts"]["TF"] = json!({"type":"sampler","parameters":{"soc":clock}});
+    let source = document(&sampled);
+    let folded = apply(&source, &source.revision(), &ops).unwrap().document;
+    let body = folded.scoped("Filtered").unwrap();
+    let drawing = serde_json::to_value(litzsim_core::layout::layout(&body).unwrap()).unwrap();
+    assert_eq!(drawing["inheritedClocks"]["State"]["state"], "sampled");
 
     let mut held = running.clone();
     held["parts"]["State"] =
@@ -211,8 +244,16 @@ fn clock_hints_report_feedback_only_for_loops_the_solver_runs() {
     ] {
         let error = simulate(&document(&refused), || false).unwrap_err();
         assert!(error.message.contains(reason), "{name}: {error:?}");
-        assert_eq!(state(&refused, "Drive"), Value::Null, "{name}");
-        assert_eq!(state(&refused, "After"), Value::Null, "{name}");
+        let expected = match name {
+            "direct" => json!("algebraicLoop"),
+            "clocked input" | "clocked member" => json!("clockedFeedback"),
+            "open" => json!("unresolved"),
+            "disabled" => json!("inactiveDriver"),
+            _ => Value::Null,
+        };
+        for id in ["Drive", "After"] {
+            assert_eq!(state(&refused, id), expected, "{name} {id}");
+        }
     }
 }
 
@@ -236,12 +277,18 @@ fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
         refusal(&disabled),
         "Disabled part U leaves ERR.in1 without a signal driver"
     );
-    assert_eq!(clocks(&disabled), Value::Null);
+    assert_eq!(
+        clocks(&disabled)["V1"],
+        json!({"state":"inactiveDriver","driver":"U","pin":"ERR.in1"})
+    );
     let mut open = pll;
     open["parts"]["Open"] = json!({"type": "gain", "parameters": {"gain": 1}});
     open["nets"]["v"] = json!(["Open.out", "ERR.in1"]);
     assert!(refusal(&open).contains("Unconnected signal input Open.in"));
-    assert_eq!(clocks(&open), Value::Null);
+    assert_eq!(
+        clocks(&open)["V1"],
+        json!({"state":"unresolved","pin":"Open.in"})
+    );
 
     // The run joins a bypassed integrator through. The other one still holds the loop.
     let mut passed = oscillator();
@@ -276,13 +323,23 @@ fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
         let mut broken = filtered.clone();
         broken["parts"][id]["state"] = json!("disabled");
         assert!(refusal(&broken).contains(reason), "{id}");
-        assert_eq!(clocks(&broken), Value::Null, "{id}");
+        if id == "Reference" {
+            assert_eq!(
+                clocks(&broken)["State"],
+                json!({"state":"inactiveDriver","driver":"Reference","pin":"Hold.in"})
+            );
+        } else {
+            assert_eq!(clocks(&broken), Value::Null, "{id}");
+        }
     }
     // Without the filter the clock reaches the loop.
     let mut clocked = filtered.clone();
     clocked["parts"]["TF"]["state"] = json!("bypassed");
     assert!(refusal(&clocked).contains("requires unclocked"));
-    assert_eq!(clocks(&clocked), Value::Null);
+    assert_eq!(
+        clocks(&clocked)["State"],
+        json!({"state":"clockedFeedback","blocks":["Error","State"],"source":"Hold"})
+    );
     // A bypassed sampler passes no clock on.
     clocked["parts"]["Hold"]["state"] = json!("bypassed");
     simulate(&document(&clocked), || false).unwrap();
@@ -298,6 +355,63 @@ fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
         .unwrap()
         .remove("state");
     assert_eq!(clocks(&direct)["State"]["state"], "sampled");
+
+    let mut missing = direct.clone();
+    missing["parts"]["Reference"]["state"] = json!("disabled");
+    assert_eq!(clocks(&missing)["State"]["state"], "inactiveDriver");
+
+    // A disabled instance remains closed for execution. Bypasses join nets
+    // before the diagnostic chooses the driver and its consumer.
+    let mut chain = json!({
+        "version":33,"layout":{},"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
+        "parts":{"R":{"type":"constant","parameters":{"value":2}},
+            "K":{"type":"gain","parameters":{"gain":2}},
+            "I":{"type":"integrator","parameters":{"initialValue":0,"min":-10,"max":10},"record":{"output":true}}},
+        "nets":{"u":["R.out","K.in"],"y":["K.out","I.in"]}
+    });
+    let source = document(&chain);
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op":"createSubcircuit","ids":["K"],"name":"Inner"},
+        {"op":"createSubcircuit","ids":["X1"],"name":"Outer"}
+    ]))
+    .unwrap();
+    let folded = apply(&source, &source.revision(), &ops).unwrap().document;
+    let mut nested: Value = serde_json::from_slice(&folded.to_bytes()).unwrap();
+    let check_driver = |value: &Value, driver: &str| {
+        let error = simulate(&document(value), || false).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some(driver));
+        let hints = clocks(value);
+        assert_eq!(hints["I"]["driver"], driver);
+        assert_eq!(hints["I"]["pin"], error.related_ids[0]);
+    };
+    let outer = nested["parts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|key| key.starts_with('X'))
+        .unwrap()
+        .clone();
+    nested["subcircuits"]["Outer"]["parts"]["X1"]["state"] = json!("disabled");
+    check_driver(&nested, &format!("{outer}/X1"));
+    nested["parts"][&outer]["state"] = json!("disabled");
+    check_driver(&nested, &outer);
+    chain["parts"]["K"]["state"] = json!("bypassed");
+    chain["parts"]["R"]["state"] = json!("disabled");
+    check_driver(&chain, "R");
+    chain["parts"]["R"].as_object_mut().unwrap().remove("state");
+    simulate(&document(&chain), || false).unwrap();
+    chain["nets"].as_object_mut().unwrap().remove("u");
+    check_driver(&chain, "K");
+    assert_eq!(clocks(&chain)["I"]["bypassed"], true);
+
+    let mut two = direct.clone();
+    for id in ["A", "B"] {
+        two["parts"][id] = json!({"type":"gain","parameters":{"gain":1}});
+    }
+    two["nets"]["feedback"] = json!(["A.out", "Error.in2"]);
+    two["nets"]["reference"] = json!(["B.out", "Hold.in"]);
+    assert!(refusal(&two).contains("Unconnected signal input A.in"));
+    assert_eq!(clocks(&two)["State"]["pin"], "A.in");
 
     // Even a known sampler clock cannot supply the missing second input.
     direct["nets"]["feedback"] = json!(["Reference.out", "Hold.in"]);

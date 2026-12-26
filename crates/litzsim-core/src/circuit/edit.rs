@@ -1054,13 +1054,20 @@ fn apply_batch(
                 }
                 continue;
             }
-            Operation::ExpandSubcircuit { id } => next.0.expand_subcircuit(id).map(|pieces| {
-                expanded = pieces;
-                origins.remove(id.as_str());
-                edits.parts.remove(id);
-                edits.pasted.remove(id);
-                edits.enabled.remove(id);
-            }),
+            Operation::ExpandSubcircuit { id } => next
+                .0
+                .expand_subcircuit(
+                    id,
+                    previous.as_ref().expect("expansion has a routing view"),
+                    |trial| routing_view(trial, document, &origins),
+                )
+                .map(|pieces| {
+                    expanded = pieces;
+                    origins.remove(id.as_str());
+                    edits.parts.remove(id);
+                    edits.pasted.remove(id);
+                    edits.enabled.remove(id);
+                }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 for place in edits.moved.values_mut() {
                     if clock_ref::head(place) == Some(id) {
@@ -1497,6 +1504,19 @@ impl EditPaths {
     }
 
     fn attribute_in(&self, error: Error, references: &References, prefix: &str) -> Error {
+        let mut error = self.attribute_paths(error, references, prefix);
+        if !error.operation_paths.is_empty() {
+            // Keep the existing invalidCircuit/operationFailed distinction even
+            // when the other operand supplies a previously missing number.
+            let code = error.code;
+            error.related_paths.append(&mut error.operation_paths);
+            error = self.attribute_paths(error, references, prefix);
+            error.code = code;
+        }
+        error
+    }
+
+    fn attribute_paths(&self, error: Error, references: &References, prefix: &str) -> Error {
         if let Some(index) = self.clock_operation(&error) {
             return operation_failed(error, index);
         }

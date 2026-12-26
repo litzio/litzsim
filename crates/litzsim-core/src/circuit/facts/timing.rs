@@ -118,11 +118,27 @@ fn describe_clocks(clocks: &[SampleTiming]) -> String {
         .join(" / ")
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum Update {
     Unresolved {
         pin: String,
+    },
+    InactiveDriver {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        bypassed: bool,
+        driver: String,
+        pin: String,
+    },
+    AlgebraicLoop {
+        blocks: Vec<String>,
+    },
+    ClockedFeedback {
+        blocks: Vec<String>,
+        source: String,
+    },
+    DefinitionOnly {
+        update: Box<Update>,
     },
     Continuous,
     /// Every accepted step, predicted and then corrected once together with
@@ -181,16 +197,22 @@ pub(crate) fn inherited_clocks<'a>(
     {
         return Ok(BTreeMap::new());
     }
-    match document.flatten_for_clocks()? {
+    let mut ports = BTreeMap::new();
+    match document.flatten_for_clocks(&mut ports)? {
         std::borrow::Cow::Borrowed(_) => {
-            inherited_clocks_on_sheet(document, connections, None, report_open_inputs)
+            inherited_clocks_on_sheet(document, connections, None, &ports, report_open_inputs)
         }
         std::borrow::Cow::Owned(flat) => {
             let connections = flat.circuit().connections();
             let drawing = document.flatten_for_layout()?;
             let drawn = drawing.circuit().connections();
-            let clocks =
-                inherited_clocks_on_sheet(&flat, &connections, Some(&drawn), report_open_inputs)?;
+            let clocks = inherited_clocks_on_sheet(
+                &flat,
+                &connections,
+                Some((&drawn, document)),
+                &ports,
+                report_open_inputs,
+            )?;
             let visible = &document.circuit().parts;
             Ok(clocks
                 .into_iter()
@@ -207,7 +229,8 @@ pub(crate) fn inherited_clocks<'a>(
 fn inherited_clocks_on_sheet<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
-    drawn: Option<&Connections<'_>>,
+    drawing: Option<(&Connections<'_>, &Document)>,
+    ports: &BTreeMap<String, String>,
     report_open_inputs: bool,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
     let parts: Vec<_> = document.control_parts().collect();
@@ -216,7 +239,29 @@ fn inherited_clocks_on_sheet<'a>(
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
+    let drawn = drawing.map(|(nets, _)| nets);
+    // The drawing expands disabled blocks and does not join bypasses. Only the
+    // run expansion knows which driver actually left this net undriven.
+    let inactive = std::cell::LazyCell::new(|| {
+        let error = drawing?.1.flatten().err()?;
+        let bypassed = match error.reason? {
+            "disabledSignalDriver" => false,
+            "bypassedSignalDriver" => true,
+            _ => return None,
+        };
+        let pin = error.related_ids.into_iter().next()?;
+        let net = connections.net_of(&pin)?;
+        Some((
+            net,
+            Update::InactiveDriver {
+                driver: error.target_id?,
+                pin,
+                bypassed,
+            },
+        ))
+    });
     let mut open = vec![None; parts.len()];
+    let mut from_port = vec![false; parts.len()];
     let inputs: Vec<Vec<_>> = parts
         .iter()
         .enumerate()
@@ -228,11 +273,29 @@ fn inherited_clocks_on_sheet<'a>(
                     let terminal = format!("{id}.{pin}");
                     let Some(output) = connections.driver(&terminal) else {
                         if report_open_inputs {
-                            open[index].get_or_insert(terminal);
+                            let net = connections.net_of(&terminal);
+                            if let Some((_, issue)) =
+                                inactive.as_ref().filter(|(key, _)| Some(*key) == net)
+                            {
+                                open[index] = Some(issue.clone());
+                            } else {
+                                let pin = net
+                                    .and_then(|net| ports.get(net))
+                                    .cloned()
+                                    .unwrap_or(terminal);
+                                open[index].get_or_insert(Update::Unresolved { pin });
+                            }
                         }
                         return None;
                     };
                     let (source, _) = output.split_once('.')?;
+                    if report_open_inputs
+                        && clock_role(part) != ClockRole::Sampler
+                        && document.circuit().parts[source].kind.known()
+                            == Some(PartKind::InputPort)
+                    {
+                        from_port[index] = true;
+                    }
                     indices.get(source).copied()
                 })
                 .collect()
@@ -253,7 +316,7 @@ fn inherited_clocks_on_sheet<'a>(
         .zip(&cut_inputs)
         .map(|(&(id, _), inputs)| (id, inputs.as_slice()))
         .collect();
-    let (_, algebraic) = feedback_components(&cut_graph);
+    let (cycles, algebraic) = feedback_components(&cut_graph);
     let mut refused: Vec<_> = parts
         .iter()
         .map(|&(id, part)| !is_connected(document, connections, id, part))
@@ -272,6 +335,7 @@ fn inherited_clocks_on_sheet<'a>(
                 })
         })
         .collect();
+    let mut causes = report_open_inputs.then(|| vec![None; parts.len()]);
     // A refusal found on one path can lie upstream of another loop, across a
     // sampler too. Read again until no path adds one.
     loop {
@@ -282,23 +346,69 @@ fn inherited_clocks_on_sheet<'a>(
             &inputs,
             &graph,
             (&components, &component_of),
-            &algebraic,
+            (&cycles, &algebraic),
+            causes.as_mut(),
             severed.clone(),
             &mut refused,
         );
         if refused == known {
-            // Keep refused loops and inactive blocks absent. Only replace hints
-            // that would otherwise assert an update on an incomplete path.
-            if open.iter().any(Option::is_some) {
-                spread_downstream(&mut open, &inputs);
-                for ((id, _), pin) in parts.iter().zip(open) {
-                    if let (Some(update), Some(pin)) = (clocks.get_mut(id), pin) {
-                        *update = Update::Unresolved { pin };
+            if let Some(mut causes) = causes {
+                // A filter or a local clock replaces timing but still depends
+                // on its input in a loop closed outside the definition. Follow
+                // the solver's immediate edges (a sampler has none).
+                if from_port.contains(&true) {
+                    for members in &components {
+                        let external = members
+                            .iter()
+                            .any(|&i| from_port[i] || graph[i].1.iter().any(|&d| from_port[d]));
+                        for &i in members {
+                            from_port[i] = external;
+                        }
+                    }
+                }
+                if open.iter().any(Option::is_some) {
+                    spread_downstream(&mut open, &inputs);
+                }
+                if causes.iter().any(Option::is_some) {
+                    spread_downstream(&mut causes, &inputs);
+                }
+                for (i, &(id, part)) in parts.iter().enumerate() {
+                    if !inherits_clock(part) || part.parameters.contains_key("sampleClock") {
+                        continue;
+                    }
+                    if let Some(problem) = open[i].take().or_else(|| causes[i].take()) {
+                        clocks.insert(id, problem);
+                    } else if from_port[i]
+                        && !matches!(clocks.get(id), Some(Update::Conflict { .. }))
+                        && let Some(update) = clocks.remove(id)
+                    {
+                        clocks.insert(
+                            id,
+                            Update::DefinitionOnly {
+                                update: Box::new(update),
+                            },
+                        );
                     }
                 }
             }
             return Ok(clocks);
         }
+    }
+}
+
+/// Return the clocked member or external driver that prevents continuous feedback.
+pub(crate) fn feedback_clock<'a>(
+    member: usize,
+    clocked: bool,
+    mut external: impl Iterator<Item = &'a usize>,
+    timings: &[Vec<SampleTiming>],
+) -> Option<usize> {
+    if clocked {
+        Some(member)
+    } else {
+        external
+            .find(|&&driver| !timings[driver].is_empty())
+            .copied()
     }
 }
 
@@ -309,7 +419,8 @@ fn read_clocks<'a>(
     inputs: &[Vec<usize>],
     graph: &[(&str, &[usize])],
     (components, component_of): (&[Vec<usize>], &[Option<usize>]),
-    algebraic: &[Option<usize>],
+    (cycles, algebraic): (&[Vec<usize>], &[Option<usize>]),
+    mut causes: Option<&mut Vec<Option<Update>>>,
     mut unresolved: Vec<bool>,
     refused: &mut [bool],
 ) -> BTreeMap<&'a str, Update> {
@@ -318,19 +429,51 @@ fn read_clocks<'a>(
     for members in components {
         let index = members[0];
         let feedback = component_of[index].is_some();
-        let blocked = members.iter().any(|&member| {
-            let (_, part) = parts[member];
-            unresolved[member]
-                || graph[member].1.iter().any(|&driver| unresolved[driver])
-                || feedback
-                    && (refused[member]
-                        || algebraic[member].is_some()
-                        || !joins_feedback(part)
-                        || inputs[member]
-                            .iter()
-                            .any(|&driver| !timings[driver].is_empty()))
-        });
+        let clocked = if feedback {
+            members.iter().find_map(|&i| {
+                feedback_clock(
+                    i,
+                    parts[i].1.parameters.contains_key("sampleClock"),
+                    inputs[i]
+                        .iter()
+                        .filter(|&&d| component_of[d] != component_of[i]),
+                    &timings,
+                )
+            })
+        } else {
+            None
+        };
+        let blocked = clocked.is_some()
+            || members.iter().any(|&member| {
+                let (_, part) = parts[member];
+                unresolved[member]
+                    || graph[member].1.iter().any(|&driver| unresolved[driver])
+                    || feedback
+                        && (refused[member] || algebraic[member].is_some() || !joins_feedback(part))
+            });
         if blocked {
+            if feedback
+                && let Some(causes) = causes.as_deref_mut()
+                && causes[index].is_none()
+            {
+                let names = |group: &[usize]| {
+                    let mut ids: Vec<_> = group.iter().map(|&i| parts[i].0.to_owned()).collect();
+                    ids.sort();
+                    ids
+                };
+                if let Some(cycle) = members.iter().find_map(|&i| algebraic[i]) {
+                    causes[index] = Some(Update::AlgebraicLoop {
+                        blocks: names(&cycles[cycle]),
+                    });
+                } else if members.iter().all(|&i| joins_feedback(parts[i].1))
+                    && let Some(source) = clocked
+                {
+                    causes[index] = Some(Update::ClockedFeedback {
+                        blocks: names(members),
+                        source: parts[source].0.to_owned(),
+                    });
+                }
+            }
             for &member in members {
                 unresolved[member] = true;
                 refused[member] |= feedback;
@@ -390,6 +533,7 @@ fn spread_downstream<T: Clone + Default + PartialEq>(marked: &mut [T], inputs: &
     }
     let mut pending: Vec<_> = (0..marked.len())
         .filter(|&index| marked[index] != T::default())
+        .rev()
         .collect();
     while let Some(index) = pending.pop() {
         for &consumer in &consumers[index] {
@@ -412,14 +556,13 @@ fn holds_feedback_state(id: &str, part: &Part) -> bool {
     }
 }
 
-/// Whether the solver can evaluate this block inside a continuous loop: it is
-/// unclocked and has no switching rule of its own.
+/// Block kinds supported inside continuous feedback. Clocks are checked separately.
 fn joins_feedback(part: &Part) -> bool {
     let continuous = match clock_role(part) {
         ClockRole::Pass | ClockRole::Inherit => true,
         _ => part.kind.known() == Some(PartKind::TransferFunction),
     };
-    continuous && !part.parameters.contains_key("sampleClock")
+    continuous
 }
 
 pub(crate) fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
