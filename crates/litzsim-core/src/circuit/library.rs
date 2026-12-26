@@ -907,6 +907,9 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
             let error = domain(key, message);
             Err(match key {
                 "slope_per_s" if kind == Ramp => error.related_parameter(id, "finalValue"),
+                "min" if kind == Integrator && number("min") == number("max") => error
+                    .related_parameter(id, "max")
+                    .related_parameter(id, "limitMode"),
                 "min" if matches!(kind, Limiter | Integrator | Pi) => {
                     error.related_parameter(id, "max")
                 }

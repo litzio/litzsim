@@ -252,7 +252,7 @@ pub fn export(path: &Path, out: &Path, args: &[OsString]) -> Result<Value, Value
     let end = wave.last_time();
     let from = opts.from.unwrap_or(start);
     let to = opts.to.unwrap_or(end);
-    if !(from >= start && to <= end && (from < to || start == end && from == to)) {
+    if !(wave.covers_interval(from, to) && (from < to || start == end && from == to)) {
         return Err(request_error(format!(
             "Expected {start} <= from < to <= {end} seconds"
         )));

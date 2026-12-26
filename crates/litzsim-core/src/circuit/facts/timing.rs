@@ -1,6 +1,7 @@
 //! Static timing of a numeric circuit. Sample updates and switching rates
 //! are separate: a carrier can limit a sweep without clocking its consumers.
 use crate::circuit::PartKind;
+use crate::circuit::subcircuit::ClockInputs;
 use crate::circuit::{Connections, Document, Error, Part, PinKind, SampleTiming, TransferFunction};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -197,10 +198,10 @@ pub(crate) fn inherited_clocks<'a>(
     {
         return Ok(BTreeMap::new());
     }
-    let mut ports = BTreeMap::new();
-    match document.flatten_for_clocks(&mut ports)? {
+    let mut hints = ClockInputs::default();
+    match document.flatten_for_clocks(&mut hints)? {
         std::borrow::Cow::Borrowed(_) => {
-            inherited_clocks_on_sheet(document, connections, None, &ports, report_open_inputs)
+            inherited_clocks_on_sheet(document, connections, None, &hints, report_open_inputs)
         }
         std::borrow::Cow::Owned(flat) => {
             let connections = flat.circuit().connections();
@@ -209,8 +210,8 @@ pub(crate) fn inherited_clocks<'a>(
             let clocks = inherited_clocks_on_sheet(
                 &flat,
                 &connections,
-                Some((&drawn, document)),
-                &ports,
+                Some(&drawn),
+                &hints,
                 report_open_inputs,
             )?;
             let visible = &document.circuit().parts;
@@ -229,8 +230,8 @@ pub(crate) fn inherited_clocks<'a>(
 fn inherited_clocks_on_sheet<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
-    drawing: Option<(&Connections<'_>, &Document)>,
-    ports: &BTreeMap<String, String>,
+    drawn: Option<&Connections<'_>>,
+    hints: &ClockInputs,
     report_open_inputs: bool,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
     let parts: Vec<_> = document.control_parts().collect();
@@ -239,27 +240,6 @@ fn inherited_clocks_on_sheet<'a>(
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
-    let drawn = drawing.map(|(nets, _)| nets);
-    // The drawing expands disabled blocks and does not join bypasses. Only the
-    // run expansion knows which driver actually left this net undriven.
-    let inactive = std::cell::LazyCell::new(|| {
-        let error = drawing?.1.flatten().err()?;
-        let bypassed = match error.reason? {
-            "disabledSignalDriver" => false,
-            "bypassedSignalDriver" => true,
-            _ => return None,
-        };
-        let pin = error.related_ids.into_iter().next()?;
-        let net = connections.net_of(&pin)?;
-        Some((
-            net,
-            Update::InactiveDriver {
-                driver: error.target_id?,
-                pin,
-                bypassed,
-            },
-        ))
-    });
     let mut open = vec![None; parts.len()];
     let mut from_port = vec![false; parts.len()];
     let inputs: Vec<Vec<_>> = parts
@@ -274,13 +254,17 @@ fn inherited_clocks_on_sheet<'a>(
                     let Some(output) = connections.driver(&terminal) else {
                         if report_open_inputs {
                             let net = connections.net_of(&terminal);
-                            if let Some((_, issue)) =
-                                inactive.as_ref().filter(|(key, _)| Some(*key) == net)
+                            if let Some((driver, bypassed)) =
+                                net.and_then(|net| hints.inactive.get(net))
                             {
-                                open[index] = Some(issue.clone());
+                                open[index] = Some(Update::InactiveDriver {
+                                    driver: driver.clone(),
+                                    pin: terminal,
+                                    bypassed: *bypassed,
+                                });
                             } else {
                                 let pin = net
-                                    .and_then(|net| ports.get(net))
+                                    .and_then(|net| hints.ports.get(net))
                                     .cloned()
                                     .unwrap_or(terminal);
                                 open[index].get_or_insert(Update::Unresolved { pin });
