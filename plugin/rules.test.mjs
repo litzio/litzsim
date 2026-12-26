@@ -2285,9 +2285,9 @@ test("circuit errors use terminal IDs and signal order, including through coreCa
     "X/Q1.g 게이트는 X/PI.out에서 X/B → X/A 블록을 거쳐 온 신호를 받을 수 없습니다. 논리 블록에는 PWM·비교기 출력, 디지털 PWM·위상천이 PWM의 게이트 출력 또는 상수를 연결하세요.",
     { chain: ["X/B", "X/A"] });
   await check("idealVoltageLoop", ["V1"],
-    "V1의 양쪽 단자가 같은 마디에 연결되어 있습니다. 연결을 확인하고 직렬 저항을 넣으세요.");
+    "V1의 양쪽 단자가 같은 마디에 연결되어 있습니다. 연결을 확인하거나 직렬 저항을 넣으세요.");
   await check("idealVoltageLoop", ["V2", "V1"],
-    "V2, V1 연결에 이상 전압 루프가 생겼습니다. 연결을 확인하고 직렬 저항을 넣으세요.");
+    "V2, V1 소자가 저항 없이 한 고리로 이어져 있습니다. 연결을 확인하거나 고리에 직렬 저항을 넣으세요.");
   await check("invalidResistance", ["R1.r"],
     "R1.r의 저항값(0 Ω)을 사용할 수 없습니다. 0보다 큰 유한한 저항값을 입력하세요.", { actual: 0 });
   await check("invalidResistance", ["R1.r"],

@@ -754,9 +754,9 @@ function circuitProblem({ reason, path, relatedIds = [], chain = [], actual }) {
     }
     case "idealVoltageLoop": {
       if (!first) return null;
-      const cause = second ? `${relatedIds.join(", ")} 연결에 이상 전압 루프가 생겼습니다.`
-        : `${first}의 양쪽 단자가 같은 마디에 연결되어 있습니다.`;
-      return `${cause} 연결을 확인하고 직렬 저항을 넣으세요.`;
+      return second
+        ? `${relatedIds.join(", ")} 소자가 저항 없이 한 고리로 이어져 있습니다. 연결을 확인하거나 고리에 직렬 저항을 넣으세요.`
+        : `${first}의 양쪽 단자가 같은 마디에 연결되어 있습니다. 연결을 확인하거나 직렬 저항을 넣으세요.`;
     }
     case "multipleSignalOutputs":
       return first && second ? `${first}, ${second} 두 출력이 같은 신호선에 연결되어 있습니다. 출력은 하나만 남기세요.` : null;
