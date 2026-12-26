@@ -1915,6 +1915,53 @@ fn block_variable_errors_name_the_operation() {
 }
 
 #[test]
+fn pwm_bound_edits_name_the_operation_even_across_imports() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();
+    let cllc = &mut source["subcircuits"]["CLLC"];
+    cllc["variables"]["delay"] = json!(2e-7);
+    cllc["parts"]["PWM"]["parameters"]["deadTime_s"] = json!("delay");
+    let doc = document(&source);
+    let import = json!({"op":"importSubcircuit","replace":true,
+        "bundle":{"PfcControl":source["subcircuits"]["PfcControl"]},
+        "source":{"file":"source.litzsim","definition":"PfcControl"}});
+    let set =
+        |key: &str, value: f64| json!({"op":"setParameter","id":"X2","key":key,"value":value});
+    let change = set("fmax", 1e30);
+    let frequency = set("fmax", 1e6);
+    let delay = set("delay", 6e-7);
+    for single in [&frequency, &delay] {
+        edit(&doc, None, json!([single])).unwrap();
+    }
+    for (batch, index, code) in [
+        (json!([change]), 1, "invalidCircuit"),
+        (json!([import, change]), 2, "operationFailed"),
+        (json!([change, import]), 1, "operationFailed"),
+        (
+            json!([import, change, set("fmin", 100000.0)]),
+            2,
+            "operationFailed",
+        ),
+        (json!([delay, frequency]), 2, "operationFailed"),
+        (json!([frequency, delay]), 2, "operationFailed"),
+    ] {
+        let error = edit(&doc, None, batch).unwrap_err();
+        assert_eq!(error.operation, Some(index), "{error:?}");
+        assert_eq!(error.code, code);
+        assert_eq!(error.target_id.as_deref(), Some("X2/PWM"));
+        assert_eq!(error.reason, Some("domain"));
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/subcircuits/CLLC/parts/PWM/parameters/deadTime_s")
+        );
+        assert_eq!(
+            error.message,
+            "Dead time must be nonnegative and shorter than half the shortest period"
+        );
+    }
+}
+
+#[test]
 fn block_changes_that_expose_bad_values_name_the_operation() {
     let gain = json!({"type":"gain","parameters":{"gain":"1/k"}});
     let mut source = nested_stage(json!({"k":1}), gain);
