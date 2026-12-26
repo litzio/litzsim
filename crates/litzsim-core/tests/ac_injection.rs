@@ -95,17 +95,69 @@ fn tone_at_each_boundary_and_at_the_sample_instant() {
         let (wave, _, _) = simulate_with_injections(&doc, &[AC], |_| false).unwrap();
         let [input, output, sensor, sampler] =
             ["AC1_in", "AC1_out", "VS_out", "ZOH_V_out"].map(|name| column(&wave, name));
-        let mut captured = false;
+        let mut at_sample = Vec::new();
         for row in wave.rows() {
             let expected = AC.peak * (TAU * AC.frequency_hz * (row[0] - AC.start_s).max(0.)).sin();
             assert_eq!(row[input], row[sensor]);
             assert!((row[output] - row[input] - expected).abs() < 1e-13);
             if (row[0] - 0.0002).abs() < 1e-15 {
-                captured = row[sampler] == row[output];
+                at_sample.push(row);
             }
         }
-        assert!(captured);
+        // The sample is the output just before the switch at the same time.
+        let [left, right] = at_sample[..] else {
+            panic!("two rows at the sample")
+        };
+        assert_eq!(right[sampler].to_bits(), left[output].to_bits());
         assert_eq!(read(&inserted).revision(), doc.revision());
+    }
+}
+
+/// The tone belongs to the time of its row, and adds nothing at its start.
+#[test]
+fn a_tone_adds_to_the_input_that_its_row_shows() {
+    let mut inserted = split(BUCK, "voltage_sense");
+    inserted["simulation"]["stopTime_s"] = json!(0.0004);
+    inserted["parts"]["ZOH_V"]["record"] = json!({"output":true});
+    let mut unlocated = inserted.clone();
+    // Nothing locates this jump, so the input keeps the values of the former rule.
+    unlocated["parts"]["JUMP"] = json!({"type":"mathFunction",
+        "parameters":{"inputCount":1,"expression":"x1 + sign(x1 - 0.1)"}});
+    unlocated["layout"]["JUMP"] = json!({"x":70,"y":60});
+    let nets = &mut unlocated["nets"];
+    let source = nets["voltage_sense"][0].take();
+    nets["voltage_sense"][0] = json!("JUMP.out");
+    nets["sensed"] = json!([source, "JUMP.in1"]);
+
+    let request = AcInjection {
+        start_s: 0.0002,
+        ..AC
+    };
+    for (doc, kept) in [(inserted, &[][..]), (unlocated, &["AC1_in", "AC1_out"])] {
+        let (wave, _, _) = simulate_with_injections(&read(&doc), &[request], |_| false).unwrap();
+        let names = wave.kept_channels().unwrap();
+        assert!(kept.iter().all(|name| names.contains(name)), "{names:?}");
+        assert_eq!(names.is_empty(), kept.is_empty(), "{names:?}");
+        let [input, output, sampler] =
+            ["AC1_in", "AC1_out", "ZOH_V_out"].map(|name| column(&wave, name));
+        for row in wave.rows() {
+            let phase = TAU * request.frequency_hz * (row[0] - request.start_s);
+            let tone = if phase > 0. {
+                AC.peak * phase.sin()
+            } else {
+                0.
+            };
+            assert_eq!(row[output].to_bits(), (row[input] + tone).to_bits());
+        }
+        let start = wave
+            .rows()
+            .filter(|row| (row[0] - request.start_s).abs() < 1e-15);
+        let [left, right] = start.collect::<Vec<_>>()[..] else {
+            panic!("two rows at the sample")
+        };
+        if kept.is_empty() {
+            assert_eq!(right[sampler].to_bits(), left[output].to_bits());
+        }
     }
 }
 

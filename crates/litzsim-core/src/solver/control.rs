@@ -963,7 +963,6 @@ struct Block<'a> {
     inputs: Vec<usize>,
     deferred: bool,
     clock: Option<LocalClock>,
-    observed: bool,
     /// Captured or scheduled outside evaluate, even at accepted boundaries.
     held: bool,
     /// Continuous input evaluated while locating comparator edges.
@@ -1066,7 +1065,6 @@ impl Block<'_> {
 struct FeedbackBlock {
     index: usize,
     previous_input: f64,
-    old_value: f64,
     corrected: f64,
 }
 
@@ -1075,7 +1073,6 @@ impl FeedbackBlock {
         Self {
             index,
             previous_input: 0.0,
-            old_value: 0.0,
             corrected: 0.0,
         }
     }
@@ -1449,7 +1446,6 @@ impl<'a> Control<'a> {
                 inputs,
                 deferred: false,
                 clock: None,
-                observed: part.record.output,
                 held: false,
                 trial_input: false,
                 reusable: false,
@@ -1477,7 +1473,6 @@ impl<'a> Control<'a> {
                 inputs,
                 deferred: part.kind() == PartKind::PhaseShiftPwm,
                 clock: None,
-                observed: part.record.output,
                 held: false,
                 trial_input: false,
                 reusable: false,
@@ -1490,12 +1485,10 @@ impl<'a> Control<'a> {
             request.validate(injection::reference(document, &blocks, index)?)?;
             let block = &mut blocks[index];
             block.equation = Equation::Injection(Tone::new(request));
-            if !block.observed {
-                block.observed = true;
+            let input = block.inputs[0];
+            if !recorded.contains(&index) {
                 recorded.push(index);
             }
-            let input = block.inputs[0];
-            blocks[input].observed = true;
             probes.push((Channel::part_name(request.block_id, "in"), input));
         }
         let owner_of = |index| extra(index).map_or(index, |(owner, _)| owner);
@@ -1875,7 +1868,6 @@ impl<'a> Control<'a> {
                     false,
                 )
             })?;
-            blocks[driver].observed = true;
             probes.push((id.to_owned(), driver));
         }
         let mut values = vec![0.0; blocks.len()];
@@ -2347,20 +2339,11 @@ impl<'a> Control<'a> {
         Ok((read(inputs[0]), phases))
     }
 
-    pub(super) fn set_phase_shift_outputs(
-        &mut self,
-        index: usize,
-        gates: &[bool],
-        include_unrecorded_changes: bool,
-    ) -> bool {
+    pub(super) fn set_phase_shift_outputs(&mut self, index: usize, gates: &[bool]) {
         let Equation::PhaseShiftPwm { outputs } = self.blocks[index].equation else {
             unreachable!("phase-shift PWM")
         };
-        self.set_scheduled_outputs(
-            outputs,
-            gates.iter().copied().map(f64::from),
-            include_unrecorded_changes,
-        )
+        self.set_scheduled_outputs(outputs, gates.iter().copied().map(f64::from));
     }
 
     /// Publish a digital PWM's outputs after its boundary events.
@@ -2368,53 +2351,34 @@ impl<'a> Control<'a> {
         &mut self,
         index: usize,
         values: [f64; digital_pwm::OUTPUTS.len()],
-        include_unrecorded_changes: bool,
-    ) -> bool {
+    ) {
         let Equation::DigitalPwm { outputs, .. } = self.blocks[index].equation else {
             unreachable!("digital PWM")
         };
-        self.set_scheduled_outputs(outputs, values, include_unrecorded_changes)
+        self.set_scheduled_outputs(outputs, values);
     }
 
-    fn set_scheduled_outputs(
-        &mut self,
-        outputs: usize,
-        values: impl IntoIterator<Item = f64>,
-        include_unrecorded_changes: bool,
-    ) -> bool {
-        let mut changed = false;
+    fn set_scheduled_outputs(&mut self, outputs: usize, values: impl IntoIterator<Item = f64>) {
         for (offset, value) in values.into_iter().enumerate() {
-            let slot = outputs + offset;
-            changed |= value != self.values[slot]
-                && (include_unrecorded_changes || self.blocks[slot].observed);
-            self.values[slot] = value;
+            self.values[outputs + offset] = value;
         }
         for &index in &self.digital_nots {
-            let value = not(self.values[self.blocks[index].inputs[0]]);
-            changed |= value != self.values[index]
-                && (include_unrecorded_changes || self.blocks[index].observed);
-            self.values[index] = value;
+            self.values[index] = not(self.values[self.blocks[index].inputs[0]]);
         }
-        changed
     }
 
     /// Set the logic of scheduled gates. Several PWMs can publish at one instant,
     /// so this runs once after all of them and no partial level is ever applied.
     /// An observation event publishes no gate, but another input can change there.
-    pub(super) fn settle_scheduled_logic(&mut self, include_unrecorded_changes: bool) -> bool {
-        let mut changed = false;
+    pub(super) fn settle_scheduled_logic(&mut self) {
         for &index in &self.scheduled_logic {
             let block = &self.blocks[index];
             let mut inputs = block.inputs.iter().map(|&driver| self.values[driver]);
-            let value = match block.equation {
+            self.values[index] = match block.equation {
                 Equation::Logic { operator, .. } => operator.value(inputs),
                 _ => not(inputs.next().expect("NOT input")),
             };
-            changed |=
-                value != self.values[index] && (include_unrecorded_changes || block.observed);
-            self.values[index] = value;
         }
-        changed
     }
 
     pub(super) fn initially_known(&self, index: usize) -> bool {
@@ -2485,7 +2449,6 @@ impl<'a> Control<'a> {
             interval,
             Evaluation::Sample,
             &[],
-            false,
             &[],
             None,
             None,
@@ -2519,11 +2482,10 @@ impl<'a> Control<'a> {
         &mut self,
         time: f64,
         interval: f64,
-        include_unrecorded_changes: bool,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         if self.samplers.is_empty() || self.before_ticks(time) {
-            return Ok(false);
+            return Ok(());
         }
         if self
             .samplers
@@ -2532,38 +2494,29 @@ impl<'a> Control<'a> {
         {
             self.sample_inputs(time, interval, &mut sense)?;
         }
-        self.capture_due(time, include_unrecorded_changes, false, sense)
+        self.capture_due(time, false, sense)
     }
 
+    /// Capture again after a PWM has latched. Returns whether anything changed
+    /// that the update of this boundary has already read.
     pub(super) fn capture_after_latch(
         &mut self,
         time: f64,
-        include_unrecorded_changes: bool,
         sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         self.late_affected.fill(false);
-        let changed = self.capture_due(time, include_unrecorded_changes, true, sense)?;
-        Ok(changed
-            | self.evaluate(
-                time,
-                0.0,
-                Evaluation::Late,
-                &[],
-                include_unrecorded_changes,
-                &[],
-                None,
-                None,
-                |_, _| unreachable!("late evaluation uses already evaluated sensors"),
-            )?)
+        self.capture_due(time, true, sense)?;
+        self.evaluate(time, 0.0, Evaluation::Late, &[], &[], None, None, |_, _| {
+            unreachable!("late evaluation uses already evaluated sensors")
+        })
     }
 
     fn capture_due(
         &mut self,
         time: f64,
-        include_unrecorded_changes: bool,
         after_latch: bool,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         // Capture simultaneously from the pre-event electrical solution and
         // the signals evaluated at that instant.
         for sampler in &mut self.samplers {
@@ -2593,7 +2546,6 @@ impl<'a> Control<'a> {
                 }
             }
         }
-        let mut changed = false;
         if !self.captures.is_empty() {
             self.refresh_ticks();
         }
@@ -2608,13 +2560,11 @@ impl<'a> Control<'a> {
                     format!("Non-finite sampler output at {time} s"),
                 ));
             }
-            changed |=
-                value != self.values[index] && (include_unrecorded_changes || block.observed);
             self.values[index] = value;
             #[cfg(test)]
             super::boundary_trace::captured(time, block.id, value);
         }
-        Ok(changed)
+        Ok(())
     }
 
     pub(super) fn prepare_initial(
@@ -2634,13 +2584,11 @@ impl<'a> Control<'a> {
             0.0,
             Evaluation::Prepare,
             clocks,
-            false,
             &[],
             Some(&mut probe),
             None,
             |_, _| unreachable!("sensor-independent block"),
-        )?;
-        Ok(())
+        )
     }
 
     pub(super) fn finish_initial(
@@ -2654,13 +2602,11 @@ impl<'a> Control<'a> {
             0.0,
             Evaluation::Finish,
             clocks,
-            false,
             &[],
             Some(probe),
             None,
             sense,
-        )?;
-        Ok(())
+        )
     }
 
     pub(super) fn run_step(
@@ -2668,18 +2614,16 @@ impl<'a> Control<'a> {
         clocks: &[super::Clock<'_>],
         time: f64,
         h: f64,
-        include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
         probe: Option<&mut RightProbe<'a, '_>>,
         endpoint: Option<&Self>,
         sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         self.evaluate(
             time,
             h,
             Evaluation::Accept,
             clocks,
-            include_unrecorded_changes,
             crossings,
             probe,
             endpoint,
@@ -2695,13 +2639,12 @@ impl<'a> Control<'a> {
         clocks: &[super::Clock<'_>],
         probe: &mut RightProbe<'a, '_>,
         sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         self.evaluate(
             time,
             h,
             Evaluation::Observe,
             clocks,
-            false,
             crossings,
             Some(probe),
             None,
@@ -2775,20 +2718,16 @@ impl<'a> Control<'a> {
         interval: f64,
         evaluation: Evaluation,
         clocks: &[super::Clock<'_>],
-        include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
         mut probe: Option<&mut RightProbe<'a, '_>>,
         endpoint: Option<&Self>,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         let trial = matches!(
             evaluation,
             Evaluation::Trial | Evaluation::Sample | Evaluation::RightProbe { .. }
         );
         let sample = evaluation == Evaluation::Sample;
-        // A change of slope can place another comparator's root within this
-        // very clock instant even when its inputs are distinguishable here.
-        let mut changed = false;
         let order = if evaluation == Evaluation::Accept && self.before_ticks(time) {
             &self.between_ticks
         } else {
@@ -2819,13 +2758,12 @@ impl<'a> Control<'a> {
                 {
                     continue;
                 }
-                changed |= evaluate_feedback(
+                evaluate_feedback(
                     component,
                     &mut self.blocks,
                     &mut self.values,
                     time,
                     interval,
-                    include_unrecorded_changes,
                 )?;
                 #[cfg(test)]
                 if evaluation == Evaluation::Accept {
@@ -2886,6 +2824,8 @@ impl<'a> Control<'a> {
                                     self.blocks[i].equation.next_corner(time - interval),
                                 )
                         });
+                    // A change of slope can place another comparator's root within this
+                    // very clock instant even when its inputs are distinguishable here.
                     if check_coincident && difference != 0.0 {
                         let mut last = time + super::CLOCK_EPSILON * time;
                         if !same_clock_time(time, last) {
@@ -3039,13 +2979,6 @@ impl<'a> Control<'a> {
                     format!("Non-finite control output at {time} s"),
                 ));
             }
-            // Sine phase is written at the row timestamp even on held-output rows.
-            if value != self.values[index]
-                && (include_unrecorded_changes || block.observed)
-                && !matches!(block.equation, Equation::SineTheta { .. })
-            {
-                changed = true;
-            }
             self.values[index] = value;
             #[cfg(test)]
             if evaluation == Evaluation::Accept {
@@ -3055,7 +2988,7 @@ impl<'a> Control<'a> {
         if advanced {
             self.refresh_ticks();
         }
-        Ok(changed)
+        Ok(())
     }
 
     pub(super) fn right_probe_time(&self, output: usize, start: f64) -> f64 {
@@ -3140,7 +3073,6 @@ impl<'a> Control<'a> {
             time - start,
             Evaluation::RightProbe { preparing, output },
             &[],
-            false,
             &[],
             None,
             None,
@@ -3189,17 +3121,7 @@ impl<'a> Control<'a> {
         sense: impl FnMut(usize, RecordQuantity) -> f64,
         differences: &mut [f64],
     ) -> Result<(), Error> {
-        self.evaluate(
-            time,
-            h,
-            Evaluation::Trial,
-            &[],
-            false,
-            &[],
-            None,
-            None,
-            sense,
-        )?;
+        self.evaluate(time, h, Evaluation::Trial, &[], &[], None, None, sense)?;
         for (&output, difference) in self.comparators.iter().zip(differences) {
             *difference = self.difference(output);
         }
@@ -3381,22 +3303,23 @@ impl<'a> Control<'a> {
             })
     }
 
-    pub(super) fn recorded_values(&self, time: f64) -> impl Iterator<Item = f64> + Clone + '_ {
-        self.recorded
-            .iter()
-            .copied()
-            .chain(self.probes.iter().map(|&(_, driver)| driver))
-            .map(move |index| self.recorded_value(index, time))
+    /// The block behind each channel of [`Self::channels`].
+    pub(super) fn channel_outputs(&self) -> impl Iterator<Item = usize> + '_ {
+        let probes = self.probes.iter().map(|&(_, driver)| driver);
+        self.recorded.iter().copied().chain(probes)
     }
 
-    fn recorded_value(&self, index: usize, time: f64) -> f64 {
+    /// What a channel that keeps its former rule shows of `values` at `time`.
+    fn recorded_value(&self, values: &[f64], index: usize, time: f64) -> f64 {
         let block = &self.blocks[index];
         match &block.equation {
             // Even on left-limit rows the continuous tone belongs to this
             // timestamp, while its input follows the driver's recording rule.
             Equation::SineTheta { .. } => block.equation.source_value(time),
-            Equation::Injection(tone) => tone.add(time, self.recorded_value(block.inputs[0], time)),
-            _ => self.values[index],
+            Equation::Injection(tone) => {
+                tone.add(time, self.recorded_value(values, block.inputs[0], time))
+            }
+            _ => values[index],
         }
     }
 }
@@ -3533,12 +3456,10 @@ fn evaluate_feedback(
     values: &mut [f64],
     time: f64,
     interval: f64,
-    include_unrecorded_changes: bool,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     // No state or input history changes during this provisional sweep.
     for member in &mut *members {
         let index = member.index;
-        member.old_value = values[index];
         values[index] = feedback_value(
             &mut blocks[index],
             values,
@@ -3557,7 +3478,6 @@ fn evaluate_feedback(
                 feedback_value(block, values, member.previous_input, time, interval, false)?;
         }
     }
-    let mut changed = false;
     for member in &*members {
         let index = member.index;
         let block = &mut blocks[index];
@@ -3566,14 +3486,12 @@ fn evaluate_feedback(
         } else {
             feedback_value(block, values, member.previous_input, time, interval, false)?
         };
-        changed |=
-            values[index] != member.old_value && (include_unrecorded_changes || block.observed);
     }
     // Start the next step from inputs evaluated at the corrected state.
     for member in members {
         member.previous_input = values[blocks[member.index].inputs[0]];
     }
-    Ok(changed)
+    Ok(())
 }
 
 /// PLECS Logical Operator NOT: a nonzero input is true.
@@ -3845,11 +3763,11 @@ mod transfer_tests {
             trial.trial_differences(time, h, sense, &mut [0.]).unwrap();
             // At both SOCs (0.125 and 0.5), sample the same feedback path
             // as the comparator without advancing its accepted state.
-            control.capture(time, h, false, sense).unwrap();
+            control.capture(time, h, sense).unwrap();
             let z = control.output_index("Z");
             assert_eq!(control.values[z].to_bits(), trial.values[y].to_bits());
             control
-                .run_step(&[], time, h, false, &[], None, Some(&trial), sense)
+                .run_step(&[], time, h, &[], None, Some(&trial), sense)
                 .unwrap();
             // Dyadic intervals and coefficients make these checks exact.
             for state in [&trial, &control] {

@@ -108,6 +108,10 @@ struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     limits: Option<solver::LimitReport>,
+    /// See [`recording`]. Absent, and so unknown, in runs made before this was
+    /// recorded and in runs without a waveform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recording: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     solver_thread_cycles: Option<u64>,
     /// The owning core ended while the run was going, and that canceled it.
@@ -181,6 +185,13 @@ impl Status {
         }
         self.warnings.len() > before
     }
+}
+
+/// How a waveform was recorded: a time with two rows holds the values of its left
+/// and right sides, except in `keptChannels`, which hold the former values at some
+/// of the recorded times.
+pub fn recording<S: Serialize>(kept_channels: &[S]) -> Value {
+    json!({ "convention": "leftRight", "keptChannels": kept_channels })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -783,6 +794,7 @@ impl RunGroup {
             warnings: solver::warnings(numeric),
             integration_step: solver::integration_step(numeric).ok(),
             limits: None,
+            recording: None,
             solver_thread_cycles: None,
             owner_closed: false,
             error: None,
@@ -1547,6 +1559,8 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
                 let staged = path.join(STAGED);
                 waves::finish_staged_until(&staged, written_time).map_err(io_error)?;
                 rename_staged(&staged, &path.join(RESULT)).map_err(io_error)?;
+            } else {
+                status.recording = None;
             }
             status.limits = read_json(&path.join(STAGED_LIMITS)).ok();
             status.state = State::Canceled;
@@ -1570,6 +1584,7 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
     if let Err(error) = result {
         status.state = State::Failed;
         status.written_time = None;
+        status.recording = None;
         status.error = Some(error);
     }
     cleanup_staged(path);
@@ -1634,9 +1649,13 @@ pub fn solve(path: &Path) -> bool {
 
 fn record_build(path: &Path) -> Result<(), Value> {
     let build = batch::build_info()?;
+    update_status(path, |status| status.build = Some(build))
+}
+
+fn update_status(path: &Path, change: impl FnOnce(&mut Status)) -> Result<(), Value> {
     let _control = control(path)?;
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
-    status.build = Some(build);
+    change(&mut status);
     write_status(path, &status).map_err(io_error)
 }
 
@@ -1683,54 +1702,57 @@ fn stage_simulation(
     let mut limits = None;
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
-    let ((result, write_cycles), stream_error) = waves::stream_staged(&staged, |stream| {
-        let mut observe = |time| {
-            if owner_closed.load(Ordering::Acquire) {
-                return true;
-            }
-            let now = Instant::now();
-            if now < next_poll {
-                return false;
-            }
-            next_poll = now + POLL;
-            if stream.has_error() {
-                return true;
-            }
-            if now >= next_flush {
-                stream.request_flush();
-                next_flush = now + FLUSH;
-            }
-            let mut observe = || -> Result<bool, Value> {
-                let _control = control(path)?;
-                let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
-                let news = status.add_warnings(&solver_warnings(stream));
-                if status.state == State::Stopping {
-                    if news {
+    let ((result, write_cycles, kept_channels), stream_error) =
+        waves::stream_staged(&staged, |stream| {
+            let mut observe = |time| {
+                if owner_closed.load(Ordering::Acquire) {
+                    return true;
+                }
+                let now = Instant::now();
+                if now < next_poll {
+                    return false;
+                }
+                next_poll = now + POLL;
+                if stream.has_error() {
+                    return true;
+                }
+                if now >= next_flush {
+                    stream.request_flush();
+                    next_flush = now + FLUSH;
+                }
+                let mut observe = || -> Result<bool, Value> {
+                    let _control = control(path)?;
+                    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                    let news = status.add_warnings(&solver_warnings(stream));
+                    if status.state == State::Stopping {
+                        if news {
+                            write_status(path, &status).map_err(io_error)?;
+                        }
+                        return Ok(true);
+                    }
+                    if news || now >= next_progress {
+                        status.simulated_time = time;
+                        if let Some(written) = stream.written_time() {
+                            status.written_time = Some(written);
+                            // A killed solver leaves the rows up to here.
+                            status.recording = Some(recording(&stream.kept_channels()));
+                        }
                         write_status(path, &status).map_err(io_error)?;
+                        next_progress = now + PROGRESS;
                     }
-                    return Ok(true);
-                }
-                if news || now >= next_progress {
-                    status.simulated_time = time;
-                    if let Some(written) = stream.written_time() {
-                        status.written_time = Some(written);
+                    Ok(false)
+                };
+                match observe() {
+                    Ok(stop) => stop,
+                    Err(err) => {
+                        progress_error = Some(err);
+                        true
                     }
-                    write_status(path, &status).map_err(io_error)?;
-                    next_progress = now + PROGRESS;
                 }
-                Ok(false)
             };
-            match observe() {
-                Ok(stop) => stop,
-                Err(err) => {
-                    progress_error = Some(err);
-                    true
-                }
-            }
-        };
-        let result = solve(&mut observe, &mut limits);
-        (result, stream.write_cycles())
-    });
+            let result = solve(&mut observe, &mut limits);
+            (result, stream.write_cycles(), stream.kept_channels())
+        });
     let thread_cycles = start_cycles
         .and_then(|start| solver::thread_cycles()?.checked_sub(start))
         .map(|cycles| cycles.saturating_sub(write_cycles));
@@ -1740,7 +1762,10 @@ fn stage_simulation(
     if let Some(error) = progress_error {
         return Err(error);
     }
-    // A stopped run keeps the report too.
+    // A stopped run keeps these too.
+    update_status(path, |status| {
+        status.recording = Some(recording(&kept_channels));
+    })?;
     if let Some(limits) = limits {
         let bytes = serde_json::to_vec(&limits).map_err(io_error)?;
         fs::write(path.join(STAGED_LIMITS), bytes).map_err(io_error)?;
