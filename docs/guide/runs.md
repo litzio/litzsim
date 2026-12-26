@@ -115,6 +115,8 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 ### 실행마다 바꾼 값
 
+**앞 실행에서 바꾼 값**에는 두 간격의 수식 변경이 **해석 간격**과 **저장 간격**으로 표시됩니다. 해석 간격을 수식으로 정하면 파형 하단의 요청값 옆에 실행 당시의 수식이 표시됩니다. 실제로 계산에 쓴 간격은 적용값에서 확인합니다.
+
 `runs FILE`의 각 항목에는 앞 실행과 무엇이 다른지 `previous`가 붙습니다. 두 실행 폴더의 회로 스냅샷을 현재 형식으로 올린 뒤 비교하므로 형식 버전만 다르면 차이로 나오지 않습니다. 소자 위치와 배선 모양도 제외합니다. 비교 대상은 `simulationRevision`과 같습니다.
 
 | `previous.relation` | 뜻 |
@@ -147,6 +149,8 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 - 구간 전체가 기록되지 않았거나 두 시각이 같으면 `fundamental`은 `null`, `fundamentalReason`은 `incompleteWindow`입니다. 두 채널의 비도 같은 사유로 이득과 위상이 비어 있습니다. 평균과 RMS 등은 기존과 같이 기록된 구간에서 구합니다.
 
 ## 일괄 실행의 조건 기록
+
+함께 보기 · [조건별 실행 폴더에서 해석 간격과 파형 비교하기](compare-runs.md)
 
 [batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
 
