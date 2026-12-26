@@ -1,9 +1,10 @@
 import { join } from "node:path";
-import { button, start, submit } from "../ui-actions.mjs";
+import { button, openRuns, runPicker, start, submit } from "../ui-actions.mjs";
 
 export const feature = "샘플러의 고정 주파수와 위상 선택";
 export const expected = "두 값을 각각 변수로 만들고 스윕한다";
-export const files = ["plugin/extract-variable.js", "plugin/sweep.jsx", "plugin/value-fields.js"];
+export const files = ["plugin/extract-variable.js", "plugin/sweep.jsx", "plugin/value-fields.js",
+  "plugin/run-changes.js", "plugin/variable-panel.jsx", "plugin/parts.js"];
 
 export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "폐루프 벅의 AC 스윕 사본 만들기");
@@ -48,6 +49,20 @@ export async function run(page, work, log, expect, evidence) {
   }
   await expect(field("frequency_Hz")).toHaveValue("sampleF");
   await shot("variables");
+  await button(circuit, "변수").click();
+  for (const [name, label] of [["sampleF", "주파수"], ["sampleP", "위상"]]) {
+    await circuit.locator(`[data-variable-row="${name}"]`).click();
+    await expect(circuit.getByRole("list", { name: "직접 사용처" })).toHaveText("ZOH_V · " + label);
+  }
+  await button(circuit, "넓게 보기").click();
+  for (const mode of ["dark", "light"]) {
+    for (const label of ["주파수", "위상"]) {
+      await expect(circuit.getByText("ZOH_V · " + label, { exact: true })).toBeVisible();
+    }
+    await shot("uses-" + mode);
+    await theme.click();
+  }
+  await button(circuit, "왼쪽에 보기").click();
   await button(circuit, "스윕").click();
   for (const [label, values] of [["주파수", "10000, 20000"], ["위상", "0, 90"]]) {
     await search();
@@ -78,4 +93,25 @@ export async function run(page, work, log, expect, evidence) {
   await expect(field("frequency_Hz")).toHaveValue("sampleF");
   await button(circuit, "되돌리기").click();
   await expect(field("phase_deg")).toHaveValue("sampleP");
+  await button(panel.getByRole("table", { name: "스윕 결과" }).getByRole("row").nth(2), "열기").click();
+  const wave = page.getByRole("tabpanel", { name: "파형 · buck-ac-sweep.litzsim" });
+  await expect(runPicker(wave)).toContainText("스윕 ZOH_V 위상 = 90 °");
+  for (const mode of ["light", "dark"]) {
+    const runs = await openRuns(wave);
+    await expect(runs.locator("[data-run-id]")).toHaveCount(4);
+    await expect(runs.getByText(/^스윕 ZOH_V 주파수 = /)).toHaveCount(2);
+    await expect(runs.getByText(/^스윕 ZOH_V 위상 = /)).toHaveCount(2);
+    await expect(runs).not.toContainText("샘플링 시점");
+    await expect(runs.getByText(/^ZOH_V 주파수 .* → sampleF$/)).toHaveCount(1);
+    await shot("runs-" + mode);
+    if (mode === "dark") {
+      await button(page.getByRole("group", { name: "바꾼 값 비교 기준" }), "지금 회로").click();
+      await expect(runs.getByText(/^ZOH_V 샘플링 시점/).first()).toBeVisible();
+      await expect(runs).not.toContainText("soc.");
+      await shot("current");
+    }
+    await page.keyboard.press("Escape");
+    await runs.waitFor({ state: "hidden" });
+    if (mode === "light") await theme.click();
+  }
 }

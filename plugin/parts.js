@@ -179,6 +179,8 @@ export const RECORDING_LABELS = { voltage: "전압 기록", current: "전류 기
 export const DUTY_UPDATE_LABELS = { cycleStart: "주기 시작" };
 
 export const PARAMETER_LABELS = {
+  "soc.frequency_Hz": "주파수",
+  "soc.phase_deg": "위상",
   inputCount: "입력 개수",
   legs: "레그 수",
   expression: "수식",

@@ -120,8 +120,20 @@ export function changesFromPrevious(run, clock) {
   if (relation === "first") return { sweep, note: "첫 실행" };
   if (unavailable) return { sweep, note: PREVIOUS[unavailable] ?? NO_SNAPSHOT };
   if (!changes) return { sweep, note: "앞 실행 기록 없음" };
-  // The sweep line already says what the sweep set.
-  const lines = changes.filter(change => !swept.has(target(change))).map(changeText);
+  // The comparison groups the clock, but a sweep may set just one of its fields.
+  const lines = changes.flatMap(change => {
+    if (swept.has(target(change))) return [];
+    const { from, to } = change;
+    if (change.kind === "parameter" && change.key === "soc" && from?.mode === "fixed" && to?.mode === "fixed") {
+      const fields = ["frequency_Hz", "phase_deg"];
+      const remaining = fields.filter(field => !swept.has(target({ ...change, key: "soc." + field })));
+      if (remaining.length < fields.length) {
+        return remaining.filter(field => from[field] !== to[field]).map(field =>
+          changeText({ ...change, key: "soc." + field, from: from[field], to: to[field] }));
+      }
+    }
+    return [changeText(change)];
+  });
   return {
     sweep, changes: lines,
     note: lines.length || changes.length ? undefined : "바뀐 것 없음",

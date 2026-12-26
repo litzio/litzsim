@@ -6874,6 +6874,23 @@ fn batch_validates_the_final_simulation_grid() {
         run(&source, &list, false)["error"]["code"],
         "invalidRequest"
     );
+
+    // A sampler stores both numeric targets inside one clock. Report each applied scalar.
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck["parts"]["ZOH_V"]["parameters"]["soc"] =
+        json!({"mode":"fixed","frequency_Hz":"fsw","phase_deg":0});
+    let clocks = json!({
+        "version":1, "simulation":{"stopTime_s":0.0005},
+        "targets":{
+            "f":{"op":"setParameter","id":"ZOH_V","key":"soc.frequency_Hz"},
+            "p":{"op":"setParameter","id":"ZOH_V","key":"soc.phase_deg"}
+        },
+        "cases":[{"caseId":"clock","values":{"f":20000,"p":90}}],
+        "measures":[{"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.0005}]
+    });
+    let table = run(&buck, &clocks, true);
+    assert_eq!(table["rows"][0]["applied"], json!({"f":20000.0,"p":90.0}));
 }
 
 #[test]
