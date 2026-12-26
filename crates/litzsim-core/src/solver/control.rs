@@ -6,7 +6,7 @@ use super::limits::{self, LimitedQuantity, Side};
 use super::phase_shift_pwm;
 use super::same_clock_time;
 use crate::circuit::timing::{
-    DigitalSettings, Schedule, TickClock, cut_feedback_inputs, evaluation_order,
+    DigitalSettings, Schedule, TickClock, cut_feedback_inputs, evaluation_order, feedback_clock,
     feedback_components, immediate_inputs, resolve_timing, schedule,
 };
 use crate::circuit::{
@@ -1625,8 +1625,13 @@ impl<'a> Control<'a> {
                             .inputs
                             .iter()
                             .filter(|&&driver| feedback_of[driver] != Some(component));
-                        if part.sample_timing(block.id)?.is_some()
-                            || external.clone().any(|&driver| !timings[driver].is_empty())
+                        if feedback_clock(
+                            member,
+                            part.sample_timing(block.id)?.is_some(),
+                            external.clone(),
+                            &timings,
+                        )
+                        .is_some()
                         {
                             return Err(Error::invalid(
                                 block.id,

@@ -97,7 +97,7 @@ impl Block {
     /// Ports go on their `side`. On the left and right sides they run top to
     /// bottom and on the top and bottom sides left to right, by their place
     /// in the definition. Terminals are two grid units apart.
-    fn new(name: &str, definition: &Subcircuit) -> Self {
+    pub(super) fn new(name: &str, definition: &Subcircuit) -> Self {
         let mut sides: [Vec<((i32, i32), &str, PinKind)>; 4] = Default::default();
         for (id, part) in &definition.parts {
             if !is_port(&part.kind) {
@@ -735,21 +735,28 @@ impl Document {
     /// joined through a port keeps the outer net ID. Apply part states to
     /// the expanded graph before handing it to the solver.
     pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
-        self.expanded(Expansion::Run)
+        self.expanded(Expansion::Run, &mut BTreeMap::new())
     }
 
     /// Every drawn part, active or not, even while wiring is incomplete.
     pub(crate) fn flatten_for_layout(&self) -> Result<Cow<'_, Self>, Error> {
-        self.expanded(Expansion::Drawing)
+        self.expanded(Expansion::Drawing, &mut BTreeMap::new())
     }
 
     /// The parts and connections `flatten` would run. Clock hints read them while
     /// wiring is incomplete, so a missing driver stays an open input.
-    pub(crate) fn flatten_for_clocks(&self) -> Result<Cow<'_, Self>, Error> {
-        self.expanded(Expansion::Clocks)
+    pub(crate) fn flatten_for_clocks<'a>(
+        &'a self,
+        ports: &mut OpenSignalInputs,
+    ) -> Result<Cow<'a, Self>, Error> {
+        self.expanded(Expansion::Clocks, ports)
     }
 
-    fn expanded(&self, expansion: Expansion) -> Result<Cow<'_, Self>, Error> {
+    fn expanded<'a>(
+        &'a self,
+        expansion: Expansion,
+        ports: &mut OpenSignalInputs,
+    ) -> Result<Cow<'a, Self>, Error> {
         let numeric = self.numeric();
         let scoped = numeric.0.scope.is_some();
         if !numeric.0.parts.values().any(|part| {
@@ -780,6 +787,13 @@ impl Document {
                 }
             }
             check_open_signal_inputs(&circuit, open_inputs)?;
+        } else if expansion == Expansion::Clocks {
+            let connections = circuit.connections();
+            for (net, pin) in open_inputs {
+                if let Some(net) = connections.resolved_id(&net) {
+                    ports.entry(net.to_owned()).or_insert(pin);
+                }
+            }
         }
         circuit.layout.clear();
         circuit.bends = None;
