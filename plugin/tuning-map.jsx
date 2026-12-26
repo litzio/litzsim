@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { editorRequest } from "./compensator.jsx";
-import { fileName, postSignal, watchCircuitRevision } from "./rules.js";
+import { fileName, postSignal, startupWarningText, watchCircuitRevision } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
 import { stepTrace } from "./step-response.js";
@@ -241,7 +241,7 @@ function Warnings({ shown, before, result }) {
   if (shown?.summary?.warned || result.measured?.warned) warnings.add("경고가 있는 측정점에서 여유를 구했습니다.");
   for (const r of [before, shown]) {
     for (const w of [...(r?.warnings ?? []), ...(r?.solverWarnings ?? [])]) {
-      warnings.add(({ meanOutsideBand: "PI 표본과 달리 주기 평균이 허용대를 벗어납니다.",
+      warnings.add(startupWarningText(w) ?? ({ meanOutsideBand: "PI 표본과 달리 주기 평균이 허용대를 벗어납니다.",
         rippleExceedsBand: "마지막 주기의 리플이 허용대보다 큽니다." })[w.code] ??
         (/[가-힣]/.test(w.message) ? w.message : "측정 조건과 출력 한계를 확인하세요."));
     }

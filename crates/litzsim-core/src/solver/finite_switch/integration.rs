@@ -5,6 +5,7 @@ use super::*;
 use events::Boundary;
 
 pub(super) struct Integration<'a> {
+    startup: Option<Box<Startup<'a>>>,
     blocks: Blocks,
     dirty: Vec<bool>,
     modes: Vec<bool>,
@@ -57,6 +58,7 @@ impl<'a> Integration<'a> {
         // Each block integrates with backward Euler until its restart time.
         electrical.restart_until.resize(blocks.count, 0.);
         let dirty = vec![false; blocks.count];
+        let mut startup = None;
         let mut start_probe = false;
         if time == 0. {
             updates.prepare_initial(&mut electrical.devices)?;
@@ -67,6 +69,37 @@ impl<'a> Integration<'a> {
                 step,
                 updates.state.graph.as_ref(),
             )?;
+            if let Some(c) = updates.state.graph.as_ref() {
+                let ids = c.pending_drives();
+                let mut conflict = None;
+                if start_probe
+                    && !rows.sources.is_empty()
+                    && probe_rows
+                        .solve_instant(
+                            &electrical.devices,
+                            Sample::step(0., 0.),
+                            step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
+                            Some(c),
+                        )
+                        .is_ok()
+                {
+                    accept_source_conflicts(
+                        &mut electrical.devices.clone(),
+                        [&rows.x, &probe_rows.x],
+                        0.,
+                        step,
+                        &mut conflict,
+                    );
+                }
+                if !ids.is_empty() || conflict.is_some() {
+                    startup = Some(Box::new(Startup {
+                        run: updates.replay(),
+                        devices: electrical.devices.clone(),
+                        ids,
+                        conflict: conflict.map(|w| (w, probe_rows.x.clone())),
+                    }));
+                }
+            }
             std::mem::swap(&mut electrical.x, &mut rows.x);
         }
         // Only diodes and MOSFET body diodes can produce a passive margin.
@@ -90,6 +123,7 @@ impl<'a> Integration<'a> {
         let differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
 
         Ok(Self {
+            startup,
             blocks,
             dirty,
             modes: Vec::new(),
@@ -269,6 +303,19 @@ impl<'a> Integration<'a> {
                 probe_rows.unpin();
             }
             rows.unpin();
+            if let Some(startup) = self.startup.take() {
+                startup.diagnose(
+                    updates,
+                    events,
+                    grid,
+                    devices,
+                    left,
+                    rows,
+                    blocks,
+                    source_warning,
+                    &mut electrical.startup_warnings,
+                );
+            }
             std::mem::swap(left, &mut rows.x);
             for (until, _) in restart_until
                 .iter_mut()
@@ -654,5 +701,123 @@ impl<'a> Integration<'a> {
         std::mem::swap(&mut events.crossings, &mut self.crossings);
         events.accept(endpoint.at, grid, endpoint.boundary);
         self.reuse_trial = endpoint.reuse_trial;
+    }
+}
+
+// Replay capture once with the right-side sensor readings of affected
+// electrical blocks. Neither the replay nor the shorter storage probe
+// advances the accepted clocks or replaces the stored electrical state.
+struct Startup<'a> {
+    run: ControlRun<'a, 'static, 'static>,
+    devices: Vec<Device<'a>>,
+    ids: Vec<String>,
+    conflict: Option<(Warning, Vec<f64>)>,
+}
+impl Startup<'_> {
+    fn diagnose(
+        mut self,
+        actual: &ControlRun,
+        events: &Events,
+        grid: f64,
+        devices: &[Device],
+        left: &[f64],
+        rows: &Rows,
+        blocks: &Blocks,
+        source: &mut Option<Warning>,
+        warnings: &mut Vec<Warning>,
+    ) {
+        let compare = |x: &[f64], mask: Option<Vec<bool>>| {
+            let mut trial = self.run.replay();
+            let storage = mask.is_none();
+            trial.original = mask.map(|m| (m, left.to_vec()));
+            let mut copy = self.devices.clone();
+            let mut probe = Rows::new(left.len(), rows.step, &copy);
+            probe.gauges.clone_from(&rows.gauges);
+            if trial
+                .update(events, grid, &mut copy, x, &mut probe, None)
+                .is_err()
+            {
+                return None;
+            }
+            let mut changed = actual
+                .state
+                .graph
+                .as_ref()
+                .unwrap()
+                .capture_changes(trial.state.graph.as_ref().unwrap(), storage);
+            changed.extend(actual.cycle_changes(&trial, storage));
+            Some(changed)
+        };
+        if let Some((mut w, x)) = self.conflict.take()
+            && compare(&x, None).is_none_or(|v| !v.is_empty())
+        {
+            let message = "At 0 s the first sample depends on the probe width. Match the initial storage state to the source.";
+            if let Some(jump) = source
+                && jump.part_ids == w.part_ids
+            {
+                jump.message.push(' ');
+                jump.message.push_str(message);
+            } else {
+                w.code = "firstSampleConflict".into();
+                w.message = message.into();
+                warnings.push(w);
+            }
+        }
+        let mut affected = vec![false; blocks.count];
+        // An ideal voltage source fixes its terminals, so the partition
+        // assigns a meter across those nodes a separate block.
+        let mut driven_nodes = BTreeSet::new();
+        let mut ids = Vec::new();
+        for (i, d) in devices.iter().enumerate() {
+            if self.ids.iter().any(|id| id == d.id)
+                && (!matches!(d.kind, Kind::Nmos(_)) || d.driven != self.devices[i].driven)
+            {
+                affected[blocks.of_device[i]] = true;
+                if matches!(d.kind, Kind::SignalSource { voltage: true, .. }) {
+                    driven_nodes.extend([d.p, d.n].into_iter().flatten());
+                    for &b in &blocks.of_command[i] {
+                        affected[b] = true;
+                    }
+                }
+                ids.push(d.id.to_owned());
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let mask = devices
+            .iter()
+            .zip(&blocks.of_device)
+            .map(|(d, &b)| {
+                affected[b]
+                    || [d.p, d.n]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| driven_nodes.contains(&n))
+            })
+            .collect();
+        let detail = match compare(&rows.x, Some(mask)) {
+            Some(changed) if changed.is_empty() => return,
+            Some(changed) => {
+                ids.extend(changed);
+                "The first capture or control decision changes with the right-side sensor values."
+            }
+            None => "The first capture could not be verified with the right-side sensor values.",
+        };
+        ids.sort();
+        ids.dedup();
+        warnings.push(Warning {
+            code: "temporaryDrive".into(),
+            basis: None,
+            message: format!(
+                "Temporary zero or open drive at 0 s. {detail} Check {}. Set an initial command or delay sampling.",
+                ids.join(", ")
+            ),
+            part_ids: ids,
+            time_constant_s: None,
+            frequency_hz: None,
+            recommended_step_s: None,
+            time_step_s: rows.step,
+        });
     }
 }
