@@ -64,12 +64,15 @@ fn winding_currents_follow_the_turns_ratios() {
                     );
                 }
                 assert_eq!(sol.loops, 1 + usize::from(third));
+                if !grounded && !third {
+                    integrals::transformer(edge, r);
+                }
             }
         }
     }
 }
 
-fn driven(h: f64) -> Value {
+pub(super) fn driven(h: f64) -> Value {
     json!({"version":34,"layout":{},"simulation":{"timeStep_s":h,"stopTime_s":0.004801},
         "parts":{"G":{"type":"ground","parameters":{}},
         "U":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":10000,"finalValue":48}},
@@ -93,6 +96,7 @@ fn ramp_end_at_pwm_edge() {
         eprintln!("step {h} old={old} command {:?}", e.commands);
         assert_eq!(e.commands.as_ref().unwrap()[0].1.slope, 0.);
         near(e.current("C"), 0., 1e-9);
+        integrals::plateau(e, h);
     }
 }
 
