@@ -74,19 +74,24 @@ export async function run(page, work, log, expect, evidence) {
   await expect(diagnostic).toHaveCount(0);
   expect(await selectedIds()).toEqual(["RLOAD"]);
   const before = await parts();
-  // With Litzio's update card below it, this card would cover the wire clicked next.
+  // The refusal and Litzio's update notice together can cover the wire.
   await button(refusal, "알림 닫기").click();
   await expect(refusal).toHaveCount(0);
   await canvas.locator('[data-part="ERR"]').click();
   await canvas.locator('[data-part="PI_V"]').click({ modifiers: ["Control"] });
 
-  // An SVG path's bounding-box center can miss the ink. Click its actual midpoint.
-  const wire = await canvas.locator(branch).evaluateAll(paths => {
-    const longest = paths.reduce((a, b) => a.getTotalLength() > b.getTotalLength() ? a : b);
-    const midpoint = longest.getPointAtLength(longest.getTotalLength() / 2);
-    const { x, y } = midpoint.matrixTransform(longest.getScreenCTM());
-    return { x, y };
-  });
+  // A closing notice leaves the accessibility tree before its list stops intercepting clicks.
+  let wire;
+  await expect.poll(async () => {
+    wire = await canvas.locator(branch).evaluateAll(paths => {
+      if (!paths.length) return null;
+      const longest = paths.reduce((a, b) => a.getTotalLength() > b.getTotalLength() ? a : b);
+      const midpoint = longest.getPointAtLength(longest.getTotalLength() / 2);
+      const { x, y } = midpoint.matrixTransform(longest.getScreenCTM());
+      return document.elementFromPoint(x, y) === longest ? { x, y } : null;
+    });
+    return wire;
+  }, { message: "feedback 도선의 중점을 클릭할 수 있음" }).not.toBeNull();
   await page.keyboard.down("Control");
   await page.mouse.click(wire.x, wire.y);
   await page.keyboard.up("Control");
