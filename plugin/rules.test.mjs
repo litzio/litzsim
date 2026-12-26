@@ -14,7 +14,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf, tileId } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
+  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText, sweepWarningText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runFailureText, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -2643,6 +2643,20 @@ test("a narrow frame reveals the drawing from either side and leaves an already 
   assert.equal(revealAxis(0, 640, 312, 552), 0);
   assert.equal(revealAxis(0, 640, -60, 180), -60);
   assert.equal(revealAxis(0, 200, 312, 552), 312);
+});
+
+test("sweep warnings explain the time step, name affected parts and preserve unknown messages", () => {
+  assert.equal(sweepWarningText({ code: "comparatorChatter", partIds: ["CMP", "X1/CMP"] }),
+    "비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: CMP, X1/CMP. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.");
+  const step = { code: "coarseTimeStep", basis: "switching", partIds: ["PWM"] };
+  assert.equal(sweepWarningText({ ...step, recommendedStep_s: 5e-7 }),
+    "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 500 ns 이하로 줄이세요.");
+  assert.equal(sweepWarningText({ ...step, basis: "resonance", partIds: ["L1", "C1"], recommendedStep_s: 1.6036e-7 }),
+    "해석 간격이 공진 주기에 비해 깁니다: L1, C1. 160.3 ns 이하로 줄이세요.");
+  assert.equal(sweepWarningText(step), "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 해석 간격을 줄이세요.");
+  assert.equal(sweepWarningText({ ...step, partIds: [], recommendedStep_s: 5e-7 }),
+    "해석 간격이 스위칭 주기에 비해 깁니다. 500 ns 이하로 줄이세요.");
+  assert.equal(sweepWarningText({ code: "other", partIds: ["Q1"], message: "Check Q1." }), "Q1 · Check Q1.");
 });
 
 test("engineering notation normalizes at rounding and prefix boundaries", () => {
