@@ -29,26 +29,32 @@ export async function run(page, work, log, expect, evidence) {
   const dimensions = () => table.evaluate(t => [t.offsetWidth, ...Array.from(t.rows, r => r.offsetHeight)]);
   const before = await dimensions();
   log(JSON.stringify(before));
-  for (const mode of ["light", "dark"]) {
-    if (mode === "dark") {
-      const theme = page.getByRole("button", { name: /^색상 모드/ });
-      await theme.click();
-      await expect(theme).toHaveAccessibleName(/다크/);
-    }
+  const theme = page.getByRole("button", { name: /^색상 모드/ });
+  const graph = wave.getByLabel(/^그래프 1:/);
+  for (const [index, mode] of ["light", "dark", "light"].entries()) {
+    if (index) await theme.click();
+    await expect(theme).toHaveAccessibleName(mode === "dark" ? /다크/ : /라이트/);
     await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
-    await expect.poll(() => wave.getByLabel(/^그래프 1:/).evaluate(canvas => {
-      // Resolve the surface token through a 1px canvas so any CSS color syntax works.
+    await expect.poll(() => graph.evaluate(canvas => {
       const sample = document.createElement("canvas").getContext("2d");
-      sample.fillStyle = getComputedStyle(canvas).getPropertyValue("--id-color-surface").trim();
-      sample.fillRect(0, 0, 1, 1);
-      const [surface] = new Uint32Array(sample.getImageData(0, 0, 1, 1).data.buffer);
+      const color = token => {
+        sample.fillStyle = getComputedStyle(canvas).getPropertyValue(token).trim();
+        sample.fillRect(0, 0, 1, 1);
+        return new Uint32Array(sample.getImageData(0, 0, 1, 1).data.buffer)[0];
+      };
+      const surface = color("--id-color-surface"), grid = color("--id-color-border-subtle");
       const { width, height } = canvas;
       const center = canvas.getContext("2d").getImageData(width / 4, height * 0.4, width / 2, height / 3);
       const pixels = new Uint32Array(center.data.buffer);
-      let matches = 0;
-      for (let i = 0; i < pixels.length; i += 37) if (pixels[i] === surface) matches++;
-      return matches / Math.ceil(pixels.length / 37);
-    }), { message: mode + " 그래프 배경" }).toBeGreaterThan(0.5);
+      let background = 0, lines = 0;
+      for (const pixel of pixels) {
+        if (pixel === surface) background++;
+        if (pixel === grid) lines++;
+      }
+      return { background: background > pixels.length / 2, grid: lines >= center.width };
+    }), { message: mode + " 그래프 배경과 눈금" }).toEqual({ background: true, grid: true });
+    await wave.screenshot({ path: join(evidence, "wave-" + index + "-" + mode + ".png"), animations: "disabled" });
+    if (index === 2) break;
     await marker.hover();
     await expect(hint).toBeVisible();
     const message = await hint.innerText();
