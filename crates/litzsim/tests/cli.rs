@@ -1633,7 +1633,7 @@ fn inactive_block_reports_each_output_consumer() {
         "layout":{"PI":{"x":15,"y":0},"PJ":{"x":15,"y":10},"X1":{"x":0,"y":5}},
         "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04,"integrationMethod":"trapezoidal"}
     });
-    let clocks = |source: &Value| {
+    let layout = |source: &Value, ok| {
         std::fs::write(folder.0.join("case.litzsim"), source.to_string()).unwrap();
         folder.run(
             &[
@@ -1643,20 +1643,70 @@ fn inactive_block_reports_each_output_consumer() {
                 "--only",
                 "inheritedClocks",
             ],
-            true,
-        )["inheritedClocks"]
-            .clone()
+            ok,
+        )
     };
+    let clocks = |source: &Value| layout(source, true)["inheritedClocks"].clone();
     let active = clocks(&source);
     source["parts"]["X1"]["state"] = json!("disabled");
-    let inactive = clocks(&source);
+    let expected = |driver: &str| {
+        json!({
+            "PI":{"state":"inactiveDriver","driver":driver,"pin":"PI.in"},
+            "PJ":{"state":"inactiveDriver","driver":driver,"pin":"PJ.in"}
+        })
+    };
     for id in ["PI", "PJ"] {
         assert_eq!(active[id]["state"], "continuous");
-        assert_eq!(
-            inactive[id],
-            json!({"state":"inactiveDriver","driver":"X1","pin":format!("{id}.in")})
-        );
     }
+    assert_eq!(clocks(&source), expected("X1"));
+
+    let mut fan = source.clone();
+    fan["nets"] = json!({"a":["X1.a","PI.in","PJ.in"]});
+    assert_eq!(clocks(&fan), expected("X1"));
+
+    let mut nested = source.clone();
+    let ports = &source["subcircuits"]["Box"]["parts"];
+    nested["subcircuits"]["Outer"] = json!({
+        "parts":{"Inner":source["parts"]["X1"],"a":ports["a"],"b":ports["b"]},
+        "nets":{"a":["Inner.a","a.p"],"b":["Inner.b","b.p"]},
+        "layout":{"Inner":{"x":0,"y":0},"a":{"x":5,"y":0},"b":{"x":5,"y":10}}
+    });
+    nested["parts"]["X1"] = json!({"type":"subcircuit","definition":"Outer","parameters":{}});
+    assert_eq!(clocks(&nested), expected("X1/Inner"));
+
+    // Only single-output signal blocks can pass through. Put one on each output.
+    source["parts"]["X1"]["state"] = json!("bypassed");
+    assert_eq!(
+        layout(&source, false)["error"]["reason"],
+        "unsupportedBypass"
+    );
+    source["parts"]["X1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    for id in ["U", "V"] {
+        source["subcircuits"]["Box"]["parts"][id] =
+            json!({"type":"gain","parameters":{"gain":1},"state":"bypassed"});
+    }
+    let mut hints = json!({
+        "PI":{"state":"inactiveDriver","driver":"X1/U","pin":"PI.in","bypassed":true},
+        "PJ":{"state":"inactiveDriver","driver":"X1/V","pin":"PJ.in","bypassed":true}
+    });
+    assert_eq!(clocks(&source), hints);
+
+    // Z and U share a net only after bypass joins U.in to U.out. Z takes precedence.
+    let body = &mut source["subcircuits"]["Box"];
+    body["parts"]["Z"] = json!({"type":"constant","parameters":{"value":1},"state":"disabled"});
+    body["layout"]["Z"] = json!({"x":-10,"y":0});
+    body["nets"]["z"] = json!(["Z.out", "U.in"]);
+    hints["PI"] = expected("X1/Z")["PI"].clone();
+    assert_eq!(clocks(&source), hints);
+
+    source["subcircuits"]["Box"]["nets"] = json!({"a":["U.out","Z.out","a.p"],"b":["V.out","b.p"]});
+    assert_eq!(
+        layout(&source, false)["error"]["reason"],
+        "multipleSignalOutputs"
+    );
 }
 
 #[test]
