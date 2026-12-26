@@ -1,6 +1,18 @@
 use super::*;
 use serde_json::json;
 
+// Preparation alone does not commit the filter input or feedback history.
+// Start the interval after the same zero-time capture as the solver.
+fn start_interval(c: &mut Control<'_>, clocks: &[super::super::Clock<'_>]) {
+    for clock in clocks {
+        c.set_pwm_output(clock.output, clock.is_high(0.));
+    }
+    c.prepare_initial(0.25, clocks).unwrap();
+    c.capture(0., 0., |_, _| unreachable!()).unwrap();
+    c.finish_initial(clocks, &mut |_, _, _| unreachable!(), |_, _| unreachable!())
+        .unwrap();
+}
+
 #[test]
 fn only_the_tick_or_changed_level_splits_a_filter_input() {
     for kind in ["step", "comparator", "pwm"] {
@@ -44,7 +56,7 @@ fn only_the_tick_or_changed_level_splits_a_filter_input() {
             digital: None,
         }];
         let clocks = if kind == "pwm" { &clocks[..] } else { &[] };
-        c.prepare_initial(0.25, clocks).unwrap();
+        start_interval(&mut c, clocks);
         let held = c.values[gate];
         for time in [0.25, 0.5] {
             let sense = |_, _| unreachable!();
@@ -86,7 +98,7 @@ fn sample_shares_the_left_proposal_before_the_step_is_published() {
         .unwrap();
     let [u, pi, tf, z] = ["U", "PI", "TF", "Z"].map(|id| c.output_index(id));
     let sense = |_, _| unreachable!();
-    c.prepare_initial(0.25, &[]).unwrap();
+    start_interval(&mut c, &[]);
     for time in [0.25, 0.5, 0.75] {
         c.capture(time, 0.25, sense).unwrap();
         c.run_step(&[], time, 0.25, &[], None, None, sense).unwrap();
@@ -150,7 +162,7 @@ fn unsampled_edge_keeps_rejected_integral_and_provisional_feedback_input() {
         .unwrap()
         .unwrap();
     let [pi, x] = ["PI", "X"].map(|id| c.output_index(id));
-    c.prepare_initial(0.25, &[]).unwrap();
+    start_interval(&mut c, &[]);
     c.capture(0.25, 0.25, |_, _| unreachable!()).unwrap();
     assert!(matches!(c.scratch.interval, Some(Ok(()))));
     let left = c.scratch.control.as_ref().unwrap();
