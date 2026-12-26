@@ -41,6 +41,7 @@ pub(super) struct ControlRun<'a, 'run, 'trace> {
 pub(super) struct ControlChanges {
     resistors: Vec<usize>,
     sources: Vec<usize>,
+    latched: bool,
 }
 
 impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
@@ -153,6 +154,19 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             })
             .map(|((id, _, _), _)| id.to_string())
             .collect()
+    }
+
+    pub fn start_interval(&mut self, electrical: &Electrical, switched: bool) -> Result<(), Error> {
+        if (switched || self.changes.latched)
+            && let Some(c) = &mut self.state.graph
+        {
+            c.start_interval(
+                self.state.control_time,
+                &mut self.commands[0],
+                read_for_devices(&electrical.devices, &electrical.x),
+            )?;
+        }
+        Ok(())
     }
 
     // Use every duty determined by the initial states.
@@ -313,6 +327,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             trace.record(time, value);
         }
         let changes = &mut self.changes;
+        changes.latched = latched;
         changes.resistors.clear();
         changes.sources.clear();
         update_comparator_gates(devices, c, time)?;
