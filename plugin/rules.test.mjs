@@ -1157,6 +1157,12 @@ test("the control library, recording and wire styles follow the core layout", as
 
   assert.ok(sum.strokes.some(stroke => stroke.kind === "circle"));
   assert.deepEqual(sheet.document.parts.SUM1.parameters, { inputs: "|+-", iconShape: "round" });
+  const hasStroke = points => sum.strokes.some(stroke =>
+    stroke.kind === "polyline" && JSON.stringify(stroke.points) === JSON.stringify(points));
+  assert.ok(hasStroke([[-16, 0], [-8, 0]]));
+  assert.ok(hasStroke([[-12, -4], [-12, 4]]));
+  assert.ok(hasStroke([[-4, 12], [4, 12]]));
+  assert.ok(!hasStroke([[0, 8], [0, 16]]));
   const changed = await apply(sheet, [
     { op: "setParameter", id: "SUM1", key: "inputs", value: "|++-" },
     { op: "setParameter", id: "SUM1", key: "iconShape", value: "rectangular" },
