@@ -5,6 +5,8 @@ mod events;
 mod forward_root;
 mod initial_loops;
 mod integration;
+#[cfg(test)]
+mod observation;
 mod recording;
 use super::*;
 use chatter::Chatter;
@@ -647,6 +649,8 @@ impl Rows {
         } else {
             &self.trial_factor
         };
+        #[cfg(test)]
+        observation::solve();
         if !factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x) {
             return Err(non_finite_solve(sample.time));
         }
@@ -912,6 +916,8 @@ impl Rows {
             }
             self.trial_width = None;
             let mut key = self.trial_key.take().unwrap_or_default();
+            #[cfg(test)]
+            observation::factor();
             let built = self.trial_factor.build(&mut self.a);
             if cacheable {
                 if !instant && let Err(column) = built {
@@ -933,6 +939,8 @@ impl Rows {
             }
         }
         .map_err(|&column| StageError::Singular(column, sample))?;
+        #[cfg(test)]
+        observation::solve();
         let ok = if UNIFORM_TR {
             factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x)
         } else {
@@ -985,15 +993,16 @@ fn instant(
     step: f64,
     control: Option<&Control>,
 ) -> Result<bool, StageError> {
-    rows.solve_instant(devices, sample, 0., control)
-        .map(|_| false)
-        .or_else(|_| {
-            // A held-current cutset or a redundant held-voltage loop can leave
-            // the instantaneous matrix singular. Read the limit with a positive
-            // companion width, without committing any storage increment.
-            rows.solve_instant(devices, sample, step * INSTANT_PROBE_FRACTION, control)
-                .map(|_| true)
-        })
+    let result = rows.solve_instant(devices, sample, 0., control);
+    #[cfg(test)]
+    observation::attempt(devices, result.as_ref().err());
+    result.map(|_| false).or_else(|_| {
+        // A held-current cutset or a redundant held-voltage loop can leave
+        // the instantaneous matrix singular. Read the limit with a positive
+        // companion width, without committing any storage increment.
+        rows.solve_instant(devices, sample, step * INSTANT_PROBE_FRACTION, control)
+            .map(|_| true)
+    })
 }
 
 fn accept_source_conflicts(
@@ -1754,6 +1763,8 @@ fn advance<'a>(
             let at = electrical.reading(updates.state.graph.as_ref(), time);
             recorder.before(at, updates.state.control_time, closes, stored);
         }
+        #[cfg(test)]
+        let before = observation::before(&electrical);
         solver.update_control(&mut electrical, &events, grid, &mut updates)?;
         let controls = &mut updates.state;
         if let Some(control) = &controls.graph {
@@ -1767,6 +1778,8 @@ fn advance<'a>(
             &updates,
             changes.take(),
         )?;
+        #[cfg(test)]
+        observation::after(&events, before, &electrical, switched);
         if recorded {
             let at = electrical.reading(updates.state.graph.as_ref(), time);
             let changes = Changes {
