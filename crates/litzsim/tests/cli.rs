@@ -7924,7 +7924,18 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
         assert_eq!(gap["rows"][0]["error"]["code"], warning);
         assert_eq!(gap["summary"]["incomplete"], true);
         assert_eq!(gap["gainCrossings"], json!([]));
+        assert_eq!(gap["summary"]["phaseMarginStatus"], "none");
+        assert!(
+            gap["warningMessages"][0]
+                .as_str()
+                .unwrap()
+                .contains("16 이상 짝수")
+        );
     }
+    let mut odd = saved.clone();
+    odd["rows"][0]["sampledFeedback"]["valid"] = json!(false);
+    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingHalfWindow");
+    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingHalfWindow");
     let mut copy = saved.clone();
     copy["rows"][0]["sampledFeedback"]["halfWindowDelta"] = json!(1.);
     assert_eq!(

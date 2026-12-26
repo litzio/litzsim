@@ -4,7 +4,7 @@ use super::*;
 use serde_json::Value;
 
 // Limit amplification of measurement errors to 5x. Reserve roughly 0.26 dB
-// and 1.75 degrees for uncertainty in the denominator (first order).
+// and 1.72 degrees for uncertainty in the denominator (first order).
 const MIN_DENOMINATOR: f64 = 0.20;
 const MAX_UNCERTAINTY: f64 = 0.03;
 
@@ -117,7 +117,12 @@ impl Site {
             return Err(reason);
         }
         if saved["valid"] != true {
-            return Err("invalidSampledFeedback");
+            return Err(match saved["reason"].as_str() {
+                Some("missingHalfWindow") => "missingHalfWindow",
+                Some("missingMeasurement") => "missingMeasurement",
+                Some("nonFinite") => "nonFinite",
+                _ => "invalidSampledFeedback",
+            });
         }
         let q: Fundamental =
             serde_json::from_value(saved["q"].clone()).map_err(|_| "invalidSampledFeedback")?;

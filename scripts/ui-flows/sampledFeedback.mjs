@@ -4,9 +4,9 @@ import { button, start } from "../ui-actions.mjs";
 
 export const feature = "고정 시점의 전류 표본과 보상기 조정";
 export const expected = "직접 입력과 목표 계산의 리플 보정 차이가 기존 안내 줄에 표시된다";
-export const files = ["plugin/compensator.jsx"];
+export const files = ["plugin/compensator.jsx", "plugin/bode-screen.jsx"];
 
-export async function run(page, work, log, expect, evidence) {
+export async function run(page, work, log, expect) {
   const drawing = await start(page, work, "새 회로…");
   const doc = JSON.parse(readFileSync(new URL("../../examples/buck-ac-sweep.litzsim", import.meta.url)));
   delete doc.routes;
@@ -35,9 +35,8 @@ export async function run(page, work, log, expect, evidence) {
   await field("측정점 수").fill("2");
   await panel.getByRole("button", { name: /고급 설정/ }).click();
   await field("기동 대기").fill("60");
-  await field("측정 주기 수").fill("12");
+  await field("측정 주기 수").fill("9");
   await expect(page.getByText(/배선 실패/)).toHaveCount(0);
-  await page.screenshot({ path: join(evidence, "circuit.png") });
   await button(panel, "AC 스윕 실행 · 2점").click();
   await button(panel, "보드선도 보기 · 완료").waitFor();
   const bode = page.getByRole("tabpanel", { name: /^보드선도/ });
@@ -46,6 +45,8 @@ export async function run(page, work, log, expect, evidence) {
   await expect(button(bode, "회로에 적용")).toBeEnabled();
   const notice = bode.locator("summary").filter({ hasText: "직접 입력은 표본 리플을 보정" });
   await expect(notice).toContainText("목표로 구하기는 보정하지 않습니다");
+  await expect(notice).toContainText("16 이상 짝수");
+  await expect(bode.getByText(/위상 여유.*교차 없음 →/).locator("b")).toHaveText("확정 불가");
   await notice.click();
   log(await notice.innerText());
 }

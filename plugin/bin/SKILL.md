@@ -91,6 +91,10 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 ## 루프 보상기 조정
 
+- 센서에서 교란을 거쳐 매 PWM 주기의 고정 위치에서 한 번 읽고 상수 지령과 비교해 같은 주기의 PI와 듀티 PWM으로 이어지는 단일 경로에서, `sampledFeedback`이 있는 리플 측정은 PI 직접 입력 예상을 보정한다.
+- 목표로 구하기와 켜짐·꺼짐 가운데 표본은 보정하지 않는다.
+- `summary.incomplete`이면 빈 값은 교차가 없다는 뜻이 아니다. 측정 주기 수를 16 이상 짝수로 늘려 다시 측정한다.
+
 1. `ac-sweep FILE --block PI --points 21`로 루프 이득을 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
 2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.
 3. 결과는 추정값이다. 최소 여유와 경고·안내, 편집 대상을 검토한다. 적용할 때는 반환된 `ops` 배열을 파일에 저장해 `apply FILE --expect REV --ops OPS.json`에 넘긴다. 응답의 `in`이 정의 이름이면 `--in NAME`을 붙인다. 같은 조건으로 다시 측정해 목표를 확인한다.

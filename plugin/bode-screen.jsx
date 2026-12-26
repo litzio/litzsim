@@ -207,7 +207,7 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
         {prior ? <br /> : " "}
         {prior && <>{numberOrStatus(prior.summary[key], unit)} → </>}
         <b style={{ color: prediction ? colors[0] : "var(--id-color-text)", fontSize: "var(--font-size-sm)" }}>
-          {numberOrStatus(shown.summary[key], unit, status)}</b>
+          {numberOrStatus(shown.summary[key], unit, status, shown.summary.incomplete)}</b>
       </div>)}
     </div>}
     {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : acMessage(result.error)}</div>}
@@ -249,7 +249,8 @@ function Result({ children, ui, result, runs, showWave, stale, adapter, file, re
   </div>;
 }
 
-function numberOrStatus(value, unit, status) {
+function numberOrStatus(value, unit, status, incomplete) {
+  if (value == null && incomplete) return "확정 불가";
   return value == null ? missing[status] ?? "교차 없음" : number(value, unit);
 }
 

@@ -459,7 +459,7 @@ fn reply(
     let incomplete = correction.is_some() && prediction.points.iter().any(Result::is_err);
     if incomplete {
         warnings.push("incompleteFeedback");
-        messages.push("보정을 보류한 점이 있어 전체 최소 여유를 확정할 수 없습니다. 표시값은 계산된 구간의 최솟값입니다.");
+        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 주기 수를 늘려(예: 16 이상 짝수) 다시 측정하세요.");
     }
     if let Some(message) = gain_warning(response.summary.gain_margin) {
         warnings.push("lowGainMargin");
