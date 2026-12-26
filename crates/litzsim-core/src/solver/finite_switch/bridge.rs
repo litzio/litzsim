@@ -6,6 +6,10 @@ pub(super) struct Bridge([[usize; 2]; 2]);
 
 impl Bridge {
     pub(super) fn identify(devices: &[Device], junctions: &[usize]) -> Option<Self> {
+        #[cfg(test)]
+        if tests::SKIP_ONCE.replace(false) {
+            return None;
+        }
         if junctions.len() != 4
             || !junctions
                 .iter()
@@ -118,6 +122,108 @@ pub(super) fn refine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    thread_local! {
+        pub(super) static SKIP_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn run_value(input: &serde_json::Value) -> Waveform {
+        let document = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+        crate::solver::simulate(&document, || false).unwrap()
+    }
+
+    fn reversing_bridge() -> serde_json::Value {
+        use serde_json::{Value, json};
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../../../examples/diode-bridge.litzsim"))
+                .unwrap();
+        input["nets"]["acPlus"][0] = json!("L.n");
+        input["nets"]["src"] = json!(["V.p", "L.p"]);
+        input["layout"]["L"] = json!({"x":2,"y":2});
+        let parts = &mut input["parts"];
+        for i in 1..=4 {
+            let d = &mut parts[format!("D{i}")];
+            d["parameters"]["forwardVoltage_V"] = json!(1.);
+            d["record"] = json!({"current":true,"voltage":true});
+        }
+        input["simulation"] = json!({"timeStep_s":0.5e-6,"stopTime_s":500e-6});
+        input["parts"]["V"]["parameters"] =
+            json!({"frequency_Hz":10000,"amplitude_V":100,"internalResistance_ohm":0});
+        input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(3);
+        input["parts"]["L"] = json!({
+            "type":"inductor","parameters":{"inductance_H":2e-6,"initialCurrent_A":0},
+            "record":{"current":true,"voltage":true}
+        });
+        input
+    }
+
+    #[test]
+    fn bridge_reversal_resolves_both_edges_even_with_a_series_ammeter() {
+        use serde_json::json;
+        let mut input = reversing_bridge();
+        for meter in [false, true] {
+            if meter {
+                input["parts"]["X"] = json!({"type":"ammeter","parameters":{}});
+                input["layout"]["X"] = json!({"x":4,"y":2});
+                input["nets"]["acPlus"][0] = json!("X.n");
+                input["nets"]["mid"] = json!(["L.n", "X.p"]);
+            }
+            let wave = run_value(&input);
+            let edges: Vec<_> = wave
+                .rows()
+                .zip(wave.rows().skip(1))
+                .filter_map(|(a, b)| (a[0] == b[0]).then_some(a[0]))
+                .collect();
+            // At 1/32 step there is a first turn-on, then nine reversals.
+            // Forcing both pairs to swap at one time would lose nine edges.
+            assert_eq!(edges.len(), 19);
+            for reversal in edges[1..].chunks_exact(2) {
+                let width = reversal[1] - reversal[0];
+                assert!(width > 0. && width < 10e-12, "{reversal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bridge_without_series_current_or_with_a_shunt_keeps_original_samples() {
+        use serde_json::json;
+        let mut resistive = reversing_bridge();
+        resistive["parts"]["L"] = json!({
+            "type":"resistor","parameters":{"resistance_ohm":0.1},
+            "record":{"current":true,"voltage":true}
+        });
+        let mut shunt = reversing_bridge();
+        shunt["parts"]["X"] = json!({"type":"resistor","parameters":{"resistance_ohm":1e7}});
+        shunt["layout"]["X"] = json!({"x":17,"y":5});
+        shunt["nets"]["acMinus"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("X.p"));
+        shunt["nets"]["dcPlus"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("X.n"));
+        // Compare the same document on this machine: even a last-bit
+        // difference in a sine sample changes a stored whole-wave hash.
+        for (input, rows) in [(resistive, 1061), (shunt, 1023)] {
+            let wave = run_value(&input);
+            SKIP_ONCE.set(true);
+            let reference = run_value(&input);
+            assert!(!SKIP_ONCE.get());
+            assert_eq!(wave.rows().len(), rows);
+            assert_eq!(reference.rows().len(), rows);
+            for (i, (actual, expected)) in wave.rows().zip(reference.rows()).enumerate() {
+                assert!(
+                    actual
+                        .iter()
+                        .map(|x| x.to_bits())
+                        .eq(expected.iter().map(|x| x.to_bits())),
+                    "row {i} at {}",
+                    actual[0]
+                );
+            }
+        }
+    }
+
     #[test]
     fn exhausted_or_vetoed_turnoff_keeps_verified_time() {
         let at = 1_f64;

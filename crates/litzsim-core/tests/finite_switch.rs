@@ -170,100 +170,9 @@ fn periodic_event_limit_distinguishes_observer_corners_from_unused_phase() {
     assert!(error.message.contains("1.5e30"));
 }
 
-fn series_bridge(vf: f64) -> serde_json::Value {
-    use serde_json::{Value, json};
-    let mut input: Value =
-        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
-    input["nets"]["acPlus"][0] = json!("L.n");
-    input["nets"]["src"] = json!(["V.p", "L.p"]);
-    input["layout"]["L"] = json!({"x":2,"y":2});
-    let parts = &mut input["parts"];
-    for i in 1..=4 {
-        let d = &mut parts[format!("D{i}")];
-        d["parameters"]["forwardVoltage_V"] = json!(vf);
-        d["record"] = json!({"current":true,"voltage":true});
-    }
-    input
-}
-
-fn reversing_bridge() -> serde_json::Value {
-    use serde_json::json;
-    let mut input = series_bridge(1.);
-    input["simulation"] = json!({"timeStep_s":0.5e-6,"stopTime_s":500e-6});
-    input["parts"]["V"]["parameters"] =
-        json!({"frequency_Hz":10000,"amplitude_V":100,"internalResistance_ohm":0});
-    input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(3);
-    input["parts"]["L"] = json!({
-        "type":"inductor","parameters":{"inductance_H":2e-6,"initialCurrent_A":0},
-        "record":{"current":true,"voltage":true}
-    });
-    input
-}
-
-#[test]
-fn bridge_reversal_resolves_both_edges_even_with_a_series_ammeter() {
-    use serde_json::json;
-    let mut input = reversing_bridge();
-    for meter in [false, true] {
-        if meter {
-            input["parts"]["X"] = json!({"type":"ammeter","parameters":{}});
-            input["layout"]["X"] = json!({"x":4,"y":2});
-            input["nets"]["acPlus"][0] = json!("X.n");
-            input["nets"]["mid"] = json!(["L.n", "X.p"]);
-        }
-        let wave = run_value(&input);
-        let edges: Vec<_> = wave
-            .rows()
-            .zip(wave.rows().skip(1))
-            .filter_map(|(a, b)| (a[0] == b[0]).then_some(a[0]))
-            .collect();
-        // At 1/32 step there is a first turn-on, then nine reversals.
-        // Forcing both pairs to swap at one time would lose nine edges.
-        assert_eq!(edges.len(), 19);
-        for reversal in edges[1..].chunks_exact(2) {
-            let width = reversal[1] - reversal[0];
-            assert!(width > 0. && width < 10e-12, "{reversal:?}");
-        }
-    }
-}
-
-#[test]
-fn bridge_without_series_current_or_with_a_shunt_keeps_original_samples() {
-    use serde_json::json;
-    let mut resistive = reversing_bridge();
-    resistive["parts"]["L"] = json!({
-        "type":"resistor","parameters":{"resistance_ohm":0.1},
-        "record":{"current":true,"voltage":true}
-    });
-    let mut shunt = reversing_bridge();
-    shunt["parts"]["X"] = json!({"type":"resistor","parameters":{"resistance_ohm":1e7}});
-    shunt["layout"]["X"] = json!({"x":17,"y":5});
-    shunt["nets"]["acMinus"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("X.p"));
-    shunt["nets"]["dcPlus"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("X.n"));
-    // Fold every time and channel bit in row order, recorded on 8b684cc4.
-    for (input, rows, expected) in [
-        (resistive, 1061, 0x274e4353ce428aaf_u64),
-        (shunt, 1023, 0xe13ddf32a8e912fe),
-    ] {
-        let wave = run_value(&input);
-        assert_eq!(wave.rows().len(), rows);
-        let bits = wave
-            .rows()
-            .flatten()
-            .fold(0_u64, |h, x| h.wrapping_mul(0x100000001b3) ^ x.to_bits());
-        assert_eq!(bits, expected);
-    }
-}
-
 #[test]
 fn series_inductor_bridge_preserves_blocking_intervals() {
-    use serde_json::json;
+    use serde_json::{Value, json};
     // Before turn-off refinement the 6118 Hz and capacitor cases produced
     // 239931 and 139253 rows. Count both sides even at a coarse step.
     for (hz, expected_rows, times_us) in [
@@ -278,13 +187,16 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
         ),
     ] {
         let cap = hz == 1000;
-        let vf = if cap { 0. } else { 3.5 };
-        let mut input = series_bridge(vf);
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
         input["simulation"] = if cap {
             json!({"timeStep_s":0.001,"stopTime_s":0.002})
         } else {
             json!({"timeStep_s":327e-9,"stopTime_s":130.8e-6})
         };
+        input["nets"]["acPlus"][0] = json!("L.n");
+        input["nets"]["src"] = json!(["V.p", "L.p"]);
+        input["layout"]["L"] = json!({"x":2,"y":2});
         if cap {
             input["parts"]["C"] = json!({"type":"capacitor","parameters":{"capacitance_F":10e-6,"esr_ohm":0,"initialVoltage_V":2}});
             input["layout"]["C"] = json!({"x":17,"y":5});
@@ -293,15 +205,20 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
             }
         }
         let parts = &mut input["parts"];
-        let (amp, rs, r, l) = if cap {
-            (12., 0.5, 100., 20e-6)
+        let (amp, rs, r, l, vf) = if cap {
+            (12., 0.5, 100., 20e-6, 0.)
         } else {
-            (39., 0., 0.762, 1.115e-6)
+            (39., 0., 0.762, 1.115e-6, 3.5)
         };
         parts["V"]["parameters"] =
             json!({"frequency_Hz":hz,"amplitude_V":amp,"internalResistance_ohm":rs});
         parts["R"]["parameters"]["resistance_ohm"] = json!(r);
         parts["L"] = json!({"type":"inductor","parameters":{"inductance_H":l,"initialCurrent_A":0},"record":{"current":true,"voltage":true}});
+        for i in 1..=4 {
+            let d = &mut parts[format!("D{i}")];
+            d["parameters"]["forwardVoltage_V"] = json!(vf);
+            d["record"] = json!({"current":true,"voltage":true});
+        }
         let wave = run_value(&input);
         assert_eq!(wave.rows().len(), expected_rows, "{hz}");
         let diodes = [1, 2, 3, 4].map(|i| {
