@@ -554,7 +554,7 @@ export function helpPins(help, info) {
 
 /** What a library tile says on hover. `info` is absent until the core's part list arrives. */
 export function tileTitle(part, info) {
-  const placing = "누르면 빈 자리에, 끌면 놓은 자리에 배치";
+  const placing = "누르면 빈 자리에, 끌면 놓은 자리에 배치" + (part.key ? ` · 단축키 ${part.key}` : "");
   const help = partHelp(part.type);
   if (!help) return `${part.label} — ${placing}`;
   const pins = info ? helpPins(help, info).flatMap(([group, list]) => list.filter(pin => pin.unit)

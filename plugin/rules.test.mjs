@@ -12,7 +12,7 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   hangulToKeys, plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf, tileId } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, partShortcuts, readShortcuts, scalarInput, shortcutOf, shortcutProblem, tileId, writeShortcuts } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText, sweepWarningText,
@@ -1011,6 +1011,67 @@ test("integration step text uses the run receipt and only shows a reduction", ()
     requested_s: 2.5e-6, applied_s: 2.5e-6 / 3, limitingPartId: "CAR1", limitingFrequency_Hz: 1e5,
     reason: "NMOS comparator carrier requires at least 10 steps per period",
   }), "요청 2.5 µs / 적용 833.333 ns — CAR1 100 kHz — NMOS comparator carrier requires at least 10 steps per period");
+});
+
+test("custom keys survive a library update, malformed neighbors and duplicate assignments", () => {
+  const parts = [...Object.values(PARTS), { type: "future", key: "B" }];
+  const table = partShortcuts(parts, {
+    resistor: "B", capacitor: "", diode: "B", unknown: "K", dc: "V",
+    sine: "Shift+R", ground: 1, nmos: "Ctrl+Z", ammeter: "Shift+F", inductor: "Shift+Q",
+  });
+  assert.deepEqual(table.overrides, { resistor: "B", capacitor: "", inductor: "Shift+Q" });
+  assert.equal(table.byKey.get("B").type, "resistor");
+  assert.equal(table.byId.get("future").key, "");
+  assert.equal(table.byKey.get("D").type, "diode");
+  assert.equal(table.byKey.get("S").type, "sine");
+  for (const key of ["R", "C", "K", "L"]) assert.equal(table.byKey.has(key), false);
+  assert.equal(partShortcuts(parts, null).byKey.get("B").type, "future");
+  const matches = libraryCategories({ shortcuts: table }, "Shift+Q").flatMap(group => group.parts);
+  assert.deepEqual(matches, [table.byId.get("inductor")]);
+});
+
+test("capture names reserved commands and the other part without stealing a binding", () => {
+  const table = partShortcuts(Object.values(PARTS));
+  const conflict = event => shortcutProblem(event, table, "resistor");
+  assert.match(conflict({ key: "R", shiftKey: true }), /회전/);
+  assert.match(conflict({ key: "f" }), /반전/);
+  assert.match(conflict({ key: "Delete" }), /삭제/);
+  assert.match(conflict({ key: "c", ctrlKey: true }), /복사/);
+  assert.match(conflict({ key: "v", metaKey: true }), /붙여넣기/);
+  assert.match(conflict({ key: "t", ctrlKey: true }), /브라우저/);
+  assert.match(conflict({ key: "c" }), /커패시터/);
+  assert.equal(conflict({ key: "r" }), "");
+  assert.equal(conflict({ key: "B", shiftKey: true }), "");
+});
+
+test("two circuit tabs keep both edits and reject a key claimed since opening", async () => {
+  const storage = new Map();
+  const parts = Object.values(PARTS);
+  const first = partShortcuts(parts, await readShortcuts(storage));
+  const second = partShortcuts(parts, await readShortcuts(storage));
+  await writeShortcuts(storage, { id: tileId(second.byKey.get("R")), key: "B" }, parts);
+  const merged = await writeShortcuts(storage, { id: tileId(first.byKey.get("C")), key: "K" }, parts);
+  assert.deepEqual(merged.overrides, { resistor: "B", capacitor: "K" });
+  assert.deepEqual(await readShortcuts(storage), { resistor: "B", capacitor: "K" });
+  const result = await writeShortcuts(storage, { id: "diode", key: "B" }, parts);
+  assert.match(result.problem, /저항/);
+  assert.deepEqual(result.overrides, await readShortcuts(storage));
+  assert.deepEqual(result.overrides, { resistor: "B", capacitor: "K" });
+  await writeShortcuts(storage, { id: "resistor", key: "R" }, parts);
+  assert.deepEqual(await readShortcuts(storage), { capacitor: "K" });
+});
+
+test("plugin storage round trips only deviations and removes the key on reset", async () => {
+  const storage = new Map();
+  const parts = Object.values(PARTS);
+  for (const [id, key] of Object.entries({ dc: "V", resistor: "", label: "B" })) {
+    await writeShortcuts(storage, { id, key }, parts);
+  }
+  assert.deepEqual(await readShortcuts(storage), { resistor: "", label: "B" });
+  assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("B").type, "label");
+  await writeShortcuts(storage, null, parts);
+  assert.equal(storage.size, 0);
+  assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("R").type, "resistor");
 });
 
 test("R places a resistor and Shift+R rotates the selection", () => {
@@ -2823,6 +2884,37 @@ test("the sheet draws with the font the core measured", async () => {
   const { SCHEMATIC_FONT } = await import("./vendor/litzsim-schematic-sans/font.js");
   const font = readFileSync(path.join(import.meta.dirname, "../crates/litzsim-core/src/layout/text/litzsim-schematic-sans.woff2"));
   assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
+});
+
+test("time step limits omit missing or nonnumeric details in Korean", () => {
+  const error = { code: "invalidCircuit", reason: "timeStepLimitExceeded", message: "English detail" };
+  const grid = { applied_s: 1e-315, stopTime_s: 0.005 };
+  const plain = "필요한 스텝 수가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+  const withGrid = "적용 해석 간격 1e-315 s로 종료 시각 0.005 s까지 계산하면 " + plain;
+  const withCount = "필요한 스텝 수(약 5.000e+27)가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+  for (const [fields, expected] of [
+    [{}, plain], [{ actual: null }, plain], [{ actual: "bad" }, plain],
+    [{ actual: grid }, withGrid], [{ actual: { ...grid, steps: "bad" } }, withGrid],
+    [{ actual: { ...grid, steps: null } }, withGrid], [{ actual: { ...grid, steps: Infinity } }, withGrid],
+    [{ actual: { ...grid, applied_s: null, steps: 5e27 } }, withCount],
+    [{ actual: { ...grid, stopTime_s: "bad", steps: 5e27 } }, withCount],
+  ]) {
+    const text = runFailureText({ ...error, ...fields });
+    assert.equal(text, expected);
+    assert.equal(failureText({ ...error, ...fields }), text);
+    assert.equal(acMessage({ ...error, ...fields }), text);
+  }
+});
+
+test("periodic event limits keep Korean advice without numeric details", () => {
+  const error = { code: "invalidCircuit", reason: "periodicEventLimitExceeded", targetId: "PWM", message: "English detail" };
+  for (const fields of [{}, { actual: null }, { actual: { frequency_Hz: "bad", stopTime_s: 1 } }]) {
+    assert.equal(runFailureText({ ...error, ...fields }),
+      "PWM의 예상 사건 수가 10억 회를 넘습니다. 주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.");
+  }
+  assert.match(acMessage({ ...error, targetId: undefined }), /^예상 사건 수가 10억 회를 넘습니다/);
+  assert.equal(acMessage({ ...error, actual: { acSweep: true } }),
+    "PWM의 예상 사건 수가 10억 회를 넘습니다. 블록 주파수를 낮추거나 스윕 시작 주파수를 높이세요.");
 });
 
 test("run and sweep show the applied time grid in Korean", () => {
