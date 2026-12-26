@@ -1,5 +1,5 @@
 import { formatSI } from "./parts.js";
-import { parameterFields } from "./value-fields.js";
+import { numericTargets } from "./value-fields.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Recognize a single core literal. The resolved value always comes from layout.
@@ -15,12 +15,12 @@ export function canRestoreExtractionFocus(form, canvas) {
 export function extractionTargets(sheet, selected, common) {
   const ids = selected.filter(id => sheet.document.parts[id]?.type !== "label");
   const part = ids.length === 1 && sheet.document.parts[ids[0]];
-  const fields = common?.fields ?? (part && part.type !== "transferFunction"
-    ? parameterFields(part, sheet.layout.symbols.find(symbol => symbol.id === ids[0])) : []);
-  const values = fields.filter(field => field.scalar && !field.textExpression && !field.options && !field.match).map(field => {
+  const fields = common || (part && part.type !== "transferFunction")
+    ? numericTargets(part, sheet.layout.symbols.find(symbol => symbol.id === ids[0]), common?.fields) : [];
+  const values = fields.map(field => {
     const { name, label, unit } = field;
-    const sources = ids.map(id => ownEntry(sheet.document.parts[id].parameters, name));
-    const numbers = ids.map(id => ownEntry(ownEntry(sheet.layout.resolvedParameters, id), name));
+    const sources = ids.map(id => field.read(sheet.document.parts[id].parameters));
+    const numbers = ids.map(id => field.read(ownEntry(sheet.layout.resolvedParameters, id)));
     const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literalValue.test(source)))];
     const [value] = numbers;
     const different = numbers.some(number => number !== value);
