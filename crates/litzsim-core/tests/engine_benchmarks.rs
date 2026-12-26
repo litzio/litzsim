@@ -2294,6 +2294,7 @@ fn diode_edges(wave: &Waveform, id: &str, vf: f64) -> Vec<(f64, bool)> {
 
 fn series_rectifier() -> Value {
     let mut input = offset_rectifier(0.);
+    input["version"] = json!(35);
     input["parts"]["V"] = input["parts"]["S"].clone();
     input["parts"]["V"]["parameters"]["phase_deg"] = json!(90);
     input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(1);
@@ -2317,6 +2318,28 @@ fn sine_extrema_find_the_pulse_between_individual_crests() {
 }
 
 #[test]
+fn sine_extrema_keep_the_same_pulse_with_voltage_measurements() {
+    let input = series_rectifier();
+    let expected = diode_edges(&default_wave(BackwardEuler, &input), "D", 1.3);
+    assert_eq!(expected.len(), 2);
+    for kind in ["voltmeter", "voltageProbe", "voltageSensor"] {
+        let mut measured = input.clone();
+        let parameters = if kind == "voltageSensor" {
+            json!({"gain":1})
+        } else {
+            json!({})
+        };
+        measured["parts"]["M"] = json!({"type":kind,"parameters":parameters});
+        measured["nets"]["offset"] = json!(["V.p", "S.n", "M.p"]);
+        if kind != "voltageProbe" {
+            measured["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "M.n"]);
+        }
+        let actual = diode_edges(&default_wave(BackwardEuler, &measured), "D", 1.3);
+        assert_eq!(actual, expected, "{kind}");
+    }
+}
+
+#[test]
 fn sine_extrema_rejected_series_probes_preserve_storage_bits() {
     let mut input = series_rectifier();
     input["simulation"] = json!({"timeStep_s":0.0004,"stopTime_s":0.002});
@@ -2324,17 +2347,20 @@ fn sine_extrema_rejected_series_probes_preserve_storage_bits() {
     input["parts"]["C"] = half_wave_with_capacitor_history(0.)["parts"]["C"].clone();
     input["parts"]["C"]["parameters"]["initialVoltage_V"] = json!(1);
     input["nets"]["load"] = json!(["D.k", "R.p", "C.p"]);
-    input["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n"]);
-    // A non-loading tap suppresses only the composite probes.
+    input["parts"]["VM"] = json!({"type":"voltmeter","parameters":{}});
+    input["nets"]["offset"] = json!(["V.p", "S.n", "VM.p"]);
+    input["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n"]);
+    // A zero-current branch breaks the chain without loading the midpoint.
     let mut tapped = input.clone();
-    tapped["parts"]["VM"] = json!({"type":"voltmeter","parameters":{}});
-    tapped["nets"]["offset"] = json!(["V.p", "S.n", "VM.p"]);
-    tapped["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n"]);
+    tapped["parts"]["I"] = json!({"type":"dcCurrent","parameters":{"current_A":0}});
+    tapped["nets"]["offset"] = json!(["V.p", "S.n", "VM.p", "I.p"]);
+    tapped["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n", "I.n"]);
     for method in [BackwardEuler, Trapezoidal] {
         let bits = |circuit| {
             let wave = default_wave(method, circuit);
             assert!(diode_edges(&wave, "D", 3.).is_empty());
-            let columns = ["C_V", "C_A", "D_V", "D_A", "R_A"].map(|name| channel(&wave, name));
+            let columns =
+                ["C_V", "C_A", "D_V", "D_A", "R_A", "VM_V"].map(|name| channel(&wave, name));
             wave.rows()
                 .map(|r| (r[0].to_bits(), columns.map(|i| r[i].to_bits())))
                 .collect::<Vec<_>>()

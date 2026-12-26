@@ -62,11 +62,15 @@ impl Extrema {
 }
 
 // Walk maximal chains of directly connected sine sources. Ground and
-// every tap (including a meter or transformer secondary) end a chain.
+// every current path (including a transformer secondary) end a chain.
 // Start only at an outer terminal, so closed rings have no starting point.
 fn add_series_extrema(devices: &[Device], step: f64, sources: &mut Vec<(f64, f64)>) {
     let mut terminals = std::collections::BTreeMap::<usize, Vec<usize>>::new();
     for (i, d) in devices.iter().enumerate() {
+        // Voltmeters, node probes and voltage sensors draw no current.
+        if matches!(d.kind, Kind::Voltmeter) {
+            continue;
+        }
         for node in [d.p, d.n].into_iter().flatten() {
             terminals.entry(node).or_default().push(i);
         }
