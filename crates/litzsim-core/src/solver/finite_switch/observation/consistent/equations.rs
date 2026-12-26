@@ -446,6 +446,11 @@ impl System {
         }
         Ok(s)
     }
+    // Evaluate the original storage/source rate before loop elimination.
+    pub(in super::super) fn branch_rate(&self, branch: usize, x: &[f64]) -> f64 {
+        self.rate[branch].value(x)
+    }
+
     pub(in super::super) fn check_slope(&self, x: &[f64], slope: &[f64]) -> Result<(), Failure> {
         // Validate the tangent against the system actually factored.
         // Gauge rows constrain potential, not a redundant current balance.

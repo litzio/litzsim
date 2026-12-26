@@ -50,16 +50,36 @@ impl Pulse {
     // into a clipped window, without subtracting two nearly equal primitives.
     pub fn integrate(self, start: f64, end: f64) -> Integral {
         assert!(0. <= start && start <= end && end.is_finite());
-        let w = end - start;
-        let tau = self.tau();
-        let j = self.feed;
-        let a = (self.initial - j) * (-start / tau).exp();
+        let remaining = (self.initial - self.feed) * (-start / self.tau()).exp();
+        Integral::exponential(
+            self.feed,
+            remaining,
+            self.tau(),
+            SWITCH_ON_OHMS,
+            end - start,
+        )
+    }
+}
+
+impl Integral {
+    // i(t) = j + a exp(-t/tau) in a known single mode.
+    pub fn exponential(j: f64, a: f64, tau: f64, resistance: f64, w: f64) -> Self {
+        assert!(w >= 0. && tau > 0. && tau.is_finite());
         let excess = -a * tau * (-w / tau).exp_m1();
         let square = -0.5 * a * a * tau * (-2. * w / tau).exp_m1();
         let charge = j * w + excess;
-        let heat = SWITCH_ON_OHMS * (j * j * w + 2. * j * excess + square);
+        let heat = resistance * (j * j * w + 2. * j * excess + square);
         assert!(charge.is_finite() && heat.is_finite() && heat >= 0.);
         Integral { charge, heat }
+    }
+
+    // Only for a directly driven resistor on a known affine source segment.
+    pub fn affine(initial: f64, slope: f64, resistance: f64, w: f64) -> Self {
+        let mid = initial + slope * w / 2.;
+        Self {
+            charge: w * mid,
+            heat: resistance * w * (mid * mid + (slope * w).powi(2) / 12.),
+        }
     }
 }
 

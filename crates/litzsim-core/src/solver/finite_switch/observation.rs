@@ -205,6 +205,12 @@ pub(super) fn after(
         let time = events.time;
         // Close at the next accepted boundary, even when no row is saved.
         // A final transition never receives a fictitious interval.
+        // A source corner can end a window without changing a switch.
+        if let Some(edge) = t.transitions.last_mut()
+            && edge.boundary_width.is_none()
+        {
+            edge.boundary_width = Some(time - edge.time);
+        }
         if let Some((start, pulse)) = t.pending.take() {
             // Keep the actual horizon distinct from the short local test
             // window. The latter never claims the rest of a long step.
@@ -213,7 +219,7 @@ pub(super) fn after(
             let integral = pulse.integrate(0., width);
             if t.retain {
                 let edge = t.transitions.last_mut().unwrap();
-                edge.boundary_width = Some(horizon);
+                assert_eq!(edge.boundary_width, Some(horizon));
                 edge.integral = Some((width, integral));
             }
         }

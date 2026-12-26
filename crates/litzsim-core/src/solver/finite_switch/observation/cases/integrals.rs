@@ -151,3 +151,78 @@ fn a_ramp_corner_cannot_be_assumed_to_be_a_switch_event() {
     );
     assert!(edge.integral.is_none());
 }
+
+// Non-grounded return. Observe RI, whose current is fixed by the source
+// branch. Never use the homogeneous completion for a loop-current derivative.
+pub(super) fn transformer(edge: &Transition, ratio: f64) {
+    let s = edge.parallel.as_ref().unwrap();
+    let source = edge.branch("V");
+    let initial = -s.x[source];
+    let steady = 100. / (10.01 + 10. * ratio * ratio);
+    let tau = (initial - steady) / s.slope[source];
+    let w = edge.boundary_width.unwrap().min(10e-9);
+    let got = Integral::exponential(steady, initial - steady, tau, 10., w);
+
+    // Independent secondary-side Thevenin reduction. At t=0 both C
+    // voltages vanish. The secondary sees 10 ohms in parallel with
+    // 10.01/r² and the primary capacitance reflected by r².
+    let r2 = ratio * ratio;
+    let expected_tau = 1e-9 * (1. + r2) / (0.1 + r2 / 10.01);
+    near(tau, expected_tau, 1e-8 * expected_tau);
+    let dv = s.equations.branch_rate(edge.branch("CS"), &s.x);
+    near(
+        dv,
+        100. * ratio / (10.01 * 1e-9 * (1. + r2)),
+        1e-8 * dv.abs(),
+    );
+    let dt = w / 4096.;
+    let (mut q, mut heat) = (0., 0.);
+    for k in 0..4096 {
+        let t = (k as f64 + 0.5) * dt;
+        let secondary = 10. * ratio * steady * (1. - (-t / expected_tau).exp());
+        let i = (100. - ratio * secondary) / 10.01;
+        q += i * dt;
+        heat += 10. * i * i * dt;
+    }
+    eprintln!("RI ratio={ratio} w={w:e} tau={tau:e} {got:?} vs {q:e} {heat:e}");
+    check(got, q, heat);
+}
+
+// For this fixture only, the source is a direct piecewise-linear ramp.
+// Higher source derivatives vanish inside each segment. The capacitor
+// current follows C*V', while the series path has no free loop tangent.
+fn driven_segment(edge: &Transition) -> (Integral, f64) {
+    let s = edge.parallel.as_ref().unwrap();
+    let w = edge.boundary_width.unwrap();
+    assert!(s.modes[0].0);
+    let k = edge.branch("Q");
+    let path = Integral::affine(s.x[k], s.slope[k], 10. + SWITCH_ON_OHMS, w);
+    let rate = s.equations.branch_rate(edge.branch("V"), &s.x);
+    near(s.x[edge.branch("C")], 1e-4 * rate, 1e-9);
+    (path, w * s.x[edge.branch("C")])
+}
+
+pub(super) fn plateau(edge: &Transition, h: f64) {
+    let (got, capacitor_charge) = driven_segment(edge);
+    let w = edge.boundary_width.unwrap();
+    near(w, h.min(1e-6), 1e-17);
+    let q = 48. * w / 10.00001;
+    eprintln!("plateau h={h:e} w={w:e} {got:?} cap={capacitor_charge:e}");
+    check(got, q, 48. * q);
+    near(capacitor_charge, 0., 1e-18);
+}
+
+#[test]
+fn ramp_corner_clips_the_window_even_without_a_gate_edge() {
+    let mut circuit = review::driven(1e-6);
+    circuit["simulation"]["stopTime_s"] = json!(2e-6);
+    circuit["parts"]["U"]["parameters"]["finalValue"] = json!(0.005);
+    let (_, events) = run(circuit);
+    let start = &events[0];
+    let (got, capacitor_charge) = driven_segment(start);
+    near(start.boundary_width.unwrap(), 0.5e-6, 1e-18);
+    assert!(!events.iter().any(|e| same_clock_time(e.time, 0.5e-6)));
+    let q = 0.005 * 0.5e-6 / (2. * 10.00001);
+    check(got, q, 0.005_f64.powi(2) * 0.5e-6 / (3. * 10.00001));
+    near(capacitor_charge, 1e-4 * 0.005, 1e-18);
+}
