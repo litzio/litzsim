@@ -1059,6 +1059,8 @@ impl Block<'_> {
 
     /// Commit the left proposal once. Only a changed direct input can
     /// replace its output, even when the PI refused the increment.
+    #[cold]
+    #[inline(never)]
     fn publish(&mut self, left: &Control<'_>, index: usize, u: f64) -> f64 {
         self.take_evaluated_state(&left.blocks[index]);
         if u == left.values[self.inputs[0]] {
@@ -3207,6 +3209,9 @@ impl<'a> Control<'a> {
         self.refresh_ticks();
     }
 
+    // Keep the evaluation mode visible at each call site. Trial and sample
+    // passes never publish a proposal. Keep the rare commits out of line.
+    #[inline(always)]
     fn evaluate(
         &mut self,
         time: f64,
@@ -4043,6 +4048,8 @@ fn feedback_value(
 
 /// Prediction and simultaneous correction are complete. Keep the cut
 /// outputs fixed while the new commands propagate in direct-path order.
+#[cold]
+#[inline(never)]
 fn publish_feedback<'a>(
     members: &mut [FeedbackBlock],
     blocks: &mut [Block<'a>],
