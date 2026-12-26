@@ -1157,10 +1157,23 @@ impl<'a> Control<'a> {
         connections: &crate::circuit::Connections<'a>,
         signal_probes: &BTreeMap<&'a str, &'a str>,
     ) -> Result<Option<Self>, Error> {
-        Self::compile_for_run(document, connections, signal_probes, None)
+        Self::compile_graph(document, connections, signal_probes, None)
     }
 
     pub(super) fn compile_for_run(
+        document: &'a Document,
+        connections: &crate::circuit::Connections<'a>,
+        signal_probes: &BTreeMap<&'a str, &'a str>,
+        request: Option<AcInjection<'_>>,
+    ) -> Result<Option<Self>, Error> {
+        let control = Self::compile_graph(document, connections, signal_probes, request)?;
+        if let Some(graph) = &control {
+            graph.validate_periodic_events(document, request.is_some())?;
+        }
+        Ok(control)
+    }
+
+    fn compile_graph(
         document: &'a Document,
         connections: &crate::circuit::Connections<'a>,
         signal_probes: &BTreeMap<&'a str, &'a str>,
@@ -2039,41 +2052,62 @@ impl<'a> Control<'a> {
             digital_nots,
             scheduled_logic,
         };
-        control.validate_periodic_events(document)?;
         control.refresh_ticks();
         Ok(Some(control))
     }
 
-    fn validate_periodic_events(&self, document: &Document) -> Result<(), Error> {
+    fn validate_periodic_events(&self, document: &Document, ac_sweep: bool) -> Result<(), Error> {
+        const LIMIT: f64 = 1_000_000_000.0;
+        fn display(value: f64) -> String {
+            if !value.is_finite() {
+                return "above f64 range".into();
+            }
+            if (1e-4..1e12).contains(&value) {
+                return value.to_string();
+            }
+            let scientific = format!("{value:.11e}");
+            let (digits, exponent) = scientific.split_once('e').expect("scientific notation");
+            format!(
+                "{}e{exponent}",
+                digits.trim_end_matches('0').trim_end_matches('.')
+            )
+        }
         let stop = document.stop_time_s();
         let check = |id: &str, key: &str, frequency: f64| {
             let count = frequency * stop;
-            if count <= 1_000_000_000.0 {
+            if count <= LIMIT {
                 return Ok(());
             }
+            let advice = if ac_sweep {
+                "Lower the block frequency or raise the minimum sweep frequency."
+            } else {
+                "Lower the frequency. If you set the stop time, you can also shorten it."
+            };
             let message = format!(
-                "{id}의 주파수 {frequency:e} Hz와 종료 시각 {stop:e} s로 계산한 예상 사건 수는 {count:e}회로 10억 회를 넘습니다. 주파수를 낮추거나 종료 시각을 줄이세요."
+                "{id}: estimated periodic events ({}) exceed the limit of {LIMIT} at {} Hz and stop time {} s. {advice}",
+                display(count),
+                display(frequency),
+                display(stop)
             );
-            Err(match key {
+            let mut error = match key {
                 "soc" | "sampleClock" => Error::field_domain(id, key, "frequency_Hz", message),
                 _ => Error::parameter_domain(id, key, message),
-            })
+            };
+            error.actual = Some(serde_json::json!({
+                "frequency_Hz": frequency, "stopTime_s": stop, "events": count, "acSweep": ac_sweep
+            }));
+            error.expected = Some(LIMIT.into());
+            Err(error.with_reason("periodicEventLimitExceeded"))
         };
         // Count cycles per origin. Inherited clocks and PWM followers share
         // their source's frequency. Several edges can fall in one cycle.
         for (id, part) in document.control_parts() {
             let kind = part.kind();
             match kind {
-                PartKind::Pwm
-                | PartKind::DutyPwm
-                | PartKind::DigitalPwm
-                | PartKind::PhaseShiftPwm => {
-                    // The command can change every cycle.
-                    let key = if kind == PartKind::PhaseShiftPwm {
-                        "maxFrequency_Hz"
-                    } else {
-                        "frequency_Hz"
-                    };
+                // A phase-shift PWM receives a live frequency command. Its
+                // configured maximum does not tell us the number of cycles.
+                PartKind::Pwm | PartKind::DutyPwm | PartKind::DigitalPwm => {
+                    let key = "frequency_Hz";
                     check(
                         id,
                         key,

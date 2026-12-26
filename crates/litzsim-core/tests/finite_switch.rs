@@ -20,7 +20,9 @@ fn periodic_event_limit_checks_resolved_grid_before_the_first_step() {
         .unwrap();
     assert_eq!(error.code, "invalidCircuit");
     assert_eq!(error.target_id.as_deref(), Some("X1/Grid"));
-    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(error.reason, Some("periodicEventLimitExceeded"));
+    assert_eq!(error.actual.as_ref().unwrap()["events"], 4e24);
+    assert_eq!(error.expected, Some(json!(1e9)));
     assert_eq!(
         error.path.as_deref(),
         Some("/parts/X1~1Grid/parameters/frequency_Hz")
@@ -29,7 +31,7 @@ fn periodic_event_limit_checks_resolved_grid_before_the_first_step() {
         "1e30",
         "4e-6",
         "4e24",
-        "주파수를 낮추거나 종료 시각을 줄이세요",
+        "Lower the frequency. If you set the stop time, you can also shorten it.",
     ] {
         assert!(error.message.contains(detail), "{}", error.message);
     }
@@ -39,7 +41,6 @@ fn periodic_event_limit_checks_resolved_grid_before_the_first_step() {
 
 #[test]
 fn periodic_event_limit_is_inclusive_and_per_clock() {
-    use litzsim_core::solver::integration_step;
     use serde_json::{Value, json};
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/control-signals.litzsim")).unwrap();
@@ -49,12 +50,12 @@ fn periodic_event_limit_is_inclusive_and_per_clock() {
             input["parts"][id]["parameters"]["sampleClock"]["frequency_Hz"] = json!(frequency);
         }
         let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-        let result = integration_step(&doc);
+        let error = simulate(&doc, || true).err().unwrap();
         if frequency <= 1_000_000_000 {
-            result.unwrap();
+            assert_eq!(error.code, "simulationCanceled");
         } else {
             assert_eq!(
-                result.unwrap_err().path.as_deref(),
+                error.path.as_deref(),
                 Some("/parts/RAMP1/parameters/sampleClock/frequency_Hz")
             );
         }
@@ -63,7 +64,6 @@ fn periodic_event_limit_is_inclusive_and_per_clock() {
 
 #[test]
 fn periodic_event_limit_covers_pwm_carrier_and_sampler_origins() {
-    use litzsim_core::solver::integration_step;
     use serde_json::{Value, json};
     for (source, id, key) in [
         (
@@ -80,11 +80,6 @@ fn periodic_event_limit_covers_pwm_carrier_and_sampler_origins() {
             include_str!("../../../examples/digital-pwm-buck.litzsim"),
             "DPWM1",
             "frequency_Hz",
-        ),
-        (
-            include_str!("../../../examples/clllc-current-loop.litzsim"),
-            "PWM",
-            "maxFrequency_Hz",
         ),
         (
             include_str!("../../../examples/buck-voltage-loop.litzsim"),
@@ -104,13 +99,56 @@ fn periodic_event_limit_covers_pwm_carrier_and_sampler_origins() {
             input["simulation"]["stopTime_s"] = json!(1e6);
         }
         let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-        let error = integration_step(&doc).unwrap_err();
+        let error = simulate(&doc, || panic!("entered time loop"))
+            .err()
+            .unwrap();
         assert_eq!(
             error.path,
             Some(format!("/parts/{id}/parameters/{key}")),
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn phase_shift_frequency_ceiling_does_not_predict_cycles() {
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    input["variables"]["fmax"] = json!(1e12);
+    input["parts"]["PWM"]["parameters"]["deadTime_s"] = json!(0);
+    assert_eq!(
+        run_value(&input).rows().last().unwrap()[0],
+        input["simulation"]["stopTime_s"].as_f64().unwrap()
+    );
+}
+
+#[test]
+fn periodic_event_limit_distinguishes_observer_corners_from_unused_phase() {
+    use serde_json::{Value, json};
+    let mut input = json!({
+        "version":33,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":4e-6},
+        "parts":{
+            "V":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1e30},"record":{"voltage":true}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "G":{"type":"ground","parameters":{}}
+        },
+        "nets":{"hi":["V.p","R.p"],"ref":["G.ref","V.n","R.n"]}
+    });
+    for mode in ["off", "zeroToTwoPi"] {
+        input["parts"]["V"]["parameters"]["thetaOutput"] = json!(mode);
+        assert_eq!(run_value(&input).rows().last().unwrap()[0], 4e-6);
+    }
+    let mut observed: Value =
+        serde_json::from_str(include_str!("../../../examples/control-signals.litzsim")).unwrap();
+    observed["parts"]["C"] = json!({"type":"carrier","parameters":{"frequency_Hz":1e30,"amplitude_pp":1,"phase_deg":0,"waveform":1,"offset":0}});
+    let doc = Document::from_bytes(&serde_json::to_vec(&observed).unwrap()).unwrap();
+    let error = simulate(&doc, || panic!("entered time loop"))
+        .err()
+        .unwrap();
+    assert_eq!(error.target_id.as_deref(), Some("C"));
+    assert_eq!(error.reason, Some("periodicEventLimitExceeded"));
+    assert!(error.message.contains("1.5e30"));
 }
 
 #[test]
