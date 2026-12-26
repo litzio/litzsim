@@ -737,27 +737,27 @@ impl Document {
     /// joined through a port keeps the outer net ID. Apply part states to
     /// the expanded graph before handing it to the solver.
     pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
-        self.expanded(Expansion::Run, &mut BTreeMap::new())
+        self.expanded(Expansion::Run, &mut ClockInputs::default())
     }
 
     /// Every drawn part, active or not, even while wiring is incomplete.
     pub(crate) fn flatten_for_layout(&self) -> Result<Cow<'_, Self>, Error> {
-        self.expanded(Expansion::Drawing, &mut BTreeMap::new())
+        self.expanded(Expansion::Drawing, &mut ClockInputs::default())
     }
 
     /// The parts and connections `flatten` would run. Clock hints read them while
     /// wiring is incomplete, so a missing driver stays an open input.
-    pub(crate) fn flatten_for_clocks<'a>(
+    pub(super) fn flatten_for_clocks<'a>(
         &'a self,
-        ports: &mut OpenSignalInputs,
+        inputs: &mut ClockInputs,
     ) -> Result<Cow<'a, Self>, Error> {
-        self.expanded(Expansion::Clocks, ports)
+        self.expanded(Expansion::Clocks, inputs)
     }
 
     fn expanded<'a>(
         &'a self,
         expansion: Expansion,
-        ports: &mut OpenSignalInputs,
+        inputs: &mut ClockInputs,
     ) -> Result<Cow<'a, Self>, Error> {
         let numeric = self.numeric();
         let scoped = numeric.0.scope.is_some();
@@ -775,8 +775,8 @@ impl Document {
         };
         let mut open_inputs = expand(&mut circuit, &definitions, "", expansion)?;
         if expansion != Expansion::Drawing {
-            let refuse = expansion == Expansion::Run;
-            super::part_state::apply(&mut circuit, &mut open_inputs, refuse)?;
+            let inactive = (expansion == Expansion::Clocks).then_some(&mut inputs.inactive);
+            super::part_state::apply(&mut circuit, &mut open_inputs, inactive)?;
         }
         if expansion == Expansion::Run {
             // A block's values can differ from its definition's defaults, so
@@ -793,7 +793,7 @@ impl Document {
             let connections = circuit.connections();
             for (net, pin) in open_inputs {
                 if let Some(net) = connections.resolved_id(&net) {
-                    ports.entry(net.to_owned()).or_insert(pin);
+                    inputs.ports.entry(net.to_owned()).or_insert(pin);
                 }
             }
         }
@@ -1033,6 +1033,13 @@ pub struct InstanceInfo<'a> {
 
 /// A drawn net and the full path of one open signal port it includes.
 type OpenSignalInputs = BTreeMap<String, String>;
+
+/// Open ports and inactive signal drivers keyed by resolved net.
+#[derive(Default)]
+pub(super) struct ClockInputs {
+    pub ports: OpenSignalInputs,
+    pub inactive: BTreeMap<String, (String, bool)>,
+}
 
 /// How far blocks and part states are resolved.
 #[derive(Clone, Copy, PartialEq, Eq)]
