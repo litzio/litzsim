@@ -18,9 +18,23 @@ const SWITCH_OFF_OHMS: f64 = 10e6;
 const ROOT_STEP_FRACTION: f64 = 1e-3;
 
 fn run(input: &Value) -> Waveform {
+    checked_run(input, None)
+}
+
+fn checked_run(input: &Value, coarse_source: Option<&str>) -> Waveform {
     let document = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&document, |_| false).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    if let Some(id) = coarse_source {
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].code, "coarseTimeStep");
+        assert_eq!(
+            warnings[0].basis,
+            Some(litzsim_core::solver::StepBasis::Source)
+        );
+        assert_eq!(warnings[0].part_ids, [id]);
+    } else {
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
     assert_eq!(wave.rows().next_back().unwrap()[0], document.stop_time_s());
     wave
 }
@@ -271,7 +285,7 @@ fn offset_sine_switches_every_period_at_large_times() {
         let mut input = with_step(offset_rectifier(0.5), step);
         input["simulation"]["stopTime_s"] = json!((f64::from(cycle) + 0.70) / 1000.);
         let started = std::time::Instant::now();
-        let wave = run(&input);
+        let wave = checked_run(&input, Some("S"));
         let elapsed = started.elapsed();
         let expected: Vec<_> = (0..=cycle)
             .flat_map(|k| {
@@ -501,7 +515,7 @@ fn cancelling_feeds_open_on_the_rising_diode() {
     for id in ["D1", "D2"] {
         input["parts"][id]["record"] = json!({"current":true,"voltage":true});
     }
-    let wave = run(&input);
+    let wave = checked_run(&input, Some("VS"));
     let edge = 1.1e-6;
     // The finite-resistance take-over follows the edge (rule 2-가).
     let limit = 2. * 1e-6 * ROOT_STEP_FRACTION;

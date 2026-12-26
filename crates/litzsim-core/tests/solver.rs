@@ -102,6 +102,82 @@ fn step_guidance_ignores_body_diode_forward_voltages() {
 }
 
 #[test]
+fn source_period_uses_resolved_values_and_only_connected_junctions() {
+    use litzsim_core::solver::{StepBasis, step_guidance, warnings};
+    let mut c: Value =
+        serde_json::from_str(include_str!("../../../examples/half-wave.litzsim")).unwrap();
+    c["variables"] = json!({"f": 25, "dt": 400e-6});
+    c["parts"]["S"]["parameters"]["frequency_Hz"] = json!("2*f");
+    c["simulation"]["timeStep_s"] = json!("dt");
+    for (h, expected) in [(399.999e-6, false), (400e-6, true), (400.001e-6, true)] {
+        c["variables"]["dt"] = json!(h);
+        assert_eq!(!warnings(&document(&c)).is_empty(), expected);
+    }
+    let g = step_guidance(&document(&c)).unwrap();
+    assert_eq!(g.basis, StepBasis::Source);
+    assert_eq!(g.apply_step_s, Some(200e-6));
+    c["variables"]["dt"] = json!(200e-6);
+    assert!(warnings(&document(&c)).is_empty());
+    c["variables"]["f"] = json!(50000);
+    c["variables"]["dt"] = json!(200e-9);
+    assert_eq!(
+        step_guidance(&document(&c)).unwrap().recommended_step_s,
+        100e-9
+    );
+    c["variables"]["dt"] = json!(0.001);
+    for hz in [0.0, 1e-12] {
+        c["parts"]["S"]["parameters"]["frequency_Hz"] = json!(hz);
+        assert!(warnings(&document(&c)).is_empty());
+    }
+    c["parts"]["S"] = json!({"type":"dc","parameters":{"voltage_V":1}});
+    assert!(warnings(&document(&c)).is_empty());
+    c["parts"]["T"] = json!({"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":1}});
+    c["layout"]["T"] = json!({"x":-6,"y":5});
+    c["nets"]["mid"] = json!(["T.p", "S.n"]);
+    c["nets"]["gnd"] = json!(["G.ref", "T.n", "R.n", "C.n"]);
+    c["parts"]["S"] = c["parts"]["T"].clone();
+    assert_eq!(step_guidance(&document(&c)).unwrap().part_ids, ["S", "T"]);
+    c["parts"]["S"]["parameters"]["frequency_Hz"] = json!(50);
+    assert_eq!(step_guidance(&document(&c)).unwrap().part_ids, ["T"]);
+    c["nets"]["gnd"].as_array_mut().unwrap().push(json!("S.n"));
+    c["nets"]["mid"] = json!(["T.p", "R2.p"]);
+    c["nets"]["gnd"].as_array_mut().unwrap().push(json!("R2.n"));
+    c["parts"]["R2"] = c["parts"]["R"].clone();
+    c["layout"]["R2"] = json!({"x":-9,"y":5});
+    assert_eq!(step_guidance(&document(&c)).unwrap().part_ids, ["S"]);
+    c["parts"]["D"] = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+    c["nets"]["source"] = json!(["S.p", "D.p"]);
+    c["nets"]["load"] = json!(["D.n", "C.p", "R.p"]);
+    assert!(warnings(&document(&c)).is_empty());
+}
+
+#[test]
+fn source_period_shares_one_limit_with_switching() {
+    use litzsim_core::solver::{StepBasis, warnings};
+    let mut c: Value = serde_json::from_str(BUCK).unwrap();
+    // Only the NMOS body diode remains. Both periods trigger at 8 µs.
+    c["parts"].as_object_mut().unwrap().remove("D1");
+    c["layout"].as_object_mut().unwrap().remove("D1");
+    for pins in c["nets"].as_object_mut().unwrap().values_mut() {
+        pins.as_array_mut()
+            .unwrap()
+            .retain(|p| p != "D1.a" && p != "D1.k");
+    }
+    c["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(20000);
+    c["simulation"]["timeStep_s"] = json!(8e-6);
+    for (hz, basis) in [
+        (3000, StepBasis::Switching),
+        (4000, StepBasis::Switching),
+        (7000, StepBasis::Source),
+    ] {
+        c["parts"]["V1"] = json!({"type":"sine","parameters":{"frequency_Hz":hz,"amplitude_V":5}});
+        let w = warnings(&document(&c));
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].basis, Some(basis));
+    }
+}
+
+#[test]
 fn coarse_step_distinguishes_resonance_threshold_from_recommendation() {
     use litzsim_core::solver::{StepBasis, step_guidance, warnings};
     let mut rlc: Value = serde_json::from_str(RLC).unwrap();

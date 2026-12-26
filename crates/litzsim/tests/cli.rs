@@ -1553,6 +1553,48 @@ fn batch_branches_keep_the_chatter_warning_of_their_common_interval() {
 }
 
 #[test]
+fn source_period_warning_matches_inspection_and_background_run() {
+    let folder = TestDirectory::new("source-period");
+    let file = "rectifier.litzsim";
+    let mut c: Value =
+        serde_json::from_str(include_str!("../../../examples/half-wave.litzsim")).unwrap();
+    c["parts"]["C"]["parameters"]["esr_ohm"] = json!(0);
+    c["simulation"] =
+        json!({"timeStep_s":0.02,"stopTime_s":0.02,"integrationMethod":"backwardEuler"});
+    std::fs::write(folder.0.join(file), c.to_string()).unwrap();
+    let run = folder.run(&["run", file, "coarse.litzwave"], true);
+    let start = folder.run(&["start", file], true);
+    let status = terminal(
+        &folder,
+        start["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
+    assert_eq!(run["warnings"], status["warnings"]);
+    let w = &run["warnings"][0];
+    assert_eq!(w["code"], "coarseTimeStep");
+    assert_eq!(w["basis"], "source");
+    assert_eq!(w["partIds"], json!(["S"]));
+    assert_eq!(w["recommendedStep_s"], 200e-6);
+    let inspect = folder.run(&["inspect", file, "--json", "--only", "stepGuidance"], true);
+    let g = &inspect["stepGuidance"];
+    for key in [
+        "basis",
+        "partIds",
+        "frequency_Hz",
+        "recommendedStep_s",
+        "timeStep_s",
+    ] {
+        assert_eq!(w[key], g[key]);
+    }
+    c["simulation"]["timeStep_s"] = g["applyStep_s"].clone();
+    std::fs::write(folder.0.join(file), c.to_string()).unwrap();
+    assert_eq!(
+        folder.run(&["run", file, "fine.litzwave"], true)["warnings"],
+        json!([])
+    );
+}
+
+#[test]
 fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";
