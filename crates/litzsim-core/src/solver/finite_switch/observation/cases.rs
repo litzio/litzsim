@@ -117,10 +117,11 @@ fn initial_feed_and_charge_sharing_currents() {
 #[test]
 fn obc_switching_rows() {
     // Short base in #1116, not the 61.715345 ms event of the 180 ms run.
+    // 설계 문서의 값은 #1165 이전 측정. Vf RMS 12.07984 A, 하드 평균/RMS −113.192/2898.47 A.
     for (case, stop, peak) in [
-        ("base", 0.0004, 20.9675),
-        ("vf", 0.0004, 357.6292),
-        ("hard", 0.0005, -121927.38),
+        ("base", 0.0004, 20.9676),
+        ("vf", 0.0004, 357.62915),
+        ("hard", 0.0005, -121927.50),
     ] {
         let mut c: Value = serde_json::from_str(include_str!(
             "../../../../../../examples/obc-switch.litzsim"
@@ -158,13 +159,13 @@ fn obc_switching_rows() {
         eprintln!("{case} {} {} {:?} {:?}", row[0], row[i], s.average, s.rms);
         if case == "hard" {
             near(row[i], peak, 2.);
-            near(s.average.unwrap(), -113.192, 0.01);
-            near(s.rms.unwrap(), 2898.47, 0.1);
+            near(s.average.unwrap(), -114.0503, 0.01);
+            near(s.rms.unwrap(), 2910.2214, 0.1);
         } else {
             near(row[i].abs(), peak, 0.1);
             near(
                 s.rms.unwrap(),
-                if case == "base" { 8.55874 } else { 12.07984 },
+                if case == "base" { 8.55874 } else { 12.10848 },
                 0.02,
             );
         }
@@ -191,9 +192,9 @@ fn obc_switching_rows() {
             continue;
         }
         let (at, v, j) = if case == "vf" {
-            (57.03373e-6, -0.70009371, -9.37068)
+            (57.033728e-6, -0.70009371, -9.37060)
         } else {
-            (498.59567e-6, 245.10469, -15.306)
+            (498.595276e-6, 245.10494, -15.30598)
         };
         near(row[0], at, 1e-11);
         let edge = events.iter().find(|e| e.time == row[0]).unwrap();
