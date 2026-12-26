@@ -906,8 +906,12 @@ export function chatteringParts(run) {
   return (run?.warnings ?? []).filter(warning => warning.code === "comparatorChatter").flatMap(warning => warning.partIds);
 }
 
+function warningTargets(parts) {
+  return parts.length ? `: ${parts.join(", ")}` : "";
+}
+
 function chatterText(parts) {
-  return `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.`;
+  return `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다${warningTargets(parts)}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.`;
 }
 
 /** One card per run. A comparator found later replaces the card under a new ID, so it shows again. */
@@ -917,12 +921,14 @@ function chatterNotice(run) {
   return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning", message: chatterText(parts) };
 }
 
-export function sweepWarningText(warning) {
-  if (warning.code === "comparatorChatter") return chatterText(warning.partIds);
-  const text = warning.code === "coarseTimeStep" && warning.recommendedStep_s != null
-    ? `${warning.basis === "resonance" ? "공진" : "스위칭"} · ${stepLimitText(warning.recommendedStep_s)} 이하`
-    : warning.message;
-  return [...warning.partIds, text].join(" · ");
+export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+  if (code === "comparatorChatter") return chatterText(partIds);
+  if (code === "coarseTimeStep") {
+    const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
+    const action = recommendedStep_s == null ? "해석 간격을 줄이세요." : `${stepLimitText(recommendedStep_s)} 이하로 줄이세요.`;
+    return `해석 간격이 ${period}에 비해 깁니다${warningTargets(partIds)}. ${action}`;
+  }
+  return [...partIds, message].join(" · ");
 }
 
 /** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */

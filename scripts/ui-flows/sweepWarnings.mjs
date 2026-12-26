@@ -24,7 +24,8 @@ export async function run(page, work, log, expect, evidence) {
     const { panel, table, cell } = await runResistanceSweep(page, circuit, expect, values, "0",
       name === "mixed" ? "1개 실패" : "스윕 완료");
     const count = name === "coarse" ? 2 : 1;
-    const detail = panel.getByText(name === "chatter" ? /5,000번 이상 전환해 .*: CMP\./ : /PWM · 스위칭 · 500 ns 이하/);
+    const detail = panel.getByText(name === "chatter" ? /5,000번 이상 전환해 .*: CMP\./
+      : "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 500 ns 이하로 줄이세요.");
     log(await table.innerText());
     for (const [wide, dark] of [[false, false], [true, false], [true, true], [false, true]]) {
       if (wide && !dark) await button(panel, "넓게 보기").click();
