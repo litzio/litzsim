@@ -1294,22 +1294,23 @@ fn comparator_edges<'a>(
     candidates: &mut Vec<ComparatorCandidate>,
     solved_at: &mut Option<u64>,
 ) -> Result<f64, Error> {
-    let mut differences_at = |at, x: &[f64], differences: &mut [f64], refine: Option<usize>| {
-        trial.reset_trial(control);
-        trial.trial_differences(
-            at,
-            at - start_control,
-            read_for_devices(devices, x),
-            differences,
-        )?;
-        // Only refine a confirmed crossing. The relative tie band is for
-        // deciding levels, and can be wider than the time tolerance.
-        if let Some(i) = refine {
-            differences[i] = trial.raw_difference(control.comparator_outputs()[i]);
-        }
-        Ok::<_, Error>(())
-    };
-    differences_at(end, &rows.x, differences, None)?;
+    let differences_at =
+        |trial: &mut Control<'a>, at, x: &[f64], differences: &mut [f64], refine: Option<usize>| {
+            trial.reset_trial(control);
+            trial.trial_differences(
+                at,
+                at - start_control,
+                read_for_devices(devices, x),
+                differences,
+            )?;
+            // Only refine a confirmed crossing. The relative tie band is for
+            // deciding levels, and can be wider than the time tolerance.
+            if let Some(i) = refine {
+                differences[i] = trial.raw_difference(control.comparator_outputs()[i]);
+            }
+            Ok::<_, Error>(())
+        };
+    differences_at(trial, end, &rows.x, differences, None)?;
     let mut first = end;
     // Root probes write scratch differences. Read the candidate set from
     // the common endpoint before starting any root probe.
@@ -1322,13 +1323,13 @@ fn comparator_edges<'a>(
         .filter(|(_, (output, _))| control.drives_power(**output) == power)
     {
         let high = control.gate_high("comparator", output, start)?;
-        let probes = control.extrema(index, start, end);
+        let probes = trial.extrema(index, start, end);
         if probes[0] < end || difference != 0. && (difference > 0.) != high {
             candidates.push((index, output, high, difference, 0., probes));
         }
     }
     if !candidates.is_empty() {
-        differences_at(start, left, differences, None)?;
+        differences_at(trial, start, left, differences, None)?;
         for (index, _, _, _, before, _) in &mut *candidates {
             *before = differences[*index];
         }
@@ -1346,16 +1347,25 @@ fn comparator_edges<'a>(
         let sign = if high { 1. } else { -1. };
         // Split only the search. A probe neither advances the circuit nor
         // clocks the controller. Keep the first strict departure.
+        let mut lower = start;
+        let mut initial = sign * before;
         let mut limit = end;
         let mut margin = sign * after;
         for at in probes {
             if at < end {
-                differences_at(at, left, differences, None)?;
+                differences_at(trial, at, left, differences, None)?;
                 let value = sign * differences[index];
                 if value < 0. {
                     limit = at;
                     margin = value;
                     break;
+                }
+                // A tie at the grid boundary may already have switched the
+                // output before the raw zero. Start at the last confirmed
+                // interior level so we cannot rediscover that old crossing.
+                if value > 0. {
+                    lower = at;
+                    initial = value;
                 }
             }
         }
@@ -1372,10 +1382,16 @@ fn comparator_edges<'a>(
                     solved_at,
                 )?;
             }
-            differences_at(at, &rows.x, differences, (probes[0] < end).then_some(index))?;
+            differences_at(
+                trial,
+                at,
+                &rows.x,
+                differences,
+                (probes[0] < end && initial > 0.).then_some(index),
+            )?;
             Ok(sign * differences[index])
         };
-        let (hi, after) = bracket_root(start, limit, sign * before, margin, width, false, search)?;
+        let (hi, after) = bracket_root(lower, limit, initial, margin, width, false, search)?;
         save_comparator_edge(
             &mut first,
             crossings,

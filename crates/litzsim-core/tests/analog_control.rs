@@ -2270,6 +2270,26 @@ fn product_crosses_comparator_threshold_twice_inside_one_step() {
         Some("Q_A"),
         [(22.5e-6, 1.), (27.5e-6, 0.)],
     );
+    // x(1-x) - (0.1155 + 0.32x) = -(x-0.33)(x-0.35).
+    let mut moving = product_case();
+    moving["parts"]["Threshold"]["parameters"]["value"] = json!(0.1155);
+    moving["parts"]["Shift"] =
+        json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    moving["parts"]["Slope"] = json!({"type":"gain","parameters":{"gain":0.32}});
+    moving["nets"]["x"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Slope.in"));
+    moving["nets"]["threshold"] = json!(["Threshold.out", "Shift.in1"]);
+    moving["nets"]["rise"] = json!(["Slope.out", "Shift.in2"]);
+    moving["nets"]["moving"] = json!(["Shift.out", "Cmp.minus"]);
+    super::pulse_edges(
+        moving,
+        "Cmp_out",
+        [1e-6, 10e-6],
+        Some("Q_A"),
+        [(16.5e-6, 1.), (17.5e-6, 0.)],
+    );
 }
 
 #[test]

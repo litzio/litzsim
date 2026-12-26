@@ -127,7 +127,7 @@ fn balanced_cosines_produce_dc_in_both_alignments_and_round_trip_without_zero() 
 
 #[test]
 fn comparator_finds_two_crossings_on_the_secondary_park_output() {
-    let value = json!({
+    let mut value = json!({
         "version": 19, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {
@@ -143,11 +143,24 @@ fn comparator_finds_two_crossings_on_the_secondary_park_output() {
         }
     });
     super::pulse_edges(
-        value,
+        value.clone(),
         "CMP_out",
         [0.01, 1.],
         None,
         [(1. / 6., 1.), (5. / 6., 0.)],
+    );
+    // q = cos(2πt) + sin(2πt) = √2 cos(2πt − π/4).
+    value["parts"]["A"] = constant(1.);
+    value["parts"]["B"] = constant(1.);
+    value["parts"]["REF"] = constant(1.5_f64.sqrt());
+    value["parts"]["THETA"]["parameters"] =
+        json!({"startTime_s":0,"slope_per_s":-TAU,"finalValue":-10});
+    super::pulse_edges(
+        value,
+        "CMP_out",
+        [0.01, 1.],
+        None,
+        [(1. / 24., 1.), (5. / 24., 0.)],
     );
 }
 

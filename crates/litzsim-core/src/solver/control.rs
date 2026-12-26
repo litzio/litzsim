@@ -937,6 +937,7 @@ struct Sampler {
 /// start without one.
 #[derive(Default)]
 struct Scratch<'a> {
+    lines: Vec<Option<extrema::Line>>,
     control: Option<Box<Control<'a>>>,
     time: Option<(f64, f64)>,
 }

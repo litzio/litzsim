@@ -33,18 +33,20 @@ pub(super) fn path(blocks: &[Block], order: &[usize], path: &[usize]) -> Vec<usi
 }
 
 #[derive(Clone, Copy)]
-struct Line {
+pub(super) struct Line {
     base: f64,
     delta: f64,
 }
 
 impl Control<'_> {
-    pub(in crate::solver) fn extrema(&self, index: usize, start: f64, end: f64) -> [f64; 2] {
+    pub(in crate::solver) fn extrema(&mut self, index: usize, start: f64, end: f64) -> [f64; 2] {
         let path = &self.extrema_paths[index];
         if path.is_empty() {
             return [end; 2];
         }
-        let mut lines = vec![None; self.blocks.len()];
+        // Each path overwrites its inputs in evaluation order.
+        let lines = &mut self.scratch.lines;
+        lines.resize(self.blocks.len(), None);
         for &i in path {
             let block = &self.blocks[i];
             let input = |j: usize| lines[block.inputs[j]];
@@ -83,7 +85,7 @@ impl Control<'_> {
             _ => return [end; 2],
         };
         let mut times = [end; 2];
-        if let Some(points) = turns(&self.blocks[curve], &lines, reference.delta) {
+        if let Some(points) = turns(&self.blocks[curve], lines, reference.delta) {
             for (at, u) in times.iter_mut().zip(points) {
                 if u > 0. && u < 1. {
                     let time = start + (end - start) * u;
