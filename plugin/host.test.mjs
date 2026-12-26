@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { bodeRange, crossingStatus, acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
@@ -1253,4 +1253,20 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
   await assert.rejects(finalReply(host, "ping"), /stopping|unavailable/);
   assert.equal(children.length, 3);
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
+});
+
+test("Bode axes ignore held points without losing measured or predicted values", () => {
+  // Fixed 0.40, 12 cycles. Keep only the extrema and two gaps.
+  const rows = [
+    { gain_dB: 9.559607034073265 }, {}, {},
+    { gain_dB: -10.610995332592186, unwrappedPhase_deg: -155.45508311736657 },
+    { unwrappedPhase_deg: -38.1650724504739 },
+  ];
+  assert.deepEqual(bodeRange(rows, "gain_dB").map(Math.round), [-12, 11]);
+  assert.deepEqual(bodeRange(rows, "unwrappedPhase_deg").map(Math.round), [-161, -32]);
+  assert.deepEqual(bodeRange(rows, "unwrappedPhase_deg", -180).map(Math.round), [-187, -31]);
+  assert.deepEqual(bodeRange([{}, {}], "gain_dB"), [-1, 1]);
+  assert.equal(crossingStatus("none", true), "확정 불가");
+  assert.equal(crossingStatus("none"), "교차 없음");
+  assert.equal(crossingStatus("none", false), "교차 없음");
 });

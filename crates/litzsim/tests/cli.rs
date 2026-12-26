@@ -7863,6 +7863,7 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
         )
     };
     let predicted = preview();
+    assert_ne!(predicted["summary"]["incomplete"], true);
     let corrected = current && !center;
     assert_eq!(table["rows"][0].get("sampledFeedback").is_some(), corrected);
     assert_eq!(
