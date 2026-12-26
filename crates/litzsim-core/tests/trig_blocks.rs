@@ -222,3 +222,95 @@ fn comparator_does_not_switch_on_sine_contact() {
         assert!(wave.rows().all(|row| row[output] == 0.));
     }
 }
+
+#[test]
+fn comparator_tracks_crossings_at_large_clock_times() {
+    let phase = 0.5_f64.asin() / TAU;
+    for start in [512., 1024., 4096.] {
+        // Delay a 1 Hz half-cycle instead of simulating thousands of cycles.
+        // Split the falling flank at 3/8 or put both edges in one step.
+        for step in [start + 0.375, start + 0.5] {
+            let mut case = ramp_comparator("sin", TAU, "in");
+            case["parts"]["RAMP"]["parameters"]["startTime_s"] = json!(start);
+            case["simulation"] = json!({"timeStep_s": step, "stopTime_s": start + 0.5});
+            let wave = run(case);
+            let output = column(&wave, "CMP_out");
+            let mut level = 0.;
+            let mut edges = Vec::new();
+            for row in wave.rows() {
+                if row[output] != level {
+                    level = row[output];
+                    edges.push(row[0]);
+                }
+            }
+            assert_eq!(edges.len(), 2);
+            for (actual, expected) in edges
+                .into_iter()
+                .zip([start + phase, start + (0.5 - phase)])
+            {
+                assert!(
+                    (actual - expected).abs() <= 8. * (expected.next_up() - expected),
+                    "step {step}, {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+fn sine_power_stage() -> Value {
+    let mut case = ramp_comparator("sin", TAU * 50., "in");
+    case["simulation"] = json!({"timeStep_s":0.0003,"stopTime_s":0.006});
+    let p = &mut case["parts"];
+    p["REF"] = constant(0.);
+    p["RAMP"]["record"] = json!({"output":true});
+    p["G"] = json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
+    p["V"] = json!({"type":"dc","parameters":{"voltage_V":10}});
+    p["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":10}});
+    p["Q"] = json!({"type":"nmos","parameters":{}});
+    p["GND"] = json!({"type":"ground","parameters":{}});
+    let n = &mut case["nets"];
+    n["input"] = json!(["RAMP.out", "TRIG.in", "G.in"]);
+    n["gate"] = json!(["CMP.out", "Q.g"]);
+    n["supply"] = json!(["V.p", "R.p"]);
+    n["load"] = json!(["R.n", "Q.d"]);
+    n["return"] = json!(["Q.s", "GND.ref", "V.n"]);
+    case
+}
+
+#[test]
+fn sine_crest_without_switch_keeps_endpoint_values() {
+    let wave = run(sine_power_stage());
+    let row = wave.rows().find(|r| (r[0] - 0.0051).abs() < 1e-15).unwrap();
+    let angle = TAU * 50. * 0.0051;
+    for (name, expected) in [
+        ("RAMP_out", angle),
+        ("TRIG_out", angle.sin()),
+        ("G_out", 2. * angle),
+    ] {
+        let actual = row[column(&wave, name)];
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{name}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn sine_crest_probe_does_not_advance_control_state() {
+    let mut case = sine_power_stage();
+    case["parts"]["I"] = json!({"type":"integrator","parameters":{"initialValue":0,"min":-100,"max":100},"record":{"output":true}});
+    case["nets"]["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("I.in"));
+    let wave = run(case.clone());
+    // A unity gain keeps the same signal but bypasses the extremum search.
+    case["parts"]["B"] = json!({"type":"gain","parameters":{"gain":1}});
+    case["nets"]["trig"] = json!(["TRIG.out", "B.in"]);
+    case["nets"]["buffered"] = json!(["B.out", "CMP.plus"]);
+    let reference = run(case);
+    let sample = |w: &Waveform| {
+        w.rows().find(|r| (r[0] - 0.0054).abs() < 1e-15).unwrap()[column(w, "I_out")]
+    };
+    assert_eq!(sample(&wave), sample(&reference));
+}
