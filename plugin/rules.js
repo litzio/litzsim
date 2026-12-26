@@ -825,7 +825,7 @@ export function subcircuitFailureText(failure) {
   }
 }
 
-// The core refuses a circuit setting with its key as target and no reason.
+// Older cores and nonnumeric edits can omit the reason.
 const SETTING_PROBLEMS = {
   timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
   stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
@@ -835,7 +835,8 @@ const SETTING_PROBLEMS = {
 
 /** Why the core refused a value of the circuit settings. A part can have the same name as a setting. */
 export function settingProblem(failure) {
-  return !failure.reason && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
+  const setting = !failure.reason || ["invalidSimulationTime", "invalidOutputStart", "invalidOutputStep"].includes(failure.reason);
+  return setting && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
     ? SETTING_PROBLEMS[failure.targetId] : expressionProblem(failure);
 }
 

@@ -15,7 +15,7 @@ use crate::circuit::{
 };
 use crate::waves::Channel;
 use injection::{AcInjection, Tone};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
@@ -912,10 +912,14 @@ enum Evaluation {
 }
 
 fn resistance_error(id: &str, value: f64, time: f64) -> Error {
-    Error::invalid(
+    let mut error = Error::invalid(
         id,
         format!("{id}.r requires a positive, finite resistance, got {value} Ω at {time} s"),
     )
+    .with_reason("invalidResistance")
+    .with_range(value, serde_json::json!({"exclusiveMinimum":0}));
+    error.related_ids.push(format!("{id}.r"));
+    error
 }
 
 #[derive(Clone)]
@@ -1249,8 +1253,11 @@ impl<'a> Control<'a> {
         };
         // Every signal behind the logic of a gate must be a switching signal or
         // a constant. The graph order reports a loop among the blocks later.
-        let check_gate_logic = |terminal: &str, root: usize| -> Result<(), Error> {
-            let mut visited = BTreeSet::from([root]);
+        let check_gate_logic = |terminal: &str,
+                                root: usize,
+                                inverters: &[usize]|
+         -> Result<(), Error> {
+            let mut downstream = BTreeMap::from([(root, None)]);
             let mut pending = vec![root];
             while let Some(reader) = pending.pop() {
                 let (id, part) = parts[reader];
@@ -1266,7 +1273,10 @@ impl<'a> Control<'a> {
                     let (source, output) = output_name(driver);
                     let kind = parts[indices[source]].1.kind();
                     if kind == PartKind::Not || is_logic(kind) {
-                        if visited.insert(driver) {
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            downstream.entry(driver)
+                        {
+                            entry.insert(Some(reader));
                             pending.push(driver);
                         }
                     } else if !matches!(
@@ -1282,14 +1292,23 @@ impl<'a> Control<'a> {
                         } else {
                             format!(" through {root_id}")
                         };
-                        return Err(Error::invalid(
+                        let mut error = Error::invalid(
                             id,
                             format!(
                                 "{id} drives {terminal}{through} but reads {source}.{output}: logic \
                                  driving a gate reads only PWM or comparator outputs, digital or \
                                  phase-shift PWM gates, and constants"
                             ),
-                        ));
+                        )
+                        .with_reason("invalidGateLogicInput");
+                        error.related_ids = vec![terminal.to_owned(), format!("{source}.{output}")];
+                        let path = std::iter::successors(Some(reader), |i| downstream[i]);
+                        error.chain = Some(
+                            path.chain(inverters.iter().rev().copied())
+                                .map(|i| parts[i].0.to_owned())
+                                .collect(),
+                        );
+                        return Err(error);
                     }
                 }
             }
@@ -1345,7 +1364,7 @@ impl<'a> Control<'a> {
                 driver = signal_input(parts[driver].0, "in", "a signal output")?;
             }
             let source = if driver < parts.len() && is_logic(parts[driver].1.kind()) {
-                check_gate_logic(&terminal, driver)?;
+                check_gate_logic(&terminal, driver, &inverters)?;
                 GateSource::Signal { output: driver }
             } else if scheduled_kind(driver) == Some(PartKind::PhaseShiftPwm) {
                 GateSource::PhaseShift {
@@ -1368,21 +1387,35 @@ impl<'a> Control<'a> {
                     PartKind::Comparator => GateSource::Signal { output: driver },
                     _ => {
                         let Some(&not) = inverters.last() else {
-                            return Err(Error::invalid(
+                            let mut error = Error::invalid(
                                 id,
                                 format!(
                                     "{terminal} requires a PWM or comparator output, got {source_id}.{pin}"
                                 ),
-                            ));
+                            )
+                            .with_reason("invalidGateDriver");
+                            error.related_ids =
+                                vec![terminal.to_owned(), format!("{source_id}.{pin}")];
+                            return Err(error);
                         };
                         let not = parts[not].0;
-                        return Err(Error::invalid(
+                        let mut error = Error::invalid(
                             not,
                             format!(
                                 "{not} drives {terminal} but inverts {source_id}.{pin}: a NOT driving \
                                  a gate requires a PWM, comparator or digital PWM gate output"
                             ),
-                        ));
+                        )
+                        .with_reason("invalidGateInverterInput");
+                        error.related_ids = vec![terminal.to_owned(), format!("{source_id}.{pin}")];
+                        error.chain = Some(
+                            inverters
+                                .iter()
+                                .rev()
+                                .map(|&i| parts[i].0.to_owned())
+                                .collect(),
+                        );
+                        return Err(error);
                     }
                 }
             };

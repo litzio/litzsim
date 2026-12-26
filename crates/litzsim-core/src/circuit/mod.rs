@@ -53,7 +53,7 @@ pub use variables::{EvaluatedParameters, TransferDisplay, Variable, VariableValu
 use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeMap};
 use std::{fmt, sync::Arc};
@@ -184,6 +184,17 @@ impl Error {
 
     pub(crate) fn in_scene(mut self, area: crate::layout::Rect) -> Self {
         self.scene_area = Some(Box::new(area));
+        self
+    }
+
+    pub(crate) fn with_reason(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
+    }
+
+    pub(crate) fn with_range(mut self, actual: f64, expected: Value) -> Self {
+        self.actual = Some(actual.into());
+        self.expected = Some(expected);
         self
     }
 
@@ -878,7 +889,7 @@ impl SampleTiming {
                     return Err(domain("phase_deg", "Clock phase_deg must be in [0, 360)"));
                 }
             }
-            Self::Pwm { position, .. } => validate_position(id, *position)?,
+            Self::Pwm { position, .. } => validate_position(id, key, *position)?,
             _ => {}
         }
         Ok(timing)
@@ -1007,9 +1018,14 @@ impl Part {
     }
 }
 
-fn validate_position(id: &str, position: f64) -> Result<(), Error> {
+fn validate_position(id: &str, key: &str, position: f64) -> Result<(), Error> {
     if !(0.0..=1.0).contains(&position) {
-        return Err(Error::invalid(id, "Clock position must be in [0, 1]"));
+        return Err(Error::invalid(id, "Clock position must be in [0, 1]")
+            .at(
+                "clockPositionOutOfRange",
+                variables::field_path(id, key, "position"),
+            )
+            .with_range(position, json!({"minimum":0,"maximum":1})));
     }
     Ok(())
 }
@@ -1814,12 +1830,16 @@ impl Circuit {
                         ),
                     );
                     error.code = "invalidInjection";
-                    return Err(error);
+                    return Err(error
+                        .with_reason("injectionRequiresSignal")
+                        .related([first, terminal]));
                 }
                 return Err(Error::invalid(
                     terminal,
                     format!("Cannot connect signal and electrical terminals: {first}, {terminal}"),
-                ));
+                )
+                .with_reason("mixedTerminalDomains")
+                .related([first, terminal]));
             }
             domain.get_or_insert((terminal, kind.is_signal()));
             if kind == PinKind::SignalOutput {
@@ -1829,7 +1849,9 @@ impl Circuit {
                     return Err(Error::invalid(
                         terminal,
                         format!("Signal net has multiple outputs: {previous}, {terminal}"),
-                    ));
+                    )
+                    .with_reason("multipleSignalOutputs")
+                    .related([previous, terminal]));
                 }
                 output = Some(terminal);
             }
@@ -1866,10 +1888,11 @@ impl Simulation {
             ("stopTime_s", self.stop_time_s),
         ] {
             if !value.is_finite() || value <= 0.0 {
-                return Err(Error::invalid(
-                    name,
-                    "expected positive finite simulation time",
-                ));
+                return Err(
+                    Error::invalid(name, "expected positive finite simulation time")
+                        .with_reason("invalidSimulationTime")
+                        .with_range(value, json!({"exclusiveMinimum":0})),
+                );
             }
         }
         if let Some(start) = self.output_start_s
@@ -1878,6 +1901,11 @@ impl Simulation {
             return Err(Error::invalid(
                 "outputStart_s",
                 "recording start time must be at least 0 and less than stopTime_s",
+            )
+            .with_reason("invalidOutputStart")
+            .with_range(
+                start,
+                json!({"minimum":0,"exclusiveMaximum":self.stop_time_s}),
             ));
         }
         if let Some(step) = self.output_step_s {
@@ -1887,6 +1915,15 @@ impl Simulation {
                 return Err(Error::invalid(
                     "outputStep_s",
                     "must be a positive integer multiple of timeStep_s",
+                )
+                .with_reason("invalidOutputStep")
+                .with_range(
+                    step,
+                    json!({
+                        "multipleOf": self.time_step_s,
+                        "minMultiple": 1,
+                        "maxMultiple": 1_000_000_000_000u64
+                    }),
                 ));
             }
         }
