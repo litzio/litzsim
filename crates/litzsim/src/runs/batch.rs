@@ -462,7 +462,7 @@ fn run_case<'a>(
 }
 
 fn measure(wave: &waves::Recording, m: &Measure) -> Result<f64, Value> {
-    if wave.first_time() > m.from.min(m.to) || wave.last_time() < m.from.max(m.to) {
+    if !wave.covers_interval(m.from, m.to) {
         return Err(error(
             "incompleteInterval",
             "Recording does not cover the whole measurement interval",

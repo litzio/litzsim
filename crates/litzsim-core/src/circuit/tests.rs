@@ -291,7 +291,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 33);
+    assert_eq!(stored["version"], 34);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -411,7 +411,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 33"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 34"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -902,14 +902,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 34] {
-        let bytes = rc.replacen(r#""version": 33"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 35] {
+        let bytes = rc.replacen(r#""version": 34"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v33)")
+            format!("unsupported circuit version: {version} (supported: v17–v34)")
         );
     }
     for (old, new, id, reason) in [
@@ -2120,7 +2120,7 @@ fn an_unreadable_snapshot_leaves_the_file_unchanged() {
     let divide = include_str!("../../../../tests/fixtures/v27/divide.litzsim");
     for snapshot in [
         divide.replacen("DIV1.den", "DIV1.b", 1),
-        divide.replacen("\"version\": 27", "\"version\": 33", 1),
+        divide.replacen("\"version\": 27", "\"version\": 34", 1),
     ] {
         let error = save_snapshot(&path, snapshot.as_bytes(), &revision(RC)).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
@@ -2612,7 +2612,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 33);
+    assert_eq!(stored["version"], 34);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2675,7 +2675,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 33);
+    assert_eq!(stored["version"], 34);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2816,7 +2816,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 33);
+    assert_eq!(stored["version"], 34);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -5030,4 +5030,29 @@ fn run_changes_name_values_and_structure_but_not_the_drawing() {
             {"kind":"parameter","id":"PI_V","key":"min","from":"Imin","to":"-inf"},
         ])
     );
+}
+
+#[test]
+fn draft_intervals_belong_only_to_the_root() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"fsw":1000});
+    source["simulation"]["timeStep_s"] = json!("1/(100*fsw)");
+    source["simulation"]["outputStep_s"] = json!("1/(20*fsw)");
+    source["subcircuits"] =
+        json!({"Stage":{"parts":{},"nets":{},"layout":{},"variables":{"fsw":0}}});
+    let doc = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap();
+    // The raw body is used for dependency tracking before a scoped view exists.
+    let body = doc.0.body("Stage").unwrap();
+    assert_eq!(body.references().uses("fsw").count(), 0);
+    assert_eq!(doc.0.references().uses("fsw").count(), 2);
+    assert_eq!(
+        doc.0.simulation.time_step().unwrap_err().path.as_deref(),
+        Some("/simulation/timeStep_s")
+    );
+    assert_eq!(
+        doc.0.simulation.output_step().unwrap_err().path.as_deref(),
+        Some("/simulation/outputStep_s")
+    );
+    doc.0.validate_batch_state(true).unwrap();
+    doc.numeric().0.validate().unwrap();
 }

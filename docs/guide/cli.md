@@ -127,7 +127,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `disconnect` | `pin` |
 | `delete` | `id` |
 | `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`, `routes`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
-| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"`. `outputStart_s`와 `outputStep_s`는 `null`로 지우며, 각각 0초부터 기록하고 모든 스텝을 저장합니다. |
+| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자(두 간격은 [수식 문자열](file-format.md#변수와-수식)도 허용), `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"`. `outputStart_s`와 `outputStep_s`는 `null`로 지우며, 각각 0초부터 기록하고 모든 스텝을 저장합니다. |
 | `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 중점에 놓았을 때 고정선과 충돌하면 같은 선분 안에서 중점에 가장 가까운 빈자리를 찾습니다. 고정선을 지킬 자리가 없으면 중점에서 문제가 된 네트만 자동 배선으로 돌립니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
 
@@ -333,7 +333,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v33 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v34 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `undo`, `redo`, `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
@@ -737,6 +737,8 @@ litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
 
 브리지의 다리가 전원에 연결되거나 자유로운 상태, 정류기의 차단과 대각선 도통 등 대표 상태만 살핍니다. 실제 도통 시간과 감쇠는 반영하지 않습니다. 회로를 조립할 수 없거나 L·C·이상 변압기 합계가 128개를 넘거나 서로 다른 다이오드 연결 또는 검토할 상태 조합이 256개를 넘으면 공진 계산을 생략합니다. 경고가 없어도 간격을 절반으로 줄여 관심 지표가 수렴하는지 확인하세요.
 
+최상위 회로의 `inspect`와 `layout`은 `resolvedSimulation`에 계산한 요청 간격을 초 단위로 표시합니다. `inspect`의 `document.simulation`과 저장 파일에는 원문이 남습니다. 여러 `setSimulation`과 변수 편집은 마지막 상태에서 함께 검사합니다. 스윕에서는 점마다 간격을 다시 계산하고 잘못된 간격은 실행 전에 점 ID와 필드 경로로 알립니다. 간격에 영향을 주는 축에는 `commonUntil_s`를 쓸 수 없습니다.
+
 최상위 회로의 `inspect` 응답에는 같은 근거와 권장값, 경고 여부 `coarse`를 담은 `stepGuidance`가 들어갑니다. 두 주기 모두 구할 수 없으면 이 항목을 생략합니다. 공진은 권장 간격을 초과해도 주기의 1/20까지는 경고하지 않으므로 `coarse`를 확인하세요. `coarse`가 참이고 저장 간격을 유지할 수 있으면 `applyStep_s`에 적용할 값이 들어갑니다. PFC와 PFC 서브회로 예제는 500 ns마다 해석하고 1 µs마다 기록합니다. 사본에서 `timeStep_s`를 1 µs로 늘리면 권장 상한 800 ns를 넘습니다. 이때 `applyStep_s`는 기록 간격을 정수로 나눌 수 있는 500 ns를 제안합니다. 이 값으로 `setSimulation`의 `timeStep_s`를 바꿀 수 있습니다. 안내 자체는 회로에 저장하지 않습니다.
 
 #### 짧은 펄스가 보이지 않을 때
@@ -775,6 +777,8 @@ litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
 
 ### 파형 기록
 
+`wave`의 조회 범위, `measure`의 통계 구간, `batch`의 측정 범위 검사에는 해석기와 같은 시각 판정을 씁니다. `wave`는 `--from`과 `--to`에 해당하는 표본을 양쪽 모두 포함합니다. 두 시각의 차이가 큰 쪽 시각의 8 × 기계 엡실론(f64) 이내이면 같은 시각으로 봅니다. 전환점에서 시작하는 구간은 오른쪽 값부터, 전환점에서 끝나는 구간은 왼쪽 값까지 계산합니다. 폭이 0인 구간은 왼쪽 값을 씁니다.
+
 결과 파일에서 같은 시각의 두 행은 왼쪽 값과 오른쪽 값 순으로 기록합니다. 왼쪽은 그 시각의 사건이 일어나기 직전, 오른쪽은 모두 일어난 뒤입니다. 스위치·다이오드가 전환되거나 기록하는 신호 가운데 하나라도 두 값이 다르면 두 행을, 그 밖에는 한 행을 남깁니다. 한 시각에 세 행 이상은 두지 않습니다. 시각 0에는 오른쪽 값만 있습니다.
 
 각 행의 신호는 모두 그 시각, 그 쪽의 값입니다. 센서는 같은 행의 전압·전류를, 합산·이득·수식 블록은 같은 행의 입력을 계산한 값입니다. 램프나 캐리어처럼 이어지는 신호는 두 행에서 같습니다. 다음 경우는 그대로 읽으면 다르게 이해할 수 있습니다.
@@ -788,7 +792,7 @@ litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
   - 음의 주파수로 도는 사인 전원의 위상각, 되먹임 고리 안의 되감는 적분기
   - 계산하는 시각과 시각 사이에서 뛴 되감는 적분기, 사인 전원의 위상각, 계단, 톱니파 캐리어. 뛴 직후의 저장 시각에서만 그렇습니다. 이 신호를 적분한 PI·적분기·전달함수는 실행이 끝날 때까지 그렇습니다.
 
-`outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장 격자는 시각 0을 기준으로 합니다. `outputStart_s`로 기록을 늦추면 기존 격자나 적분 결과에서 그 시각 이상의 행만 남깁니다. 종료점은 항상 포함합니다. 예를 들어 종료 시각이 140 ms인 PFC 회로에서 `[{"op":"setSimulation","key":"outputStart_s","value":0.12}]`를 적용하면 마지막 20 ms의 파형을 저장합니다.
+`outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장 격자는 시각 0을 기준으로 합니다. `outputStart_s`로 기록을 늦추면 기존 격자나 적분 결과에서 그 시각 이상의 행만 남깁니다. 반올림 차이가 해석기의 같은 시각 판정 범위 안이면 시작점의 행도 포함합니다. 시작 시각이 두 저장 시각 사이에 있으면 다음 저장 시각부터 기록합니다. 종료점은 항상 포함합니다. 예를 들어 종료 시각이 140 ms인 PFC 회로에서 `[{"op":"setSimulation","key":"outputStart_s","value":0.12}]`를 적용하면 마지막 20 ms의 파형을 저장합니다.
 
 커패시터와 전압원만으로 닫힌 고리가 있는 회로에서는 오른쪽 행이 그 시각의 값이 아니라 해석 간격의 1만분의 1 뒤의 값입니다. 브리지 다리의 두 스위치에 병렬 커패시터를 두고 그 다리를 DC 링크 커패시터나 직류 전압원에 연결한 회로가 그 예입니다. 해석 간격이 40 ns이면 4 ps 뒤입니다. 인덕터끼리만 만나는 마디가 있는 회로의 오른쪽 행도 같은 방식으로 구합니다.
 
