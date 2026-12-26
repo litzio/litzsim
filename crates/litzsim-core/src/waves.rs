@@ -808,6 +808,11 @@ mod tests {
             .collect();
         assert!(rows.contains(&2) && rows.contains(&3), "{rows:?}");
 
+        for (from, to) in [(2.0_f64.next_up(), 2.5), (1.5, 2.0_f64.next_down())] {
+            let view = step.view(&channels, from, to, 4).unwrap();
+            assert!(view.channels[0].points.iter().map(|p| p.row).eq([2, 3]));
+        }
+
         // Inside one pixel the minimum is the very first row, not the left limit.
         let compressed = step.view(&channels, 0.0, 4.0, 1).unwrap();
         let rows: Vec<_> = compressed.channels[0]
@@ -2232,6 +2237,11 @@ impl Waveform {
     }
 }
 
+// Inclusive window boundaries use the same clock as the recorder.
+fn before(a: f64, b: f64) -> bool {
+    a < b && !crate::same_clock_time(a, b)
+}
+
 impl<'a> Query<'a, '_> {
     fn view(
         mut self,
@@ -2246,8 +2256,8 @@ impl<'a> Query<'a, '_> {
                 "Expected a finite time range, positive pixels and channels",
             ));
         }
-        let start = self.time_bound(|t| t < from)?;
-        let end = self.time_bound(|t| t <= to)?;
+        let start = self.time_bound(|t| before(t, from))?;
+        let end = self.time_bound(|t| !before(to, t))?;
         let columns = self.columns(channels)?;
         let memory = self.memory();
         let mut cached = memory
