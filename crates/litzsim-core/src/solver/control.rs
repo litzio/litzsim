@@ -2113,8 +2113,15 @@ impl<'a> Control<'a> {
             match kind {
                 // A phase-shift PWM receives a live frequency command. Its
                 // configured maximum does not tell us the number of cycles.
-                PartKind::Pwm | PartKind::DutyPwm | PartKind::DigitalPwm => {
-                    let key = "frequency_Hz";
+                PartKind::Pwm
+                | PartKind::DutyPwm
+                | PartKind::DigitalPwm
+                | PartKind::PhaseShiftPwm => {
+                    let key = if kind == PartKind::PhaseShiftPwm {
+                        "minFrequency_Hz"
+                    } else {
+                        "frequency_Hz"
+                    };
                     check(
                         id,
                         key,

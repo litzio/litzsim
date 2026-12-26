@@ -2284,6 +2284,8 @@ test("periodic event failures name the block and clock field and distinguish AC 
   const refused = await coreCall(async () => ({ ok: false, error }))("start").catch(e => e);
   assert.equal(failureText(refused),
     "X1/Grid의 주파수 1.5e30 Hz와 종료 시각 1 s에서 예상 사건 수(1.5e30회)가 10억 회를 넘습니다. 주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.");
+  assert.match(runFailureText({ ...error, targetId: "PWM", path: "/parts/PWM/parameters/minFrequency_Hz" }),
+    /^PWM의 최저 주파수 /);
   for (const [key, label] of [["soc", "샘플링 주파수"], ["sampleClock", "계산 시계 주파수"]]) {
     const clock = { ...error, targetId: "X1/S", path: `/parts/X1~1S/parameters/${key}/frequency_Hz` };
     assert.ok(runFailureText(clock).startsWith(`X1/S의 ${label} `));
