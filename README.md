@@ -113,6 +113,8 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 & $cli layout buck.litzsim --json
 ```
 
+[벅 평균 사본](docs/guide/cli.md#벅-평균-사본)을 만들려면 `& $cli average-buck examples/buck.litzsim mean.litzsim`을 실행합니다. 과도 응답을 검토하기 전에 `comparison`과 `warnings`를 확인하세요.
+
 [회로도를 SVG로 저장](docs/guide/cli.md#회로도를-svg로-저장하기)하려면 `& $cli schematic examples/rc.litzsim rc.svg`를 실행합니다. 기존 `rc.svg`는 덮어씁니다.
 
 ### RC 실행과 측정

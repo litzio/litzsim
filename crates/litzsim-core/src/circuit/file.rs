@@ -240,6 +240,11 @@ fn wait_for_sharing_retry(error: &io::Error, delays: &mut impl Iterator<Item = D
     false
 }
 
+/// Fast preflight before expensive preparation. SaveMode::New still checks at publication.
+pub fn check_new_file(path: &Path) -> Result<(), Error> {
+    check_destination(path, &SaveMode::New).map(|_| ())
+}
+
 fn check_destination(path: &Path, mode: &SaveMode<'_>) -> Result<Option<Vec<u8>>, Error> {
     match mode {
         SaveMode::New => match fs::symlink_metadata(path) {
