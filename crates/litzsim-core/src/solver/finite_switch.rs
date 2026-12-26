@@ -2,6 +2,7 @@
 mod chatter;
 mod control_update;
 mod events;
+mod initial_loops;
 mod integration;
 mod recording;
 use super::*;
@@ -727,6 +728,12 @@ impl Rows {
         if pinned {
             self.key.extend(self.pinned.iter().map(|&p| u64::from(p)));
         }
+        // A later instantaneous solve can have the same modes and widths
+        // but must not reuse the differentiated startup equations.
+        let startup = instant && sample.time == 0.;
+        if startup {
+            self.key.push(u64::MAX);
+        }
         let cache = if instant {
             &mut self.instant_factors
         } else {
@@ -843,6 +850,14 @@ impl Rows {
             } else {
                 constitutive::assemble(self, d, sample);
             }
+        }
+        if startup {
+            initial_loops::stamp(
+                devices,
+                sample.h,
+                self.stamp_matrix.then_some(&mut self.a),
+                &mut self.b,
+            );
         }
         if pinned {
             for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {

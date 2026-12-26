@@ -117,6 +117,8 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 
 ### RC 실행과 측정
 
+첫 표본을 해석하거나 돌입 전류를 측정할 때는 [시작 시각의 전압과 전류](docs/guide/cli.md#시작-시각의-전압과-전류)를 참고하세요.
+
 ```powershell
 $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 & $cli measure $result.waveFile --channel VC_V --from 0 --to 0.005

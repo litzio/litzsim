@@ -698,6 +698,9 @@ function clockDescription(clock) {
 }
 
 export function inheritedClockText(inherited) {
+  if (inherited.state === "unresolved" && inherited.pin) {
+    return `갱신 시점을 알 수 없습니다. ${inherited.pin} 단자의 연결을 확인하세요.`;
+  }
   switch (inherited.state) {
     case "continuous": return "현재: 매 해석 스텝";
     case "inactive": return null;

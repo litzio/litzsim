@@ -976,6 +976,9 @@ test("clock properties show core inheritance and conflicts, and an override repl
   assert.equal(inheritedClockText(property(oscillator, "Velocity").inherited), feedback);
   const pll = await open("sogi-pll");
   for (const id of ["V1", "V2", "PIB", "TH"]) assert.equal(inheritedClockText(property(pll, id).inherited), feedback, id);
+  const broken = await apply(oscillator, [{ op: "disconnect", pin: "Velocity.in" }]);
+  assert.equal(inheritedClockText(property(broken, "Velocity").inherited),
+    "갱신 시점을 알 수 없습니다. Velocity.in 단자의 연결을 확인하세요.");
   // An open input inside the loop still asks for the wiring.
   const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
   const checkWiring = "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
