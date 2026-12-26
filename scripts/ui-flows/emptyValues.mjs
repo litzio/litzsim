@@ -108,7 +108,7 @@ export async function run(page, work, log, expect, evidence) {
   expect(starts, "막힌 실행").toHaveLength(0);
   await part("C1").click();
   await undo.click();
-  await expect(resistance, "비우기 전의 저항").toHaveValue("2");
+  await expect(resistance, "비우기 전의 저항").toHaveValue("Rload");
   await expect(blocked).toHaveCount(0);
 
   // The value popover follows the same rules.
@@ -123,7 +123,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
   await popoverValue.press("Escape");
   await expect(popover).toBeHidden();
-  await expect(resistance).toHaveValue("2");
+  await expect(resistance).toHaveValue("Rload");
   await expect(blocked).toHaveCount(0);
 
   await resistance.fill("");
