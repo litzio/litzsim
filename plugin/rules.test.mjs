@@ -2822,3 +2822,11 @@ test("the sheet draws with the font the core measured", async () => {
   const font = readFileSync(path.join(import.meta.dirname, "../crates/litzsim-core/src/layout/text/litzsim-schematic-sans.woff2"));
   assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
 });
+
+test("첫 포착 경고는 스위치와 비교기 경로를 실행과 스윕에 함께 표시한다", () => {
+  const warning = { code: "temporaryDrive", partIds: ["X1/FastL", "X1/FastHcmd"] };
+  const [card] = editorNotices(null, { runId: "run", warnings: [warning] });
+  assert.equal(card.message, sweepWarningText(warning));
+  assert.match(card.message, /X1\/FastL, X1\/FastHcmd/);
+  assert.equal(card.severity, "warning");
+});

@@ -29,6 +29,7 @@ pub(super) struct ControlRun<'a, 'run, 'trace> {
     pub observing: bool,
     /// The control outputs before the last update.
     pub held: Vec<f64>,
+    pub(super) original: Option<(Vec<bool>, Vec<f64>)>,
     commands: [Vec<f64>; 2],
     /// The command of each phase-shift PWM that starts a cycle at the boundary.
     cycles: Vec<Option<phase_shift_pwm::Command>>,
@@ -102,15 +103,62 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             physical,
             observing,
             held: Vec::new(),
+            original: None,
             commands: [Vec::new(), Vec::new()],
             cycles: Vec::new(),
         }
     }
 
-    // Before the first electrical solution only independent duties are known.
+    pub(super) fn replay(&self) -> ControlRun<'a, 'static, 'static> {
+        ControlRun {
+            state: self.state.clone(),
+            command: None,
+            changes: Default::default(),
+            step: self.step,
+            stop: self.stop,
+            method: self.method,
+            resistors: self.resistors.clone(),
+            sampled: self.sampled.clone(),
+            pending: self.pending.clone(),
+            digital: self.digital.clone(),
+            physical: self.physical.clone(),
+            observing: self.observing,
+            held: vec![],
+            original: None,
+            commands: Default::default(),
+            cycles: vec![],
+        }
+    }
+
+    pub(super) fn cycle_changes(&self, other: &ControlRun, storage: bool) -> Vec<String> {
+        self.state
+            .phase_shift
+            .iter()
+            .zip(self.cycles.iter().zip(&other.cycles))
+            .filter(|(_, (a, b))| match (a, b) {
+                (Some((f, x)), Some((g, y))) => {
+                    std::iter::once((f, g))
+                        .chain(x.iter().zip(y))
+                        .any(|(a, b)| {
+                            let scale = a.abs().max(b.abs());
+                            (a - b).abs()
+                                > if storage {
+                                    64. * f64::EPSILON * scale.max(1.)
+                                } else {
+                                    1e-9_f64.max(scale * 1e-6)
+                                }
+                        })
+                }
+                _ => a != b,
+            })
+            .map(|((id, _, _), _)| id.to_string())
+            .collect()
+    }
+
+    // Use every duty determined by the initial states.
     // Keep the other drives open (including inverted gates) until capture.
     pub fn prepare_initial(&mut self, devices: &mut [Device]) -> Result<(), Error> {
-        let clocks = &mut self.state.clocks;
+        let clocks = &mut self.state.clocks.clone();
         if let Some(c) = &mut self.state.graph {
             for clock in clocks.iter().filter(|c| c.digital.is_none()) {
                 c.set_pwm_output(clock.output, clock.is_high(0.));
@@ -121,8 +169,6 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                 if c.initially_known(output) {
                     let duty = c.duty(output);
                     clocks[index].latch_initial(duty);
-                    observe_duty(self.command.as_deref_mut(), id, 0., duty);
-                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
                     c.set_pwm_output(output, clocks[index].is_high(0.));
                 } else {
                     self.pending.push((id, index, output));
@@ -133,6 +179,9 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         }
         update_drives(devices, clocks, Sample::step(0., 0.), |_| {});
 
+        // The first solve used temporary clocks. Latch every real clock
+        // once, after the zero-time capture.
+        self.pending.clone_from(&self.sampled);
         Ok(())
     }
 
@@ -159,7 +208,14 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         let clocks = &mut state.clocks;
         self.held.clear();
         self.held.extend_from_slice(c.values());
-        let read = read_for_devices(devices, left);
+        let original = &self.original;
+        let read = |i: usize, q| {
+            let solution = match original {
+                Some((affected, first)) if !affected[i] => first.as_slice(),
+                _ => left,
+            };
+            devices[i].signal(q, solution)
+        };
         let mut probe = |c: &Control<'_>, output, start| {
             c.right_comparator_level(output, start, grid, clocks, |at| {
                 probe_rows.solve(devices, Sample::step(at, start), self.method, Some(c))?;
@@ -182,7 +238,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
                 None
             });
         }
-        // At zero, finish only the duties waiting on the initial solution.
+        // At zero, latch the duties after capture.
         // Later boundaries advance the accepted graph exactly once.
         if time == 0. {
             for &(id, _, _) in &self.pending {

@@ -499,10 +499,11 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
             value["simulation"]["outputStep_s"] = json!(6e-6);
             let wave = simulate(&document(&value), || false).unwrap();
             let col = channel(&wave, "INT_out");
+            // The integrator holds its initial value until the first tick.
             assert!(
                 wave.rows()
                     .filter(|row| row[0] < end)
-                    .all(|row| row[col] == 0.0)
+                    .all(|row| row[col] == 2.0)
             );
             assert_eq!(
                 wave.rows()
@@ -510,7 +511,7 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
                     .map(|row| row[col])
                     .collect::<Vec<_>>(),
                 // The first tick integrates over the nominal 50 kHz period.
-                [0.0, 2.0 + 1.0 / 50000.0]
+                [2.0, 2.0 + 1.0 / 50000.0]
             );
         }
     }

@@ -904,6 +904,11 @@ mod tests {
         let compiled = Control::compile(doc, &doc.circuit().connections(), &BTreeMap::new());
         let mut start = compiled.unwrap().unwrap();
         start.prepare_initial(0.25, &[]).unwrap();
+        // Replay reads the accepted input, never the startup preview.
+        start.capture(0., 0., |_, _| unreachable!()).unwrap();
+        start
+            .finish_initial(&[], &mut |_, _, _| unreachable!(), |_, _| unreachable!())
+            .unwrap();
         let sense = |_, _| unreachable!();
         let kept = Some(KeptReason::Unreproduced);
         let names = ["PI", "INT", "TF", "SUM"];

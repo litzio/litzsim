@@ -1034,6 +1034,12 @@ function chatterNotice(run) {
 }
 
 export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+  if (code === "temporaryDrive") {
+    return `0초에 임시로 끈 구동이 첫 표본이나 제어 판정에 영향을 줄 수 있습니다. 초기 지령과 표본 시각을 확인하세요. 관련 소자 ${partIds.join(", ")}`;
+  }
+  if (code === "firstSampleConflict") {
+    return `0초의 첫 표본이 계산 폭에 따라 달라집니다. 전원과 저장 소자의 초기값을 맞추세요. 관련 소자 ${partIds.join(", ")}`;
+  }
   if (code === "comparatorChatter") return chatterText(partIds);
   if (code === "coarseTimeStep") {
     const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
@@ -1048,7 +1054,10 @@ export function editorNotices(error, run, start) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  return [error, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
+  const startup = (run?.warnings ?? []).filter(w => w.code === "temporaryDrive" || w.code === "firstSampleConflict"
+    || (w.code === "sourceStorageConflict" && w.message?.includes("first sample")))
+    .map(w => ({ id: `startup:${run.runId}:${w.code}`, severity: "warning", message: sweepWarningText(w) }));
+  return [error, ...startup, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's
