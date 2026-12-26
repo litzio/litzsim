@@ -246,20 +246,25 @@ export async function exampleDrawings(invoke, directory, files) {
 }
 
 // Only the screen opts in. Keep metadata, text and errors visible to the Host.
-// Each point is three little-endian doubles, in the core's original order.
-function packWavePoints(reply) {
+// Dense views can address every row relative to the first with an unsigned 16-bit offset.
+function packWavePoints(reply, compactRows) {
   if (!reply.ok) return reply;
   for (const channel of reply.channels) {
     const { points } = channel;
     if (!points.length) continue;
     if (!points.every(p => Number.isSafeInteger(p.row) && Number.isFinite(p.t_s) && Number.isFinite(p.value))) continue;
-    const bytes = Buffer.alloc(points.length * WAVE_POINT.bytes);
+    const base = points[0].row;
+    const compact = compactRows && points.every(p => p.row >= base && p.row - base <= 0xffff);
+    if (compact) channel.rowBase = base;
+    const layout = compact ? WAVE_POINT.compact : WAVE_POINT;
+    const bytes = Buffer.alloc(points.length * layout.bytes);
     for (let i = 0; i < points.length; i++) {
       const { row, t_s, value } = points[i];
-      const offset = i * WAVE_POINT.bytes;
-      bytes.writeDoubleLE(row, offset + WAVE_POINT.row);
-      bytes.writeDoubleLE(t_s, offset + WAVE_POINT.t_s);
-      bytes.writeDoubleLE(value, offset + WAVE_POINT.value);
+      const offset = i * layout.bytes;
+      if (compact) bytes.writeUInt16LE(row - base, offset + layout.row);
+      else bytes.writeDoubleLE(row, offset + layout.row);
+      bytes.writeDoubleLE(t_s, offset + layout.t_s);
+      bytes.writeDoubleLE(value, offset + layout.value);
     }
     channel.points = bytes.toString("base64");
   }
@@ -757,7 +762,9 @@ export async function activate({ storage } = {}) {
     const input = startRequest(payload);
     if (input.pointFormat !== WAVE_POINT.format) return background.invoke("wave", input);
     delete input.pointFormat;
-    return background.invoke("wave", input).then(packWavePoints);
+    const compactRows = input.compactRows === true;
+    delete input.compactRows;
+    return background.invoke("wave", input).then(reply => packWavePoints(reply, compactRows));
   }
 
   const { respond, pollResult } = shortCalls();

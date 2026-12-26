@@ -1583,7 +1583,7 @@ test("dragging defers visible traces and extrema through partial, completed and 
     live.drag = null;
     live.seq += 1;
     assert.deepEqual(await start(read), { trace: response, extrema: response });
-    assert.deepEqual(calls, [["wave", { ...view, pointFormat: "f64le" }], ["wave", { ...view, ...extrema }]]);
+    assert.deepEqual(calls, [["wave", { ...view, pointFormat: "f64le", compactRows: true }], ["wave", { ...view, ...extrema }]]);
   }
 
   const pendingTrace = Promise.withResolvers();
@@ -1591,6 +1591,21 @@ test("dragging defers visible traces and extrema through partial, completed and 
   live.drag = {};
   pendingTrace.resolve({ writtenTime: 1, complete: true });
   assert.equal(await read, null, "a late trace reply cannot start an extrema query while held");
+
+  live.drag = null;
+  const late = Promise.withResolvers();
+  let shown;
+  const publish = async call => {
+    const frame = await start(call);
+    if (frame) shown = frame.trace;
+  };
+  const old = publish(() => late.promise);
+  live.seq += 1;
+  const latest = { channels: [], writtenTime: 2, complete: true };
+  await publish(async () => latest);
+  late.resolve({ channels: [], writtenTime: 1, complete: true });
+  await old;
+  assert.equal(shown, latest, "an older trace cannot replace the final frame after release");
 });
 
 test("a managed waveform locates its recorded circuit without changing the Host's path spelling", async () => {

@@ -20,6 +20,8 @@ mod divide;
 mod engine_benchmarks;
 #[path = "finite_switch.rs"]
 mod finite_switch;
+#[path = "first_solve.rs"]
+mod first_solve;
 #[path = "inductor_cutsets.rs"]
 mod inductor_cutsets;
 #[path = "initial_state.rs"]
