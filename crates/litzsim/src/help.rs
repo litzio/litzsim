@@ -178,6 +178,11 @@ limits.blocks lists control blocks cut at a limit: PI and integrator outputs, PW
 Each block has partId, quantity (output, duty or frequency), min, max, count, first_s, last_s, above_s and below_s (total time above max and below min). untilEnd is present when it lasted to the end of the run.",
     ),
     (
+        "average-buck",
+        "FILE OUT",
+        "Create a new .litzsim averaged CCM buck after comparing both runs. Check comparison and warnings for transient errors. No switching ripple. Initial current denotes the mean.",
+    ),
+    (
         "ac-target",
         "FILE (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL] [--copy]",
         "Preview selection.site and selection.responses (sign * output / reference) without simulation.

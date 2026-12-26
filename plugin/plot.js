@@ -335,6 +335,15 @@ export function applyToAll(graphs, sourceId, settings) {
   });
 }
 
+export const LEFT_VALUE_HINT = "같은 시각의 두 행 중 왼쪽 값은 전환 직전에 따로 계산한 값이 아닐 수 있습니다. 어느 시각이 해당하는지는 기록에 남지 않습니다.";
+
+export function recordingDetail(run) {
+  const names = run?.recording?.keptChannels;
+  if (!names) return run?.state === "completed" || Number.isFinite(run?.writtenTime)
+    ? "이 실행의 파형 기록 방식을 알 수 없습니다." : null;
+  return names.length ? names.join(", ") + " · " + LEFT_VALUE_HINT : null;
+}
+
 export function waveformChoices(runs, circuitFile) {
   return (circuitFile ? runs : runs?.filter(item => item.state === "completed")) ?? [];
 }
