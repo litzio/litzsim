@@ -42,6 +42,39 @@ pub(super) struct ControlChanges {
     sources: Vec<usize>,
 }
 
+impl<'a> ControlState<'a> {
+    // Before the first electrical solution only independent duties are known.
+    // Return the others. Their drives stay open (including inverted gates)
+    // until capture.
+    fn prepare(
+        &mut self,
+        sampled: &[(&'a str, usize, usize)],
+        end: f64,
+        mut latched: impl FnMut(&str, f64),
+    ) -> Result<Vec<(&'a str, usize, usize)>, Error> {
+        let mut pending = Vec::new();
+        let clocks = &mut self.clocks;
+        if let Some(c) = &mut self.graph {
+            for clock in clocks.iter().filter(|c| c.digital.is_none()) {
+                c.set_pwm_output(clock.output, clock.is_high(0.));
+            }
+            c.prepare_initial(end, clocks)?;
+            for &(id, index, output) in sampled {
+                if c.initially_known(output) {
+                    let duty = c.duty(output);
+                    clocks[index].latch_initial(duty);
+                    latched(id, duty);
+                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
+                    c.set_pwm_output(output, clocks[index].is_high(0.));
+                } else {
+                    pending.push((id, index, output));
+                }
+            }
+        }
+        Ok(pending)
+    }
+}
+
 impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
     pub fn new(
         state: ControlState<'a>,
@@ -107,33 +140,61 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         }
     }
 
-    // Before the first electrical solution only independent duties are known.
-    // Keep the other drives open (including inverted gates) until capture.
-    pub fn prepare_initial(&mut self, devices: &mut [Device]) -> Result<(), Error> {
-        let clocks = &mut self.state.clocks;
-        if let Some(c) = &mut self.state.graph {
-            for clock in clocks.iter().filter(|c| c.digital.is_none()) {
-                c.set_pwm_output(clock.output, clock.is_high(0.));
-            }
-            c.prepare_initial(self.step.min(self.stop), clocks)?;
+    /// Prepare the first electrical solution and return the controls that it
+    /// reads. In them a PI or an integrator on a clock has no output before
+    /// its first tick, so its gates, resistances and sources are at zero.
+    /// Every later reader finds its initial state in `self.state`.
+    pub fn prepare_initial(
+        &mut self,
+        devices: &mut [Device],
+    ) -> Result<Option<Control<'a>>, Error> {
+        let end = self.step.min(self.stop);
+        let mut first = self.state.clone();
+        let pending = first.prepare(&self.sampled, end, |_, _| {})?;
+        let mut read = Vec::new();
+        if let (Some(c), Some(state)) = (&first.graph, &mut self.state.graph) {
+            read = state.read_at_zero(devices.iter().filter_map(|d| match d.kind {
+                Kind::SignalSource { input, .. } => Some(input),
+                Kind::Resistance { input, .. } => {
+                    input.filter(|&input| c.resistance(d.id, input, 0.).is_ok())
+                }
+                Kind::Nmos(Drive { gate, .. }) => match gate {
+                    Gate::Clock(clock) => Some(first.clocks[clock].output),
+                    Gate::Comparator { output, .. } => Some(output),
+                    Gate::Digital { .. } => None,
+                },
+                _ => None,
+            }));
+            state.apply_initial_states();
+        }
+        let command = &mut self.command;
+        self.pending = self.state.prepare(&self.sampled, end, |id, duty| {
+            observe_duty(command.as_deref_mut(), id, 0., duty);
+        })?;
+        if let (Some(c), Some(state)) = (&first.graph, &self.state.graph) {
             update_comparator_gates(devices, c, 0.)?;
-            for &(id, index, output) in &self.sampled {
-                if c.initially_known(output) {
-                    let duty = c.duty(output);
-                    clocks[index].latch_initial(duty);
-                    observe_duty(self.command.as_deref_mut(), id, 0., duty);
-                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
-                    c.set_pwm_output(output, clocks[index].is_high(0.));
-                } else {
-                    self.pending.push((id, index, output));
+            for &(index, input) in &self.resistors {
+                if state.initially_known(input) {
+                    state.resistance(devices[index].id, input, 0.)?;
                 }
             }
             update_resistances(devices, &self.resistors, c, 0., true, |_| {})?;
-            hold_unknown_inverted_gates(devices, c, &self.pending);
+            hold_unknown_inverted_gates(devices, c, &pending);
+            // The update at zero reports the divisions in `state`. Report here
+            // what only the first solution read, once for each block.
+            let warnings = &mut self.state.division_warnings;
+            self.state.unchecked_divisions.retain(|&index| {
+                let warning = c
+                    .division_warning(index, 0., self.step)
+                    .filter(|_| read[index])
+                    .filter(|_| state.division_warning(index, 0., self.step).is_none());
+                let checked = warning.is_some();
+                warnings.extend(warning);
+                !checked
+            });
         }
-        update_drives(devices, clocks, Sample::step(0., 0.), |_| {});
-
-        Ok(())
+        update_drives(devices, &first.clocks, Sample::step(0., 0.), |_| {});
+        Ok(first.graph)
     }
 
     // Read only the accepted left solution. Comparator probes use separate

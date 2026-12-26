@@ -57,14 +57,21 @@ impl<'a> Integration<'a> {
         electrical.restart_until.resize(blocks.count, 0.);
         let dirty = vec![false; blocks.count];
         if time == 0. {
-            updates.prepare_initial(&mut electrical.devices)?;
-            resolve_modes(
-                &mut rows,
-                &mut electrical.devices,
-                Sample::step(0., 0.),
-                step,
-                updates.state.graph.as_ref(),
-            )?;
+            let control = updates.prepare_initial(&mut electrical.devices)?;
+            let sample = Sample::step(0., 0.);
+            let devices = &mut electrical.devices;
+            let fallback = resolve_modes(&mut rows, devices, sample, step, control.as_ref())?;
+            let width = step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO;
+            if fallback
+                && !rows.sources.is_empty()
+                && let Some(c) = &control
+                && probe_rows
+                    .solve_instant(devices, sample, width, Some(c))
+                    .is_ok()
+            {
+                electrical.source_warning =
+                    first_solution_conflict(devices, c, [&rows.x, &probe_rows.x], step);
+            }
             std::mem::swap(&mut electrical.x, &mut rows.x);
         }
         // Only diodes and MOSFET body diodes can produce a passive margin.

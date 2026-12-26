@@ -78,7 +78,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `integrationStep.requested_s`는 요청한 해석 간격이고 `integrationStep.applied_s`는 실제 적용 간격입니다(초). 완료 상태의 `warnings`와 적용 간격은 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행에는 접수 시점에 계산한 경고와 해석 간격, 그때까지 알린 `comparatorChatter`가 남습니다.
 
-[곱셈·나눗셈 블록](control.md#곱셈나눗셈)의 `/` 입력이나 수식 블록에서 수락된 해석 스텝에 0으로 나누면 `warnings`에 `divisionByZero`가 블록마다 한 번씩 기록됩니다. `partIds`에는 블록 ID가, `message`에는 처음 발생한 시각(초)과 적용한 처리 방식이 표시됩니다.
+[곱셈·나눗셈 블록](control.md#곱셈나눗셈)의 `/` 입력이나 수식 블록에서 수락된 해석 스텝에 0으로 나누면 `warnings`에 `divisionByZero`가 블록마다 한 번씩 기록됩니다. `partIds`에는 블록 ID가, `message`에는 처음 발생한 시각(초)과 적용한 처리 방식이 표시됩니다. 첫 전기 해의 전원·게이트·가변저항이 0으로 나눈 결과를 읽었으면, 파형의 첫 행에 다른 값이 기록되어도 0 s의 경고가 남습니다.
 
 비교기 하나가 적용 해석 간격 하나에서 5,000번 이상 전환하면 `warnings`에 `comparatorChatter`가 비교기마다 한 번씩 기록됩니다. 실행 중에도 `status`에서 볼 수 있습니다. `partIds`에는 비교기 ID가, `message`에는 5,000번째 전환 시각(초)이 표시됩니다. 서브회로 안의 비교기는 `X1/CMP`처럼 경로로 적습니다. 해석은 멈추지 않고 결과도 바뀌지 않지만, 실행이 매우 느려지고 파형 파일이 커집니다. 다음을 확인하세요.
 

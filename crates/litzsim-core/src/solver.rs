@@ -529,7 +529,11 @@ fn update_resistances(
         let Kind::Resistance { ohms, .. } = &mut device.kind else {
             unreachable!("variable resistor");
         };
-        let next = control.resistance(device.id, input, time)?;
+        let next = match control.resistance(device.id, input, time) {
+            // Zero is no command yet from a block before its first tick.
+            Err(_) if known_only => continue,
+            next => next?,
+        };
         if next != *ohms {
             changed(index);
         }

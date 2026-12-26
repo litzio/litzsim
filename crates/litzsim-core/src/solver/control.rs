@@ -2567,6 +2567,23 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    /// Give each PI and integrator on a clock its limited initial state as the
+    /// output until its first tick. It has read no input yet.
+    pub(super) fn apply_initial_states(&mut self) {
+        for (value, block) in self.values.iter_mut().zip(&self.blocks) {
+            if block.clock.is_none() {
+                continue;
+            }
+            match block.equation {
+                Equation::Integrator { state, .. } => *value = state,
+                Equation::Pi {
+                    state, min, max, ..
+                } => *value = state.clamp(min, max),
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn prepare_initial(
         &mut self,
         grid_end: f64,
@@ -3097,6 +3114,14 @@ impl<'a> Control<'a> {
         &self.comparators
     }
 
+    /// The device and the quantity that each sensor reads.
+    pub(super) fn sensors(&self) -> impl Iterator<Item = (usize, RecordQuantity)> + '_ {
+        self.blocks.iter().filter_map(|block| match block.equation {
+            Equation::Sensor(quantity, _, device) => Some((device, quantity)),
+            _ => None,
+        })
+    }
+
     pub(super) fn has_electrical_sensors(&self) -> bool {
         self.electrical_sensors
     }
@@ -3240,6 +3265,29 @@ impl<'a> Control<'a> {
                 .then_some(i)
             })
             .collect()
+    }
+
+    /// The blocks whose values reach `outputs` in the first electrical
+    /// solution. A deferred block has no value yet. A state, a held output or
+    /// a clock with a later tick does not pass its input on at zero. Call it
+    /// before the blocks are prepared, which advances the clocks.
+    pub(super) fn read_at_zero(&self, outputs: impl Iterator<Item = usize>) -> Vec<bool> {
+        let mut read = vec![false; self.blocks.len()];
+        let mut pending: Vec<_> = outputs.collect();
+        while let Some(index) = pending.pop() {
+            let block = &self.blocks[index];
+            if block.deferred || std::mem::replace(&mut read[index], true) {
+                continue;
+            }
+            let passes = match &block.clock {
+                Some(clock) => same_clock_time(clock.next(), 0.0),
+                None => !block.held && !block.equation.breaks_feedback(),
+            };
+            if passes {
+                pending.extend(&block.inputs);
+            }
+        }
+        read
     }
 
     /// Only inspect committed values. A zero output alone cannot distinguish
