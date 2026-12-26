@@ -57,6 +57,25 @@ fn integrator(limit: f64, mode: &str) -> Value {
 }
 
 #[test]
+fn a_refused_increment_at_release_adds_no_time_to_the_output_report() {
+    // At t=0 the output is 7/8 + u. At H, Ki=256 adds u/4 on
+    // the left and is refused for either u. The right input is zero.
+    for u in [1.0, 2.0] {
+        for ki in [0, 256] {
+            let pi = json!({"type":"pi","parameters":{
+                "kp":1,"ki":ki,"initialIntegral":0.875,"min":"-inf","max":2
+            }});
+            let (_, report) = simulate(&sources(&[("PI", step(H, u, 0.), "in", pi)]));
+            if u == 1.0 {
+                assert!(report.blocks.is_empty());
+            } else {
+                assert_eq!(steps(block(&report, "PI")), (1, [0., 1., 1., 0.]));
+            }
+        }
+    }
+}
+
+#[test]
 fn only_values_that_were_cut_are_counted() {
     let duty = json!({"type": "dutyPwm", "parameters": {"frequency_Hz": 64}});
     let (_, report) = simulate(&sources(&[

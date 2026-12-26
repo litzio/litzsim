@@ -225,6 +225,32 @@ fn bucks() -> Vec<Value> {
 
     cases
 }
+
+#[test]
+fn the_first_tick_closes_the_interval_with_the_initial_pi_output() {
+    let mut circuit = bucks().remove(2);
+    circuit["parts"]["E"] = constant(1.0);
+    circuit["parts"]["K"] = transfer("(s+1)/s", &[0.0]);
+    let w = run(&circuit);
+    // SM samples the electrical solution before K0's first tick at 5 us.
+    assert!((values(&w, "SM_out", 1e-13)[0] - 0.3).abs() < 1e-12);
+    let k = column(&w, "K_out");
+    let at = |t: f64| {
+        w.rows()
+            .filter(|r| (r[0] - t).abs() < 1e-14)
+            .map(|r| r[k])
+            .collect::<Vec<_>>()
+    };
+    // K = 1 + 1/s. Only the direct term sees the first PI update at the tick.
+    let held_area = 0.3 * 5e-6;
+    let updated = 0.3 + 0.01 + 100.0 * 1e-5;
+    let tick = at(5e-6);
+    assert_eq!(tick.len(), 2);
+    assert!((tick[0] - (0.3 + held_area)).abs() < 1e-12);
+    assert!((tick[1] - (updated + held_area)).abs() < 1e-12);
+    assert!((at(6e-6)[0] - (updated + held_area + updated * 1e-6)).abs() < 1e-12);
+}
+
 fn check_buck(mut circuit: Value, sample: f64, width_us: f64, warnings: usize) {
     circuit["parts"]["PWM"]["record"] = json!({"output":true});
     let d = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
