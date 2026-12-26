@@ -31,6 +31,8 @@ NMOS의 바디 다이오드는 기본으로 0 V부터 도통한다. 데드타임
 
 제어 배선은 `inspect FILE --json --only signalFlow`로 출력 단자에서 입력 단자들까지 따라간다. `inspect`, `layout`, `apply`의 `--only`에는 `quality,issues`처럼 최상위 필드 이름을 쉼표로 구분해 넘긴다. 편집 뒤 영수증과 새 문서 revision만 필요하면 `apply`에 `--only receipt`를 붙인다.
 
+입력 샘플링을 따르는 PI·적분기의 갱신 시점은 `layout FILE --json --only inheritedClocks`로 확인한다. `state`가 `unresolved`이면 `pin`에 나온 단자(예: `I.in`)의 신호 연결을 확인한다. 항목이 없거나 모르는 상태이면 갱신 시점을 단정하지 않는다.
+
 PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency_Hz`와 `phase_deg`에 숫자 대신 회로 변수나 수식(`"fsw"`, `"360/4"`)을 적을 수 있다. `sampleClock`에는 숫자만 적는다.
 
 샘플러의 `soc`와 PI·적분기·계단·램프의 `sampleClock`이 따르는 PWM은 서브회로 경계를 넘을 수 있다. `pwm`에는 같은 도면의 `DPWM1`, 블록 안의 `X2/DPWM1`, 정의 안에서만 쓰는 시계 입력 `@sync` 중 하나를 적는다. `createSubcircuit`은 이 값을 알아서 맞추므로 제어기만 묶거나 PWM만 묶어도 된다. 화면에서는 `@sync`가 **블록의 시계 입력 sync**로, 블록의 `clockInputs`가 블록 속성의 **따르는 PWM**으로 보이므로 사용자에게는 이 이름으로 설명한다. 블록이 따르는 PWM은 `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}`로 바꾸고, `inspect`의 `subcircuits.이름.clockInputs`와 `instances`의 `clockInputs`에서 확인한다. 거절되면 `error.reason`과 `validClockTargets`(고를 수 있는 PWM)를 읽고 고친다. 거절을 피하려고 `sampleClock`을 지우거나 고정 주파수로 바꾸면 표본 시각이 달라지므로 사용자에게 먼저 확인한다.
@@ -44,6 +46,8 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 계단 지령의 전후 값은 `stimulus.before`와 `stimulus.after`로 바꿀 수 있다. 부하 시험은 블록의 변경 후 값을 처음부터 유지한다. 제외·거절 사유는 미리보기의 `excluded[].reason`, 실패 응답의 `error.reason`과 `error.excluded[].reason`에서 확인한다.
 
 지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 지우면 다시 정리 대상이 된다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
+
+실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 해석 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.
 
 실행 뒤에는 `run` 응답이나 `status RUN_DIR`의 `limits.blocks`에서 한계에 걸린 블록을 확인한다. `untilEnd`가 있는 블록은 끝까지 제한돼 제어가 목표를 따르지 못한 것일 수 있으므로 사용자에게 알리고, `quantity`와 `min`·`max`를 보고 제어기 한계나 운전 범위를 점검한다. 기동 때만 걸린 것은 흔하다. `limits`가 없는 기록은 걸리지 않은 것이 아니라 알 수 없는 것이다. 같은 응답의 `recording`은 기록 방식이다. 있으면 같은 시각의 두 행은 사건 직전 값과 직후 값이다. `recording.keptChannels`의 채널은 왼쪽 행에 바로 앞 계산의 값이 남아 있을 수 있으므로 그 차이를 계단으로 설명하지 않는다. `recording`이 없는 이전 실행의 제어 신호는 모두 그렇다. 화면에서는 아래 상태 줄의 **한계에 걸림**을 누르면 같은 목록이 열린다.
 
@@ -94,6 +98,7 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 - 센서에서 교란을 거쳐 매 PWM 주기의 고정 위치에서 한 번 읽고 상수 지령과 비교해 같은 주기의 PI와 듀티 PWM으로 이어지는 단일 경로에서, `sampledFeedback`이 있는 리플 측정은 PI 직접 입력 예상을 보정한다.
 - 목표로 구하기와 켜짐·꺼짐 가운데 표본은 보정하지 않는다.
 - `summary.incomplete`이면 빈 값은 교차가 없다는 뜻이 아니다. 측정 주기 수를 16 이상 짝수로 늘려 다시 측정한다.
+- 실측·목표 설계·계수 직접 입력 모두 0 dB에서 약 ±3.09 × 10⁻¹⁴ dB 이내인 점은 교차로 센다. 양 끝과 단일 측정점에도 적용하며, 연속으로 닿으면 첫 점만 센다. 목표를 측정할 수 없는 경우(`unmeasuredGoal`)와 계산한 루프 응답에 교차가 없는 경우(`phaseMarginStatus: "none"`)를 구분한다.
 
 1. `ac-sweep FILE --block PI --points 21`로 루프 이득을 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
 2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.

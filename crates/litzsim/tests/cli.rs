@@ -1570,6 +1570,27 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
         "layout":{},
         "simulation":{"timeStep_s":0.001,"stopTime_s":0.002}
     });
+    let mut open = minimal.clone();
+    open["nets"] = json!({});
+    std::fs::write(folder.0.join("open.litzsim"), open.to_string()).unwrap();
+    let hint = folder.run(
+        &[
+            "layout",
+            "open.litzsim",
+            "--json",
+            "--only",
+            "inheritedClocks",
+        ],
+        true,
+    );
+    let run = folder.run(&["run", "open.litzsim", "open.litzwave"], false);
+    assert_eq!(hint["inheritedClocks"]["PI"]["state"], "unresolved");
+    assert_eq!(run["error"]["relatedIds"], json!(["PI.in"]));
+    assert_eq!(
+        hint["inheritedClocks"]["PI"]["pin"],
+        run["error"]["relatedIds"][0]
+    );
+
     let drawing = fold("minimal.litzsim", &minimal, "Source", &["Ref"]);
     assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "continuous");
     folder.run(&["run", "minimal.litzsim", "minimal.litzwave"], true);
@@ -1941,6 +1962,212 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
             .all(|c| !c.name.ends_with("/G1_out"))
     );
     assert!(staged.rows().len() > 1);
+}
+
+#[test]
+fn run_rejections_keep_the_english_diagnostic_and_identify_the_cause() {
+    let folder = TestDirectory::new("run-reasons");
+    let reject = |doc: &Value| {
+        std::fs::write(folder.0.join("bad.litzsim"), doc.to_string()).unwrap();
+        folder.run(&["run", "bad.litzsim", "bad.litzwave"], false)["error"].clone()
+    };
+    let check =
+        |doc: &Value, code: &str, target: &str, message: &str, reason: &str, fields: Value| {
+            let error = reject(doc);
+            assert_eq!(error["code"], code, "{error}");
+            assert_eq!(error["targetId"], target);
+            assert_eq!(error["message"], message);
+            assert_eq!(error["reason"], reason);
+            for (key, value) in fields.as_object().unwrap() {
+                assert_eq!(&error[key], value, "{key}: {error}");
+            }
+        };
+    let buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let mut base = buck.clone();
+    base.as_object_mut().unwrap().remove("routes");
+    let mut x = base.clone();
+    x["nets"].as_object_mut().unwrap().remove("duty");
+    x["parts"]["R"] = json!({"type":"constant","parameters":{"value":2}});
+    x["nets"]["r"] = json!(["R.out", "PI.out"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "PI.out",
+        "Signal net has multiple outputs: R.out, PI.out",
+        "multipleSignalOutputs",
+        json!({"relatedIds": ["R.out", "PI.out"]}),
+    );
+    let mut x = base.clone();
+    x["nets"].as_object_mut().unwrap().remove("duty");
+    x["nets"]["input"] = json!(["V1.p", "Q1.d", "PI.out"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "PI.out",
+        "Cannot connect signal and electrical terminals: V1.p, PI.out",
+        "mixedTerminalDomains",
+        json!({"relatedIds": ["V1.p", "PI.out"]}),
+    );
+    let mut x = base.clone();
+    x["nets"].as_object_mut().unwrap().remove("voltage_sense_2");
+    x["nets"]["input"] = json!(["V1.p", "Q1.d", "INJ.in"]);
+    check(
+        &x,
+        "invalidInjection",
+        "INJ",
+        "INJ: AC injection requires a signal net, got V1.p, INJ.in",
+        "injectionRequiresSignal",
+        json!({"relatedIds": ["V1.p", "INJ.in"]}),
+    );
+    let mut x = base.clone();
+    x["parts"]["ZOH_V"]["parameters"]["soc"] = json!({"mode":"pwm","pwm":"PWM","position":2});
+    check(
+        &x,
+        "invalidCircuit",
+        "ZOH_V",
+        "Clock position must be in [0, 1]",
+        "clockPositionOutOfRange",
+        json!({"actual": 2.0, "expected": {"minimum": 0, "maximum": 1}, "path": "/parts/ZOH_V/parameters/soc/position"}),
+    );
+    let mut x = base.clone();
+    x["parts"]["R1"] = json!({"type":"variableResistor","parameters":{}});
+    x["parts"]["REF"]["parameters"]["value"] = json!(0);
+    x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "R1.r"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "R1",
+        "R1.r requires a positive, finite resistance, got 0 Ω at 0 s",
+        "invalidResistance",
+        json!({"actual": 0.0, "expected": {"exclusiveMinimum": 0}, "relatedIds": ["R1.r"]}),
+    );
+
+    let mut x = base.clone();
+    x["nets"].as_object_mut().unwrap().remove("gate_2");
+    x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "Q1.g"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "Q1",
+        "Q1.g requires a PWM or comparator output, got REF.out",
+        "invalidGateDriver",
+        json!({"relatedIds": ["Q1.g", "REF.out"]}),
+    );
+    x["parts"]["A"] = json!({"type":"not","parameters":{}});
+    x["nets"]["driver"] = json!(["A.out", "Q1.g"]);
+    x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "A.in"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g but inverts REF.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output",
+        "invalidGateInverterInput",
+        json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A"]}),
+    );
+    let mut two_not = x.clone();
+    two_not["parts"]["B"] = json!({"type":"not","parameters":{}});
+    two_not["nets"]["between"] = json!(["A.out", "B.in"]);
+    two_not["nets"]["driver"] = json!(["B.out", "Q1.g"]);
+    check(
+        &two_not,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g but inverts REF.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output",
+        "invalidGateInverterInput",
+        json!({"relatedIds": ["Q1.g", "REF.out"], "chain": ["A", "B"]}),
+    );
+    x["parts"]["A"] = json!({"type":"and","parameters":{"inputCount":2}});
+    x["nets"]["duty"] = json!(["PI.out", "PWM.duty", "A.in1"]);
+    x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "A.in2"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g but reads PI.out: logic driving a gate reads only PWM or comparator outputs, digital or phase-shift PWM gates, and constants",
+        "invalidGateLogicInput",
+        json!({"relatedIds": ["Q1.g", "PI.out"], "chain": ["A"]}),
+    );
+    x["parts"]["B"] = x["parts"]["A"].clone();
+    x["nets"]["ab"] = json!(["A.out", "B.in1"]);
+    x["nets"]["driver"] = json!(["B.out", "Q1.g"]);
+    x["nets"]["reference"] = json!(["REF.out", "ERR.in1", "A.in2", "B.in2"]);
+    check(
+        &x,
+        "invalidCircuit",
+        "A",
+        "A drives Q1.g through B but reads PI.out: logic driving a gate reads only PWM or comparator outputs, digital or phase-shift PWM gates, and constants",
+        "invalidGateLogicInput",
+        json!({"relatedIds": ["Q1.g", "PI.out"], "chain": ["A", "B"]}),
+    );
+
+    let mut x = json!({
+        "version":33,"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
+        "parts":{"GND":{"type":"ground","parameters":{}},"V1":{"type":"dc","parameters":{"voltage_V":5}}},
+        "layout":{},"nets":{"n":["GND.ref","V1.n","V1.p"]}
+    });
+    check(
+        &x,
+        "singularCircuit",
+        "V1",
+        "Ideal voltage constraint loop at 0 s: V1",
+        "idealVoltageLoop",
+        json!({"relatedIds": ["V1"]}),
+    );
+    x["parts"]["V2"] = x["parts"]["V1"].clone();
+    x["nets"] = json!({"p":["V1.p","V2.p"],"n":["GND.ref","V1.n","V2.n"]});
+    check(
+        &x,
+        "singularCircuit",
+        "V2",
+        "Ideal voltage constraint loop at 0 s: V2, V1",
+        "idealVoltageLoop",
+        json!({"relatedIds": ["V2", "V1"]}),
+    );
+    for key in ["timeStep_s", "stopTime_s"] {
+        let mut invalid = x.clone();
+        invalid["simulation"][key] = json!(0);
+        check(
+            &invalid,
+            "invalidCircuit",
+            key,
+            "expected positive finite simulation time",
+            "invalidSimulationTime",
+            json!({"actual":0.0,"expected":{"exclusiveMinimum":0}}),
+        );
+    }
+    x["simulation"]["outputStep_s"] = json!(0.0015);
+    check(
+        &x,
+        "invalidCircuit",
+        "outputStep_s",
+        "must be a positive integer multiple of timeStep_s",
+        "invalidOutputStep",
+        json!({"actual": 0.0015, "expected": {"multipleOf": 0.001, "minMultiple": 1, "maxMultiple": 1_000_000_000_000u64}}),
+    );
+    x["simulation"]["outputStep_s"] = json!(0.001);
+    x["simulation"]["outputStart_s"] = json!(0.02);
+    check(
+        &x,
+        "invalidCircuit",
+        "outputStart_s",
+        "recording start time must be at least 0 and less than stopTime_s",
+        "invalidOutputStart",
+        json!({"actual": 0.02, "expected": {"minimum": 0, "exclusiveMaximum": 0.02}}),
+    );
+
+    let digital: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    for (mut doc, id, key, value) in [
+        (buck.clone(), "R1", "resistance_ohm", 0),
+        (buck, "PI", "min", 2),
+        (digital, "DPWM1", "initialDuty", 2),
+    ] {
+        doc["parts"][id]["parameters"][key] = json!(value);
+        let error = reject(&doc);
+        assert_eq!(error["reason"], "domain", "{error}");
+        assert_eq!(error["targetId"], id);
+    }
 }
 
 #[test]
