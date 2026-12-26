@@ -1,4 +1,4 @@
-import { CHOICES, PARAMETER_LABELS, formatSI, parseSI } from "./parts.js";
+import { CHOICES, INTERVAL_LABELS, PARAMETER_LABELS, formatSI, parseSI } from "./parts.js";
 import { PART_STATE_LABELS, clockOptions, samplingPositions } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 import { clockTargetName } from "./clock-inputs.js";
@@ -12,10 +12,9 @@ const LABELS = {
   inputs: "입력",
   soc: "샘플링 시점",
   sampleClock: "갱신 시점",
-  timeStep_s: "해석 간격",
+  ...INTERVAL_LABELS,
   stopTime_s: "종료 시각",
   outputStart_s: "기록 시작",
-  outputStep_s: "저장 간격",
   integrationMethod: "적분법",
 };
 const OPTIONS = {
@@ -51,10 +50,12 @@ function valueText(value, key = "", exact = false, digits = 6) {
 }
 
 function fromTo({ from, to }, key) {
-  let pair = [from, to].map(value => valueText(value, key));
+  const values = [from, to].map(value =>
+    Object.hasOwn(INTERVAL_LABELS, key) && typeof value === "string" ? value.trim() : value);
+  let pair = values.map(value => valueText(value, key));
   // Rounding must not hide a small change, nor 1000 typed as 1k look like nothing happened.
-  if (pair[0] === pair[1]) pair = [from, to].map(value => valueText(value, key, true));
-  if (pair[0] === pair[1]) pair = [from, to].map(value => JSON.stringify(value) ?? "없음");
+  if (pair[0] === pair[1]) pair = values.map(value => valueText(value, key, true));
+  if (pair[0] === pair[1]) pair = values.map(value => JSON.stringify(value) ?? "없음");
   return pair.join(" → ");
 }
 

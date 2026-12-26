@@ -1,10 +1,10 @@
 import React from "react";
 import {
-  DUTY_UPDATE_LABELS, PARAMETER_LABELS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, parseSI, partLabel, scalarInput,
+  DUTY_UPDATE_LABELS, INTERVAL_LABELS, PARAMETER_LABELS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, parseSI, partLabel, scalarInput,
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, settingProblem, sourcePreviewRequest, stepLimitText,
+  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, intervalResult, settingInput, stepAction, settingProblem, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
@@ -84,11 +84,11 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
   editValue, document, owners, read = values => values[name], confirm = ([{ values }]) => JSON.stringify(read(values)),
   operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText,
-  context, resolved, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
+  context, resolved, simulation, guidance, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
   const shown = display(value);
-  const parse = text => textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
+  const parse = text => simulation ? settingInput(name, text) : textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
   const convert = value => typeof value === "string" ? value : toParameter(value);
   const submission = useValueDraft({ shown, document, owner: fieldOwner, owners, name, label: text, confirm,
     restoreVersion, variableRename, editValue, confirmedValue, batch,
@@ -108,8 +108,9 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const next = parse(draft);
   const parameter = convert(next);
   const ops = () => previewOperations ? previewOperations(parameter) : [{ op: "setParameter", id: owner, key: name, value: parameter }];
-  const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops() : null);
-  const error = problem ?? (preview?.error && expressionProblem(preview.error));
+  const canPreview = simulation ? typeof parameter === "string" : parameter !== undefined;
+  const preview = useEditPreview(context, draft !== shown && draft.trim() && canPreview ? ops() : null);
+  const error = problem ?? (preview?.error && (simulation ? settingProblem : expressionProblem)(preview.error));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
   const compact = React.useContext(CompactValues);
@@ -117,10 +118,12 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const result = typeof next === "string" && next.trim() && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
   const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
   const unitSuffix = unit ? ` ${unit}` : "";
-  const resultText = result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
+  const resultText = simulation
+    ? !error && intervalResult(name, draft === shown ? value : next, draft === shown ? simulation : preview?.response?.resolvedSimulation)
+    : result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
   const suffix = compact && result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
-  return <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
+  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
     {!compact && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
     <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />
@@ -131,6 +134,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
       placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
       onKeyDown={submission.onKeyDown} />
   </ValueField>;
+  return guidance ? <>{field}{!error && draft === shown && guidance}</> : field;
 }
 
 const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
@@ -254,10 +258,10 @@ function NameField({ ui, id, scope, disabled, onRename, labelText }) {
 
 // A setting with a hint is optional: cleared, it goes back to what the hint says.
 const SIMULATION = [
-  ["timeStep_s", "해석 간격", "s"],
+  ["timeStep_s", INTERVAL_LABELS.timeStep_s, "s"],
   ["stopTime_s", "종료 시각", "s"],
   ["outputStart_s", "기록 시작", "s", "0"],
-  ["outputStep_s", "저장 간격", "s", "모든 스텝"],
+  ["outputStep_s", INTERVAL_LABELS.outputStep_s, "s", "모든 스텝"],
 ];
 
 function ParameterField({ ui, field, scope, disabled, context, resolved, intercept, previewOperations }) {
@@ -454,7 +458,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   </FieldGroup>;
 }
 
-function StepGuidance({ ui, guidance, edit, busy }) {
+function StepGuidance({ ui, guidance, edit, busy, value }) {
   const { frequency_Hz, recommendedStep_s, applyStep_s } = guidance;
   const frequency = formatSI(frequency_Hz, { unit: "Hz", digits: 4 });
   const limit = stepLimitText(recommendedStep_s);
@@ -463,12 +467,15 @@ function StepGuidance({ ui, guidance, edit, busy }) {
   const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
     : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"
     : `저장 간격을 유지하도록 ${formatSI(applyStep_s, { unit: "s" })} 적용`;
-  return <div style={{ ...styles.fact, flexWrap: "nowrap", gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
-    <span title={`${basis} ${frequency} · ${limit} 이하`} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
-    <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
-      style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
-      onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>권장값 적용</ui.Button>
-  </div>;
+  return <>
+    {typeof value === "string" && <span style={formulaMuted}>적용하면 수식이 숫자로 바뀝니다.</span>}
+    <div style={{ ...styles.fact, flexWrap: "nowrap", gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
+      <span title={`${basis} ${frequency} · ${limit} 이하`} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
+      <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
+        style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
+        onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>{stepAction(value)}</ui.Button>
+    </div>
+  </>;
 }
 
 function HelpButton({ open, onOpen }) {
@@ -505,15 +512,17 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       </div>
       <div style={styles.group}>
         <h4 style={{ margin: 0 }}>해석 설정</h4>
-        {SIMULATION.map(([name, text, unit, placeholder]) => <React.Fragment key={name}>
-          <NumberField ui={ui} owner="simulation"
+        {SIMULATION.map(([name, text, unit, placeholder]) =>
+          <NumberField key={name} ui={ui} owner="simulation"
+            simulation={sheet.layout.resolvedSimulation}
+            context={Object.hasOwn(INTERVAL_LABELS, name) ? { adapter, ...scopedRequest(sheet), revision: sheet.revision } : undefined}
+            previewOperations={value => [{ op: "setSimulation", key: name, value }]}
             restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} clearing={{ optional: Boolean(placeholder) }}
             value={simulation[name]} disabled={busy}
             document={sheet.document} editValue={(operations, onApplied) => editValue(undefined, operations, onApplied)}
-            operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]} />
-          {name === "timeStep_s" && stepGuidance?.coarse &&
-            <StepGuidance ui={ui} guidance={stepGuidance} edit={edit} busy={busy} />}
-        </React.Fragment>)}
+            operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]}
+            guidance={name === "timeStep_s" && stepGuidance?.coarse &&
+              <StepGuidance ui={ui} guidance={stepGuidance} edit={edit} busy={busy} value={simulation[name]} />} />)}
         <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
           options={[
             { value: "trapezoidal", label: "사다리꼴" },
