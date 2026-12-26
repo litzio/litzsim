@@ -150,6 +150,8 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 ## 일괄 실행의 조건 기록
 
+함께 보기 · [조건별 실행 폴더에서 해석 간격과 파형 비교하기](compare-runs.md)
+
 [batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
 
 `case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다.
