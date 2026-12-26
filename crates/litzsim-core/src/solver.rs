@@ -24,9 +24,11 @@ pub(crate) use finite_switch::branch_tick;
 pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 
+use crate::CLOCK_EPSILON;
 use crate::circuit::{
     Connections, Document, Error, IntegrationMethod, Part, PartKind, Record, RecordQuantity,
 };
+pub(crate) use crate::same_clock_time;
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
 use constitutive::{Storage, Variable};
@@ -36,7 +38,6 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Node = Option<usize>; // Ground has no row or column.
-const CLOCK_EPSILON: f64 = 8.0 * f64::EPSILON;
 /// Width used to localize comparison and general commutation roots, in seconds.
 /// A quarter of the 1 ps event-time budget leaves room for rounding.
 pub const ROOT_TIME_TOLERANCE: f64 = 0.25e-12;
@@ -52,12 +53,6 @@ fn right_probe_time(start: f64, scale: f64) -> f64 {
 // #152 R1': inclusive relative comparison, with no absolute floor at zero.
 fn within_relative_tie(difference: f64, scale: f64) -> bool {
     difference.abs() <= 1e-12 * scale
-}
-
-/// Treat roundoff-separated clock boundaries as one event.
-pub(crate) fn same_clock_time(a: f64, b: f64) -> bool {
-    let difference = (a - b).abs();
-    difference.is_finite() && difference <= CLOCK_EPSILON * a.max(b)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

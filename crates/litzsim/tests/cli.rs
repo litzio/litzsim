@@ -6959,6 +6959,20 @@ fn batch_validates_the_final_simulation_grid() {
         assert!(row["runId"].is_null());
     }
 
+    // Tick 11 rounds just above the requested measurement start.
+    let mut rounded = source.clone();
+    rounded["simulation"] = json!({
+        "timeStep_s": 1.1e-6, "outputStep_s": 1.1e-6,
+        "outputStart_s": 12.1e-6, "stopTime_s": 22e-6
+    });
+    let mut window = list.clone();
+    window["simulation"] = json!({});
+    window["cases"].as_array_mut().unwrap().truncate(1);
+    window["measures"][0]["from_s"] = json!(12.1e-6);
+    window["measures"][0]["to_s"] = json!(22e-6);
+    let table = run(&rounded, &window, true);
+    assert!(table["rows"][0]["measures"]["avg"].is_number());
+
     // Even a constant-valued s-expression must not be overwritten by a numeric case.
     source["variables"] = json!({"F":"s^0"});
     list["targets"]["V"] = json!({"op":"setVariable","name":"F"});
