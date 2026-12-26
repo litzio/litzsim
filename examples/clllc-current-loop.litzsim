@@ -37,13 +37,13 @@
     "Bat": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 400.0
+        "voltage_V": "Vbat"
       }
     },
     "Bus": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 400.0
+        "voltage_V": "Vin"
       }
     },
     "CAh": {
@@ -59,7 +59,7 @@
       "parameters": {
         "capacitance_F": "Coss",
         "esr_ohm": 0.0,
-        "initialVoltage_V": 400.0
+        "initialVoltage_V": "Vin"
       }
     },
     "CBh": {
@@ -67,7 +67,7 @@
       "parameters": {
         "capacitance_F": "Coss",
         "esr_ohm": 0.0,
-        "initialVoltage_V": 400.0
+        "initialVoltage_V": "Vin"
       }
     },
     "CBl": {
@@ -256,7 +256,7 @@
     "REF": {
       "type": "constant",
       "parameters": {
-        "value": 6.0
+        "value": "Pout/Vbat"
       }
     },
     "T1": {
@@ -857,6 +857,9 @@
     "integrationMethod": "trapezoidal"
   },
   "variables": {
+    "Vin": "400V",
+    "Vbat": "400V",
+    "Pout": "2400W",
     "Coss": "1nF",
     "Cr": "400nF",
     "Rcr": 0.6,
