@@ -14,6 +14,7 @@ pub(super) struct Integration<'a> {
     probe_rows: Rows,
     probe_devices: Vec<Device<'a>>,
     junction_search: JunctionSearch,
+    extrema: sine::Extrema,
     trial_control: Option<Control<'a>>,
     reuse_trial: bool,
     differences: Vec<f64>,
@@ -95,6 +96,11 @@ impl<'a> Integration<'a> {
             rows,
             probe_rows,
             probe_devices,
+            extrema: sine::Extrema::new(
+                &electrical.devices,
+                step,
+                !junction_search.junctions.is_empty(),
+            ),
             junction_search,
             trial_control: trial,
             reuse_trial: false,
@@ -321,14 +327,7 @@ impl<'a> Integration<'a> {
         } = self;
         let method = self.method;
         let step = rows.step;
-        rows.solve(
-            devices,
-            Sample::step(target, time),
-            method,
-            controls.graph.as_ref(),
-        )?;
-        let mut solved_at = Some(target.to_bits());
-        let right_margin = |rows: &mut Rows, at, i: usize| {
+        let mut right_margin = |rows: &mut Rows, at, i: usize| {
             let sample = normalized_sample(Sample::step(at, time), step);
             probe_devices.clone_from_slice(devices);
             rows.commit(probe_devices);
@@ -345,18 +344,36 @@ impl<'a> Integration<'a> {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
             }))
         };
-        let crossing = crossing(
-            junction_search,
-            rows,
-            devices,
-            left,
-            time,
-            target,
-            method,
-            controls.graph.as_ref(),
-            &mut solved_at,
-            right_margin,
-        )?;
+        // Probe in time order from the same accepted history. A crest is
+        // never itself a control, storage, restart or recording boundary.
+        let mut cursor = time;
+        let mut solved_at;
+        let crossing = loop {
+            let end = self.extrema.next(cursor, target);
+            rows.solve(
+                devices,
+                Sample::step(end, time),
+                method,
+                controls.graph.as_ref(),
+            )?;
+            solved_at = Some(end.to_bits());
+            let found = crossing(
+                junction_search,
+                rows,
+                devices,
+                left,
+                time,
+                end,
+                method,
+                controls.graph.as_ref(),
+                &mut solved_at,
+                &mut right_margin,
+            )?;
+            if found.is_some() || end == target {
+                break found;
+            }
+            cursor = end;
+        };
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
             rows.solve_trial(

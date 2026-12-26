@@ -5,6 +5,7 @@ mod events;
 mod initial_loops;
 mod integration;
 mod recording;
+mod sine;
 use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};

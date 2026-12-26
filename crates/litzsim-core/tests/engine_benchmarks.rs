@@ -2276,3 +2276,106 @@ fn synchronous_buck_diode_handoff_preserves_the_inductor_and_capacitor() {
         }
     }
 }
+
+// At a coarse step the extinction time can have large integration error.
+// Count changes of resistance across the two limits, not repeated timestamps.
+fn diode_edges(wave: &Waveform, id: &str, vf: f64) -> Vec<(f64, bool)> {
+    let i = channel(wave, &format!("{id}_A"));
+    let v = channel(wave, &format!("{id}_V"));
+    let on = |r: &[f64]| {
+        (r[v] - vf - SWITCH_ON_OHMS * r[i]).abs() < (r[v] - SWITCH_OFF_OHMS * r[i]).abs()
+    };
+    wave.rows()
+        .zip(wave.rows().skip(1))
+        .filter(|(a, b)| a[0] == b[0] && on(a) != on(b))
+        .map(|(_, b)| (b[0], on(b)))
+        .collect()
+}
+
+#[test]
+fn sine_extrema_find_each_charging_pulse() {
+    let mut input = half_wave(0.);
+    input["parts"]["C"]["parameters"] =
+        json!({"capacitance_F":1e-5,"initialVoltage_V":2,"esr_ohm":0});
+    for method in [Trapezoidal, BackwardEuler] {
+        for periods in [1, 10] {
+            let frequency = 1000. * periods as f64;
+            input["parts"]["S"]["parameters"] = json!({"frequency_Hz":frequency,"amplitude_V":10});
+            for step in [1e-3, 0.25 / frequency] {
+                input["simulation"] = json!({"stopTime_s":1e-3,"timeStep_s":step});
+                let edges = diode_edges(&default_wave(method, &input), "D", 0.);
+                assert_eq!(edges.len(), 2 * periods, "{method:?} {step}: {edges:?}");
+                for (k, pair) in edges.chunks_exact(2).enumerate() {
+                    let [(start, true), (end, false)] = pair else {
+                        panic!("{edges:?}")
+                    };
+                    assert!(
+                        k as f64 / frequency < *start
+                            && start < end
+                            && *end < (k + 1) as f64 / frequency,
+                        "{edges:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sine_extrema_find_shifted_crest_and_negative_trough() {
+    let mut shifted = offset_rectifier(0.);
+    shifted["parts"]["S"]["parameters"] =
+        json!({"frequency_Hz":50,"amplitude_V":1,"phase_deg":357.75});
+    shifted["parts"]["R"]["parameters"]["resistance_ohm"] = json!(1);
+    shifted["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(0.9995);
+    for method in [Trapezoidal, BackwardEuler] {
+        for step in [1e-3, 0.5e-3] {
+            shifted["simulation"] = json!({"timeStep_s":step,"stopTime_s":0.02});
+            let edges = diode_edges(&default_wave(method, &shifted), "D", 0.9995);
+            assert!(
+                matches!(edges.as_slice(),[(a,true),(b,false)] if *a<0.005125 && *b>0.005125),
+                "{edges:?}"
+            );
+        }
+        let edges = diode_edges(&default_wave(method, &offset_rectifier(0.5)), "D", 0.);
+        assert!(
+            matches!(edges.as_slice(),[(a,false),(b,true)] if *a<0.00075 && *b>0.00075),
+            "{edges:?}"
+        );
+    }
+}
+
+#[test]
+fn sine_extrema_find_bridge_charge_and_locked_half_wave_extinction() {
+    let mut bridge = capacitor_bridge();
+    bridge["parts"]["VAC"]["parameters"] = json!({"frequency_Hz":1000,"amplitude_V":12});
+    bridge["parts"]["CB"]["parameters"]["initialVoltage_V"] = json!(11.98);
+    bridge["simulation"] = json!({"timeStep_s":280e-6,"stopTime_s":280e-6});
+    let mut locked = half_wave(0.);
+    locked["simulation"] = json!({"timeStep_s":0.02,"stopTime_s":0.02});
+    for method in [Trapezoidal, BackwardEuler] {
+        let edges = diode_edges(&default_wave(method, &bridge), "D1", 0.);
+        assert!(
+            matches!(edges.as_slice(),[(a,true),(b,false)] if a<b),
+            "{edges:?}"
+        );
+        let edges = diode_edges(&default_wave(method, &locked), "D", 0.);
+        // At zero bias the finite diode starts blocked. The rising source
+        // first turns it on. Check the one internal extinction separately.
+        assert!(matches!(edges.first(), Some((t, true)) if *t < 0.005));
+        let exits: Vec<_> = edges.iter().filter(|(_, on)| !on).collect();
+        assert!(
+            matches!(exits.as_slice(), [(a, false)] if *a > 0.005 && *a < 0.02),
+            "{edges:?}"
+        );
+    }
+}
+
+#[test]
+fn sine_extrema_bound_probes_without_rejecting_electrical_sources() {
+    let mut input = offset_rectifier(2.);
+    input["parts"]["S"]["parameters"]["frequency_Hz"] = json!(1e30);
+    let wave = default_wave(BackwardEuler, &input);
+    assert_eq!(wave.rows().last().unwrap()[0], BRIDGE_PERIOD);
+    assert_eq!(wave.rows().count(), 2);
+}
