@@ -2389,7 +2389,7 @@ impl<'a> Query<'a, '_> {
         // A rounded endpoint must not put the other side of a jump inside
         // the interval. Keep the requested cursor times in the response.
         let endpoint = |time, sample| {
-            if crate::solver::same_clock_time(time, sample) {
+            if crate::same_clock_time(time, sample) {
                 sample
             } else {
                 time
