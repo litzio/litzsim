@@ -194,7 +194,7 @@ impl<'a> Trace<'a> {
             .ok_or_else(|| control(pwm))?;
         let period = 1. / freq;
         if !period.is_finite()
-            || self.doc.0.simulation.time_step_s > period / STEPS_PER_PERIOD
+            || self.doc.0.simulation.time_step()? > period / STEPS_PER_PERIOD
             || self.doc.0.simulation.stop_time_s < period
         {
             return Err(Error::invalid(
