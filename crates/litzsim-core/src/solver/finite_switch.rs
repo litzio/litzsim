@@ -1642,6 +1642,34 @@ pub(super) fn simulate<'a>(
     advance(state, None, None, command, limits, should_stop).map(finish)
 }
 
+// Events uses a u64 tick, but converts it to f64 before multiplying.
+// At or below 2^53 ticks, any t < stop has half an ulp smaller than
+// the applied step. Testing stop + step would include a nonexistent
+// step past the end. Recording only filters these ticks by stride/start.
+fn validate_time_grid(integration: &IntegrationStep, stop: f64) -> Result<(), Error> {
+    const MAX_TICKS: u64 = 1 << f64::MANTISSA_DIGITS;
+    let step = integration.applied_s;
+    if stop <= step * MAX_TICKS as f64 {
+        return Ok(());
+    }
+    let steps = (stop / step).ceil();
+    let estimate = if steps.is_finite() {
+        format!("{steps:e}")
+    } else {
+        format!("more than {:e}", f64::MAX)
+    };
+    let mut error = Error::invalid("timeStep_s", format!(
+        "Applied step {step:e} s to stop time {stop:e} s requires approximately {estimate} steps. Increase the step or shorten the run."
+    )).with_reason("timeStepLimitExceeded");
+    error.path = Some("/simulation/timeStep_s".into());
+    error.actual = Some(serde_json::json!({
+        "timeStep_s": integration.requested_s, "applied_s": step,
+        "stopTime_s": stop, "steps": steps
+    }));
+    error.expected = Some(MAX_TICKS.into());
+    Err(error)
+}
+
 fn initial<'a>(
     document: &'a Document,
     injection: Option<AcInjection<'_>>,
@@ -1662,6 +1690,7 @@ fn initial<'a>(
     let (integration, divisions) =
         IntegrationStep::from_control(settings.time_step()?, control.as_ref());
     let step = integration.applied_s;
+    validate_time_grid(&integration, settings.stop_time_s)?;
     let coarse_step = coarse_step_warning(document, control.as_ref(), &devices, step);
     let phase_shift = document
         .control_parts()
