@@ -9532,3 +9532,107 @@ fn runs_keep_the_blocks_held_at_a_limit_until_completion_or_stop() {
     assert!(stopped["end_s"].as_f64() >= canceled["writtenTime"].as_f64());
     assert!(!PathBuf::from(&path).join("limits.pending").exists());
 }
+
+#[test]
+fn periodic_event_limit_preserves_inspection_and_editing() {
+    let folder = TestDirectory::new("periodic-guidance");
+    let file = "buck.litzsim";
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/solver/buck.litzsim")).unwrap();
+    buck["simulation"]["stopTime_s"] = json!(1e6);
+    std::fs::write(folder.0.join(file), buck.to_string()).unwrap();
+    let inspect = || {
+        folder.run(
+            &["inspect", file, "--json", "--only", "revision,stepGuidance"],
+            true,
+        )
+    };
+    let before = inspect();
+    assert_eq!(before["stepGuidance"]["frequency_Hz"], 10000.);
+    assert_eq!(before["stepGuidance"]["recommendedStep_s"], 5e-6);
+    let ops = json!([{"op":"setParameter","id":"PWM","key":"duty","value":0.4}]);
+    std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+    let edited = folder.run(
+        &[
+            "apply",
+            file,
+            "--expect",
+            before["revision"].as_str().unwrap(),
+            "--ops",
+            "ops.json",
+        ],
+        true,
+    );
+    let layout = folder.run(&["layout", file, "--json"], true);
+    for result in [&edited["layout"], &layout] {
+        assert_eq!(result["resolvedParameters"]["PWM"]["duty"], 0.4);
+        assert_eq!(result["resolvedParameters"]["PWM"]["frequency_Hz"], 10000.);
+    }
+    assert_eq!(inspect()["stepGuidance"], before["stepGuidance"]);
+}
+
+#[test]
+fn periodic_event_limit_checks_each_batch_case_and_sweep_point() {
+    let folder = TestDirectory::new("periodic-points");
+    std::fs::write(
+        folder.0.join("obc.litzsim"),
+        include_bytes!("../../../examples/obc-fast.litzsim"),
+    )
+    .unwrap();
+    let cases = json!({"version":1,"simulation":{"stopTime_s":4e-6},
+        "targets":{"f":{"op":"setParameter","id":"X1","key":"f_grid"}},
+        "cases":[{"caseId":"first","values":{"f":50}},{"caseId":"excess","values":{"f":1e30}},{"caseId":"last","values":{"f":60}}],
+        "measures":[{"id":"avg","channel":"X1/Grid_V","stat":"average","from_s":0,"to_s":4e-6}]});
+    std::fs::write(folder.0.join("cases.json"), cases.to_string()).unwrap();
+    let batch = folder.run(
+        &[
+            "batch",
+            "obc.litzsim",
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "1",
+        ],
+        false,
+    );
+    let rows = &batch["rows"];
+    assert_eq!(rows[0]["status"], "completed");
+    assert_eq!(rows[1]["error"]["reason"], "periodicEventLimitExceeded");
+    assert_eq!(rows[1]["error"]["actual"]["acSweep"], false);
+    assert_eq!(rows[2]["status"], "completed");
+
+    std::fs::write(
+        folder.0.join("buck.litzsim"),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let sweep = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--loop",
+            "--from-hz",
+            "1e-5",
+            "--to-hz",
+            "100",
+            "--points",
+            "2",
+            "--jobs",
+            "1",
+        ],
+        false,
+    );
+    let rows = &sweep["rows"];
+    let error = &rows[0]["error"];
+    assert_eq!(error["reason"], "periodicEventLimitExceeded");
+    assert_eq!(error["actual"]["acSweep"], true);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("raise the minimum sweep frequency")
+    );
+    assert_eq!(rows[1]["status"], "completed");
+}

@@ -119,6 +119,8 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 
 ### RC 실행과 측정
 
+주기 사건을 예약하는 블록은 주파수(Hz)와 종료 시각(s)을 곱한 값이 10억을 넘으면 [실행 전에 거절합니다](docs/guide/cli.md#cli로-회로-해석하기).
+
 첫 표본을 해석하거나 돌입 전류를 측정할 때는 [시작 시각의 전압과 전류](docs/guide/cli.md#시작-시각의-전압과-전류)를 참고하세요.
 
 ```powershell
