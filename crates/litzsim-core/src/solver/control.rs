@@ -914,6 +914,7 @@ enum Evaluation {
     /// Complete the left endpoint, skipping paths already evaluated for SOCs.
     Interval {
         sampled: bool,
+        after: Option<usize>,
     },
     RightProbe {
         preparing: bool,
@@ -990,6 +991,8 @@ struct Block<'a> {
     /// Evaluated for the left limit of a captured input.
     sample_input: bool,
     interval_input: bool,
+    /// A held level on the path to an unclocked state.
+    interval_switching: bool,
 }
 
 impl Block<'_> {
@@ -1172,7 +1175,6 @@ pub(super) struct Control<'a> {
     /// endpoints. Otherwise the ordinary update also computes the left state.
     interval_corners: Vec<usize>,
     interval_ticks: bool,
-    interval_switching: bool,
     electrical_sensors: bool,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
     comparator_event_paths: BTreeMap<usize, Vec<usize>>,
@@ -1528,6 +1530,7 @@ impl<'a> Control<'a> {
                 reusable: false,
                 sample_input: false,
                 interval_input: false,
+                interval_switching: false,
             });
         }
         for &(owner, name) in &extras {
@@ -1556,6 +1559,7 @@ impl<'a> Control<'a> {
                 reusable: false,
                 sample_input: false,
                 interval_input: false,
+                interval_switching: false,
             });
         }
         let mut probes = Vec::new();
@@ -1859,7 +1863,6 @@ impl<'a> Control<'a> {
             .collect();
         include_inputs(&mut interval_inputs, false);
         let mut interval_ticks = false;
-        let mut interval_switching = false;
         let mut ancestors = gate_inputs.clone();
         for &index in &comparators {
             ancestors[index] = true;
@@ -2012,7 +2015,7 @@ impl<'a> Control<'a> {
             if interval_inputs[i] {
                 interval_ticks |=
                     block.clock.is_some() || matches!(block.equation, Equation::Sampler);
-                interval_switching |= matches!(
+                block.interval_switching = matches!(
                     block.equation,
                     Equation::Comparator | Equation::Pwm | Equation::DutyPwm { .. }
                 );
@@ -2077,7 +2080,6 @@ impl<'a> Control<'a> {
                 .filter(|&i| interval_inputs[i])
                 .collect(),
             interval_ticks,
-            interval_switching,
             blocks,
             between_ticks,
             next_ticks: [f64::INFINITY; 2],
@@ -2575,7 +2577,7 @@ impl<'a> Control<'a> {
             .control
             .take()
             .unwrap_or_else(|| Box::new(self.clone()));
-        if evaluation != (Evaluation::Interval { sampled: true }) {
+        if !matches!(evaluation, Evaluation::Interval { sampled: true, .. }) {
             scratch.reset_trial(self);
         }
         let evaluated = scratch.evaluate(time, interval, evaluation, &[], &[], None, None, sense);
@@ -2621,7 +2623,6 @@ impl<'a> Control<'a> {
         let sampled = self.scratch.time == Some((time, interval));
         self.scratch.interval = if interval > 0.0
             && (sampled
-                || self.interval_switching
                 || self.interval_ticks && ticks
                 || self
                     .interval_corners
@@ -2632,8 +2633,16 @@ impl<'a> Control<'a> {
             // domain error with it. Capture and acceptance still propagate
             // every error on their own paths.
             Some(
-                self.left_endpoint(time, interval, Evaluation::Interval { sampled }, &mut sense)
-                    .map_err(Box::new),
+                self.left_endpoint(
+                    time,
+                    interval,
+                    Evaluation::Interval {
+                        sampled,
+                        after: None,
+                    },
+                    &mut sense,
+                )
+                .map_err(Box::new),
             )
         } else {
             None
@@ -2879,15 +2888,26 @@ impl<'a> Control<'a> {
         );
         let sample = matches!(evaluation, Evaluation::Sample | Evaluation::Interval { .. });
         let needed = |block: &Block<'_>| match evaluation {
-            Evaluation::Interval { sampled } => {
+            Evaluation::Interval { sampled, .. } => {
                 block.interval_input && !(sampled && block.sample_input)
             }
             _ => block.sample_input,
         };
-        let order = if evaluation == Evaluation::Accept && self.before_ticks(time) {
-            &self.between_ticks
+        let order = if let Evaluation::Interval {
+            after: Some(output),
+            ..
+        } = evaluation
+        {
+            let pos = self
+                .order
+                .iter()
+                .position(|&i| i == output)
+                .expect("switching block in control order");
+            &self.order[pos + 1..]
+        } else if evaluation == Evaluation::Accept && self.before_ticks(time) {
+            &self.between_ticks[..]
         } else {
-            &self.order
+            &self.order[..]
         };
         let mut advanced = false;
         for &index in order {
@@ -3143,11 +3163,43 @@ impl<'a> Control<'a> {
                     format!("Non-finite control output at {time} s"),
                 ));
             }
-            self.values[index] = value;
             #[cfg(test)]
             if evaluation == Evaluation::Accept {
                 block.trace_commit(interval, value);
             }
+            if block.interval_switching
+                && value != self.values[index]
+                && matches!(evaluation, Evaluation::Accept | Evaluation::Observe)
+                && interval > 0.0
+                && self.scratch.interval.is_none()
+            {
+                // No tick, corner or earlier level change split the two paths.
+                // The prefix already holds the left state. Keep this output
+                // held and advance only the remaining blocks on the copy.
+                let mut left = self
+                    .scratch
+                    .control
+                    .take()
+                    .unwrap_or_else(|| Box::new(self.clone()));
+                left.reset_trial(self);
+                let read: &mut dyn FnMut(usize, RecordQuantity) -> f64 = &mut sense;
+                let result = left.evaluate(
+                    time,
+                    interval,
+                    Evaluation::Interval {
+                        sampled: false,
+                        after: Some(index),
+                    },
+                    &[],
+                    &[],
+                    None,
+                    None,
+                    read,
+                );
+                self.scratch.control = Some(left);
+                self.scratch.interval = Some(result.map_err(Box::new));
+            }
+            self.values[index] = value;
         }
         if advanced {
             self.refresh_ticks();

@@ -2,6 +2,68 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn only_the_tick_or_changed_level_splits_a_filter_input() {
+    for kind in ["step", "comparator", "pwm"] {
+        let mut circuit = json!({
+            "version":33,"layout":{},"simulation":{"timeStep_s":0.25,"stopTime_s":1},
+            "parts":{
+                "F":{"type":"transferFunction","parameters":{"numerator":[1],"denominator":[1,0]}},
+                "G":{"type":kind,"parameters":{}}
+            },
+            "nets":{"gate":["G.out","F.in"]}
+        });
+        if kind == "pwm" {
+            circuit["parts"]["G"]["parameters"] = json!({"frequency_Hz":1,"duty":0.5});
+        } else if kind == "step" {
+            // The corner is earlier than the first tick. Only the clock
+            // can split this endpoint, without an evaluated SOC input.
+            circuit["parts"]["G"]["parameters"] = json!({
+                "stepTime_s":0.375,"before":0,"after":1,
+                "sampleClock":{"mode":"fixed","frequency_Hz":1,"phase_deg":180}
+            });
+        } else {
+            circuit["parts"]["K"] = json!({"type":"constant","parameters":{"value":0.375}});
+            circuit["parts"]["R"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1,"finalValue":1}});
+            circuit["nets"]["k"] = json!(["K.out", "G.minus"]);
+            circuit["nets"]["r"] = json!(["R.out", "G.plus"]);
+        }
+        let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
+        let doc = doc.numeric();
+        let mut c = Control::compile(doc, &doc.circuit().connections(), &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        let [gate, filter] = ["G", "F"].map(|id| c.output_index(id));
+        let clocks = [super::super::Clock {
+            id: "G",
+            output: gate,
+            pulse: super::super::Pulse {
+                frequency: 1.,
+                duty: 0.5,
+            },
+            sampled: None,
+            digital: None,
+        }];
+        let clocks = if kind == "pwm" { &clocks[..] } else { &[] };
+        c.prepare_initial(0.25, clocks).unwrap();
+        let held = c.values[gate];
+        for time in [0.25, 0.5] {
+            let sense = |_, _| unreachable!();
+            c.capture(time, 0.25, sense).unwrap();
+            c.run_step(clocks, time, 0.25, &[], None, None, sense)
+                .unwrap();
+            if time == 0.25 {
+                assert!(c.scratch.interval.is_none(), "{kind}");
+            }
+        }
+        assert_ne!(c.values[gate], held, "{kind}");
+        assert!(matches!(c.scratch.interval, Some(Ok(()))), "{kind}");
+        let left = c.scratch.control.as_ref().unwrap();
+        assert_eq!(left.values[gate], held);
+        assert_eq!(left.values[filter], 0.5 * held);
+    }
+}
+
+#[test]
 fn sample_shares_the_left_proposal_before_the_step_is_published() {
     let circuit = json!({
         "version":33, "layout":{},
@@ -51,6 +113,19 @@ fn sample_shares_the_left_proposal_before_the_step_is_published() {
     c.run_step(&[], 1., 0.25, &[], None, None, sense).unwrap();
     assert_eq!((c.values[pi], c.values[tf]), (9., 12.75));
     assert_eq!(c.scratch.control.as_ref().unwrap().values[pi], 8.625);
+
+    // Observation copies can use the allocation at the same time but
+    // cannot inherit validity across a change of starting history.
+    let mut trial = c.clone();
+    trial.take_scratch(&mut c);
+    assert!(trial.scratch.time.is_none() && trial.scratch.interval.is_none());
+    trial
+        .sample_inputs(1., 0.25, &mut |_, _| unreachable!())
+        .unwrap();
+    trial.capture(1., 0.25, sense).unwrap();
+    assert!(trial.scratch.interval.is_some());
+    trial.reset_trial(&c);
+    assert!(trial.scratch.time.is_none() && trial.scratch.interval.is_none());
 }
 
 #[test]
@@ -60,11 +135,14 @@ fn unsampled_edge_keeps_rejected_integral_and_provisional_feedback_input() {
         "simulation":{"timeStep_s":0.25,"stopTime_s":0.5},
         "parts":{
             "U":{"type":"step","parameters":{"stepTime_s":0.25,"before":1,"after":0}},
+            "V":{"type":"step","parameters":{"stepTime_s":0.5,"before":0,"after":1}},
+            "SUM":{"type":"sum","parameters":{"inputs":"++","iconShape":"round"}},
             "PI":{"type":"pi","parameters":{"kp":1,"ki":1,"initialIntegral":0.9,"min":"-inf","max":2}},
             "E":{"type":"sum","parameters":{"inputs":"+-","iconShape":"round"}},
             "X":{"type":"integrator","parameters":{"initialValue":0,"min":"-inf","max":"inf"}}
         },
-        "nets":{"u":["U.out","PI.in","E.in1"],"e":["E.out","X.in"],"x":["X.out","E.in2"]}
+        "nets":{"u":["U.out","SUM.in1"],"v":["V.out","SUM.in2"],
+            "sum":["SUM.out","PI.in","E.in1"],"e":["E.out","X.in"],"x":["X.out","E.in2"]}
     });
     let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
     let doc = doc.numeric();
@@ -95,6 +173,15 @@ fn unsampled_edge_keeps_rejected_integral_and_provisional_feedback_input() {
     assert_eq!(left.values[x], 0.21875);
     assert_eq!(cut.previous_input, 0.78125);
     assert_eq!(c.values[x], 0.);
+
+    // The current published update used (1 - 1/4)/8 = 3/32.
+    // Predict 9/128 next, then correct to 3/32 - (3/32 + 9/128)/8.
+    c.run_step(&[], 0.25, 0.25, &[], None, None, |_, _| unreachable!())
+        .unwrap();
+    assert_eq!(c.values[x], 3. / 32.);
+    c.capture(0.5, 0.25, |_, _| unreachable!()).unwrap();
+    let left = c.scratch.control.as_ref().unwrap();
+    assert_eq!(left.values[x], 75. / 1024.);
 }
 
 #[test]
