@@ -5,7 +5,7 @@ import { formatSI, parseSI } from "./parts.js";
 import {
   LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
-  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, watchPlotTheme, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
@@ -1761,6 +1761,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       redrawForSize();
     });
     observer.observe(area);
+    const stopWatchingTheme = watchPlotTheme(window, drawAll);
     document.fonts?.addEventListener("loadingdone", redrawForSize);
     const onVisibility = () => {
       if (document.hidden) live.stale = true;
@@ -1769,6 +1770,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       observer.disconnect();
+      stopWatchingTheme();
       document.fonts?.removeEventListener("loadingdone", redrawForSize);
       document.removeEventListener("visibilitychange", onVisibility);
     };

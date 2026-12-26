@@ -759,10 +759,16 @@ export function sourcePreviewRequest(document, partId) {
 function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], actual }) {
   const [first, second] = relatedIds;
   switch (reason) {
+    case "timeStepLimitExceeded": {
+      const steps = Number.isFinite(actual.steps) ? actual.steps.toExponential(3) : "1.79e308 초과";
+      return "적용 해석 간격 " + actual.applied_s + " s로 종료 시각 " + actual.stopTime_s
+        + " s까지 계산하면 필요한 스텝 수(약 " + steps + ")가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+    }
     case "periodicEventLimitExceeded": {
       if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) return null;
       const field = path?.endsWith("/soc/frequency_Hz") ? "샘플링 주파수"
-        : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수" : "주파수";
+        : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수"
+        : path?.endsWith("/minFrequency_Hz") ? "최저 주파수" : "주파수";
       const number = n => n >= 1e12 || n < 1e-4
         ? n.toExponential(11).replace(/\.?0+e\+?/, "e")
         : n.toLocaleString("ko-KR", { maximumSignificantDigits: 12 });
@@ -1415,7 +1421,10 @@ export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }
 
-export const WAVE_POINT = Object.freeze({ format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16 });
+export const WAVE_POINT = Object.freeze({
+  format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16,
+  compact: Object.freeze({ bytes: 18, row: 0, t_s: 2, value: 10 }),
+});
 
 // Decode only current replies. Empty channels keep their original points array.
 function unpackWavePoints(trace) {
@@ -1430,15 +1439,19 @@ function unpackWavePoints(trace) {
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     }
     const data = new DataView(bytes.buffer);
-    const points = new Array(bytes.length / WAVE_POINT.bytes);
+    const base = channel.rowBase;
+    const compact = base !== undefined;
+    const layout = compact ? WAVE_POINT.compact : WAVE_POINT;
+    const points = new Array(bytes.length / layout.bytes);
     for (let i = 0; i < points.length; i++) {
-      const offset = i * WAVE_POINT.bytes;
+      const offset = i * layout.bytes;
       points[i] = {
-        row: data.getFloat64(offset + WAVE_POINT.row, true),
-        t_s: data.getFloat64(offset + WAVE_POINT.t_s, true),
-        value: data.getFloat64(offset + WAVE_POINT.value, true),
+        row: compact ? base + data.getUint16(offset, true) : data.getFloat64(offset + layout.row, true),
+        t_s: data.getFloat64(offset + layout.t_s, true),
+        value: data.getFloat64(offset + layout.value, true),
       };
     }
+    if (compact) delete channel.rowBase;
     channel.points = points;
   }
 }
@@ -1446,7 +1459,7 @@ function unpackWavePoints(trace) {
 /** Read visible traces and any missing extrema as one update of the current view. */
 export async function readWaveFrame(call, params, current, extremaQuery) {
   if (!current()) return null;
-  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format });
+  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format, compactRows: true });
   if (!current()) return null;
   unpackWavePoints(trace);
   const query = extremaQuery(trace);
