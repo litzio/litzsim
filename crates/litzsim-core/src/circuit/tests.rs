@@ -54,6 +54,50 @@ fn average_buck_warns_about_oscillation_before_a_heavier_load() {
 }
 
 #[test]
+fn average_buck_partial_period_cannot_trigger_a_ripple_warning() {
+    let mut source = dual_buck();
+    source["variables"]["Imin"] = json!(0);
+    source["parts"]["REF"]["parameters"]["slope_per_s"] = json!(250);
+    for stop in [0.026, 0.0260001] {
+        source["simulation"]["stopTime_s"] = json!(stop);
+        let copy = averaged(&source).unwrap();
+        let current = &copy.comparison["current"];
+        assert!(copy.warnings.is_empty());
+        assert!(current["maxPercent"].as_f64().unwrap() <= 2.);
+        assert!(current["percentTo_s"].as_f64().unwrap() <= 0.026);
+        if stop > 0.026 {
+            // The full-run diagnostic still sees the last 0.1 us.
+            assert!(current["percentOfOriginalEndMean"].as_f64().unwrap() > 2.);
+            assert_eq!(current["to_s"], stop);
+        }
+    }
+}
+
+#[test]
+fn average_buck_does_not_mix_the_first_twenty_cycles_with_the_heavier_load() {
+    let mut source = dual_buck();
+    source["variables"]["Imin"] = json!(0);
+    source["variables"]["Imax"] = json!(80);
+    let parts = &mut source["parts"];
+    parts["REF"] = json!({"type":"constant","parameters":{"value":5}});
+    parts["PI_V"]["parameters"]["initialIntegral"] = json!(2);
+    parts["PI_I"]["parameters"]["initialIntegral"] = json!(5. / 12.);
+    parts["C1"]["parameters"]["initialVoltage_V"] = json!(5);
+    // Start at the valley of the 2 A, 5 V operating point.
+    parts["L1"]["parameters"]["initialCurrent_A"] =
+        json!(2. - 7. * (5. / 12.) * 1e-5 / (2. * 1e-4));
+    parts["LOAD"]["parameters"]["stepTime_s"] = json!(0.0002);
+    parts["LOAD"]["parameters"]["after"] = json!(0.2);
+    let copy = averaged(&source).unwrap();
+    let current = &copy.comparison["current"];
+    assert_eq!(copy.warnings.len(), 1);
+    assert_eq!(copy.warnings[0]["targetId"], "L1");
+    assert!(current["percentTo_s"].as_f64().unwrap() <= 0.0002);
+    assert!(current["maxPercent"].as_f64().unwrap() > 2.);
+    assert!(current["denominator"].as_f64().unwrap() < 2.5);
+}
+
+#[test]
 fn average_buck_voltage_clock_must_start_the_period() {
     let mut source: Value = serde_json::from_slice(include_bytes!(
         "../../../../examples/buck-voltage-loop.litzsim"

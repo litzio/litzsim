@@ -88,8 +88,31 @@ struct Cycle {
     difference: [f64; 2],
 }
 
+// In a traced buck the only steps drive the load or a reference. Sampled
+// steps take effect at a period start. Isolate a cycle containing an
+// asynchronous edge so neither neighbor averages across the transition.
+fn step_boundaries(doc: &Document, period: f64) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    for part in doc.numeric().circuit().parts.values() {
+        if part.kind.as_str() != "step" {
+            continue;
+        }
+        let p = &part.parameters;
+        if p["before"].as_f64() == p["after"].as_f64() {
+            continue;
+        }
+        let position = p["stepTime_s"].as_f64().unwrap() / period;
+        let first = (position * (1. - 8. * f64::EPSILON)).ceil() as usize;
+        cuts.push(first);
+        if !p.contains_key("sampleClock") {
+            cuts.push((position * (1. + 8. * f64::EPSILON)).floor() as usize);
+        }
+    }
+    cuts
+}
+
 // The largest relative discrepancy need not occur at the largest absolute one.
-fn relative_peak(cycles: &[Cycle], i: usize, end_mean: f64) -> Option<(Peak, f64)> {
+fn relative_peak(cycles: &[Cycle], i: usize, end_mean: f64, cuts: &[usize]) -> Option<(Peak, f64)> {
     let floor = MIN_SCALE_FRACTION
         * cycles
             .iter()
@@ -98,8 +121,15 @@ fn relative_peak(cycles: &[Cycle], i: usize, end_mean: f64) -> Option<(Peak, f64
     let mut peak = Peak::default();
     let mut scale = 0.;
     for (k, cycle) in cycles.iter().enumerate() {
-        let lo = k.saturating_sub(NEIGHBOR_CYCLES);
-        let hi = (k + NEIGHBOR_CYCLES).min(cycles.len() - 1);
+        let mut lo = k.saturating_sub(NEIGHBOR_CYCLES);
+        let mut hi = (k + NEIGHBOR_CYCLES).min(cycles.len() - 1);
+        for &cut in cuts {
+            if cut <= k {
+                lo = lo.max(cut);
+            } else {
+                hi = hi.min(cut - 1);
+            }
+        }
         let duration = cycles[hi].end - cycles[lo].start;
         let local = cycles[lo..=hi]
             .iter()
@@ -166,7 +196,8 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
     let mut cycles = Vec::new();
     let mut start = 0.;
     for k in 1u64.. {
-        // Include a trailing partial cycle, folding roundoff at an exact boundary.
+        // Keep the absolute diagnostic over the entire run. A fraction of a
+        // switching period is not a ripple average and cannot inform a warning.
         let boundary = k as f64 * b.period;
         let end = if boundary >= stop * (1. - 8. * f64::EPSILON) {
             stop
@@ -179,12 +210,14 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
         let x = means(&a, start, end)?;
         let y = means(&z, start, end)?;
         let difference = [(x[0] - y[0]).abs(), (x[1] - y[1]).abs()];
-        cycles.push(Cycle {
-            start,
-            end,
-            original: x,
-            difference,
-        });
+        if boundary <= stop * (1. + 8. * f64::EPSILON) {
+            cycles.push(Cycle {
+                start,
+                end,
+                original: x,
+                difference,
+            });
+        }
         for (i, peak) in peaks.iter_mut().enumerate() {
             let delta = difference[i];
             if k == 1 || delta > peak.delta {
@@ -196,7 +229,9 @@ fn check(original: &Document, copy: &Document, b: &Buck) -> Result<(Value, Vec<V
         }
         start = end;
     }
-    let relative = |i: usize| relative_peak(&cycles, i, baseline[i]).ok_or_else(|| incomplete(b));
+    let cuts = step_boundaries(original, b.period);
+    let relative =
+        |i: usize| relative_peak(&cycles, i, baseline[i], &cuts).ok_or_else(|| incomplete(b));
     let ratios = [relative(0)?, relative(1)?];
     let describe = |i: usize| -> Result<Value, Error> {
         let (ratio, denominator) = ratios[i];
