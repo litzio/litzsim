@@ -12,7 +12,7 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   hangulToKeys, plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, scalarInput, shortcutOf, tileId } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, partShortcuts, readShortcuts, scalarInput, shortcutOf, shortcutProblem, tileId, writeShortcuts } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText, sweepWarningText,
@@ -1011,6 +1011,67 @@ test("integration step text uses the run receipt and only shows a reduction", ()
     requested_s: 2.5e-6, applied_s: 2.5e-6 / 3, limitingPartId: "CAR1", limitingFrequency_Hz: 1e5,
     reason: "NMOS comparator carrier requires at least 10 steps per period",
   }), "요청 2.5 µs / 적용 833.333 ns — CAR1 100 kHz — NMOS comparator carrier requires at least 10 steps per period");
+});
+
+test("custom keys survive a library update, malformed neighbors and duplicate assignments", () => {
+  const parts = [...Object.values(PARTS), { type: "future", key: "B" }];
+  const table = partShortcuts(parts, {
+    resistor: "B", capacitor: "", diode: "B", unknown: "K", dc: "V",
+    sine: "Shift+R", ground: 1, nmos: "Ctrl+Z", ammeter: "Shift+F", inductor: "Shift+Q",
+  });
+  assert.deepEqual(table.overrides, { resistor: "B", capacitor: "", inductor: "Shift+Q" });
+  assert.equal(table.byKey.get("B").type, "resistor");
+  assert.equal(table.byId.get("future").key, "");
+  assert.equal(table.byKey.get("D").type, "diode");
+  assert.equal(table.byKey.get("S").type, "sine");
+  for (const key of ["R", "C", "K", "L"]) assert.equal(table.byKey.has(key), false);
+  assert.equal(partShortcuts(parts, null).byKey.get("B").type, "future");
+  const matches = libraryCategories({ shortcuts: table }, "Shift+Q").flatMap(group => group.parts);
+  assert.deepEqual(matches, [table.byId.get("inductor")]);
+});
+
+test("capture names reserved commands and the other part without stealing a binding", () => {
+  const table = partShortcuts(Object.values(PARTS));
+  const conflict = event => shortcutProblem(event, table, "resistor");
+  assert.match(conflict({ key: "R", shiftKey: true }), /회전/);
+  assert.match(conflict({ key: "f" }), /반전/);
+  assert.match(conflict({ key: "Delete" }), /삭제/);
+  assert.match(conflict({ key: "c", ctrlKey: true }), /복사/);
+  assert.match(conflict({ key: "v", metaKey: true }), /붙여넣기/);
+  assert.match(conflict({ key: "t", ctrlKey: true }), /브라우저/);
+  assert.match(conflict({ key: "c" }), /커패시터/);
+  assert.equal(conflict({ key: "r" }), "");
+  assert.equal(conflict({ key: "B", shiftKey: true }), "");
+});
+
+test("two circuit tabs keep both edits and reject a key claimed since opening", async () => {
+  const storage = new Map();
+  const parts = Object.values(PARTS);
+  const first = partShortcuts(parts, await readShortcuts(storage));
+  const second = partShortcuts(parts, await readShortcuts(storage));
+  await writeShortcuts(storage, { id: tileId(second.byKey.get("R")), key: "B" }, parts);
+  const merged = await writeShortcuts(storage, { id: tileId(first.byKey.get("C")), key: "K" }, parts);
+  assert.deepEqual(merged.overrides, { resistor: "B", capacitor: "K" });
+  assert.deepEqual(await readShortcuts(storage), { resistor: "B", capacitor: "K" });
+  const result = await writeShortcuts(storage, { id: "diode", key: "B" }, parts);
+  assert.match(result.problem, /저항/);
+  assert.deepEqual(result.overrides, await readShortcuts(storage));
+  assert.deepEqual(result.overrides, { resistor: "B", capacitor: "K" });
+  await writeShortcuts(storage, { id: "resistor", key: "R" }, parts);
+  assert.deepEqual(await readShortcuts(storage), { capacitor: "K" });
+});
+
+test("plugin storage round trips only deviations and removes the key on reset", async () => {
+  const storage = new Map();
+  const parts = Object.values(PARTS);
+  for (const [id, key] of Object.entries({ dc: "V", resistor: "", label: "B" })) {
+    await writeShortcuts(storage, { id, key }, parts);
+  }
+  assert.deepEqual(await readShortcuts(storage), { resistor: "", label: "B" });
+  assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("B").type, "label");
+  await writeShortcuts(storage, null, parts);
+  assert.equal(storage.size, 0);
+  assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("R").type, "resistor");
 });
 
 test("R places a resistor and Shift+R rotates the selection", () => {
