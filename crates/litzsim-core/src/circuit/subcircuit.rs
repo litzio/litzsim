@@ -97,7 +97,7 @@ impl Block {
     /// Ports go on their `side`. On the left and right sides they run top to
     /// bottom and on the top and bottom sides left to right, by their place
     /// in the definition. Terminals are two grid units apart.
-    fn new(name: &str, definition: &Subcircuit) -> Self {
+    pub(super) fn new(name: &str, definition: &Subcircuit) -> Self {
         let mut sides: [Vec<((i32, i32), &str, PinKind)>; 4] = Default::default();
         for (id, part) in &definition.parts {
             if !is_port(&part.kind) {
