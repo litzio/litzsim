@@ -9766,3 +9766,24 @@ fn periodic_event_limit_checks_each_batch_case_and_sweep_point() {
     );
     assert_eq!(rows[1]["status"], "completed");
 }
+
+#[test]
+fn first_solve_warning_identifies_the_switch_and_comparator() {
+    let folder = TestDirectory::new("first-solve");
+    let mut circuit: Value =
+        serde_json::from_str(include_str!("../../../examples/obc-switch.litzsim")).unwrap();
+    circuit["simulation"]["stopTime_s"] = json!(1e-5);
+    std::fs::write(folder.0.join("startup.litzsim"), circuit.to_string()).unwrap();
+    let result = folder.run(&["run", "startup.litzsim", "startup.litzwave"], true);
+    let warning = &result["warnings"][0];
+    assert_eq!(warning["code"], "temporaryDrive");
+    for part in ["X1/FastL", "X1/FastHcmd"] {
+        assert!(
+            warning["partIds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(part))
+        );
+        assert!(warning["message"].as_str().unwrap().contains(part));
+    }
+}

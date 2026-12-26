@@ -1,5 +1,5 @@
 import { autoRange } from "./plot.js";
-import { matchesCircuit } from "./rules.js";
+import { matchesCircuit, startupWarningText } from "./rules.js";
 import { stepMessage } from "./step-response.js";
 
 export function bodeRange(rows, key, reference) {
@@ -113,7 +113,7 @@ const warnings = { weakReference: "기준 신호 약함", weakCommand: "조작�
   comparatorChatter: "비교기 전환이 너무 잦음" };
 export function pointWarnings(row) {
   return [...row.warnings, ...(row.solverWarnings ?? [])]
-    .map(w => warnings[w.code ?? w] ?? acMessage(w, "측정 경고")).join(" · ");
+    .map(w => warnings[w.code ?? w] ?? startupWarningText(w) ?? acMessage(w, "측정 경고")).join(" · ");
 }
 
 const stages = { warmup: "기동", settling: "정착", measurement: "측정" };
