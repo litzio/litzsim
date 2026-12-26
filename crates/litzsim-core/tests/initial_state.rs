@@ -500,6 +500,48 @@ fn truncated_sine_initial_voltage_still_uses_the_conflict_probe() {
 }
 
 #[test]
+fn rectifier_right_currents_follow_the_source_between_grid_points() {
+    for (frequency, step, stop, initial, expected_pairs) in [
+        (60., 1e-6, 85e-3, 0., 11),
+        (1000., 3e-6, 10.2e-3, 0., 21),
+        (1000., 0.7e-6, 5.1e-3, 0., 11),
+        // A conflicting startup must not supply cached factors to a later aligned loop.
+        (1000., 1e-6, 510e-6, 1., 2),
+    ] {
+        let mut input = phase_capacitor(0., initial, true);
+        input["simulation"] = json!({"timeStep_s":step,"stopTime_s":stop});
+        input["parts"]["V"]["parameters"]["frequency_Hz"] = json!(frequency);
+        input["parts"]["V"]["record"] = json!({"current":true});
+        input["parts"]["D"] = json!({"type":"diode","parameters":{}});
+        input["parts"]["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":100},"record":{"current":true}});
+        input["nets"]["bus"] = json!(["AM.n", "C.p", "D.a"]);
+        input["nets"]["load"] = json!(["D.k", "R.p"]);
+        input["nets"]["ground"] = json!(["G.ref", "V.n", "C.n", "R.n"]);
+        let wave = initial_wave(&input);
+        let [c, v, r, m] = ["C_A", "V_A", "R_A", "AM_A"].map(|name| channel(&wave, name));
+        if initial != 0. {
+            assert!((wave.rows().next().unwrap()[c] + 10_000.).abs() < 1e-9);
+        }
+        let omega = std::f64::consts::TAU * frequency;
+        let mut pairs = 0;
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            if right[0] > 0. && left[0] == right[0] {
+                pairs += 1;
+                let cap = 1e-6 * 10. * omega * (omega * right[0]).cos();
+                let input = cap + right[r];
+                assert!(
+                    (right[c] - cap).abs() < 1e-9
+                        && (right[v] + input).abs() < 1e-9
+                        && (right[m] - input).abs() < 1e-9,
+                    "{frequency} Hz, {step} s: {right:?}"
+                );
+            }
+        }
+        assert_eq!(pairs, expected_pairs);
+    }
+}
+
+#[test]
 fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
     let mut input = phase_capacitor(0., 0., true);
     input["simulation"]["stopTime_s"] = json!(510e-6);

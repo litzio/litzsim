@@ -6916,6 +6916,24 @@ fn batch_branch_keeps_the_sine_capacitor_current_with_or_without_a_meter() {
         "cases":[{"caseId":"step","values":{"r":50}}],
         "measures":[{"id":"i","channel":"C_A","stat":"average","from_s":2e-6,"to_s":10e-6}]});
     std::fs::write(folder.0.join("cases.json"), cases.to_string()).unwrap();
+    // A directly connected series pair stays pinned as a block. Replacing
+    // only the chord current would break KCL at the floating midpoint.
+    let mut series = source.clone();
+    series["parts"]["C2"] = source["parts"]["C"].clone();
+    series["parts"]["C2"]["parameters"]["capacitance_F"] = json!(2e-6);
+    series["nets"]["mid"] = json!(["C.n", "C2.p"]);
+    series["nets"]["ground"] = json!(["G.ref", "V.n", "C2.n", "R.n"]);
+    std::fs::write(folder.0.join("series.litzsim"), series.to_string()).unwrap();
+    let result = folder.run(&["batch", "series.litzsim", "--cases", "cases.json"], true);
+    let dir = result["rows"][0]["runDirectory"].as_str().unwrap();
+    let wave = litzsim_core::waves::read(&Path::new(dir).join("result.litzwave")).unwrap();
+    let mut pair = wave.rows().filter(|r| r[0] == 2e-6);
+    let left = pair.next().unwrap();
+    let right = pair.next().unwrap();
+    let [a, b] =
+        ["C_A", "C2_A"].map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
+    assert_eq!(left[b], right[b]);
+    assert!((right[a] - right[b]).abs() < 1e-9);
     for meter in [false, true] {
         if meter {
             source["parts"]["AM"] = json!({"type":"ammeter","parameters":{}});

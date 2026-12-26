@@ -122,6 +122,7 @@ impl Loop {
         let mut residual = rhs[row];
         let mut magnitude = residual.abs();
         let mut additions = 0.;
+        let mut amplitude = 0.;
         let mut slope = 0.;
         let mut scale = c;
         for edge in edges {
@@ -134,6 +135,12 @@ impl Loop {
             magnitude += voltage.abs();
             match device.kind {
                 Kind::Sine(a, frequency, b) => {
+                    // After integration the stored voltage includes rounding
+                    // from the previous step, even when this endpoint is zero.
+                    // At startup only the supplied voltages set the scale.
+                    if sample.time > 0. {
+                        amplitude += a.abs() + b.abs();
+                    }
                     let phase = std::f64::consts::TAU * sample.time * frequency;
                     let a = a * phase.cos() - b * phase.sin();
                     slope += edge.sign * a * std::f64::consts::TAU * frequency;
@@ -149,8 +156,9 @@ impl Loop {
             return None;
         }
         // Allow 4ε per term for radians, sin and amplitude rounding, plus ε per nonzero addition.
-        if residual.abs() > (4. + additions) * f64::EPSILON * magnitude
+        if residual.abs() > (4. + additions) * f64::EPSILON * magnitude.max(amplitude)
             || !magnitude.is_finite()
+            || !amplitude.is_finite()
             || !(scale * slope).is_finite()
         {
             return None;

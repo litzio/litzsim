@@ -1922,6 +1922,42 @@ mod tests {
     }
 
     #[test]
+    fn instant_loop_factors_follow_the_equations_and_reuse_matching_rows() {
+        let device = |kind, branch| Device {
+            id: if branch == 1 { "V" } else { "C" },
+            kind,
+            p: Some(0),
+            n: None,
+            branch: Some(branch),
+            record: Record::default(),
+            series_resistance: 0.,
+            driven: false,
+            conducting: false,
+        };
+        let capacitor = |voltage| {
+            device(
+                Kind::Storage(Storage::new(Variable::Voltage, 1e-6, voltage)),
+                2,
+            )
+        };
+        let at = Sample::step(0.0005, 0.0005);
+        let solve = |source, voltage| {
+            let devices = [device(source, 1), capacitor(voltage)];
+            let mut rows = Rows::new(3, 1e-6, &devices);
+            let first = rows.solve_instant(&devices, at, 0., None).is_ok();
+            let second = rows.solve_instant(&devices, at, 0., None).is_ok();
+            assert_eq!(first, second);
+            assert_eq!(rows.instant_factors.entries.len(), 1);
+            first
+        };
+        // Only a driven sine loop replaces the redundant voltage constraint after startup.
+        assert!(!solve(Kind::Dc(5.), 5.));
+        assert!(!solve(Kind::Sine(0., 1000., 0.), 1e-30));
+        assert!(!solve(Kind::Sine(10., 1000., 0.), 1e-9));
+        assert!(solve(Kind::Sine(10., 1000., 0.), 0.));
+    }
+
+    #[test]
     fn rc_matches_restart_and_tr_bdf2_closed_forms() {
         let device = |id, kind, branch| Device {
             id,
