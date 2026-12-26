@@ -1,0 +1,56 @@
+import { join } from "node:path";
+import { button, start, submit } from "../ui-actions.mjs";
+
+export const feature = "변수 값이 거절된 서브회로 사용처";
+export const expected = "같은 정의를 쓰는 두 블록 중 저항이 0이 된 블록을 안내에서 확인하고 고른다";
+export const files = ["plugin/variable-panel.jsx", "plugin/formula.js"];
+
+export async function run(page, work, log, expect, evidence) {
+  const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
+  const part = id => canvas.locator(`[data-part="${id}"]`);
+  await part("R1").click();
+  await button(page, "변수").click();
+  const panel = page.locator("[data-left-view='variables']");
+  await submit(panel.getByRole("textbox", { name: "새 변수 이름" }), "loadR");
+  await submit(panel.getByRole("textbox", { name: "새 변수 수식 또는 값" }), "2");
+  await submit(page.getByRole("textbox", { name: /^저항 / }), "loadR");
+  await part("C1").click();
+  await part("R1").click({ modifiers: ["Control"] });
+  await part("R1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
+  await submit(page.getByRole("textbox", { name: "정의 이름" }), "Load");
+  await part("X1").click();
+  await canvas.press("Control+c");
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box.x + 90, box.y + 90);
+  await canvas.press("Control+v");
+  const field = page.locator('[data-parameter="loadR"]');
+  await part("X2").click();
+  await expect(field).toHaveValue("loadR");
+  await part("X1").click();
+  await submit(field, "loadR+1");
+  const row = panel.locator('[data-variable-row="loadR"]');
+  await row.click();
+  const value = row.getByRole("textbox");
+  await submit(value, "0");
+  const alert = row.getByRole("alert");
+  await expect(alert).toContainText("resistance_ohm must be positive");
+  log(await alert.innerText());
+  await page.screenshot({ path: join(evidence, "light.png"), animations: "disabled" });
+  await button(page, "색상 모드: 라이트").click();
+  await expect(button(page, "색상 모드: 다크")).toBeVisible();
+  await page.screenshot({ path: join(evidence, "dark.png"), animations: "disabled" });
+  await expect(alert).toContainText("X2/R1");
+  await button(row, "X2 보기").click();
+  await expect(field).toHaveValue("loadR");
+  await expect(value).toHaveValue("0");
+  await value.press("Escape");
+  await expect(value).toHaveValue("2");
+  await submit(field, "loadR+1");
+  await part("X1").click();
+  await submit(field, "loadR");
+  await submit(value, "0");
+  await expect(alert).toContainText("X1/R1");
+  await button(row, "X1 보기").click();
+  await expect(value).toHaveValue("0");
+}

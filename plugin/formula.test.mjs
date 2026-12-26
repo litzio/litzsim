@@ -28,6 +28,33 @@ test("a refused formula names its line, column and range from the core's reply",
   assert.equal((await refuse("w", "1/0")).start, undefined);
 });
 
+test("variable refusal keeps the definition path and identifies the failing instance", async () => {
+  const variable = value => ({ op: "setVariable", name: "loadR", value });
+  const block = (id, value) => ({ op: "setParameter", id, key: "loadR", value });
+  let sheet = await call("inspect", { file: `${root}examples/buck.litzsim` });
+  const refused = async () => {
+    const { error } = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops: [variable(0)] });
+    return formulaProblem(error, "0", "loadR").message;
+  };
+  sheet = await apply(sheet, [variable(2), { op: "setParameter", id: "R1", key: "resistance_ohm", value: "loadR" }]);
+  const reason = "resistance_ohm must be positive · 원인: domain · 위치: ";
+  const path = "/parts/R1/parameters/resistance_ohm";
+  assert.equal(await refused(), reason + path);
+  sheet = await apply(sheet, [{ op: "createSubcircuit", ids: ["C1", "R1"], name: "Load" }]);
+  sheet = await apply(sheet, [{ op: "add", type: "subcircuit", definition: "Load", grid: [50, 30] }]);
+  const detail = reason + "/subcircuits/Load" + path;
+  sheet = await apply(sheet, [block("X1", "loadR+1"), block("X2", "loadR")]);
+  assert.equal(await refused(), "X2/R1 · " + detail);
+  sheet = await apply(sheet, [block("X1", "loadR"), block("X2", "loadR+1")]);
+  assert.equal(await refused(), "X1/R1 · " + detail);
+  sheet = await apply(sheet, [{ op: "createSubcircuit", ids: ["X1", "X2"], name: "Outer" }]);
+  assert.equal(await refused(), "X3/X1/R1 · " + detail);
+  const multiple = formulaProblem({
+    targetId: "X1/R1", relatedIds: ["X2/R1", "X3/R1", "X4/R1", "X5/R1"], message: "invalid",
+  }, "0", "loadR");
+  assert.equal(multiple.message, "X1/R1, X2/R1, X3/R1 외 2곳 · invalid");
+});
+
 test("an unknown reason keeps the core's text, and another formula's range is not used here", () => {
   const problem = { reason: "syntax", message: "New rule at byte 3", path: "/variables/a", expression: { reason: "futureReason", start: 2, end: 3 } };
   assert.deepEqual(formulaProblem(problem, "1+x", "a"), { message: "New rule at byte 3 · 원인: syntax · 위치: /variables/a", start: 2, end: 3 });
