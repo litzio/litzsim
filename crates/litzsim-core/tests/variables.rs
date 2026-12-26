@@ -1411,6 +1411,21 @@ fn sampler_clock_expressions_report_one_value_everywhere() {
         let ops: Vec<circuit::Operation> = serde_json::from_value(ops).unwrap();
         circuit::apply(document, &document.revision(), &ops)
     };
+    // Editing one sweep target must preserve the other source, including its expression.
+    let frequency = json!({"op":"setParameter","id":"Z","key":"soc.frequency_Hz","value":"fsw/2"});
+    let changed = edit(&document, json!([frequency])).unwrap().document;
+    assert_eq!(
+        json!(changed)["parts"]["Z"]["parameters"]["soc"],
+        json!({"mode":"fixed","frequency_Hz":"fsw/2","phase_deg":"lead"})
+    );
+    let phase = json!({"op":"setParameter","id":"Z","key":"soc.phase_deg","value":"4*lead"});
+    let error = edit(&document, json!([phase, frequency])).unwrap_err();
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/Z/parameters/soc/phase_deg")
+    );
+
     let set = |frequency: &str, phase: &str| {
         json!({"op":"setParameter","id":"Z","key":"soc",
             "value":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}})

@@ -22,15 +22,15 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, 종류 `kind`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열, 제한 없는 한계는 문자열 `"inf"`·`"-inf"`, 고정 주파수로 읽는 샘플러의 `soc`는 두 숫자를 계산한 객체), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모·차수 `order`·직접 전달 여부 `directFeedthrough`)를 반환합니다. 사용처는 JSON Pointer입니다. `apply.layout`에서도 같은 결과를 받습니다.
 - 숫자 변수(`number`)에는 SI 계산값 `value`가 있습니다. s-수식 변수(`transfer`)에는 `value`가 없고 분모 최고차항을 1로 맞춘 내림차순 `numerator`·`denominator`, 분모 차수 `order`, `syntax`가 있습니다. [벅 예제](../../examples/buck-s-variables.litzsim)의 `Gc`는 `[0.02,50]`과 `[1,0]`으로 표시됩니다. `{"op":"setVariable","name":"Gc","value":"Kp + Ki/s"}`와 `{"op":"setParameter","id":"TF1","key":"expression","value":"Gc*Gf"}`처럼 원식을 전달합니다.
 - 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`와 `arguments` 배열의 원소는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`, 접미사와 단위 포함), `name`(`name`), `pi`, `s`, `negate`, `binary`(`operator`, `**`는 `^`로 표시), `call`(원본 함수명 `name`과 순서대로 나열한 `arguments`)입니다. `sqrt`도 `call`로 반환합니다. `tf` 노드의 `numerator`와 `denominator`는 각 계수의 노드 인덱스 배열입니다. 변수 참조는 `name`으로 남습니다.
-- `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때는 `{"op":"renameVariable","name":"f_c","newName":"corner"}`를 씁니다. 같은 범위에서 이 변수를 쓰는 소자 값, 다른 변수의 식, 전달함수의 식과 계수, 수식 블록에서 이름만 바뀝니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
+- `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 고정 주파수 샘플러는 `key`에 `soc.frequency_Hz` 또는 `soc.phase_deg`를 지정하면 해당 값만 바뀝니다. 이름을 바꿀 때는 `{"op":"renameVariable","name":"f_c","newName":"corner"}`를 씁니다. 같은 범위에서 이 변수를 쓰는 소자 값, 다른 변수의 식, 전달함수의 식과 계수, 수식 블록에서 이름만 바뀝니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
 - `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`과 `simulationRevision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다. 위치를 알 수 있는 수식 오류에는 `expression`도 옵니다. [수식 오류 위치](#수식-오류-위치)를 참고하세요.
 - `apply`와 파일을 읽는 명령은 단일 물리 단위가 있는 소자 파라미터에 다른 단위를 붙인 숫자 하나를 거절합니다. 예를 들어 `capacitance_F`는 `47uF`를 받고 `47kHz`를 거절합니다. 오류는 소자 ID, 파라미터 키, 입력한 단위와 필요한 단위를 알려 줍니다. 자세한 입력 방식은 [변수와 수식](file-format.md#변수와-수식)을 참고하세요.
 - `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인·신호 입력 전압원) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다.
+  한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
 - 배치 연산 오류에는 1부터 시작하는 연산 번호(`operation`)와 대상 ID가 들어갑니다.
 - 위상천이 PWM의 최대 주파수가 최소 주파수보다 작으면 오류 위치는 최대 주파수를 가리킵니다. 데드타임이 최단 주기의 절반 이상이면 데드타임을 가리킵니다.
   - 두 값 중 하나라도 직접 정한 편집이 있으면 정의 가져오기보다 그 편집을 먼저 지목합니다. 블록 변수로 값을 바꾼 경우도 포함하며, 해당 편집이 여러 개면 마지막 번호를 표시합니다.
   - 표시된 번호가 반드시 조건을 깨뜨린 편집을 뜻하지는 않습니다. 최소 주파수와 최대 주파수, 또는 최대 주파수와 데드타임을 함께 확인하세요.
-  한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
 - `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다. `litzsim redo FILE --expect BEFORE --after AFTER --next SNAPSHOT`은 현재 문서와 편집 후 스냅샷을 역방향으로 대조합니다. 편집 후 스냅샷이 다르면 `nextMismatch`를 반환합니다.
 - `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 자동 배선은 [레일과 교차](../layout.md#레일과-교차-줄이기)를 고려하므로 단자를 연결하면 다른 네트의 경로도 바뀔 수 있습니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
 - 각 기호의 `parameterUnits`는 현재 소자의 파라미터 이름과 `parts TYPE`과 같은 코어 단위를 짝지은 읽기 전용 정보입니다. 예를 들어 신호 입력 전압원과 전류원의 `gain`은 각각 `V/signal`, `A/signal`입니다. 단위가 정의된 파라미터가 없으면 이 필드를 생략합니다.
@@ -247,6 +247,14 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `invalidOutputStart` | 기록 시작은 0 이상, 종료 시각 미만이어야 합니다. |
 | `clockPositionOutOfRange` | PWM 시계 위치가 0~1을 벗어났습니다. `path`가 위치 필드를 가리킵니다. |
 | `invalidResistance` | 가변 저항의 입력은 양의 유한한 저항값(Ω)이어야 합니다. `relatedIds`에 입력 단자가 옵니다. |
+| `unsupportedBuck` | 단일 벅의 연결·방향과 다르거나 지원하지 않는 소자가 있습니다. 아래 벅 관련 사유의 `targetId`는 확인할 소자입니다. |
+| `buckInputResistance` | 직류 전원의 `internalResistance_ohm`이 0이 아닙니다. 입력 전류를 평균으로 바꾸면 스위치 도통 중의 전압 강하를 재현할 수 없습니다. |
+| `multipleBuckSwitches`, `digitalBuckPwm` | 스위치가 여럿이거나 디지털 PWM을 씁니다. 동기 벅과 데드타임 지정도 제외합니다. |
+| `buckLoss` | NMOS 또는 다이오드에 도통 저항이나 순방향 강하를 지정했습니다. |
+| `unsupportedBuckControl`, `buckCurrentSample` | 구동 경로·속도·표본 시계가 지원 범위를 벗어나거나 전류를 켜짐 중앙에서 읽지 않습니다. |
+| `buckResolution` | 원본 해석 간격은 PWM 주기의 1/5 이하여야 하고 적어도 한 주기는 실행해야 합니다. |
+| `buckDiscontinuous` | 인덕터 전류가 흐르지 않거나 도중에 끊기거나 역전합니다. 중단 시 `actual`에서 시각과 전류를 확인합니다. |
+| `buckEndVoltage`, `buckComparison` | 종료 평균 전압 오차가 허용폭을 넘거나 전체 파형에서 유효한 대조 수치를 얻지 못했습니다. |
 
 위 표의 수치 오류는 받은 값이 `actual`, 허용 조건이 `expected`입니다. 시간 단위는 초입니다. `minimum`·`maximum`은 경계를 포함하고 `exclusiveMinimum`·`exclusiveMaximum`은 경계를 제외합니다.
 
@@ -439,7 +447,7 @@ $result.rows[1].slopes[0].value
 표준 오류에는 사람이 읽는 표가 나오고 표준 출력에는 JSON 한 개가 나옵니다. 중심 행의 기울기는 반올림 전 평균의 차이를 입력 전압 차이 2 V로 나눈 값입니다. 정착 여부는 파형에서 확인합니다.
 
 - `--expect`에는 `inspect`의 문서 전체 `revision`을 씁니다. 불일치, 미지원 버전, 중복 ID·주소, 대상별 숫자 누락, 잘못된 목록 내 참조는 실행 전에 거절합니다.
-- `targets`는 부품 파라미터 또는 기존 숫자 변수(예를 들어 `{"op":"setVariable","name":"k_total"}`)를 가리킵니다. s-수식 변수는 대상으로 지정할 수 없습니다. `Ki` 같은 숫자 변수를 지정하면 각 조건에서 `Gc`와 블록 계수를 다시 계산합니다. 각 행의 `values`에는 모든 대상에 숫자를 하나씩 줍니다. 정의 안의 값은 `"in":"CLLC"`처럼 정의 이름을 붙입니다. 같은 정의를 쓰는 블록이 함께 영향을 받습니다. 측정 채널에는 `X1/PI_out`처럼 사용처 경로를 씁니다.
+- `targets`는 부품 파라미터 또는 기존 숫자 변수(예를 들어 `{"op":"setVariable","name":"k_total"}`)를 가리킵니다. s-수식 변수는 대상으로 지정할 수 없습니다. 고정 주파수 샘플러의 주파수와 위상은 `setParameter`의 `key`에 각각 `soc.frequency_Hz`와 `soc.phase_deg`를 씁니다. `Ki` 같은 숫자 변수를 지정하면 각 조건에서 `Gc`와 블록 계수를 다시 계산합니다. 각 행의 `values`에는 모든 대상에 숫자를 하나씩 줍니다. 정의 안의 값은 `"in":"CLLC"`처럼 정의 이름을 붙입니다. 같은 정의를 쓰는 블록이 함께 영향을 받습니다. 측정 채널에는 `X1/PI_out`처럼 사용처 경로를 씁니다.
 - 공통 `simulation`에는 `stopTime_s`, `timeStep_s`, `outputStep_s`를 초 단위로 지정할 수 있습니다. 생략한 설정은 원본을 따릅니다. 각 행의 대상 값과 설정을 모두 적용한 뒤 검사합니다. `outputStep_s`를 지정하면 최종 `timeStep_s`의 양의 정수배여야 합니다. [CLLC 5점 예제의 gain.json](../spikes/2026-12-14-batch-cases.md)을 저장하면 `litzsim batch examples/cllc-switch.litzsim --cases gain.json`으로 두 축의 기울기를 구할 수 있습니다.
 - `stat`은 [measure](runs.md)의 시간 가중 평균 `average`, 실효값 `rms`, 최솟값 `minimum`, 최댓값 `maximum`, 리플 `ripple` 중에서 고릅니다. 리플은 같은 구간의 최댓값에서 최솟값을 뺀 값입니다. `batch`는 지정한 구간 전체가 기록되어야 측정에 성공합니다.
 - `slopes`에서 이웃의 `caseId`를 직접 지정합니다. 다른 입력은 같고 지정 축에서만 중심의 양쪽으로 같은 거리만큼 떨어져 있어야 합니다. 중심이나 이웃이 실패하면 해당 기울기의 `value`는 `null`이고 `reason`에 사유가 남습니다.
@@ -622,6 +630,27 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 `rows`는 여유별로 주파수를 순서대로 나열합니다. `goal`은 입력값이며 `summary`는 전체 예상 교차 중 최소 위상 여유와 최소 이득 여유를 각각 선택합니다. 두 값이 서로 다른 교차에서 나올 수 있으므로 `gainCrossings`, `phaseCrossings`, `warnings`도 확인하세요. `status: "unavailable"`이면 `error.reason`에 측정 공백(`unmeasuredGoal`) 또는 음수 이득이 필요한 목표(`phaseMarginOutOfRange`) 등이 나옵니다. 결과가 있는 칸은 [판정과 파형](runs.md#응답-지도-실행)을 확인하고 `baseRevision`에 해당 칸의 `applyOps` 두 개와 정의 이름 `in`을 한 번에 적용합니다. 적용 뒤 다시 측정하세요.
 
+### 벅 평균 사본
+
+고정 주파수 벅에서 출력 전압과 인덕터 전류의 느린 변화를 반복해서 살펴볼 때 씁니다. 출력 경로에 파일이 있으면 실행 전에 `fileExists`로 거절합니다. 새 파일을 만들 때 원본과 사본을 종료 시각까지 모두 실행합니다. 대조를 통과해야 새 `.litzsim` 파일을 씁니다. 원본과 기존 파일은 덮어쓰지 않습니다.
+
+```powershell
+$result = litzsim average-buck examples/buck.litzsim mean.litzsim | ConvertFrom-Json
+if ($result.ok) {
+    $result.comparison
+    $result.warnings
+    litzsim run mean.litzsim mean.litzwave
+}
+```
+
+- 이상 직류 입력, 상단 NMOS 하나, 환류 다이오드, 직렬 L, 병렬 C와 저항 부하를 받습니다. 부하는 상수나 계단으로 구동하는 가변저항도 됩니다. `pwm` 고정 듀티 또는 `dutyPwm`과 느린 PI를 씁니다. 전압은 주기 시작, 전류는 켜짐 중앙에서 읽습니다. 예제는 `buck`, `buck-voltage-loop`, `buck-dual-loop`입니다.
+- 비교기·캐리어, 디지털 PWM(다이오드형 포함), 동기 벅, 명시적 스위치 손실·데드타임, 전류 골 표본, 부스트, 중점 프로브, 공유 게이트, 비활성 소자와 서브회로를 통한 경로는 거절합니다. PI는 표본 나이퀴스트 주파수에서 근사 루프 이득이 1 이상이면 거절합니다. 이 검사로 안정성이 보장되지는 않습니다.
+- 원본 기록 설정에 관계없이 처음부터 매 해석 행을 검사합니다. 전류가 0.1 mA를 넘지 않거나 넘은 뒤 다시 그 이하가 되면 거절합니다. 종료 직전의 출력 전압 시간 평균이 원본 대비 1%를 넘게 다르면 거절합니다. 평균 구간은 종료 시각에서 거꾸로 세어 마지막 1 ms와 실행 시간 안에 들어가는 최대 정수 주기입니다. 한 주기가 1 ms보다 길면 마지막 한 주기를 씁니다.
+- 성공하면 `revision`, `diskRevision`과 함께 `comparison.endVoltageErrorPercent`에 종료 평균 전압 오차가 나옵니다. `voltage`와 `current` 각각에 종료 평균 쌍(`originalEndMean`, `copyEndMean`), 주기 평균의 최대 절대차 `maxDifference`(V, A), 해당 구간 `from_s`와 `to_s`, 이 절대차를 원본 종료 평균 절댓값으로 나눈 백분율 `percentOfOriginalEndMean`이 나옵니다.
+- **경고는 완전한 PWM 주기의 최대 상대 오차 `maxPercent`로 판단합니다.** 각 주기의 절대차를 원본 종료 평균과 해당 주기 및 앞뒤 최대 50주기의 원본 시간 평균 중 절댓값이 작은 쪽으로 나눕니다. 주변 구간은 부하나 지령의 계단을 넘지 않습니다. 주기 도중 값이 바뀌면 그 주기는 따로 봅니다. 분모 `denominator`(V, A)는 해당 채널의 원본 주기 평균 절댓값 최댓값의 5% 이상입니다. 종료 시점에 남은 부분 주기는 최대 절대차 진단에만 포함합니다. 어느 채널이든 2%를 넘으면 `warnings`에 `buckTransientDifference` 한 건이 나옵니다.
+- 기동 구간의 차이만으로도 경고가 날 수 있으며 위 세 예제 모두 기동에서 한 건씩 경고합니다. `comparison`의 전압·전류별 `maxPercent`와 발생 구간(`percentFrom_s`~`percentTo_s`)을 먼저 보고, 최대 절대차 `maxDifference`와 그 시각(`from_s`~`to_s`)도 확인하세요.
+- 사본은 기존 신호 전원으로 중점 전압을 듀티 × 입력 전압, 입력 전류를 듀티 × 인덕터 전류로 만듭니다. 스위칭 리플은 사라지고 같은 초기 전류를 평균으로 읽습니다. 고정 PWM은 듀티 상수로 바뀌고 PI 회로의 PWM은 시계로 남습니다. 사라진 스위치의 기록과 고정 배선은 유지되지 않습니다. 해석 간격은 변환 당시 주기의 1/5이고 처음부터 매 행을 저장합니다. PWM 시계에 간격 경고가 나올 수 있습니다. 조건을 바꾸면 원본에서 다시 변환하세요. 리플·피크와 정밀한 과도 응답은 원본으로 확인합니다.
+
 ### PI 튜닝 사본
 
 고정 주파수 PWM 회로에서 PI 하나를 지정하면 원본을 저장하지 않고 스윕과 계단 응답에 쓸 사본을 준비합니다. 서브회로 안에서는 `X1/PI`처럼 사용처 경로를 줍니다.
@@ -713,7 +742,15 @@ litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
 
 해석기는 구간 끝에서 다이오드와 NMOS 바디 다이오드의 도통·차단 조건을 확인합니다. 구간 안에 앞선 계산 단계가 있으면 그때도 확인합니다. 전 구간에 후진 오일러를 쓰면 끝에서만 확인합니다. 검사점 사이에 상태가 바뀌었다 돌아오면 전환 시각을 찾기 시작할 단서가 없습니다.
 
-비교기는 구간 끝의 두 입력이 서로 다르고 그 대소 관계가 시작 출력과 반대일 때 전환 시각을 찾습니다. 삼각파의 마루·골, 톱니파의 리셋, 램프의 꺾임에서 구간을 나누고 게이트로 이어지는 연속 캐리어는 한 주기를 최소 열 번 나눠 해석합니다. 그래도 신호의 곱이나 움직이는 문턱 때문에 생기는 짧은 펄스까지 보장하지는 않습니다.
+비교기는 삼각파의 마루·골, 톱니파의 리셋, 램프의 꺾임에서 구간을 나눕니다. 게이트로 이어지는 연속 캐리어는 한 주기를 최소 열 번 나눠 해석합니다.
+
+전기 센서가 없는 연속 신호 중 다음 경우에는 두 입력의 차가 구간 안에서 가장 커지거나 작아지는 시각도 확인합니다. 양 끝에서 출력이 같아도 중간에 문턱을 넘었다가 돌아오면 첫 전환부터 찾습니다. 여기서 직선은 램프와 상수에 합·차와 이득을 적용한 신호의 한 구간입니다.
+
+- 두 직선의 곱을 직선 문턱과 비교할 때
+- 직선 각도의 sin·cos 또는 두 성분이 고정된 Park·역 Park 변환 출력을 일정한 문턱과 비교할 때
+- atan2(y, x)에서 x가 양의 상수이고 y가 직선일 때 직선 문턱과 비교하는 경우
+
+위 연산의 출력을 비교기에 직접 연결해야 합니다. 곱이나 sin 뒤에 이득 또는 합 블록을 하나만 넣어도 극값을 검사하지 않습니다. 이 경우와 센서 되먹임, 여러 비선형 연산의 조합, 움직이는 문턱과 정현파의 비교 등에서는 여전히 짧은 펄스가 경고 없이 빠질 수 있습니다.
 
 `coarseTimeStep`은 주기와 해석 간격을 비교합니다. `inrushTimeStep`은 충전 시정수가 짧아 돌입 전류 피크가 간격에 민감할 때, `comparatorChatter`는 한 비교기에서 적용 간격 하나에 전환을 5,000번 이상 기록했을 때 알립니다. 세 경고 모두 빠진 전환을 찾아내지는 않습니다.
 

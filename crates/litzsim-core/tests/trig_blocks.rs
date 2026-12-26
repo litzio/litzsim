@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 const VALUE_TOLERANCE: f64 = 1e-14;
-const EDGE_TOLERANCE_S: f64 = 1e-12;
 
 fn run(value: Value) -> Waveform {
     let document = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
@@ -95,7 +94,6 @@ fn atan2_matches_quadrants_axes_and_signed_zero() {
 }
 
 #[test]
-#[ignore = "#269: two trigonometric crossings inside one step are missed"]
 fn comparator_finds_two_crossings_within_one_step() {
     // sin(pi*t) and cos(2*pi*t) meet 1/2 at t = 1/6 and 5/6.
     // atan2(u, 1) meets (pi/4)*u at u = 0 and 1, with u = 2*t - 1/2.
@@ -105,18 +103,7 @@ fn comparator_finds_two_crossings_within_one_step() {
         ("cos", TAU, "in", [1.0 / 6.0, 5.0 / 6.0], [0.0, 1.0]),
         ("atan2", 2.0, "y", [0.25, 0.75], [1.0, 0.0]),
     ] {
-        let mut case = json!({
-            "version": 19, "layout": {},
-            "simulation": {"timeStep_s": 1, "stopTime_s": 1},
-            "parts": {
-                "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": slope, "finalValue": 10}},
-                "TRIG": block(kind), "REF": constant(0.5), "CMP": block("comparator")
-            },
-            "nets": {
-                "input": ["RAMP.out", format!("TRIG.{input}")],
-                "trig": ["TRIG.out", "CMP.plus"], "reference": ["REF.out", "CMP.minus"]
-            }
-        });
+        let mut case = ramp_comparator(kind, slope, input);
         if kind == "atan2" {
             case["parts"]["OFFSET"] = constant(0.5);
             case["parts"]["SHIFT"] =
@@ -128,27 +115,110 @@ fn comparator_finds_two_crossings_within_one_step() {
             case["nets"]["y"] = json!(["SHIFT.out", "TRIG.y", "REF.in"]);
             case["nets"]["x"] = json!(["X.out", "TRIG.x"]);
         }
-        let doc = Document::from_bytes(&serde_json::to_vec(&case).unwrap()).unwrap();
-        let wave = simulate(&doc, || false).unwrap();
+        super::pulse_edges(
+            case,
+            "CMP_out",
+            [0.01, 1.],
+            None,
+            [(times[0], levels[0]), (times[1], levels[1])],
+        );
+    }
+}
+
+fn ramp_comparator(kind: &str, slope: f64, input: &str) -> Value {
+    json!({
+        "version": 19, "layout": {},
+        "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "parts": {
+            "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": slope, "finalValue": 10}},
+            "TRIG": block(kind), "REF": constant(0.5), "CMP": block("comparator")
+        },
+        "nets": {
+            "input": ["RAMP.out", format!("TRIG.{input}")],
+            "trig": ["TRIG.out", "CMP.plus"], "reference": ["REF.out", "CMP.minus"]
+        }
+    })
+}
+
+fn sine_comparator(hz: f64, threshold: f64, step: f64) -> Waveform {
+    let mut case = ramp_comparator("sin", TAU * hz, "in");
+    case["parts"]["RAMP"]["parameters"]["finalValue"] = json!(20.);
+    case["parts"]["REF"] = constant(threshold);
+    case["simulation"] = json!({"timeStep_s":step,"stopTime_s":3./hz});
+    run(case)
+}
+
+#[test]
+fn comparator_does_not_repeat_a_falling_edge_inside_the_tie_band() {
+    for (hz, threshold) in [(1., 1. - 1e-6_f64), (50., 1. - 1e-6), (1., 1. - 1e-9)] {
+        let offset = threshold.acos() / TAU;
+        // Half the input tie band, converted to time at the falling crossing.
+        let lead = 0.5e-12 / (TAU * hz * (1. - threshold * threshold).sqrt());
+        let step = (1.25 + offset) / hz - lead;
+        let wave = sine_comparator(hz, threshold, step);
+        // Four grid rows plus at most two limits for each of six edges.
+        assert!(
+            wave.row_count() <= 16,
+            "{hz} {threshold}: {}",
+            wave.row_count()
+        );
         let output = column(&wave, "CMP_out");
-        let mut rows = wave.rows();
-        let mut level = rows.next().unwrap()[output];
-        let mut edges = Vec::new();
-        for row in rows {
-            if row[output] != level {
-                level = row[output];
-                edges.push((row[0], level));
+        let mut level = 0.;
+        let mut edges = 0;
+        for row in wave.rows() {
+            if row[output] == level {
+                continue;
             }
-        }
-        assert_eq!(edges.len(), 2, "{kind}: {edges:?}");
-        for ((time, level), (expected_time, expected_level)) in
-            edges.into_iter().zip(times.into_iter().zip(levels))
-        {
-            assert_eq!(level, expected_level, "{kind} at {time}");
+            let rising = edges % 2 == 0;
+            let peak = (edges / 2) as f64 + 0.25;
+            // The fourth edge is accepted at the grid tie, before the raw zero.
+            let expected = if edges == 3 {
+                step
+            } else if rising {
+                (peak - offset) / hz
+            } else {
+                (peak + offset) / hz
+            };
+            level = row[output];
+            assert_eq!(level, if rising { 1. } else { 0. });
             assert!(
-                (time - expected_time).abs() <= EDGE_TOLERANCE_S,
-                "{kind}: {time} vs {expected_time}"
+                (row[0] - expected).abs() <= 1e-12,
+                "{hz} {threshold} edge {edges}: {} vs {expected}",
+                row[0]
             );
+            edges += 1;
         }
+        assert_eq!(edges, 6);
+    }
+}
+
+#[test]
+fn comparator_finds_the_second_extremum_across_three_periods() {
+    // The first maximum and both grid endpoints are above the threshold.
+    let wave = sine_comparator(1., -0.5, 3.);
+    let output = column(&wave, "CMP_out");
+    let mut level = 1.;
+    let mut edges = Vec::new();
+    for row in wave.rows() {
+        if row[output] != level {
+            level = row[output];
+            edges.push((row[0], level));
+        }
+    }
+    assert_eq!(edges.len(), 6);
+    for (i, &(time, level)) in edges.iter().enumerate() {
+        let falling = i % 2 == 0;
+        let expected = (i / 2) as f64 + if falling { 7. / 12. } else { 11. / 12. };
+        assert_eq!(level, if falling { 0. } else { 1. });
+        assert!((time - expected).abs() <= 1e-12);
+    }
+}
+
+#[test]
+fn comparator_does_not_switch_on_sine_contact() {
+    for threshold in [1., 1. - 0.5e-12] {
+        let wave = sine_comparator(1., threshold, 3.);
+        let output = column(&wave, "CMP_out");
+        assert!(wave.rows().all(|row| row[output] == 0.));
     }
 }

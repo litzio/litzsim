@@ -64,3 +64,49 @@ mod transfer_function;
 mod trig_blocks;
 #[path = "variables.rs"]
 mod variables;
+
+fn pulse_edges(
+    mut case: serde_json::Value,
+    signal: &str,
+    steps: [f64; 2],
+    gate_current: Option<&str>,
+    expected: [(f64, f64); 2],
+) {
+    use litzsim_core::{circuit::Document, solver::simulate_with_details};
+    for method in ["backwardEuler", "trapezoidal"] {
+        let mut reference = expected;
+        for step in steps {
+            case["simulation"]["integrationMethod"] = serde_json::json!(method);
+            case["simulation"]["timeStep_s"] = serde_json::json!(step);
+            let doc = Document::from_bytes(&serde_json::to_vec(&case).unwrap()).unwrap();
+            let (wave, warnings, applied) = simulate_with_details(&doc, |_| false).unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(applied.applied_s, step);
+            let column = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
+            let output = column(signal);
+            let current = gate_current.map(column);
+            let mut level = wave.rows().next().unwrap()[output];
+            let mut edges = Vec::new();
+            let mut peak = 0.0_f64;
+            for row in wave.rows() {
+                if level != row[output] {
+                    level = row[output];
+                    edges.push((row[0], level));
+                }
+                if let Some(i) = current {
+                    peak = peak.max(row[i]);
+                }
+            }
+            if current.is_some() {
+                assert!((peak - 10. / (10. + 1e-5)).abs() <= 1e-9);
+            }
+            assert_eq!(edges.len(), 2, "{method} {step}: {edges:?}");
+            for (i, &(time, value)) in edges.iter().enumerate() {
+                assert_eq!(value, expected[i].1);
+                assert!((time - expected[i].0).abs() <= 1e-12);
+                assert!((time - reference[i].0).abs() <= 1e-12);
+                reference[i] = (time, value);
+            }
+        }
+    }
+}

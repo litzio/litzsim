@@ -56,7 +56,8 @@ function VariableUses({ ui, paths, jumpToPart, select }) {
   const decode = text => text.replaceAll("~1", "/").replaceAll("~0", "~");
   return <ul aria-label="직접 사용처" style={{ ...line, flexWrap: "wrap", gap: "0 var(--space-2)", margin: 0, padding: 0, listStyle: "none" }}>
     {paths.map(path => {
-      const [, section, target, , key] = path.split("/").map(decode);
+      const [, section, target, , parameter, field] = path.split("/").map(decode);
+      const key = parameter === "soc" && (field === "frequency_Hz" || field === "phase_deg") ? `soc.${field}` : parameter;
       const label = key ? [target, PARAMETER_LABELS[key] ?? key].join(" · ") : target;
       const open = section === "parts" ? () => jumpToPart(target) : section === "variables" ? () => select(target) : null;
       return <li key={path} style={{ minWidth: 0 }} title={open ? undefined : path}>{open ? <ui.Button type="button" size="sm" variant="ghost"

@@ -5,7 +5,7 @@ use litzsim_core::circuit::ac_sweep::measurement::{self, Pair};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -27,7 +27,25 @@ pub(super) struct Journal {
     file: Mutex<io::Result<File>>,
 }
 
-fn ids(root: &Path) -> io::Result<Vec<String>> {
+fn published(path: &Path) -> io::Result<bool> {
+    if path.extension().is_some_and(|ext| ext == "json") {
+        return Ok(true);
+    }
+    let file = match File::open(path) {
+        Ok(file) => file,
+        // Final publication may have removed the journal during enumeration.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return path.with_extension("json").try_exists();
+        }
+        Err(e) => return Err(e),
+    };
+    let mut line = Vec::new();
+    BufReader::new(file).read_until(b'\n', &mut line)?;
+    Ok(line.ends_with(b"\n"))
+}
+
+// Reservation and pruning must still count journals left before the first newline.
+fn ids(root: &Path, published_only: bool) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         result => result?,
@@ -42,6 +60,9 @@ fn ids(root: &Path) -> io::Result<Vec<String>> {
             && id.bytes().all(|b| b.is_ascii_digit())
             && id.parse::<u128>().is_ok()
         {
+            if published_only && !published(&path)? {
+                continue;
+            }
             ids.push(id.to_string());
         }
     }
@@ -79,7 +100,7 @@ impl Journal {
         let now = SystemTime::now();
         let stamp = now.duration_since(UNIX_EPOCH).map_err(io_error)?.as_nanos();
         // The circuit lease also covers a clock adjustment or a repeated tick.
-        let latest = ids(&root)
+        let latest = ids(&root, false)
             .map_err(io_error)?
             .first()
             .and_then(|s| s.parse::<u128>().ok())
@@ -127,7 +148,7 @@ impl Journal {
     }
 
     fn prune(&self) {
-        if let Ok(ids) = ids(&self.root) {
+        if let Ok(ids) = ids(&self.root, false) {
             for id in ids.iter().filter(|id| **id != self.id).skip(KEEP - 1) {
                 for ext in ["json", "jsonl"] {
                     let _ = fs::remove_file(self.root.join(format!("{id}.{ext}")));
@@ -163,7 +184,7 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
     let (dir, circuit) = circuit_file(file)?;
     let root = dir.join("runs/sweeps").join(circuit);
     let Some(id) = id else {
-        return Ok(json!({"ok":true,"sweeps":ids(&root).map_err(io_error)?}));
+        return Ok(json!({"ok":true,"sweeps":ids(&root, true).map_err(io_error)?}));
     };
     let mut table = load(&root, id)?;
     if let Some(fields) = table.as_object_mut() {
@@ -196,7 +217,7 @@ fn load(root: &Path, id: &str) -> Response {
         Ok(table) => table,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             match fs::read(root.join(format!("{id}.jsonl"))) {
-                Ok(data) => partial(&data)?,
+                Ok(data) => partial(&data, id)?,
                 // Publication can replace the journal between the two reads.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     super::read_json(&path).map_err(io_error)?
@@ -229,11 +250,14 @@ pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {
     }
 }
 
-fn partial(data: &[u8]) -> Response {
+fn partial(data: &[u8], id: &str) -> Response {
     // A process may exit partway through writing the last line.
     let mut lines = data.split_inclusive(|b| *b == b'\n');
-    let mut header: Value =
-        serde_json::from_slice(lines.next().unwrap_or_default()).map_err(io_error)?;
+    let first = lines.next().unwrap_or_default();
+    if !first.ends_with(b"\n") {
+        return Ok(json!({"sweepId":id,"state":"incomplete","ok":false,"rows":[]}));
+    }
+    let mut header: Value = serde_json::from_slice(first).map_err(io_error)?;
     let rows = header
         .get_mut("rows")
         .and_then(Value::as_array_mut)
