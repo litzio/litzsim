@@ -1120,19 +1120,21 @@ test("screen wave points survive JSON transport without changing ordinary wave r
     { row: 5, t_s: 0.1, value: -Math.PI },
     { row: 2 ** 32, t_s: 0.2, value: Number.MAX_VALUE },
   ];
+  const dense = points.map((point, i) => ({ ...point, row: 2 ** 32 + [0, 4, 5, 65535][i] }));
   const reply = { ok: true, complete: true, writtenTime: 0.2, timeRange: [0, 0.2], channels: [
     { name: "X1/전압", unit: "V", minimum: -Math.PI, maximum: Number.MAX_VALUE, points },
+    { name: "dense", unit: "V", minimum: -Math.PI, maximum: Number.MAX_VALUE, points: dense },
     { name: "empty", unit: "A", minimum: null, maximum: null, points: [] },
   ] };
   const failure = { ok: false, error: { code: "ioError", message: "파형 읽기 실패" } };
   // JSON.stringify would lose the sign before the fixture even reached the plugin.
-  const line = JSON.stringify(reply).replace('"value":0}', '"value":-0.0}');
+  const line = JSON.stringify(reply).replaceAll('"value":0}', '"value":-0.0}');
   trackCore(t, options => fakeCore(`
     import { createInterface } from "node:readline";
     for await (const line of createInterface({ input: process.stdin })) {
-      const { op, pointFormat, waveFile } = JSON.parse(line);
+      const { op, pointFormat, compactRows, waveFile } = JSON.parse(line);
       if (op === "ping") console.log(JSON.stringify({ ok: true, version: "fixture" }));
-      else if (pointFormat || waveFile === "missing") console.log(JSON.stringify(${JSON.stringify(failure)}));
+      else if (pointFormat || compactRows || waveFile === "missing") console.log(JSON.stringify(${JSON.stringify(failure)}));
       else console.log(${JSON.stringify(line)});
     }
   `, options));
@@ -1154,6 +1156,15 @@ test("screen wave points survive JSON transport without changing ordinary wave r
           assert.equal(bytes.readDoubleLE(i * 24 + 16), point.value);
         }
         assert.equal(wire.channels[0].name, "X1/전압");
+        assert.equal(wire.channels[0].rowBase, undefined);
+        assert.equal(wire.channels[1].rowBase, 2 ** 32);
+        const packed = Buffer.from(wire.channels[1].points, "base64");
+        assert.equal(packed.length, dense.length * 18);
+        for (const [i, point] of dense.entries()) {
+          assert.equal(packed.readUInt16LE(i * 18), point.row - 2 ** 32);
+          assert.equal(packed.readDoubleLE(i * 18 + 2), point.t_s);
+          assert.equal(packed.readDoubleLE(i * 18 + 10), point.value);
+        }
       } else assert.deepEqual(wire, failure);
       return wire;
     });
