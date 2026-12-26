@@ -84,6 +84,87 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn average_buck_publishes_only_checked_new_files() {
+    let dir = TestDirectory::new("average-buck");
+    let file = "original.litzsim";
+    let out = "average.litzsim";
+    let src = dir.0.join(file);
+    let dst = dir.0.join(out);
+    for (bytes, warnings) in [
+        (include_str!("../../../examples/buck.litzsim"), 1),
+        (
+            include_str!("../../../examples/buck-voltage-loop.litzsim"),
+            1,
+        ),
+        (include_str!("../../../examples/buck-dual-loop.litzsim"), 1),
+    ] {
+        std::fs::write(&src, bytes).unwrap();
+        let reply = dir.run(&["average-buck", file, out], true);
+        assert_eq!(reply["warnings"].as_array().unwrap().len(), warnings);
+        let c = &reply["comparison"];
+        assert!(c["endVoltageErrorPercent"].as_f64().unwrap() <= 1.);
+        for key in ["voltage", "current"] {
+            let peak = &c[key];
+            let ratio = 100. * peak["maxDifference"].as_f64().unwrap()
+                / peak["originalEndMean"].as_f64().unwrap();
+            assert!((ratio - peak["percentOfOriginalEndMean"].as_f64().unwrap()).abs() < 1e-10);
+            assert!(peak["to_s"].as_f64().unwrap() > peak["from_s"].as_f64().unwrap());
+        }
+        let copy: Value = serde_json::from_slice(&std::fs::read(&dst).unwrap()).unwrap();
+        assert_eq!(copy["version"], 33);
+        assert_eq!(
+            copy["parts"]["L1"]["parameters"]["initialCurrent_A"].as_f64(),
+            Some(0.)
+        );
+        if copy["parts"]["PWM"]["type"] == "constant" {
+            assert_eq!(copy["parts"]["PWM"]["parameters"]["value"], "Vout/Vin");
+        }
+        dir.run(&["average-buck", file, file], false);
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), bytes);
+        std::fs::remove_file(&dst).unwrap();
+    }
+    std::fs::write(
+        &src,
+        include_bytes!("../../../examples/buck-transfer-function.litzsim"),
+    )
+    .unwrap();
+    let reply = dir.run(&["average-buck", file, out], false);
+    assert_eq!(reply["error"]["reason"], "unsupportedBuckControl");
+    assert_eq!(reply["error"]["targetId"], "CMP");
+    assert!(!dst.exists());
+}
+
+#[test]
+fn average_buck_preserves_missing_placement() {
+    let dir = TestDirectory::new("buck-placement");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source.as_object_mut().unwrap().remove("routes");
+    source["layout"].as_object_mut().unwrap().remove("C1");
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    dir.run(&["average-buck", "in.litzsim", "out.litzsim"], true);
+    let copy: Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("out.litzsim")).unwrap()).unwrap();
+    assert!(copy["layout"].get("C1").is_none());
+    dir.run(&["run", "out.litzsim", "out.litzwave"], true);
+}
+
+#[test]
+fn average_buck_checks_destination_before_end_voltage_and_publishes_neither_failure() {
+    let dir = TestDirectory::new("buck-end-voltage");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source["simulation"]["stopTime_s"] = json!(50e-6);
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    let existing = dir.run(&["average-buck", "in.litzsim", "in.litzsim"], false);
+    assert_eq!(existing["error"]["code"], "fileExists");
+    let refused = dir.run(&["average-buck", "in.litzsim", "out.litzsim"], false);
+    assert_eq!(refused["error"]["reason"], "buckEndVoltage");
+    assert_eq!(refused["error"]["targetId"], "C1");
+    assert!(!dir.0.join("out.litzsim").exists());
+}
+
+#[test]
 fn transformer_file_runs_measures_and_round_trips_through_save() {
     let folder = TestDirectory::new("transformer");
     let file = "transformer.litzsim";
