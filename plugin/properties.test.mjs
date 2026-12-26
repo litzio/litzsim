@@ -44,6 +44,7 @@ test("sine amplitude rejects negative, non-finite and overflowing edits", () => 
 test("parameters follow engineering order and preserve additional fields", () => {
   const orders = {
     sine: "amplitude_V frequency_Hz phase_deg internalResistance_ohm",
+    dcCurrent: "current_A",
     dc: "voltage_V internalResistance_ohm",
     capacitor: "capacitance_F initialVoltage_V esr_ohm",
     inductor: "inductance_H initialCurrent_A",

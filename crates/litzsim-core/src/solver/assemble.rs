@@ -97,8 +97,8 @@ pub(super) fn assemble<'a>(
                 clock_indices.insert(id.as_str(), clocks.len());
                 clocks.push(Clock::from_part(id, part, output)?);
             }
-            Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+            DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+            | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
             | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
             | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
             | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
@@ -173,8 +173,11 @@ pub(super) fn assemble<'a>(
                 (p, Some(n))
             }
         };
-        let branch = (!matches!(kind, Kind::Resistance { .. } | Kind::Voltmeter))
-            .then(|| take_index(&mut size));
+        let branch = (!matches!(
+            kind,
+            Kind::DcCurrent(_) | Kind::Resistance { .. } | Kind::Voltmeter
+        ))
+        .then(|| take_index(&mut size));
         let always_recorded = definition.always_recorded();
         let record = Record {
             voltage: part.record.voltage || always_recorded == Some(RecordQuantity::Voltage),
