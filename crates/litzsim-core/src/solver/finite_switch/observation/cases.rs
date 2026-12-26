@@ -1,4 +1,5 @@
 use super::*;
+mod constraints;
 
 fn run(value: Value) -> (Waveform, Vec<Transition>) {
     paired(
@@ -26,6 +27,21 @@ fn stored(side: &Side, name: &str) -> f64 {
     side.storage.iter().find(|(id, _)| id == name).unwrap().1
 }
 
+impl Transition {
+    fn branch(&self, id: &str) -> usize {
+        self.branches.iter().find(|(name, _)| name == id).unwrap().1
+    }
+    fn current(&self, id: &str) -> f64 {
+        let s = self.parallel.as_ref().unwrap();
+        let i = s.x[self.branch(id)];
+        eprintln!(
+            "{id} t={} i={i} KCL={} KVL={} derivative={} ratio={} loops={} cuts={}",
+            self.time, s.kcl, s.kvl, s.differentiated, s.ratio, s.loops, s.cuts
+        );
+        i
+    }
+}
+
 #[test]
 fn held_capacitors_at_closure() {
     // A 1 ps open interval limits 10 MΩ leakage to < 1e-9 of v0.
@@ -50,6 +66,13 @@ fn held_capacitors_at_closure() {
             }
             let (wave, events) = run(c);
             let edge = events.iter().find(|e| e.time == 1e-12).unwrap();
+            let initial = v / 1e-5;
+            near(
+                edge.current("S"),
+                initial,
+                1e-9_f64.max(1e-8 * initial.abs()),
+            );
+            assert_eq!(edge.parallel.as_ref().unwrap().loops, usize::from(top));
             assert_ne!(edge.left.modes, edge.right.modes);
             assert_eq!(edge.left.storage, edge.right.storage);
             near(stored(&edge.left, "C"), v, 1e-9_f64.max(1e-8 * v.abs()));
@@ -84,6 +107,11 @@ fn check_initial(mut circuit: Value, expected: f64) {
     circuit["parts"]["S"]["parameters"] = json!({"initiallyClosed":1,"switchTime_s":1.});
     let (wave, events) = run(circuit);
     let initial = &events[0];
+    near(
+        initial.current("S"),
+        expected,
+        1e-9_f64.max(1e-8 * expected.abs()),
+    );
     assert_eq!(initial.time, 0.);
     assert!(initial.attempts.last().unwrap().failure.is_none());
     near(
@@ -177,6 +205,21 @@ fn obc_switching_rows() {
                 .iter()
                 .position(|id| id == "X2/QAh")
                 .unwrap();
+            let e = events
+                .iter()
+                .find(|e| !e.left.modes[dah].1 && e.right.modes[dah].1)
+                .unwrap();
+            let left = wave.rows().find(|r| r[0] == e.time).unwrap();
+            let v = left[column(&wave, "X2/VdsAh_V")];
+            eprintln!(
+                "base v={v} old={}",
+                wave.rows().rfind(|r| r[0] == e.time).unwrap()[i]
+            );
+            near(
+                e.current("X2/Dah"),
+                -v / 1e-5,
+                1e-9_f64.max(1e-8 * (v / 1e-5).abs()),
+            );
             assert_eq!(
                 events
                     .iter()
@@ -215,6 +258,20 @@ fn obc_switching_rows() {
         assert_ne!(edge.left.modes, edge.right.modes);
         assert!(edge.attempts.last().unwrap().failure.is_some());
         let left = wave.rows().find(|r| r[0] == edge.time).unwrap();
+        let u = -left[column(&wave, "X2/VdsAh_V")];
+        let expected = if case == "vf" {
+            (2. * u - 0.7) / 1e-5
+        } else {
+            u / 1e-5
+        };
+        near(
+            edge.current("X2/Dah"),
+            expected,
+            1e-9_f64.max(1e-8 * expected.abs()),
+        );
+        if case == "vf" {
+            assert!(edge.parallel.as_ref().unwrap().modes[q + 1].1);
+        }
         near(left[column(&wave, "X2/VdsAh_V")], v, 1e-5);
         near(row[column(&wave, "X2/I1_A")], j, 1e-5);
     }

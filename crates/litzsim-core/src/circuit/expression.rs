@@ -842,6 +842,40 @@ pub(crate) struct ScalarEvaluator {
 }
 
 impl ScalarEvaluator {
+    // Carry a tangent beside each live operand for the test-only electrical
+    // right limit. Decline operators without a derivative rule.
+    #[cfg(test)]
+    pub(crate) fn right_slope(
+        &self,
+        time: f64,
+        input: impl Fn(usize) -> f64,
+        slope: impl Fn(usize) -> Option<f64>,
+    ) -> Option<f64> {
+        let mut x = vec![0.; self.program.scratch_len];
+        let mut dx = vec![0.; self.program.scratch_len];
+        for &(k, ref op) in &self.program.instructions {
+            let value = op.evaluate(&x[k..], time, &input).ok()??;
+            dx[k] = match *op {
+                Instruction::Constant(_) | Instruction::Read(ScalarSlot::Constant(_)) => 0.,
+                Instruction::Read(ScalarSlot::Time) => 1.,
+                Instruction::Read(ScalarSlot::Input(pin)) => slope(pin)?,
+                Instruction::Negate => -dx[k],
+                Instruction::Binary(b'+') => dx[k] + dx[k + 1],
+                Instruction::Binary(b'-') => dx[k] - dx[k + 1],
+                Instruction::Binary(b'*') => dx[k] * x[k + 1] + x[k] * dx[k + 1],
+                Instruction::Binary(b'/') => (dx[k] - value * dx[k + 1]) / x[k + 1],
+                Instruction::Call(f, 1) => match FUNCTIONS[f].names[0] {
+                    "sin" => x[k].cos() * dx[k],
+                    "cos" => -x[k].sin() * dx[k],
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            x[k] = value;
+        }
+        Some(dx[0])
+    }
+
     pub(crate) fn new(program: std::sync::Arc<ScalarProgram>) -> Self {
         let scratch = if program.scratch_len <= INLINE_SCALAR_SLOTS {
             Vec::new()
