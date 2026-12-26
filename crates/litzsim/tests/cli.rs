@@ -7017,6 +7017,63 @@ fn batch_validates_the_final_simulation_grid() {
 }
 
 #[test]
+fn batch_branch_keeps_the_sine_capacitor_current_with_or_without_a_meter() {
+    let folder = TestDirectory::new("branch-current");
+    let mut source = json!({"version":33,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":10e-6},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10},"record":{"current":true}},
+        "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":100}}},
+        "nets":{"bus":["V.p","C.p","R.p"],"ground":["G.ref","V.n","C.n","R.n"]}});
+    let cases = json!({"version":1,"commonUntil_s":2e-6,
+        "targets":{"r":{"op":"setParameter","id":"R","key":"resistance_ohm"}},
+        "cases":[{"caseId":"step","values":{"r":50}}],
+        "measures":[{"id":"i","channel":"C_A","stat":"average","from_s":2e-6,"to_s":10e-6}]});
+    std::fs::write(folder.0.join("cases.json"), cases.to_string()).unwrap();
+    // A directly connected series pair stays pinned as a block. Replacing
+    // only the chord current would break KCL at the floating midpoint.
+    let mut series = source.clone();
+    series["parts"]["C2"] = source["parts"]["C"].clone();
+    series["parts"]["C2"]["parameters"]["capacitance_F"] = json!(2e-6);
+    series["nets"]["mid"] = json!(["C.n", "C2.p"]);
+    series["nets"]["ground"] = json!(["G.ref", "V.n", "C2.n", "R.n"]);
+    std::fs::write(folder.0.join("series.litzsim"), series.to_string()).unwrap();
+    let result = folder.run(&["batch", "series.litzsim", "--cases", "cases.json"], true);
+    let dir = result["rows"][0]["runDirectory"].as_str().unwrap();
+    let wave = litzsim_core::waves::read(&Path::new(dir).join("result.litzwave")).unwrap();
+    let mut pair = wave.rows().filter(|r| r[0] == 2e-6);
+    let left = pair.next().unwrap();
+    let right = pair.next().unwrap();
+    let [a, b] =
+        ["C_A", "C2_A"].map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
+    assert_eq!(left[b], right[b]);
+    assert!((right[a] - right[b]).abs() < 1e-9);
+    for meter in [false, true] {
+        if meter {
+            source["parts"]["AM"] = json!({"type":"ammeter","parameters":{}});
+            source["nets"]["source"] = json!(["V.p", "AM.p"]);
+            source["nets"]["bus"] = json!(["AM.n", "C.p", "R.p"]);
+        }
+        std::fs::write(folder.0.join("source.litzsim"), source.to_string()).unwrap();
+        let result = folder.run(&["batch", "source.litzsim", "--cases", "cases.json"], true);
+        let dir = result["rows"][0]["runDirectory"].as_str().unwrap();
+        let wave = litzsim_core::waves::read(&Path::new(dir).join("result.litzwave")).unwrap();
+        let mut pair = wave.rows().filter(|r| r[0] == 2e-6);
+        let right = pair.nth(1).unwrap();
+        let current = |name| right[wave.channels().iter().position(|c| c.name == name).unwrap()];
+        let omega = std::f64::consts::TAU * 1000.;
+        let phase = omega * right[0];
+        let cap = 1e-6 * 10. * omega * phase.cos();
+        let input = cap + 10. * phase.sin() / 50.;
+        assert!((current("C_A") - cap).abs() < 1e-9);
+        assert!((current("V_A") + input).abs() < 1e-9);
+        if meter {
+            assert!((current("AM_A") - input).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
 fn batch_branch_replays_the_pwm_boundary_against_a_single_load_step() {
     use std::fs;
     let folder = TestDirectory::new("batch-branch");
