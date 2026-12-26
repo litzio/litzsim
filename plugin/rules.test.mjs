@@ -2822,3 +2822,13 @@ test("the sheet draws with the font the core measured", async () => {
   const font = readFileSync(path.join(import.meta.dirname, "../crates/litzsim-core/src/layout/text/litzsim-schematic-sans.woff2"));
   assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
 });
+
+test("run and sweep show the applied time grid in Korean", () => {
+  const error = {
+    code: "invalidCircuit", reason: "timeStepLimitExceeded", targetId: "timeStep_s",
+    path: "/simulation/timeStep_s", message: "English detail",
+    actual: { timeStep_s: 1e-29, applied_s: 1e-30, stopTime_s: 0.005, steps: 5e27 },
+  };
+  assert.match(runFailureText(error), /적용 해석 간격 1e-30 s로 종료 시각 0.005 s.*5.000e\+27/);
+  assert.equal(failureText(error), runFailureText(error));
+});
