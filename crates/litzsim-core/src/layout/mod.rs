@@ -335,7 +335,8 @@ fn prepare<'a>(
 ) -> Result<(Layout<'a>, Vec<Obstacle<'a>>, usize), Error> {
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
-    let inherited_clocks = inherited_clocks(document.numeric(), &connections).unwrap_or_default();
+    let inherited_clocks =
+        inherited_clocks(document.numeric(), &connections, true).unwrap_or_default();
     let label_counts = std::mem::take(&mut connections.label_counts);
     let label_groups = std::mem::take(&mut connections.label_groups);
     let inspection = document.inspect_with_connections(connections);

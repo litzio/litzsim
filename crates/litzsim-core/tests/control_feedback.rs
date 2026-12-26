@@ -298,6 +298,19 @@ fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
         .unwrap()
         .remove("state");
     assert_eq!(clocks(&direct)["State"]["state"], "sampled");
+
+    // Even a known sampler clock cannot supply the missing second input.
+    direct["nets"]["feedback"] = json!(["Reference.out", "Hold.in"]);
+    assert!(refusal(&direct).contains("Unconnected signal input Error.in2"));
+    assert_eq!(
+        clocks(&direct)["State"],
+        json!({"state": "unresolved", "pin": "Error.in2"})
+    );
+    direct["nets"]["feedback"] = json!(["Reference.out", "Error.in2"]);
+    assert_eq!(
+        clocks(&direct)["State"],
+        json!({"state": "unresolved", "pin": "Hold.in"})
+    );
 }
 
 #[test]

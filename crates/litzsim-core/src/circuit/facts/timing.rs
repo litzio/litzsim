@@ -121,6 +121,9 @@ fn describe_clocks(clocks: &[SampleTiming]) -> String {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum Update {
+    Unresolved {
+        pin: String,
+    },
     Continuous,
     /// Every accepted step, predicted and then corrected once together with
     /// the other blocks of a continuous feedback loop.
@@ -144,7 +147,7 @@ pub(crate) fn sample_update<'a>(
 ) -> Result<Option<Update>, Error> {
     let part = &doc.circuit().parts[id];
     if inherits_clock(part) && !part.parameters.contains_key("sampleClock") {
-        return Ok(inherited_clocks(doc, connections)?.remove(id));
+        return Ok(inherited_clocks(doc, connections, false)?.remove(id));
     }
     Ok(Some(match local_timing(id, part)? {
         Some(clock) => Update::sampled(clock),
@@ -161,14 +164,16 @@ impl Update {
     }
 }
 
-/// Best-effort inspection of an editable sheet. Open inputs contribute no
-/// clock. A loop that cannot run as drawn, or reads a signal path that cannot,
+/// Best-effort inspection of an editable sheet. For layout, report an open signal
+/// input instead of inferring a clock from the remaining drivers.
+/// A loop that cannot run as drawn, or reads a signal path that cannot,
 /// leaves itself and the blocks behind it unresolved. Other branches can still
 /// be read. Inactive parts are not in the run and have no entry. An input that
 /// loses its drawn driver to one leaves its branch unresolved too.
 pub(crate) fn inherited_clocks<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
+    report_open_inputs: bool,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
     if !document
         .control_parts()
@@ -177,12 +182,15 @@ pub(crate) fn inherited_clocks<'a>(
         return Ok(BTreeMap::new());
     }
     match document.flatten_for_clocks()? {
-        std::borrow::Cow::Borrowed(_) => inherited_clocks_on_sheet(document, connections, None),
+        std::borrow::Cow::Borrowed(_) => {
+            inherited_clocks_on_sheet(document, connections, None, report_open_inputs)
+        }
         std::borrow::Cow::Owned(flat) => {
             let connections = flat.circuit().connections();
             let drawing = document.flatten_for_layout()?;
             let drawn = drawing.circuit().connections();
-            let clocks = inherited_clocks_on_sheet(&flat, &connections, Some(&drawn))?;
+            let clocks =
+                inherited_clocks_on_sheet(&flat, &connections, Some(&drawn), report_open_inputs)?;
             let visible = &document.circuit().parts;
             Ok(clocks
                 .into_iter()
@@ -200,6 +208,7 @@ fn inherited_clocks_on_sheet<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
     drawn: Option<&Connections<'_>>,
+    report_open_inputs: bool,
 ) -> Result<BTreeMap<&'a str, Update>, Error> {
     let parts: Vec<_> = document.control_parts().collect();
     let indices: BTreeMap<_, _> = parts
@@ -207,14 +216,22 @@ fn inherited_clocks_on_sheet<'a>(
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
+    let mut open = vec![None; parts.len()];
     let inputs: Vec<Vec<_>> = parts
         .iter()
-        .map(|&(id, part)| {
+        .enumerate()
+        .map(|(index, &(id, part))| {
             part.pins()
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
                 .filter_map(|(pin, _, _)| {
-                    let output = connections.driver(&format!("{id}.{pin}"))?;
+                    let terminal = format!("{id}.{pin}");
+                    let Some(output) = connections.driver(&terminal) else {
+                        if report_open_inputs {
+                            open[index].get_or_insert(terminal);
+                        }
+                        return None;
+                    };
                     let (source, _) = output.split_once('.')?;
                     indices.get(source).copied()
                 })
@@ -260,7 +277,7 @@ fn inherited_clocks_on_sheet<'a>(
     loop {
         spread_downstream(&mut refused, &inputs);
         let known = refused.clone();
-        let clocks = read_clocks(
+        let mut clocks = read_clocks(
             &parts,
             &inputs,
             &graph,
@@ -270,6 +287,16 @@ fn inherited_clocks_on_sheet<'a>(
             &mut refused,
         );
         if refused == known {
+            // Keep refused loops and inactive blocks absent. Only replace hints
+            // that would otherwise assert an update on an incomplete path.
+            if open.iter().any(Option::is_some) {
+                spread_downstream(&mut open, &inputs);
+                for ((id, _), pin) in parts.iter().zip(open) {
+                    if let (Some(update), Some(pin)) = (clocks.get_mut(id), pin) {
+                        *update = Update::Unresolved { pin };
+                    }
+                }
+            }
             return Ok(clocks);
         }
     }
@@ -354,18 +381,20 @@ fn is_connected(document: &Document, connections: &Connections<'_>, id: &str, pa
     wired && (open_clock || document.circuit().validate_part_clock(id, part).is_ok())
 }
 
-fn spread_downstream(marked: &mut [bool], inputs: &[Vec<usize>]) {
+fn spread_downstream<T: Clone + Default + PartialEq>(marked: &mut [T], inputs: &[Vec<usize>]) {
     let mut consumers = vec![Vec::new(); inputs.len()];
     for (index, drivers) in inputs.iter().enumerate() {
         for &driver in drivers {
             consumers[driver].push(index);
         }
     }
-    let mut pending: Vec<_> = (0..marked.len()).filter(|&index| marked[index]).collect();
+    let mut pending: Vec<_> = (0..marked.len())
+        .filter(|&index| marked[index] != T::default())
+        .collect();
     while let Some(index) = pending.pop() {
         for &consumer in &consumers[index] {
-            if !marked[consumer] {
-                marked[consumer] = true;
+            if marked[consumer] == T::default() {
+                marked[consumer] = marked[index].clone();
                 pending.push(consumer);
             }
         }
