@@ -254,7 +254,7 @@ pub(super) fn after(
                 .or_default() += 1;
             let pulse = parallel
                 .as_ref()
-                .map_err(|_| Unsupported::Initialization)
+                .map_err(|&reason| Unsupported::Initialization(reason))
                 .and_then(|s| t.fixture.project(&devices, time, &left, s));
             if let Ok(p) = pulse {
                 t.pending = Some((time, p));

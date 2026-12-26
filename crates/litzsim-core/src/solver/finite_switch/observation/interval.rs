@@ -14,7 +14,7 @@ pub(super) enum Fixture {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(super) enum Unsupported {
-    Initialization,
+    Initialization(consistent::Failure),
     UnverifiedNetwork,
     UntrackedSourceBoundary,
     ChannelAndDiode,

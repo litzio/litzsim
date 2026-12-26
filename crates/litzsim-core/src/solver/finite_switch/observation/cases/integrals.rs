@@ -226,3 +226,36 @@ fn ramp_corner_clips_the_window_even_without_a_gate_edge() {
     check(got, q, 0.005_f64.powi(2) * 0.5e-6 / (3. * 10.00001));
     near(capacitor_charge, 1e-4 * 0.005, 1e-18);
 }
+
+#[test]
+fn uncertain_rank_leaves_no_interval_at_closure() {
+    // Capacitor A and transformer B constrain the same two nodes in the
+    // voltage basis. Rows (1,-1) and (1,-r) nearly coincide. R keeps
+    // the product circuit grounded even when the rank check declines.
+    // The independent RC would otherwise yield a nonzero integral.
+    for r in [2., 1. + 1e-13] {
+        let c = json!({"version":34,"layout":{},
+            "simulation":{"timeStep_s":1e-9,"stopTime_s":3e-9},
+            "parts":{
+                "G":{"type":"ground","parameters":{}},
+                "A":{"type":"capacitor","parameters":{"esr_ohm":0,"capacitance_F":1e-9,"initialVoltage_V":0}},
+                "B":{"type":"idealTransformer","parameters":{"turnsRatio":r}},
+                "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+                "S":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-9},"record":{"current":true}},
+                "C":{"type":"capacitor","parameters":{"esr_ohm":0,"capacitance_F":1e-9,"initialVoltage_V":96}}
+            },
+            "nets":{"a":["A.p","B.p1","R.p"],"b":["A.n","B.p2"],
+                "x":["C.p","S.p"],"g":["G.ref","C.n","S.n","R.n","B.n1","B.n2"]}});
+        let (_, events) = run_fixture(c, Fixture::Contact);
+        let edge = events.iter().find(|e| e.time == 1e-9).unwrap();
+        assert!(edge.boundary_width.unwrap() > 0.);
+        if r == 2. {
+            check(edge.integral.unwrap().1, 96e-9, 4.608e-6);
+        } else {
+            let reason = consistent::Failure::UncertainRank;
+            assert_eq!(edge.parallel.as_ref().unwrap_err(), &reason);
+            assert_eq!(edge.pulse.unwrap_err(), Unsupported::Initialization(reason));
+            assert!(edge.integral.is_none());
+        }
+    }
+}
