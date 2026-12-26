@@ -189,6 +189,15 @@ impl Error {
         Self::invalid(target, message).at("domain", variables::parameter_path(target, key))
     }
 
+    pub(crate) fn field_domain(
+        target: &str,
+        key: &str,
+        field: &str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::invalid(target, message).at("domain", variables::field_path(target, key, field))
+    }
+
     pub(crate) fn in_scene(mut self, area: crate::layout::Rect) -> Self {
         self.scene_area = Some(Box::new(area));
         self
@@ -873,9 +882,7 @@ impl SampleTiming {
     pub(crate) fn read(id: &str, key: &str, value: &Value) -> Result<Self, Error> {
         let timing = Self::deserialize(value)
             .map_err(|error| Error::invalid(id, format!("Invalid {key}: {error}")))?;
-        let domain = |field: &str, message: &str| {
-            Error::invalid(id, message).at("domain", variables::field_path(id, key, field))
-        };
+        let domain = |field: &str, message: &str| Error::field_domain(id, key, field, message);
         match &timing {
             Self::Fixed {
                 frequency_hz,

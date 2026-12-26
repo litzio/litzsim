@@ -756,9 +756,21 @@ export function sourcePreviewRequest(document, partId) {
 
 /** The text a card shows for a core or Host failure; never empty. */
 // Edits, run failures and field errors share the core's structured diagnostics.
-function circuitProblem({ reason, path, relatedIds = [], chain = [], actual }) {
+function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], actual }) {
   const [first, second] = relatedIds;
   switch (reason) {
+    case "periodicEventLimitExceeded": {
+      if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) return null;
+      const field = path?.endsWith("/soc/frequency_Hz") ? "샘플링 주파수"
+        : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수" : "주파수";
+      const number = n => n >= 1e12 || n < 1e-4
+        ? n.toExponential(11).replace(/\.?0+e\+?/, "e")
+        : n.toLocaleString("ko-KR", { maximumSignificantDigits: 12 });
+      const count = Number.isFinite(actual.events) ? `(${number(actual.events)}회)` : "";
+      const advice = actual.acSweep ? "블록 주파수를 낮추거나 스윕 시작 주파수를 높이세요."
+        : "주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.";
+      return `${targetId}의 ${field} ${number(actual.frequency_Hz)} Hz와 종료 시각 ${number(actual.stopTime_s)} s에서 예상 사건 수${count}가 10억 회를 넘습니다. ${advice}`;
+    }
     case "domain":
       return /\/parameters\/(soc|sampleClock)\/phase_deg$/.test(path)
         ? "위상은 0° 이상 360° 미만이어야 합니다." : null;

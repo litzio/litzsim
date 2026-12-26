@@ -328,6 +328,12 @@ impl<'a> Recording<'a> {
         self.index.last.0
     }
 
+    /// Whether both measurement cursors lie within the recorded times.
+    pub fn covers_interval(&self, from: f64, to: f64) -> bool {
+        !super::before(from.min(to), self.first_time())
+            && !super::before(self.last_time(), from.max(to))
+    }
+
     fn query(&self) -> Query<'a, '_> {
         Query {
             channels: self.channels(),
