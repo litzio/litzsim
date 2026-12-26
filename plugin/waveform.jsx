@@ -1006,7 +1006,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const graphs = useMemo(() => run ? keepSignals(selectedGraphs, run.channels) : selectedGraphs, [selectedGraphs, run]);
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
-  const appliedStep = integrationStepText(run?.integrationStep);
+  const appliedStep = integrationStepText(run?.integrationStep, run?.timeStepFormula);
   Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, tableCollapsed,
     pointerOnAllGraphs, showCursorValues, timeStep, showEachTimeAxis, choice });
   const targetsReady = Boolean(circuitFile && runs && graphsReady);

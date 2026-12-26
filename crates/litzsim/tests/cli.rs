@@ -6944,6 +6944,32 @@ fn batch_validates_the_final_simulation_grid() {
         fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
         folder.run(&["batch", "rc.litzsim", "--cases", "cases.json"], ok)
     };
+    let mut base = source.clone();
+    base["variables"] = json!({"n":4});
+    base["simulation"]["timeStep_s"] = json!(" n * 1u ");
+    base["simulation"]["outputStep_s"] = json!("n * 5u");
+    let varying = json!({
+        "version":1, "targets":{"V":{"op":"setVariable","name":"n"}},
+        "cases":list["cases"], "measures":list["measures"]
+    });
+    let intervals = run(&base, &varying, true);
+    assert_eq!(intervals["rows"].as_array().unwrap().len(), 3);
+    for (row, n) in intervals["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([4., 5., 6.])
+    {
+        assert_eq!(
+            row["resolvedSimulation"],
+            json!({"timeStep_s":n*1e-6,"outputStep_s":n*5e-6})
+        );
+        let path = Path::new(row["runDirectory"].as_str().unwrap());
+        let status: Value =
+            serde_json::from_slice(&fs::read(path.join("status.json")).unwrap()).unwrap();
+        assert_eq!(status["timeStepFormula"], " n * 1u ");
+    }
+
     for explicit in [false, true] {
         if explicit {
             source["simulation"]["outputStep_s"] = json!(20e-6);
@@ -7480,6 +7506,19 @@ fn variable_batches_preview_and_restore_through_file_commands() {
             ok,
         )
     };
+
+    let preview = run_batch(
+        "preview",
+        json!([
+            {"op":"setSimulation","key":"timeStep_s","value":"1/(100*f_c)"},
+            {"op":"setSimulation","key":"outputStep_s","value":"1/(20*f_c)"}
+        ]),
+        true,
+    );
+    assert_eq!(preview["revision"], before_rev);
+    assert_eq!(preview["resolvedSimulation"]["timeStep_s"], 1e-5);
+    assert_eq!(preview["resolvedSimulation"]["outputStep_s"], 5e-5);
+    assert_unchanged();
 
     let schema = folder.run(&["apply", "--schema"], true)["schema"].to_string();
     assert!(
