@@ -108,3 +108,73 @@ pub(super) fn refine(
         Ok(hi.0)
     }
 }
+
+#[cfg(test)]
+mod limit_tests {
+    use super::limit;
+    use crate::solver::{Device, Kind, Node, Record};
+
+    fn diode(p: Node, n: Node, vf: f64) -> Device<'static> {
+        Device {
+            id: "D",
+            kind: Kind::Diode(vf),
+            p,
+            n,
+            branch: None,
+            record: Record::default(),
+            series_resistance: 0.,
+            driven: false,
+            conducting: false,
+        }
+    }
+
+    fn check(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-15, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn series_includes_both_forward_drops() {
+        let devices = [diode(None, Some(0), 0.7), diode(Some(0), Some(1), 0.7)];
+        // (158.6 + 0.7 + 0.7) / 1600 = 0.1 V from either junction.
+        for d in &devices {
+            check(limit(d, &[30., 158.6], &devices, &[0, 1]), 0.1);
+            check(limit(d, &[0., 0.], &devices, &[0, 1]), 0.000875);
+        }
+    }
+
+    #[test]
+    fn smallest_sum_includes_the_partner_drop() {
+        let devices = [
+            diode(None, Some(0), 0.25),
+            diode(Some(0), Some(1), 1.5),
+            diode(Some(0), Some(2), 0.75),
+        ];
+        // 14.5 + 0.25 + 1.5 = 16.25, but 15 + 0.25 + 0.75 = 16 V.
+        let left = [5., 14.5, 15.];
+        for order in [[0, 1, 2], [0, 2, 1]] {
+            check(limit(&devices[0], &left, &devices, &order), 0.01);
+        }
+    }
+
+    fn unpaired(voltage: f64, vf: f64) -> f64 {
+        let devices = [diode(Some(0), None, vf)];
+        limit(&devices[0], &[voltage], &devices, &[0])
+    }
+
+    #[test]
+    fn unpaired_uses_initial_voltage_magnitude_and_drop() {
+        check(unpaired(-31.3, 0.7), 0.02);
+    }
+
+    #[test]
+    fn floor_at_one_microvolt() {
+        check(unpaired(-0.0015984, 0.), 1e-6);
+        check(unpaired(-0.0016016, 0.), 1.001e-6);
+    }
+
+    #[test]
+    fn ceiling_at_a_quarter_volt() {
+        check(unpaired(-399.9984, 0.), 0.249999);
+        check(unpaired(-400.0016, 0.), 0.25);
+    }
+}
