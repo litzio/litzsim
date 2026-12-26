@@ -12,6 +12,6 @@
 
 ## Windows 빌드와 시험
 
-- PowerShell에서 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`로 선택하고 `rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy`를 실행한다. [Windows 툴체인 안내](README.md#linkexe를-찾을-수-없을-때) · [CLI 빠른 시작](README.md#cli-빌드와-빠른-시작)
+- [Windows 툴체인 안내](README.md#windows-툴체인-선택)에 따라 PowerShell에서 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`로 설치된 툴체인만 선택한다. 공유 PC에서 툴체인이나 구성 요소가 없으면 설치하지 말고 작업을 멈춰 관리자에게 알린다. [CLI 빠른 시작](README.md#cli-빌드와-빠른-시작)
 - `cargo fmt --all -- --check`, `cargo build --release --workspace --all-targets`, `node scripts/lint.mjs`, `cargo test --release --workspace` 순으로 실행한다.
 - [`.node-version`](.node-version)에 지정된 Node.js 버전으로 `node --test "plugin/*.test.mjs"`, `node --test "scripts/*.test.mjs" "scripts/orchestration/*.test.mjs"`, `node scripts/issues.mjs forms --check`를 실행한다.
