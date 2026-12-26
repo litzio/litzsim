@@ -1,10 +1,19 @@
 {
   "version": 33,
+  "variables": {
+    "Vin": "12V",
+    "Vout": "5V",
+    "Pout": "12.5W",
+    "fsw": "100kHz",
+    "L": 3.3e-05,
+    "Cout": "22uF",
+    "Rload": "Vout^2/Pout"
+  },
   "parts": {
     "C1": {
       "type": "capacitor",
       "parameters": {
-        "capacitance_F": 2.2e-05,
+        "capacitance_F": "Cout",
         "initialVoltage_V": 0.0
       }
     },
@@ -19,7 +28,7 @@
     "L1": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 3.3e-05,
+        "inductance_H": "L",
         "initialCurrent_A": 0.0
       },
       "record": {
@@ -29,8 +38,8 @@
     "PWM": {
       "type": "pwm",
       "parameters": {
-        "duty": 0.4166666666666667,
-        "frequency_Hz": 100000.0
+        "duty": "Vout/Vin",
+        "frequency_Hz": "fsw"
       },
       "record": {
         "output": true
@@ -43,13 +52,13 @@
     "R1": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 2.0
+        "resistance_ohm": "Rload"
       }
     },
     "V1": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 12.0
+        "voltage_V": "Vin"
       }
     },
     "VC": {

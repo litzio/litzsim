@@ -85,9 +85,10 @@ fn clllc_current_loop_completes_and_tracks_reference() {
     let wave = simulate(&doc, || false).unwrap();
     let circuit: Value = serde_json::from_slice(bytes).unwrap();
     let stop = circuit["simulation"]["stopTime_s"].as_f64().unwrap();
-    let target = circuit["parts"]["REF"]["parameters"]["value"]
+    let target = doc.evaluated_parameters().resolved_parameters["REF"]["value"]
         .as_f64()
         .unwrap();
+    assert_eq!(target, 6.0);
     let current = column(&wave, "CS_out");
     let frequency = column(&wave, "PI_out");
     let rows: Vec<_> = wave.rows().collect();

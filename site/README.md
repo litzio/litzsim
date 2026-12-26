@@ -30,6 +30,10 @@ node tools/site/serve.mjs
 3. `node tools/site/check.mjs`를 통과시킵니다. 저장소 밖 링크까지 확인하려면 `--online`을 붙입니다.
 4. 미리 보기에서 넓은 화면과 휴대폰 폭, 밝은·어두운 테마를 눈으로 확인합니다.
 
+매주 수요일 한국 시각 오전 10시 17분에 외부 링크를 검사하도록 예약했습니다. PR 검사에서는 외부 사이트에 접속하지 않습니다.
+직접 실행하려면 GitHub의 **Actions → Landing page links → Run workflow**에서 `main`을 선택합니다.
+실패한 주소와 사유는 실행 기록의 **Check landing page and external links** 단계에서 확인합니다.
+
 ## 사실만 쓴다
 
 - 제목과 첫 문장은 독자가 할 수 있는 일이나 파형에서 관찰할 현상부터 씁니다. 그림 설명은 회로, 신호, 관찰 시점을 짚습니다. 캡처나 파형을 만든 과정은 재현 절차 링크로 안내합니다.

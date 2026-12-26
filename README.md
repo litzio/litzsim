@@ -43,7 +43,7 @@ Windows x64와 SDK 0.63.0 이상을 포함한 Litzio가 필요합니다.
 
 ### 소스에서 빌드하기
 
-Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
+PowerShell에서 [Windows 툴체인을 선택](#windows-툴체인-선택)한 뒤 같은 세션에서 저장소를 복제하고 플러그인을 빌드합니다.
 
 ```powershell
 git clone https://github.com/litzio/litzsim.git
@@ -55,22 +55,32 @@ cargo xtask plugin
 
 `cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.63.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
-[배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)에는 전체 링크 최적화와 프로파일 기반 최적화(PGO)를 적용합니다. ZIP을 만들 때만 아래의 고정 버전과 LLVM 도구, Windows의 `curl.exe`, GitHub 다운로드 연결이 필요합니다. CLI를 두 번 빌드하고 그 사이에 현재 소스의 예제 세 개를 실행합니다.
+[배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)에는 전체 링크 최적화와 프로파일 기반 최적화(PGO)를 적용합니다. ZIP을 만들 때만 고정 버전 `1.100.1-x86_64-pc-windows-gnu`와 `llvm-tools`, Windows의 `curl.exe`, GitHub 다운로드 연결이 필요합니다. CLI를 두 번 빌드하고 그 사이에 현재 소스의 예제 세 개를 실행합니다.
 
 ```powershell
-rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --component llvm-tools
 cargo +1.100.1-x86_64-pc-windows-gnu xtask plugin --zip
+```
+
+### Windows 툴체인 선택
+
+**여러 작업자가 함께 쓰는 PC에서는** `rustup toolchain install`, `rustup update`, `rustup component add`, `rustup target add`, `rustup default`를 실행하지 않습니다. 필요한 툴체인이나 구성 요소가 없으면 작업을 멈추고 PC 관리자에게 알립니다. 개인 PC에서도 필요한 툴체인이 없을 때만 한 번 설치합니다.
+
+개인 PC에 [rustup](https://rustup.rs/)이 없다면 먼저 설치합니다. 일반 빌드와 시험에는 Windows GNU stable을 사용합니다. 서식 검사에는 `rustfmt`, 린트에는 `clippy`가 필요합니다. `rustup toolchain list`로 설치 목록을 확인합니다. 목록에 `stable-x86_64-pc-windows-gnu`가 있으면 현재 PowerShell 세션에서 선택만 하고 버전을 확인합니다.
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+rustc --version
+```
+
+개인 PC의 설치 목록에 위 툴체인이 없을 때만 다음 명령을 한 번 실행한 뒤 위의 선택과 버전 확인 단계로 돌아갑니다.
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
 ```
 
 ### `link.exe`를 찾을 수 없을 때
 
-빌드가 `link.exe`를 찾을 수 없다는 오류로 실패하면 Windows GNU 툴체인을 설치하고 현재 PowerShell 세션에서만 선택합니다. 이 툴체인으로 만든 설치 폴더를 Litzio Desktop에 등록해 코어 응답을 확인했습니다.
-
-```powershell
-rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
-$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
-cargo xtask plugin
-```
+빌드가 `link.exe`를 찾을 수 없다는 오류로 실패하면 [Windows GNU 툴체인을 선택](#windows-툴체인-선택)한 세션에서 `cargo xtask plugin`을 다시 실행합니다. 이 툴체인으로 만든 설치 폴더를 Litzio Desktop에 등록해 코어 응답을 확인했습니다.
 
 ### 업데이트하기
 
@@ -89,7 +99,7 @@ cargo xtask plugin
 
 ## CLI 빌드와 빠른 시작
 
-Rust 1.89 이상에서 `cargo build --release`로 CLI를 빌드합니다. 아래 명령으로 작업 전 파일을 복사하고, JSON 편집 배치를 적용하고, 복사본으로 되돌릴 수 있습니다.
+Windows에서는 [툴체인을 선택](#windows-툴체인-선택)한 뒤 Rust 1.89 이상에서 `cargo build --release`로 CLI를 빌드합니다. 아래 명령으로 작업 전 파일을 복사하고, JSON 편집 배치를 적용하고, 복사본으로 되돌릴 수 있습니다.
 
 ```powershell
 $cli = ".\target\release\litzsim.exe"
@@ -177,7 +187,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 
 [기초 블록 변조 예제](examples/obc-single-stage-primitive.litzsim)에서는 같은 회로의 게이트를 적분기와 비교기로 만듭니다. [위상 지령을 한 주기 동안 유지하는 이유](docs/guide/obc-single-stage-primitive.md)를 파형으로 확인해 보세요.
 
-시작 화면의 [예제 36개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 PWM 듀티를 바꿔 12 V 입력과 5 V 출력의 관계를 살펴보세요. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
+시작 화면의 [예제 36개](examples/catalog.json) 중 [개루프 벅](examples/buck.litzsim)에서 입력 전압 `Vin`과 목표 출력 전압 `Vout`을 바꾸고 PWM 듀티를 확인하세요. [불연속 도통 부스트](examples/boost-dcm.litzsim)에서는 듀티 `D`와 부하 저항 `Rload`를 바꿔 보세요. [사양 변수로 예제 조정하기](docs/guide/cli.md#사양-변수로-예제-조정하기)에서 부스트의 정상상태 출력 계산법과 PFC·CLLLC 설정을 확인할 수 있습니다. [동기 벅](examples/synchronous-buck.litzsim)에서는 두 게이트가 모두 꺼진 동안에도 하측 스위치로 흐르는 전류를, [2상 인터리브 벅](examples/interleaved-buck.litzsim)에서는 두 상의 전류를 더하면 줄어드는 리플을 확인할 수 있습니다. [다이오드 브리지](examples/diode-bridge.litzsim)에서는 50 Hz 입력과 저항 부하의 100 Hz 정류 전압을 비교해 보세요.
 
 [벅 예제](examples/buck.litzsim)에서 D1을 선택하면 오른쪽 속성에서 [도통 저항과 순방향 전압](docs/guide/file-format.md#mosfet과-다이오드)을 설정할 수 있습니다. 순방향 전압의 기본값은 0 V입니다.
 
