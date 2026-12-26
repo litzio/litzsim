@@ -14,6 +14,7 @@ pub(super) enum Failure {
     CirculatingCurrent,
     FloatingVoltage,
     UnsupportedCommand,
+    UncertainRank,
     Singular,
     NonFinite,
     Residual,

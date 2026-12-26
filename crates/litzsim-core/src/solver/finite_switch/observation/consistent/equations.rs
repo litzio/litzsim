@@ -75,59 +75,132 @@ impl Row {
     }
 }
 
+// A transformer ratio is a binary fraction. Check pivots independently
+// in a prime field, before rounding sums of coincident terminals. Since
+// 2^31 = 1 modulo P, even negative binary exponents need only a shift.
+// A nonzero minor here certifies independence over the input rationals.
+// Zero alone is inconclusive: require the scaled real test to agree.
+const P: u64 = (1 << 31) - 1;
+fn residue(x: f64) -> u64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 2047) as i32;
+    let significand = (bits & ((1 << 52) - 1)) | (u64::from(exp != 0) << 52);
+    let shift = (exp.max(1) - 1023 - 52).rem_euclid(31);
+    let value = ((significand % P) << shift) % P;
+    if x < 0. && value != 0 {
+        P - value
+    } else {
+        value
+    }
+}
+
 // A basis row is a port with a unit pivot and the same linear
 // combination of the original ports. A dependent port returns its loop.
-struct Basis(Vec<Option<(Vec<f64>, Row)>>);
+struct Pivot {
+    column: usize,
+    row: Vec<f64>,
+    check: Vec<u64>,
+    combination: Row,
+}
+
+struct Basis {
+    nodes: usize,
+    transformer: bool,
+    pivots: Vec<Pivot>,
+}
+
 impl Basis {
-    fn insert(&mut self, port: &Row, branch: Node) -> Option<Row> {
-        let mut v = vec![0.; self.0.len()];
+    fn new(nodes: usize, transformer: bool) -> Self {
+        Self {
+            nodes,
+            transformer,
+            pivots: vec![],
+        }
+    }
+
+    fn insert(&mut self, port: &Row, branch: Node) -> Result<Option<Row>, Failure> {
+        let mut v = vec![0.; self.nodes];
+        let mut check = if self.transformer {
+            vec![0; self.nodes]
+        } else {
+            vec![]
+        };
+        let mut scale = 0.;
         for &(i, a) in &port.terms {
+            if self.transformer {
+                check[i] = (check[i] + residue(a)) % P;
+            }
+            scale += a.abs();
             v[i] += a;
         }
         let mut combination = Row::default();
         combination.add(branch, 1.);
-        for i in 0..v.len() {
-            let a = v[i];
+        for pivot in &self.pivots {
+            // Cross multiplication avoids division. Both products and
+            // their sum fit in u64 because P has only 31 bits.
+            if self.transformer && check[pivot.column] != 0 {
+                let b = check[pivot.column];
+                let d = pivot.check[pivot.column];
+                for (x, &y) in check.iter_mut().zip(&pivot.check) {
+                    *x = (*x * d + (P - b) * y) % P;
+                }
+            }
+            let a = v[pivot.column];
             if a == 0. {
                 continue;
             }
-            if let Some((row, prior)) = &self.0[i] {
-                for j in i..v.len() {
-                    v[j] = subtract(v[j], a * row[j]);
-                }
-                combination.combine(prior, -a);
-            } else {
-                for x in &mut v {
-                    *x /= a;
-                }
-                for (_, x) in &mut combination.terms {
-                    *x /= a;
-                }
-                self.0[i] = Some((v, combination));
-                return None;
+            // Normalized pivot rows have infinity norm one.
+            scale += a.abs();
+            for (x, &y) in v.iter_mut().zip(&pivot.row) {
+                *x -= a * y;
             }
+            combination.combine(&pivot.combination, -a);
         }
-        Some(combination)
+        // A small leading coefficient can amplify subtraction noise by
+        // the turns ratio. Normalize by the largest remaining coefficient.
+        let Some(column) = (0..self.nodes).max_by(|&i, &j| v[i].abs().total_cmp(&v[j].abs()))
+        else {
+            return Ok(Some(combination));
+        };
+        let a = v[column];
+        if !scale.is_finite() || !a.is_finite() {
+            return Err(Failure::NonFinite);
+        }
+        if a.abs() <= 1e-12 * scale {
+            if check.iter().any(|&x| x != 0) {
+                return Err(Failure::UncertainRank);
+            }
+            return Ok(Some(combination));
+        }
+        if self.transformer && check[column] == 0 {
+            return Err(Failure::UncertainRank);
+        }
+        for x in &mut v {
+            *x /= a;
+        }
+        for (_, x) in &mut combination.terms {
+            *x /= a;
+        }
+        self.pivots.push(Pivot {
+            column,
+            row: v,
+            check,
+            combination,
+        });
+        Ok(None)
     }
 
-    // A free node voltage is a cut direction orthogonal to every
-    // non-current-held port. Its KCL involves only held currents.
+    // Elimination order need not match node order. Each pivot is still
+    // zero in v when visited, and its coefficient in its own row is one.
     fn cut(&self, free: usize) -> Vec<f64> {
-        let mut v = vec![0.; self.0.len()];
+        let mut v = vec![0.; self.nodes];
         v[free] = 1.;
-        for (i, row) in self.0.iter().enumerate().rev() {
-            if let Some((a, _)) = row {
-                v[i] = -a[i + 1..]
-                    .iter()
-                    .zip(&v[i + 1..])
-                    .map(|(a, b)| a * b)
-                    .sum::<f64>();
-            }
+        for pivot in self.pivots.iter().rev() {
+            v[pivot.column] = -pivot.row.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>();
         }
         v
     }
 }
-
 #[derive(Debug)]
 pub(in super::super) struct System {
     nodes: usize,
@@ -151,8 +224,9 @@ impl System {
             .filter_map(|d| d.branch)
             .min()
             .unwrap_or(size);
-        let mut voltage = Basis(vec![None; nodes]);
-        let mut connected = Basis(vec![None; nodes]);
+        let transformer = devices.iter().any(|d| d.transformer().is_some());
+        let mut voltage = Basis::new(nodes, transformer);
+        let mut connected = Basis::new(nodes, transformer);
         let mut system = Self {
             nodes,
             original: vec![Row::default(); size],
@@ -165,7 +239,7 @@ impl System {
         for &i in gauges {
             let mut gauge = Row::default();
             gauge.add(Some(i), 1.);
-            connected.insert(&gauge, None);
+            connected.insert(&gauge, None)?;
         }
         let mut ideal = vec![];
         for d in devices {
@@ -188,7 +262,7 @@ impl System {
                 for &(i, a) in &port.terms {
                     system.original[i].combine(&port, a / ohms);
                 }
-                connected.insert(&port, None);
+                connected.insert(&port, None)?;
                 continue;
             }
             let k = d.branch();
@@ -243,7 +317,7 @@ impl System {
                 row.add(Some(k), 1.);
                 system.held_current.push(k);
             } else {
-                connected.insert(&port, None);
+                connected.insert(&port, None)?;
                 if resistance != 0. {
                     row.add(Some(k), -resistance);
                 } else {
@@ -255,10 +329,18 @@ impl System {
         // Keep independent source equations (especially a DC clamp) in
         // the factored matrix. Recovering a zero source rate as the sum
         // of large capacitor rates loses precision.
-        ideal.sort_by_key(|k| !system.rate[*k].terms.is_empty());
+        // Eliminate ordinary two-terminal ports before a combined
+        // transformer port. In a winding loop this keeps both capacitor
+        // incidences exact and differentiates the turns relation last.
+        ideal.sort_by_key(|k| {
+            (
+                system.original[*k].terms.len() > 2,
+                !system.rate[*k].terms.is_empty(),
+            )
+        });
         let mut failures = vec![];
         for &k in &ideal {
-            if let Some(combination) = voltage.insert(&system.original[k], Some(k))
+            if let Some(combination) = voltage.insert(&system.original[k], Some(k))?
                 && let Err(f) = system.replace(k, combination)
             {
                 failures.push(f);
@@ -267,10 +349,10 @@ impl System {
         // When source and storage disagree, distinguish intrinsic storage
         // conflicts by also testing the network without imposed voltages.
         if failures.contains(&Failure::ForcedVoltageJump) {
-            let mut stored = Basis(vec![None; nodes]);
+            let mut stored = Basis::new(nodes, transformer);
             for k in ideal {
                 if !system.sources.contains(&k)
-                    && let Some(row) = stored.insert(&system.original[k], Some(k))
+                    && let Some(row) = stored.insert(&system.original[k], Some(k))?
                     && let Err(f) = system.constraint(false, row)
                 {
                     failures.push(f);
@@ -278,7 +360,7 @@ impl System {
             }
         }
         for i in 0..nodes {
-            if connected.0[i].is_some() {
+            if connected.pivots.iter().any(|p| p.column == i) {
                 continue;
             }
             let cut = connected.cut(i);
@@ -363,6 +445,38 @@ impl System {
         Ok(derivative)
     }
 
+    // One iterative refinement with the same factors. At extreme turns
+    // ratios the triangular solve can lose the smaller winding current
+    // or leave a nonzero tangent on a DC clamp. Keep all residual checks.
+    fn refine(
+        &self,
+        factors: &factor::Factors,
+        rhs: &mut [f64],
+        solution: &mut [f64],
+    ) -> Result<(), Failure> {
+        for (i, row) in self.original.iter().enumerate() {
+            let row = self
+                .replacements
+                .iter()
+                .find(|(k, _)| *k == i)
+                .map_or(row, |(_, r)| r);
+            for &(j, a) in &row.terms {
+                rhs[i] -= a * solution[j];
+            }
+        }
+        for &i in &self.gauges {
+            rhs[i] = -solution[i];
+        }
+        let mut delta = vec![0.; solution.len()];
+        if !factors.apply(rhs, &mut delta) {
+            return Err(Failure::NonFinite);
+        }
+        for (dx, d) in solution.iter_mut().zip(delta) {
+            *dx += d;
+        }
+        Ok(())
+    }
+
     pub(super) fn solve(self, modes: Vec<(bool, bool)>) -> Result<Solution, Failure> {
         let n = self.original.len();
         let mut a = factor::MatrixBuffer::new(n);
@@ -390,6 +504,7 @@ impl System {
         if !factors.apply(&rhs, &mut x) {
             return Err(Failure::NonFinite);
         }
+        self.refine(&factors, &mut rhs, &mut x)?;
         let mut s = Solution {
             x,
             slope: vec![0.; n],
@@ -421,29 +536,7 @@ impl System {
         if !factors.apply(&rhs, &mut s.slope) {
             return Err(Failure::NonFinite);
         }
-        // One iterative refinement with the same factors. Subtracting
-        // large rates in the triangular solve can leave a nonzero tangent
-        // even on a node clamped to DC.
-        for (i, row) in system.original.iter().enumerate() {
-            let row = system
-                .replacements
-                .iter()
-                .find(|(k, _)| *k == i)
-                .map_or(row, |(_, r)| r);
-            for &(j, a) in &row.terms {
-                rhs[i] -= a * s.slope[j];
-            }
-        }
-        for &i in &system.gauges {
-            rhs[i] = -s.slope[i];
-        }
-        let mut delta = vec![0.; n];
-        if !factors.apply(&rhs, &mut delta) {
-            return Err(Failure::NonFinite);
-        }
-        for (dx, d) in s.slope.iter_mut().zip(delta) {
-            *dx += d;
-        }
+        system.refine(&factors, &mut rhs, &mut s.slope)?;
         Ok(s)
     }
     // Evaluate the original storage/source rate before loop elimination.
@@ -493,4 +586,31 @@ impl System {
         }
         Ok(())
     }
+}
+
+#[test]
+fn near_coincident_windings_do_not_silently_become_a_loop() {
+    let port = |r: f64| Row {
+        terms: vec![(0, 1.), (1, -r)],
+        rhs: 0.,
+    };
+    let mut b = Basis::new(2, true);
+    assert!(b.insert(&port(1.), Some(2)).unwrap().is_none());
+    assert!(b.insert(&port(1.), Some(3)).unwrap().is_some());
+    assert!(matches!(
+        b.insert(&port(1_f64.next_up()), Some(3)),
+        Err(Failure::UncertainRank)
+    ));
+}
+
+#[test]
+fn cut_back_substitution_follows_pivots_instead_of_node_numbers() {
+    let mut b = Basis::new(3, true);
+    for terms in [vec![(0, 1.), (2, -200.)], vec![(1, 1.), (2, -0.005)]] {
+        assert!(b.insert(&Row { terms, rhs: 0. }, None).unwrap().is_none());
+    }
+    let x = b.cut(0);
+    assert_eq!(x[0], 1.);
+    assert!((x[0] - 200. * x[2]).abs() < 1e-14);
+    assert!((x[1] - 0.005 * x[2]).abs() < 1e-14);
 }

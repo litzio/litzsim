@@ -294,3 +294,45 @@ fn equal_parallel_sources_leave_a_free_current_even_with_a_capacitor() {
         );
     }
 }
+
+#[test]
+fn large_and_small_turns_ratios_ignore_node_and_capacitor_order() {
+    for r in [200., 1. / 200.] {
+        for [common, primary, secondary] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for [cp, cs] in [["C1", "C0"], ["C0", "C1"]] {
+                let capacitor = json!({"type":"capacitor","parameters":{"capacitance_F":1e-9,"esr_ohm":0,"initialVoltage_V":0},"record":{"current":true}});
+                let circuit = json!({"version":34,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
+                    "parts":{"G":{"type":"ground","parameters":{}},
+                        "V":{"type":"dc","parameters":{"voltage_V":100}},
+                        "RI":{"type":"resistor","parameters":{"resistance_ohm":1}},
+                        "RS":{"type":"resistor","parameters":{"resistance_ohm":0.01}},
+                        "RL":{"type":"resistor","parameters":{"resistance_ohm":10}},
+                        "T0":{"type":"idealTransformer","parameters":{"turnsRatio":r}},
+                        "C0":capacitor,"C1":capacitor},
+                    "nets":{(format!("n{common}")):["RL.n","RS.p","T0.n1","T0.n2","C0.n","C1.n"],
+                        (format!("n{primary}")):["RI.n","T0.p1",format!("{cp}.p")],
+                        (format!("n{secondary}")):["RL.p","T0.p2",format!("{cs}.p")],
+                        "v":["V.p","RI.p"],"g":["RS.n","V.n","G.ref"]}});
+                let (wave, events) = run(circuit);
+                let e = &events[0];
+                let ip = (100. / 1.01) / (1. + 1. / (r * r));
+                let row = wave.rows().next().unwrap();
+                for (id, want) in [(cp, ip), (cs, ip / r)] {
+                    let old = row[column(&wave, &format!("{id}_A"))];
+                    eprintln!(
+                        "r={r} nodes={common}{primary}{secondary} {id} old={old} expected={want}"
+                    );
+                    near(e.current(id), want, 1e-9_f64.max(1e-8 * want.abs()));
+                }
+                assert_eq!(e.parallel.as_ref().unwrap().loops, 1);
+            }
+        }
+    }
+}
