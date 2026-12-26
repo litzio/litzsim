@@ -1767,6 +1767,29 @@ mod tests {
     }
 
     #[test]
+    fn root_near_upper_end_keeps_shrinking_after_secant_rounds_up() {
+        let lo = 4096_f64;
+        let tick = lo.next_up() - lo;
+        let step = 1024. * tick;
+        let hi = lo + step;
+        // The zero is 16 ticks below hi, but the first secant estimate
+        // is only 16² / 1024 = 0.25 ticks below it and rounds to hi.
+        let margin = |at: f64| ((hi - at) / tick).powi(2) - 16. * 16.;
+        let (at, _) = bracket_root(
+            lo,
+            hi,
+            margin(lo),
+            margin(hi),
+            step * ROOT_STEP_FRACTION,
+            false,
+            |t| Ok(margin(t)),
+        )
+        .unwrap();
+        let root = hi - 16. * tick;
+        assert!(at > root && at - root <= 8. * tick, "{at} vs {root}");
+    }
+
+    #[test]
     fn foreign_end_margin_does_not_move_the_accepted_root() {
         // A body diode sees 6.8 V/ns in a 14.318 ns step. The root lies 7.9 ps
         // before the first-stage time, inside the first secant offset, so the
