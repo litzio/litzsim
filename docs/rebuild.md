@@ -58,6 +58,8 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 ZIP에는 Windows GNU의 기본 CPU 범위를 유지하고 전체 링크 최적화(`dist`)와 PGO를 적용한다. Windows의 `curl.exe`와 GitHub 다운로드 연결이 필요하다. 파형 대조에는 [지정된 Node.js](../.node-version)와 `tar.exe`도 필요하다. 저장소 루트에서 아래 명령을 차례로 실행한다. 다른 브랜치에서도 그 브랜치의 소스와 예제로 새로 학습한다.
 
+아래 설치 명령은 배포용 툴체인이 없는 깨끗한 환경에서 한 번만 실행한다. 이미 설치돼 있으면 설치 줄을 건너뛰고, [공유 PC의 툴체인 규칙](../README.md#windows-툴체인-선택)을 따른다.
+
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "1.100.1-x86_64-pc-windows-gnu"
 rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component llvm-tools
