@@ -420,7 +420,10 @@ impl Batch {
                     Operation::SetParameter { id, key, .. } => resolved
                         .resolved_parameters
                         .get(id.as_str())
-                        .and_then(|p| p.get(key.as_str()))
+                        .and_then(|p| match super::sampler_field(&key) {
+                            Some(slot) => p.get(slot.key)?.get(slot.name()),
+                            None => p.get(key.as_str()).copied(),
+                        })
                         .and_then(|v| v.as_f64()),
                     Operation::SetVariable { name, .. } => resolved
                         .variables

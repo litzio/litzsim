@@ -84,6 +84,87 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn average_buck_publishes_only_checked_new_files() {
+    let dir = TestDirectory::new("average-buck");
+    let file = "original.litzsim";
+    let out = "average.litzsim";
+    let src = dir.0.join(file);
+    let dst = dir.0.join(out);
+    for (bytes, warnings) in [
+        (include_str!("../../../examples/buck.litzsim"), 1),
+        (
+            include_str!("../../../examples/buck-voltage-loop.litzsim"),
+            1,
+        ),
+        (include_str!("../../../examples/buck-dual-loop.litzsim"), 1),
+    ] {
+        std::fs::write(&src, bytes).unwrap();
+        let reply = dir.run(&["average-buck", file, out], true);
+        assert_eq!(reply["warnings"].as_array().unwrap().len(), warnings);
+        let c = &reply["comparison"];
+        assert!(c["endVoltageErrorPercent"].as_f64().unwrap() <= 1.);
+        for key in ["voltage", "current"] {
+            let peak = &c[key];
+            let ratio = 100. * peak["maxDifference"].as_f64().unwrap()
+                / peak["originalEndMean"].as_f64().unwrap();
+            assert!((ratio - peak["percentOfOriginalEndMean"].as_f64().unwrap()).abs() < 1e-10);
+            assert!(peak["to_s"].as_f64().unwrap() > peak["from_s"].as_f64().unwrap());
+        }
+        let copy: Value = serde_json::from_slice(&std::fs::read(&dst).unwrap()).unwrap();
+        assert_eq!(copy["version"], 33);
+        assert_eq!(
+            copy["parts"]["L1"]["parameters"]["initialCurrent_A"].as_f64(),
+            Some(0.)
+        );
+        if copy["parts"]["PWM"]["type"] == "constant" {
+            assert_eq!(copy["parts"]["PWM"]["parameters"]["value"], "Vout/Vin");
+        }
+        dir.run(&["average-buck", file, file], false);
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), bytes);
+        std::fs::remove_file(&dst).unwrap();
+    }
+    std::fs::write(
+        &src,
+        include_bytes!("../../../examples/buck-transfer-function.litzsim"),
+    )
+    .unwrap();
+    let reply = dir.run(&["average-buck", file, out], false);
+    assert_eq!(reply["error"]["reason"], "unsupportedBuckControl");
+    assert_eq!(reply["error"]["targetId"], "CMP");
+    assert!(!dst.exists());
+}
+
+#[test]
+fn average_buck_preserves_missing_placement() {
+    let dir = TestDirectory::new("buck-placement");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source.as_object_mut().unwrap().remove("routes");
+    source["layout"].as_object_mut().unwrap().remove("C1");
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    dir.run(&["average-buck", "in.litzsim", "out.litzsim"], true);
+    let copy: Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("out.litzsim")).unwrap()).unwrap();
+    assert!(copy["layout"].get("C1").is_none());
+    dir.run(&["run", "out.litzsim", "out.litzwave"], true);
+}
+
+#[test]
+fn average_buck_checks_destination_before_end_voltage_and_publishes_neither_failure() {
+    let dir = TestDirectory::new("buck-end-voltage");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    source["simulation"]["stopTime_s"] = json!(50e-6);
+    std::fs::write(dir.0.join("in.litzsim"), source.to_string()).unwrap();
+    let existing = dir.run(&["average-buck", "in.litzsim", "in.litzsim"], false);
+    assert_eq!(existing["error"]["code"], "fileExists");
+    let refused = dir.run(&["average-buck", "in.litzsim", "out.litzsim"], false);
+    assert_eq!(refused["error"]["reason"], "buckEndVoltage");
+    assert_eq!(refused["error"]["targetId"], "C1");
+    assert!(!dir.0.join("out.litzsim").exists());
+}
+
+#[test]
 fn transformer_file_runs_measures_and_round_trips_through_save() {
     let folder = TestDirectory::new("transformer");
     let file = "transformer.litzsim";
@@ -1586,6 +1667,32 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
     let run = folder.run(&["run", "open.litzsim", "open.litzwave"], false);
     assert_eq!(hint["inheritedClocks"]["PI"]["state"], "unresolved");
     assert_eq!(run["error"]["relatedIds"], json!(["PI.in"]));
+    assert_eq!(
+        hint["inheritedClocks"]["PI"]["pin"],
+        run["error"]["relatedIds"][0]
+    );
+
+    // A port on the outer block, not its inner consumer, needs wiring.
+    let mut nested = minimal.clone();
+    nested["parts"]["K"] = json!({"type":"gain","parameters":{"gain":1}});
+    nested["nets"] = json!({"r":["Ref.out","K.in"],"k":["K.out","PI.in"]});
+    fold("nested.litzsim", &nested, "Gain", &["K"]);
+    let file = folder.0.join("nested.litzsim");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["nets"].as_object_mut().unwrap().remove("r");
+    std::fs::write(file, saved.to_string()).unwrap();
+    let hint = folder.run(
+        &[
+            "layout",
+            "nested.litzsim",
+            "--json",
+            "--only",
+            "inheritedClocks",
+        ],
+        true,
+    );
+    let run = folder.run(&["run", "nested.litzsim", "nested.litzwave"], false);
+    assert_eq!(run["error"]["relatedIds"], json!(["X1.r"]));
     assert_eq!(
         hint["inheritedClocks"]["PI"]["pin"],
         run["error"]["relatedIds"][0]
@@ -6500,6 +6607,8 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
 
 #[test]
 fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points() {
+    use std::io::Write;
+
     let folder = TestDirectory::new("ac-interrupted");
     let file = "buck.litzsim";
     std::fs::write(
@@ -6525,7 +6634,21 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
         point(1, 1, -150),
         point(5, 1, -150)
     );
-    std::fs::write(root.join("42.jsonl"), log).unwrap();
+    let mut journal = std::fs::File::create_new(root.join("42.jsonl")).unwrap();
+    let list = || folder.run(&["runs", file, "--sweeps"], true)["sweeps"].clone();
+    // Pause the writer at creation and again inside the first line.
+    let (prefix, rest) = log.split_at(2);
+    for chunk in ["", prefix] {
+        journal.write_all(chunk.as_bytes()).unwrap();
+        assert_eq!(list(), json!([]));
+        let result = folder.run(&["runs", file, "--sweep", "42"], true);
+        assert_eq!(
+            result["sweep"],
+            json!({"sweepId":"42","state":"incomplete","ok":false,"rows":[]})
+        );
+    }
+    journal.write_all(rest.as_bytes()).unwrap();
+    assert_eq!(list(), json!(["42"]));
     let result = folder.run(&["runs", file, "--sweep", "42"], true);
     let sweep = &result["sweep"];
     assert!(sweep.get("measuredDocument").is_none());
@@ -6874,6 +6997,23 @@ fn batch_validates_the_final_simulation_grid() {
         run(&source, &list, false)["error"]["code"],
         "invalidRequest"
     );
+
+    // A sampler stores both numeric targets inside one clock. Report each applied scalar.
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck["parts"]["ZOH_V"]["parameters"]["soc"] =
+        json!({"mode":"fixed","frequency_Hz":"fsw","phase_deg":0});
+    let clocks = json!({
+        "version":1, "simulation":{"stopTime_s":0.0005},
+        "targets":{
+            "f":{"op":"setParameter","id":"ZOH_V","key":"soc.frequency_Hz"},
+            "p":{"op":"setParameter","id":"ZOH_V","key":"soc.phase_deg"}
+        },
+        "cases":[{"caseId":"clock","values":{"f":20000,"p":90}}],
+        "measures":[{"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.0005}]
+    });
+    let table = run(&buck, &clocks, true);
+    assert_eq!(table["rows"][0]["applied"], json!({"f":20000.0,"p":90.0}));
 }
 
 #[test]
