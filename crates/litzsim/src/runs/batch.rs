@@ -30,6 +30,8 @@ pub struct Row<'a> {
     pub case_id: &'a str,
     pub requested: &'a BTreeMap<String, f64>,
     applied: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_simulation: Option<Value>,
     pub status: &'static str,
     pub stage: Option<&'static str>,
     error: Option<Value>,
@@ -78,6 +80,7 @@ fn new_row(case: &Case) -> Row<'_> {
         case_id: &case.case_id,
         requested: &case.values,
         applied: Value::Null,
+        resolved_simulation: None,
         status: "failed",
         stage: Some("candidate"),
         error: None,
@@ -351,6 +354,17 @@ fn admit_case(
         return Ok(None);
     }
     let (candidate, mut record) = batch.candidate(source, case).map_err(|e| json!(e))?;
+    if candidate.interval_formulas().next().is_some() {
+        let (step, output) = candidate.requested_intervals().map_err(|e| json!(e))?;
+        let mut intervals = json!({"timeStep_s": step});
+        if candidate
+            .interval_formulas()
+            .any(|(key, _)| key == "outputStep_s")
+        {
+            intervals["outputStep_s"] = json!(output);
+        }
+        row.resolved_simulation = Some(intervals);
+    }
     row.applied = record["applied"].clone();
     row.stage = Some("admission");
     let group = group.as_ref().map_err(Clone::clone)?;

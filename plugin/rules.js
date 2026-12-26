@@ -1,4 +1,4 @@
-import { formatSI, parseSI, scalarInput } from "./parts.js";
+import { INTERVAL_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun, RUN_POLL_MS } from "./run-progress.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
@@ -736,9 +736,9 @@ export function stepLimitText(seconds) {
   return formatSI(Number(`${mantissa.slice(0, digits + 1)}e${exponent}`), { unit: "s", digits });
 }
 
-export function integrationStepText(step) {
-  if (!step || !(step.applied_s < step.requested_s)) return null;
-  const requested = unitValue(step.requested_s, "s");
+export function integrationStepText(step, formula) {
+  if (!step || (!formula && !(step.applied_s < step.requested_s))) return null;
+  const requested = unitValue(step.requested_s, "s") + (formula ? " (" + formula.trim() + ")" : "");
   const applied = unitValue(step.applied_s, "s");
   const frequency = step.limitingFrequency_Hz && unitValue(step.limitingFrequency_Hz, "Hz");
   const limit = [step.limitingPartId, frequency].filter(Boolean).join(" ");
@@ -903,6 +903,40 @@ export function subcircuitFailureText(failure) {
 }
 
 // Older cores and nonnumeric edits can omit the reason.
+export function settingInput(name, text) {
+  const seconds = parseSI(text);
+  return Object.hasOwn(INTERVAL_LABELS, name) && Number.isNaN(seconds) ? text : seconds;
+}
+
+export function intervalResult(name, value, simulation) {
+  if (typeof value !== "string" || !Number.isFinite(simulation?.[name])) return null;
+  const every = name === "outputStep_s" ? " · 해석 " + Math.round(simulation[name] / simulation.timeStep_s) + "회마다" : "";
+  return "계산 결과 " + formatSI(simulation[name]) + " s" + every;
+}
+
+export function stepAction(value) {
+  return typeof value === "string" ? "숫자로 바꿔 적용" : "권장값 적용";
+}
+
+export function sweepIntervals(simulation) {
+  if (!simulation) return null;
+  const output = simulation.outputStep_s ? " · 저장 " + formatSI(simulation.outputStep_s) + " s" : "";
+  return "해석 " + formatSI(simulation.timeStep_s) + " s" + output;
+}
+
+export function sweepProblem(error, values) {
+  if (error.message?.includes("drives a simulation interval; commonUntil_s cannot be used")) {
+    return "간격을 정하는 변수를 바꿀 때는 공통 구간을 재사용할 수 없습니다.";
+  }
+  const point = /^c(\d+): /.exec(error.message);
+  const [, section, key] = error.path?.split("/") ?? [];
+  if (!point || !["variables", "simulation"].includes(section)) return null;
+  const field = section === "variables" ? "변수 " + key : ownEntry(INTERVAL_LABELS, key) ?? key;
+  const detail = settingProblem(error);
+  const reason = detail.startsWith(field) ? detail : field + " · " + detail;
+  return "조건 " + point[1] + " (" + values[Number(point[1]) - 1] + ") · " + reason;
+}
+
 const SETTING_PROBLEMS = {
   timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
   stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
@@ -999,7 +1033,25 @@ function chatterNotice(run) {
   return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning", message: chatterText(parts) };
 }
 
-export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+export function startupWarningText(warning) {
+  const { partIds = [], message } = warning;
+  const code = warning.code ?? warning;
+  const targets = partIds.length ? ` 관련 소자 ${partIds.join(", ")}` : "";
+  if (code === "temporaryDrive") {
+    return `0초에 임시로 끈 구동이 첫 표본이나 제어 판정에 영향을 줄 수 있습니다. 초기 지령과 표본 시각을 확인하세요.${targets}`;
+  }
+  // The solver appends the sample diagnostic to a jump on the same parts.
+  const combined = code === "sourceStorageConflict" && message?.includes("first sample");
+  if (code === "firstSampleConflict" || combined) {
+    const jump = combined ? "저장 소자의 상태가 갑자기 바뀌어 전압이나 전류의 최댓값이 해석 간격에 따라 달라집니다. " : "";
+    return `${jump}0초의 첫 표본 값이 탐침 폭에 따라 달라집니다. 전원과 저장 소자의 초기값을 맞추세요.${targets}`;
+  }
+}
+
+export function sweepWarningText(warning) {
+  const startup = startupWarningText(warning);
+  if (startup) return startup;
+  const { code, partIds = [], basis, recommendedStep_s, message } = warning;
   if (code === "comparatorChatter") return chatterText(partIds);
   if (code === "coarseTimeStep") {
     const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
@@ -1014,7 +1066,11 @@ export function editorNotices(error, run, start) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  return [error, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
+  const startup = (run?.warnings ?? []).flatMap(w => {
+    const message = startupWarningText(w);
+    return message ? [{ id: `startup:${run.runId}:${w.code}`, severity: "warning", message }] : [];
+  });
+  return [error, ...startup, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's
@@ -1359,7 +1415,10 @@ export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }
 
-export const WAVE_POINT = Object.freeze({ format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16 });
+export const WAVE_POINT = Object.freeze({
+  format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16,
+  compact: Object.freeze({ bytes: 18, row: 0, t_s: 2, value: 10 }),
+});
 
 // Decode only current replies. Empty channels keep their original points array.
 function unpackWavePoints(trace) {
@@ -1374,15 +1433,19 @@ function unpackWavePoints(trace) {
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     }
     const data = new DataView(bytes.buffer);
-    const points = new Array(bytes.length / WAVE_POINT.bytes);
+    const base = channel.rowBase;
+    const compact = base !== undefined;
+    const layout = compact ? WAVE_POINT.compact : WAVE_POINT;
+    const points = new Array(bytes.length / layout.bytes);
     for (let i = 0; i < points.length; i++) {
-      const offset = i * WAVE_POINT.bytes;
+      const offset = i * layout.bytes;
       points[i] = {
-        row: data.getFloat64(offset + WAVE_POINT.row, true),
-        t_s: data.getFloat64(offset + WAVE_POINT.t_s, true),
-        value: data.getFloat64(offset + WAVE_POINT.value, true),
+        row: compact ? base + data.getUint16(offset, true) : data.getFloat64(offset + layout.row, true),
+        t_s: data.getFloat64(offset + layout.t_s, true),
+        value: data.getFloat64(offset + layout.value, true),
       };
     }
+    if (compact) delete channel.rowBase;
     channel.points = points;
   }
 }
@@ -1390,7 +1453,7 @@ function unpackWavePoints(trace) {
 /** Read visible traces and any missing extrema as one update of the current view. */
 export async function readWaveFrame(call, params, current, extremaQuery) {
   if (!current()) return null;
-  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format });
+  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format, compactRows: true });
   if (!current()) return null;
   unpackWavePoints(trace);
   const query = extremaQuery(trace);

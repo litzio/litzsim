@@ -256,3 +256,61 @@ fn comparator_tracks_crossings_at_large_clock_times() {
         }
     }
 }
+
+fn sine_power_stage() -> Value {
+    let mut case = ramp_comparator("sin", TAU * 50., "in");
+    case["simulation"] = json!({"timeStep_s":0.0003,"stopTime_s":0.006});
+    let p = &mut case["parts"];
+    p["REF"] = constant(0.);
+    p["RAMP"]["record"] = json!({"output":true});
+    p["G"] = json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
+    p["V"] = json!({"type":"dc","parameters":{"voltage_V":10}});
+    p["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":10}});
+    p["Q"] = json!({"type":"nmos","parameters":{}});
+    p["GND"] = json!({"type":"ground","parameters":{}});
+    let n = &mut case["nets"];
+    n["input"] = json!(["RAMP.out", "TRIG.in", "G.in"]);
+    n["gate"] = json!(["CMP.out", "Q.g"]);
+    n["supply"] = json!(["V.p", "R.p"]);
+    n["load"] = json!(["R.n", "Q.d"]);
+    n["return"] = json!(["Q.s", "GND.ref", "V.n"]);
+    case
+}
+
+#[test]
+fn sine_crest_without_switch_keeps_endpoint_values() {
+    let wave = run(sine_power_stage());
+    let row = wave.rows().find(|r| (r[0] - 0.0051).abs() < 1e-15).unwrap();
+    let angle = TAU * 50. * 0.0051;
+    for (name, expected) in [
+        ("RAMP_out", angle),
+        ("TRIG_out", angle.sin()),
+        ("G_out", 2. * angle),
+    ] {
+        let actual = row[column(&wave, name)];
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{name}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn sine_crest_probe_does_not_advance_control_state() {
+    let mut case = sine_power_stage();
+    case["parts"]["I"] = json!({"type":"integrator","parameters":{"initialValue":0,"min":-100,"max":100},"record":{"output":true}});
+    case["nets"]["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("I.in"));
+    let wave = run(case.clone());
+    // A unity gain keeps the same signal but bypasses the extremum search.
+    case["parts"]["B"] = json!({"type":"gain","parameters":{"gain":1}});
+    case["nets"]["trig"] = json!(["TRIG.out", "B.in"]);
+    case["nets"]["buffered"] = json!(["B.out", "CMP.plus"]);
+    let reference = run(case);
+    let sample = |w: &Waveform| {
+        w.rows().find(|r| (r[0] - 0.0054).abs() < 1e-15).unwrap()[column(w, "I_out")]
+    };
+    assert_eq!(sample(&wave), sample(&reference));
+}
