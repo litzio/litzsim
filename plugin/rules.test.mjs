@@ -2689,6 +2689,8 @@ test("sweep warnings explain the time step, name affected parts and preserve unk
     "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 500 ns 이하로 줄이세요.");
   assert.equal(sweepWarningText({ ...step, basis: "resonance", partIds: ["L1", "C1"], recommendedStep_s: 1.6036e-7 }),
     "해석 간격이 공진 주기에 비해 깁니다: L1, C1. 160.3 ns 이하로 줄이세요.");
+  assert.equal(sweepWarningText({ ...step, basis: "source", partIds: ["S", "T"], recommendedStep_s: 25e-6 }),
+    "해석 간격이 전원 주기에 비해 깁니다: S, T. 25 µs 이하로 줄이세요.");
   assert.equal(sweepWarningText(step), "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 해석 간격을 줄이세요.");
   assert.equal(sweepWarningText({ ...step, partIds: [], recommendedStep_s: 5e-7 }),
     "해석 간격이 스위칭 주기에 비해 깁니다. 500 ns 이하로 줄이세요.");

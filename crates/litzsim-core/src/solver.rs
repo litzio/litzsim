@@ -135,6 +135,7 @@ pub(crate) fn integration_step_for<'a>(
 pub enum StepBasis {
     Switching,
     Resonance,
+    Source,
 }
 
 #[derive(Debug, Serialize)]
@@ -212,6 +213,86 @@ fn guidance_for_step(
     devices: &[Device<'_>],
     step: f64,
 ) -> Option<StepGuidance> {
+    let other = switching_or_resonance(document, control, devices, step);
+    let Some(source) = source_warning_step(devices, step) else {
+        return other;
+    };
+    if other
+        .as_ref()
+        .is_some_and(|g| g.coarse && g.recommended_step_s <= source.recommended_step_s)
+    {
+        other
+    } else {
+        Some(source)
+    }
+}
+
+// Follow electrical connections, including transformer coupling, but not a
+// shared ground, voltage measurement or control signal. An off NMOS can
+// conduct through its body diode just like a discrete junction.
+fn source_warning_step(devices: &[Device<'_>], step: f64) -> Option<StepGuidance> {
+    let coarse_frequency = |d: &Device<'_>| match d.kind {
+        Kind::Sine(_, f, _) if step >= 1.0 / (20.0 * f.abs()) => Some(f.abs()),
+        _ => None,
+    };
+    if !devices.iter().any(|d| coarse_frequency(d).is_some()) {
+        return None;
+    }
+    let mut parent: Vec<_> = (0..devices.len()).collect();
+    let mut at_node = BTreeMap::new();
+    for (i, d) in devices.iter().enumerate() {
+        if matches!(d.kind, Kind::Voltmeter) {
+            continue;
+        }
+        let (p2, n2, _) = d.transformer().unwrap_or((None, None, 0.0));
+        for node in [d.p, d.n, p2, n2].into_iter().flatten() {
+            if let Some(j) = at_node.insert(node, i) {
+                let root = component_root(&mut parent, j);
+                parent[root] = i;
+            }
+        }
+    }
+    let junctions: BTreeSet<_> = devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| matches!(d.kind, Kind::Diode(_) | Kind::Nmos(_)))
+        .map(|(i, _)| component_root(&mut parent, i))
+        .collect();
+    let mut frequency_hz = 0.0;
+    let mut part_ids = Vec::new();
+    for (i, d) in devices.iter().enumerate() {
+        let Some(hz) = coarse_frequency(d) else {
+            continue;
+        };
+        if !junctions.contains(&component_root(&mut parent, i)) {
+            continue;
+        }
+        if hz > frequency_hz {
+            frequency_hz = hz;
+            part_ids.clear();
+        }
+        if hz == frequency_hz {
+            part_ids.push(d.id.to_owned());
+        }
+    }
+    let recommended_step_s = 1.0 / (40.0 * frequency_hz);
+    (recommended_step_s.is_finite() && recommended_step_s > 0.0).then_some(StepGuidance {
+        basis: StepBasis::Source,
+        part_ids,
+        frequency_hz,
+        recommended_step_s,
+        time_step_s: step,
+        coarse: true,
+        apply_step_s: None,
+    })
+}
+
+fn switching_or_resonance(
+    document: &Document,
+    control: Option<&Control<'_>>,
+    devices: &[Device<'_>],
+    step: f64,
+) -> Option<StepGuidance> {
     let switching = switching_step(document, control, step);
     let Some((frequency_hz, part_ids)) =
         resonance::fastest(devices, document.circuit().simulation.stop_time_s)
@@ -259,6 +340,7 @@ fn coarse_step_warning(
     let basis = match guidance.basis {
         StepBasis::Switching => "switching",
         StepBasis::Resonance => "resonance",
+        StepBasis::Source => "source",
     };
     Some(Warning {
         code: "coarseTimeStep".into(),
@@ -274,7 +356,7 @@ fn coarse_step_warning(
     })
 }
 
-/// Inspect charging paths, switching and resonance periods before a background run.
+/// Inspect charging paths, switching, resonance and source periods before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let document = document.numeric();
     let connections = document.circuit().connections();

@@ -729,6 +729,10 @@ export function inheritedClockText(inherited) {
   }
 }
 
+export function stepBasisLabel(basis) {
+  return basis === "source" ? "전원" : basis === "resonance" ? "공진" : "스위칭";
+}
+
 export function stepLimitText(seconds) {
   // Truncate the positive mantissa before SI formatting so the displayed limit is safe to enter.
   const [mantissa, exponent] = seconds.toExponential().split("e");
@@ -1060,7 +1064,7 @@ export function sweepWarningText(warning) {
   const { code, partIds = [], basis, recommendedStep_s, message } = warning;
   if (code === "comparatorChatter") return chatterText(partIds);
   if (code === "coarseTimeStep") {
-    const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
+    const period = `${stepBasisLabel(basis)} 주기`;
     const action = recommendedStep_s == null ? "해석 간격을 줄이세요." : `${stepLimitText(recommendedStep_s)} 이하로 줄이세요.`;
     return `해석 간격이 ${period}에 비해 깁니다${warningTargets(partIds)}. ${action}`;
   }

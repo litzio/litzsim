@@ -4,7 +4,7 @@ import {
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, intervalResult, settingInput, stepAction, settingProblem, sourcePreviewRequest, stepLimitText,
+  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, intervalResult, settingInput, stepAction, settingProblem, sourcePreviewRequest, stepBasisLabel, stepLimitText,
 } from "./rules.js";
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields, valueParameters } from "./value-fields.js";
@@ -462,7 +462,7 @@ function StepGuidance({ ui, guidance, edit, busy, value }) {
   const { frequency_Hz, recommendedStep_s, applyStep_s } = guidance;
   const frequency = formatSI(frequency_Hz, { unit: "Hz", digits: 4 });
   const limit = stepLimitText(recommendedStep_s);
-  const basis = guidance.basis === "resonance" ? "공진" : "스위칭";
+  const basis = stepBasisLabel(guidance.basis);
   const hint = `${basis} · ${limit} 이하`;
   const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
     : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"

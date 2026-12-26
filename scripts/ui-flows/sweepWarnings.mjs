@@ -15,16 +15,20 @@ export async function run(page, work, log, expect, evidence) {
   for (const [name, path, settings, values] of [
     ["chatter", "tests/fixtures/comparator-chatter.litzsim", { stopTime_s: 7.1e-6 }, "10, 11"],
     ["coarse", "examples/buck.litzsim", { timeStep_s: 2e-6 }, "2, 4"],
+    ["source", "examples/buck.litzsim", { timeStep_s: 2e-6, stopTime_s: 100e-6 }, "2, 4"],
     ["mixed", "examples/buck.litzsim", { timeStep_s: 2e-6 }, "2, 0"],
   ]) {
     const doc = JSON.parse(readFileSync(path, "utf8"));
     Object.assign(doc.simulation, settings);
+    if (name === "source") doc.parts.V1 = { type: "sine", parameters: { amplitude_V: 10, frequency_Hz: 100000 } };
     writeFileSync(join(work, name + ".litzsim"), JSON.stringify(doc));
     circuit = await openCase(page, work, circuit, name);
+    if (name === "source") await expect(circuit.getByText("전원 · 250 ns 이하")).toBeVisible();
     const { panel, table, cell } = await runResistanceSweep(page, circuit, expect, values, "0",
       name === "mixed" ? "1개 실패" : "스윕 완료");
-    const count = name === "coarse" ? 2 : 1;
+    const count = name === "coarse" || name === "source" ? 2 : 1;
     const detail = panel.getByText(name === "chatter" ? /5,000번 이상 전환해 .*: CMP\./
+      : name === "source" ? "해석 간격이 전원 주기에 비해 깁니다: V1. 250 ns 이하로 줄이세요."
       : "해석 간격이 스위칭 주기에 비해 깁니다: PWM. 500 ns 이하로 줄이세요.");
     log(await table.innerText());
     for (const [wide, dark] of [[false, false], [true, false], [true, true], [false, true]]) {
