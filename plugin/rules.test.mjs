@@ -979,13 +979,21 @@ test("clock properties show core inheritance and conflicts, and an override repl
   const broken = await apply(oscillator, [{ op: "disconnect", pin: "Velocity.in" }]);
   assert.equal(inheritedClockText(property(broken, "Velocity").inherited),
     "갱신 시점을 알 수 없습니다. Velocity.in 단자의 연결을 확인하세요.");
+  const blocks = ["Error", "I", "PI"];
+  assert.equal(inheritedClockText({ state: "algebraicLoop", blocks }),
+    "Error, I, PI 고리에서 지연 없이 서로의 출력을 계산합니다. 고리 안에 샘플러를 넣으세요.");
+  assert.equal(inheritedClockText({ state: "clockedFeedback", blocks, source: "R" }),
+    "Error, I, PI 되먹임 고리에 R 블록의 샘플링 시점을 함께 쓸 수 없습니다. 고리 안에 샘플러를 넣거나 고리와 입력의 샘플링 설정을 해제하세요.");
+  assert.equal(inheritedClockText({ state: "definitionOnly", update: { state: "feedback" } }),
+    "이 정의만 보면 매 해석 스텝마다 되먹임 고리 안에서 예측한 뒤 한 번 수정합니다. 블록에 들어오는 입력에 따라 달라질 수 있습니다.");
   // An open input inside the loop still asks for the wiring.
   const cut = await apply(pll, [{ op: "disconnect", pin: "U.out" }]);
-  const checkWiring = "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
+  const checkWiring = "갱신 시점을 알 수 없습니다. ERR.in1 단자의 연결을 확인하세요.";
   assert.equal(inheritedClockText(property(cut, "V1").inherited), checkWiring);
-  // So does a disabled source outside the loop. A bypassed block itself has no update to describe.
+  // A disabled source is wired, but cannot drive the input.
   const set = (sheet, id, state) => apply(sheet, [{ op: "setState", id, state }]);
-  assert.equal(inheritedClockText(property(await set(pll, "U", "disabled"), "V1").inherited), checkWiring);
+  assert.equal(inheritedClockText(property(await set(pll, "U", "disabled"), "V1").inherited),
+    "U 블록이 ERR.in1 단자에 신호를 보내지 않습니다. U 블록의 상태를 활성으로 바꾸세요.");
   const passed = await set(oscillator, "Velocity", "bypassed");
   assert.equal(inheritedClockText(property(passed, "Velocity").inherited), null);
   assert.equal(inheritedClockText(property(passed, "Position").inherited), feedback);
