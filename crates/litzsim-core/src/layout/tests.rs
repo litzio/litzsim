@@ -2876,6 +2876,58 @@ fn library_sample(id: &str, kind: &str, mut part: Value, placement: &Value) -> D
     }
 }
 
+#[test]
+fn sensor_blocks_point_to_their_output_in_every_orientation() {
+    for (sensor, meter, letter) in [
+        ("voltageSensor", "voltmeter", "V"),
+        ("currentSensor", "ammeter", "I"),
+    ] {
+        for placement in orientations() {
+            let sample = |kind| {
+                library_sample(
+                    "P",
+                    kind,
+                    json!({"parameters": default_parameters(kind)}),
+                    &placement,
+                )
+            };
+            let instrument = sample(meter);
+            let device = sample(sensor);
+            let drawing = layout(&device);
+            let symbol = &drawing.symbols[0];
+            assert!(matches!(
+                layout(&instrument).symbols[0].strokes[0],
+                Stroke::Circle { radius: 20, .. }
+            ));
+            assert!(matches!(
+                &symbol.strokes[0],
+                Stroke::Polyline { points, .. }
+                    if points == &[[-20, -20], [20, -20], [20, 20], [-20, 20], [-20, -20]]
+            ));
+            assert_eq!(symbol.meter_mark.as_ref().unwrap().text, letter);
+            let part = device.layout_parts().next().unwrap();
+            let [x, y] = drawing.pins["P.out"].at.map(|n| n / GRID_PITCH);
+            let head = [
+                [23 * x - 4 * y, 23 * y + 4 * x],
+                [28 * x, 28 * y],
+                [23 * x + 4 * y, 23 * y - 4 * x],
+            ];
+            assert!(
+                symbol.strokes.iter().any(|stroke| {
+                    let Stroke::Polyline { points, .. } = stroke else {
+                        return false;
+                    };
+                    let sheet = points
+                        .iter()
+                        .map(|&p| part.placement.orient(p).map(i64::from));
+                    sheet.clone().eq(head) || sheet.rev().eq(head)
+                }),
+                "{sensor} {placement}"
+            );
+        }
+    }
+}
+
 fn default_parameters(kind: &str) -> Value {
     json!(crate::circuit::part_info(kind).unwrap())["defaultParameters"].clone()
 }

@@ -760,21 +760,24 @@ function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], a
   const [first, second] = relatedIds;
   switch (reason) {
     case "timeStepLimitExceeded": {
-      const steps = Number.isFinite(actual.steps) ? actual.steps.toExponential(3) : "1.79e308 초과";
-      return "적용 해석 간격 " + actual.applied_s + " s로 종료 시각 " + actual.stopTime_s
-        + " s까지 계산하면 필요한 스텝 수(약 " + steps + ")가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+      const hasGrid = Number.isFinite(actual?.applied_s) && Number.isFinite(actual.stopTime_s);
+      const grid = hasGrid ? `적용 해석 간격 ${actual.applied_s} s로 종료 시각 ${actual.stopTime_s} s까지 계산하면 ` : "";
+      const count = Number.isFinite(actual?.steps) ? `(약 ${actual.steps.toExponential(3)})` : "";
+      return `${grid}필요한 스텝 수${count}가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.`;
     }
     case "periodicEventLimitExceeded": {
-      if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) return null;
       const field = path?.endsWith("/soc/frequency_Hz") ? "샘플링 주파수"
         : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수"
         : path?.endsWith("/minFrequency_Hz") ? "최저 주파수" : "주파수";
       const number = n => n >= 1e12 || n < 1e-4
         ? n.toExponential(11).replace(/\.?0+e\+?/, "e")
         : n.toLocaleString("ko-KR", { maximumSignificantDigits: 12 });
-      const count = Number.isFinite(actual.events) ? `(${number(actual.events)}회)` : "";
-      const advice = actual.acSweep ? "블록 주파수를 낮추거나 스윕 시작 주파수를 높이세요."
+      const advice = actual?.acSweep ? "블록 주파수를 낮추거나 스윕 시작 주파수를 높이세요."
         : "주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.";
+      if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) {
+        return `${targetId ? targetId + "의 " : ""}예상 사건 수가 10억 회를 넘습니다. ${advice}`;
+      }
+      const count = Number.isFinite(actual.events) ? `(${number(actual.events)}회)` : "";
       return `${targetId}의 ${field} ${number(actual.frequency_Hz)} Hz와 종료 시각 ${number(actual.stopTime_s)} s에서 예상 사건 수${count}가 10억 회를 넘습니다. ${advice}`;
     }
     case "domain":
@@ -862,6 +865,9 @@ function structureFailureText({ reason, path, targetId: id, uses = [], chain = [
 
 export function runFailureText(failure, fallback) {
   const id = failure.targetId;
+  if (failure.reason === "timeStepLimitExceeded" || failure.reason === "periodicEventLimitExceeded") {
+    return circuitProblem(failure);
+  }
   if (!id) return fallback === undefined ? failureText(failure) : fallback;
   const related = failure.relatedIds ?? [];
   switch (failure.reason) {
