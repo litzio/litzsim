@@ -1,0 +1,75 @@
+import { join } from "node:path";
+import { button, start } from "../ui-actions.mjs";
+
+export const feature = "부품 단축키 설정";
+export const expected = "바꾼 키만 배치하고 입력 칸과 충돌 키를 보호하며 다시 연 뒤에도 설정이 남고 기본값으로 돌아간다";
+export const files = ["plugin/editor.jsx", "plugin/parts.js", "plugin/part-tile.jsx", "plugin/part-help.js"];
+
+export async function run(page, work, log, expect, evidence) {
+  const canvas = await start(page, work, "새 회로…");
+  const library = page.getByRole("complementary", { name: "부품 라이브러리" });
+  const open = button(library, "단축키 설정");
+  const close = button(library, "설정 닫기");
+  const row = library.locator('[data-shortcut="resistor"]');
+  const tile = library.locator('[data-library="resistor"]');
+  const press = key => page.keyboard.press(key);
+  await open.click();
+  await row.press("Enter");
+  await press("b");
+  await expect(row).toContainText("B");
+  await close.click();
+  await expect(tile).toHaveAccessibleName("저항 B");
+  await expect(tile).toHaveAttribute("title", /단축키 B/);
+  const search = library.getByRole("textbox", { name: "부품 검색" });
+  await search.press("b");
+  await expect(search).toHaveValue("b");
+  await search.fill("");
+  await canvas.click();
+  await expect(canvas.locator("[data-part]")).toHaveCount(0);
+  await press("b");
+  await expect(canvas.locator('[data-part="R1"]')).toBeVisible();
+  await press("r");
+  await button(page, "저장").click();
+  const tab = page.getByRole("tab", { name: "circuit.litzsim", exact: true });
+  await tab.waitFor();
+  await expect(canvas.locator("[data-part]")).toHaveCount(1);
+  await open.click();
+  await row.click();
+  await press("Control+c");
+  await expect(library.getByRole("status")).toContainText("복사");
+  await press("Shift+r");
+  await expect(library.getByRole("status")).toContainText("회전");
+  await press("c");
+  await expect(library.getByRole("status")).toContainText("커패시터");
+  const shot = name => library.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
+  await shot("light");
+  await press("Escape");
+  await expect(row).toHaveAttribute("aria-pressed", "false");
+  await button(page, "색상 모드: 라이트").click();
+  await expect(button(page, "색상 모드: 다크")).toBeVisible();
+  await row.click();
+  await press("Shift+r");
+  await expect(library.getByRole("status")).toContainText("회전");
+  await shot("dark");
+  await press("Escape");
+  async function reopen() {
+    await button(page, "circuit.litzsim 닫기").click();
+    await tab.waitFor({ state: "detached" });
+    await button(page, "최근").click();
+    await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
+  }
+  await reopen();
+  await expect(tile).toHaveAccessibleName("저항 B");
+  await open.click();
+  await button(library, "저항 단축키 지우기").click();
+  await expect(row).toContainText("없음");
+  await button(library, "저항 기본값 복원").click();
+  await expect(row).toContainText("R");
+  await row.click();
+  await press("b");
+  await expect(row).toContainText("B");
+  await button(library, "전체 기본값 복원").click();
+  await reopen();
+  await expect(tile).toHaveAccessibleName("저항 R");
+  return "저항 R → B, 충돌 두 종류, 다시 열기, 지우기와 개별·전체 복원 확인";
+}

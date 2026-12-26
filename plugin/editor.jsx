@@ -3,9 +3,9 @@ import { fileCommands, openExamples, pickerStart, runCommands, runTuningCommand,
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
-import { CATEGORIES, CHOICES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf, tileId } from "./parts.js";
+import { CATEGORIES, CHOICES, ROTATE_SHORTCUT, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
-import { PartTile } from "./part-tile.jsx";
+import { PartTile, ShortcutList } from "./part-tile.jsx";
 import { partHelp, tileTitle } from "./part-help.js";
 import { PartHelpPopover } from "./part-help.jsx";
 import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
@@ -44,7 +44,6 @@ const GRID = 32;
 const DISK_POLL_MS = 2000;
 const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
-const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
@@ -468,6 +467,28 @@ export function Editor({ ui, adapter, fileOpen }) {
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
+  const [settingKeys, setSettingKeys] = useState(false);
+  const [savedKeys, setSavedKeys] = useState(null);
+  const [keyStatus, setKeyStatus] = useState("단축키를 불러오는 중입니다.");
+  const [keyError, setKeyError] = useState("");
+  async function saveKeys(next) {
+    setKeyStatus("단축키를 저장하는 중입니다.");
+    setKeyError("");
+    try {
+      await writeShortcuts(adapter.storage, next);
+      setSavedKeys(next);
+    } catch {
+      setKeyError("단축키를 저장하지 못했습니다. 다시 시도하세요.");
+    } finally {
+      setKeyStatus("");
+    }
+  }
+  const shortcuts = useMemo(() => {
+    // Include ports even at the root so editing another binding preserves them.
+    const groups = libraryCategories({ controlKinds: sheet?.layout.controlKinds,
+      powerSwitchKinds: sheet?.layout.powerSwitchKinds, scope: true });
+    return partShortcuts(groups.flatMap(group => group.parts), savedKeys);
+  }, [sheet?.layout.controlKinds, sheet?.layout.powerSwitchKinds, savedKeys]);
   const [quickInsert, setQuickInsert] = useState(null);
   const [nameEdit, setNameEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
@@ -566,6 +587,14 @@ export function Editor({ ui, adapter, fileOpen }) {
   useEffect(() => {
     let live = true;
     viewState.current.restore().then(stored => { if (live && stored) setPanels(stored); });
+    readShortcuts(adapter.storage).then(value => {
+      if (live) {
+        setSavedKeys(value);
+        setKeyStatus("");
+      }
+    }, () => {
+      if (live) setKeyStatus("단축키를 불러오지 못했습니다. 회로를 다시 열어 주세요.");
+    });
     return () => { live = false; };
   }, []);
 
@@ -2641,7 +2670,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (shortcut === ROTATE_SHORTCUT && transformSelection) rotateSelection();
       else if (shortcut === "F" && transformSelection) mirrorSelection("horizontal");
       else if (shortcut === "Shift+F" && transformSelection) mirrorSelection("vertical");
-      else if (BY_KEY[shortcut]) place(BY_KEY[shortcut]);
+      else if (shortcuts.byKey.has(shortcut)) {
+        const part = shortcuts.byKey.get(shortcut);
+        if (!part.compact || sheet.scope) place(part);
+        else handled = false;
+      }
       else handled = false;
     }
     if (handled) event.preventDefault();
@@ -2700,7 +2733,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const runReason = running || sweep.active || ac.active ? null : runBlockReason(hasParts);
   const appliedStep = integrationStepText(run?.integrationStep, run?.timeStepFormula);
 
-  const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
+  const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope, shortcuts };
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
   const info = ownEntry(definitionInfo, sheet.scope);
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
@@ -2890,7 +2923,15 @@ export function Editor({ ui, adapter, fileOpen }) {
           </nav>
           {leftView === "library" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="부품 라이브러리" data-left-view="library" data-panel="library"
             style={{ ...leftPanelStyle, overflow: "hidden" }}>
-            <h3 style={{ margin: 0 }}>부품</h3>
+            <div style={{ ...styles.libraryHead, justifyContent: "space-between" }}>
+              <h3 style={{ margin: 0 }}>부품</h3>
+              <ui.Button type="button" size="sm" variant="ghost" aria-pressed={settingKeys}
+                onClick={() => setSettingKeys(value => !value)}>{settingKeys ? "설정 닫기" : "단축키 설정"}</ui.Button>
+            </div>
+            {settingKeys ? <>
+              {keyError && <div role="alert">{keyError}</div>}
+              <ShortcutList ui={ui} table={shortcuts} save={saveKeys} status={keyStatus} />
+            </> : <>
             <div style={styles.libraryHead}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
@@ -2911,6 +2952,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               {categories.map(group => renderLibraryGroup(group))}
               {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
             </div>
+            </>}
           </aside>}
           {leftView === "measurements" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="측정 신호" data-left-view="measurements"
             style={leftPanelStyle}>
