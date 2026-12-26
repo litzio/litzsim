@@ -111,6 +111,25 @@ fn periodic_event_limit_covers_pwm_carrier_and_sampler_origins() {
 }
 
 #[test]
+fn periodic_event_limit_checks_phase_shift_frequency_floor() {
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    input["variables"]["fmin"] = json!(1e20);
+    input["variables"]["fmax"] = json!(1e20);
+    input["parts"]["PWM"]["parameters"]["deadTime_s"] = json!(0);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let error = simulate(&doc, || panic!("entered time loop"))
+        .err()
+        .unwrap();
+    assert_eq!(error.reason, Some("periodicEventLimitExceeded"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/PWM/parameters/minFrequency_Hz")
+    );
+}
+
+#[test]
 fn phase_shift_frequency_ceiling_does_not_predict_cycles() {
     use serde_json::{Value, json};
     let mut input: Value =

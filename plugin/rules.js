@@ -762,7 +762,8 @@ function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], a
     case "periodicEventLimitExceeded": {
       if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) return null;
       const field = path?.endsWith("/soc/frequency_Hz") ? "샘플링 주파수"
-        : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수" : "주파수";
+        : path?.endsWith("/sampleClock/frequency_Hz") ? "계산 시계 주파수"
+        : path?.endsWith("/minFrequency_Hz") ? "최저 주파수" : "주파수";
       const number = n => n >= 1e12 || n < 1e-4
         ? n.toExponential(11).replace(/\.?0+e\+?/, "e")
         : n.toLocaleString("ko-KR", { maximumSignificantDigits: 12 });
