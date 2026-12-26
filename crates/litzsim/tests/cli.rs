@@ -111,7 +111,7 @@ fn average_buck_publishes_only_checked_new_files() {
             assert!(peak["to_s"].as_f64().unwrap() > peak["from_s"].as_f64().unwrap());
         }
         let copy: Value = serde_json::from_slice(&std::fs::read(&dst).unwrap()).unwrap();
-        assert_eq!(copy["version"], 33);
+        assert_eq!(copy["version"], 34);
         assert_eq!(
             copy["parts"]["L1"]["parameters"]["initialCurrent_A"].as_f64(),
             Some(0.)

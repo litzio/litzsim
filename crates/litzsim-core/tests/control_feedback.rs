@@ -363,7 +363,7 @@ fn clock_hints_follow_part_states_and_the_paths_into_the_loop() {
     // A disabled instance remains closed for execution. Bypasses join nets
     // before the diagnostic chooses the driver and its consumer.
     let mut chain = json!({
-        "version":33,"layout":{},"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
+        "version":34,"layout":{},"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
         "parts":{"R":{"type":"constant","parameters":{"value":2}},
             "K":{"type":"gain","parameters":{"gain":2}},
             "I":{"type":"integrator","parameters":{"initialValue":0,"min":-10,"max":10},"record":{"output":true}}},
