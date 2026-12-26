@@ -1250,7 +1250,8 @@ fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error 
     } else {
         "Ideal voltage constraint loop"
     };
-    let mut error = singular_circuit(reason, time, ids);
+    let mut error = singular_circuit(reason, time, ids).with_reason("idealVoltageLoop");
+    error.related_ids = ids.iter().map(|id| (*id).to_owned()).collect();
     error.target_id = Some(ids[0].into());
     if source_capacitor {
         error
