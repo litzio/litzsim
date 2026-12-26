@@ -2291,6 +2291,37 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             }
         };
         restore_drawing(&mut reference, &legacy);
+        // The v29 charger predates the three specification variables. Keep
+        // its existing tank and frequency variables in the revision check.
+        if version == 29 && reference["parts"].get("Bat").is_some() {
+            let resolved = folder.run(
+                &[
+                    "inspect",
+                    "current.litzsim",
+                    "--json",
+                    "--only",
+                    "resolvedParameters",
+                ],
+                true,
+            );
+            for name in ["Vin", "Vbat", "Pout"] {
+                reference["variables"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(name)
+                    .unwrap();
+            }
+            for (id, key) in [
+                ("Bus", "voltage_V"),
+                ("Bat", "voltage_V"),
+                ("CAl", "initialVoltage_V"),
+                ("CBh", "initialVoltage_V"),
+                ("REF", "value"),
+            ] {
+                reference["parts"][id]["parameters"][key] =
+                    resolved["resolvedParameters"][id][key].clone();
+            }
+        }
         if let Some(defs) = reference
             .get_mut("subcircuits")
             .and_then(Value::as_object_mut)
