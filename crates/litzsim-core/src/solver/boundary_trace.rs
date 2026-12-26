@@ -412,7 +412,7 @@ mod tests {
                 json!([format!("{pwm}.gate{gate}"), format!("Q{gate}.g")]);
         }
         json!({
-            "version": 33,
+            "version": 34,
             "layout": {},
             "simulation": {"timeStep_s": 1e-5, "stopTime_s": 0.0201},
             "parts": parts,
@@ -881,7 +881,7 @@ mod tests {
         // u = t + 2·1(t ≥ 1) drives the states. The diode turns on at 0.6 s and
         // W samples P at 5/8 s, both between the grid times.
         let circuit = document(&json!({
-            "version": 33, "layout": {}, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
+            "version": 34, "layout": {}, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
             "parts": {
                 "GND": {"type": "ground", "parameters": {}},
                 "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1, "finalValue": 100}},

@@ -793,7 +793,7 @@ fn measure(
     let mut doc = numeric.clone();
     let sim = &mut doc.0.simulation;
     sim.output_step_s = None;
-    sim.output_start_s = Some((from_s - 2. * sim.time_step_s).max(0.));
+    sim.output_start_s = Some((from_s - 2. * sim.time_step()?).max(0.));
     let mut ids = vec![command, feedback.sense, outer_sensor];
     for (id, part) in &path.numeric.0.parts {
         if checks_saturation(part) && id != command && path.signal(id, drive) {
