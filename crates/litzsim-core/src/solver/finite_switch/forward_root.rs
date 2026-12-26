@@ -68,7 +68,7 @@ pub(super) fn refine(
     blocking_bridge: bool,
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<f64, Error> {
-    // An all-off bridge can reverse in a few L/Roff time constants.
+    // Without a conducting diagonal, a bridge can reverse in a few L/Roff time constants.
     // Keep the ordinary search unchanged. If still unresolved, bisect
     // for at most one binary64 significand, stopping at adjacent times.
     const NORMAL: u32 = 32;

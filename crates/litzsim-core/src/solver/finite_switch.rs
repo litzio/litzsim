@@ -1338,8 +1338,10 @@ fn crossing(
                 } else {
                     None
                 };
-            let blocking_bridge =
-                search.bridge.is_some() && search.junctions.iter().all(|&j| !devices[j].conducting);
+            let blocking_bridge = search
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| !bridge.has_conducting_pair(devices));
             at = forward_root::refine(
                 device.id,
                 lower,

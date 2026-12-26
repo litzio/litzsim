@@ -39,6 +39,14 @@ impl Bridge {
         (left || right).then_some(Self([[u, m], [v, l]]))
     }
 
+    // Unequal drops can leave a single diode on. Until a diagonal
+    // conducts, the input current can still depend on off-state leakage.
+    pub(super) fn has_conducting_pair(&self, devices: &[Device]) -> bool {
+        self.0
+            .iter()
+            .any(|&[a, b]| devices[a].conducting && devices[b].conducting)
+    }
+
     pub(super) fn overshot(&self, devices: &[Device], x: &[f64]) -> bool {
         let [[u, m], [v, l]] = self.0;
         let on = |i: usize| devices[i].conducting;
@@ -184,6 +192,42 @@ mod tests {
     }
 
     #[test]
+    fn unequal_forward_drops_allow_a_single_diode_between_pairs() {
+        use serde_json::json;
+        let mut input = reversing_bridge();
+        input["simulation"] = json!({"timeStep_s":5e-6,"stopTime_s":5e-3});
+        input["parts"]["V"]["parameters"] =
+            json!({"frequency_Hz":1000,"amplitude_V":200,"internalResistance_ohm":0});
+        input["parts"]["L"]["parameters"]["inductance_H"] = json!(10e-6);
+        input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(4.);
+        for drops in [
+            [1.5, 1.53, 1.53, 1.5],
+            [1.53, 1.5, 1.5, 1.53],
+            [1.53, 1.5, 1.5, 1.5],
+        ] {
+            for (i, vf) in drops.into_iter().enumerate() {
+                input["parts"][format!("D{}", i + 1)]["parameters"]["forwardVoltage_V"] = json!(vf);
+            }
+            let wave = run_value(&input);
+            assert_eq!(wave.last_time(), Some(5e-3));
+            // A reversal may split into several edges. Check the conducting
+            // diagonal at every source peak, independent of that subdivision.
+            let columns = ["D1_A", "D2_A", "D3_A", "D4_A"]
+                .map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
+            for half in 0..10 {
+                let peak = (half as f64 + 0.5) * 0.5e-3;
+                let row = wave.rows().find(|r| (r[0] - peak).abs() < 1e-12).unwrap();
+                let positive = half % 2 == 0;
+                assert_eq!(
+                    columns.map(|i| row[i] > 1.),
+                    [positive, !positive, positive, !positive],
+                    "{drops:?} at {peak}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bridge_without_series_current_or_with_a_shunt_keeps_original_samples() {
         use serde_json::json;
         let mut resistive = reversing_bridge();
@@ -204,6 +248,7 @@ mod tests {
             .push(json!("X.n"));
         // Compare the same document on this machine: even a last-bit
         // difference in a sine sample changes a stored whole-wave hash.
+        // This cannot detect common search changes that affect both runs alike.
         for (input, rows) in [(resistive, 1061), (shunt, 1023)] {
             let wave = run_value(&input);
             SKIP_ONCE.set(true);
