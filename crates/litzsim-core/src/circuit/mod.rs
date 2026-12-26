@@ -1,4 +1,5 @@
 pub mod ac_sweep;
+pub(crate) mod average_buck;
 mod changes;
 mod clock_ref;
 mod connections;

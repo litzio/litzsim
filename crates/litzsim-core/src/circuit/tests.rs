@@ -11,6 +11,39 @@ const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
 const BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/solver/buck.litzsim");
 // Automatic editing and migration cases need the original required bends.
 const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.litzsim");
+
+#[test]
+fn average_buck_checks_full_resolution_conduction_and_the_feedback_clock() {
+    use crate::average_buck;
+    let example = include_bytes!("../../../../examples/buck-dual-loop.litzsim");
+    let mut source: Value = serde_json::from_slice(example).unwrap();
+    let prepare = |value: &Value| {
+        average_buck::prepare(&Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap())
+    };
+    let result = prepare(&source).unwrap();
+    assert!(result.warnings.is_empty());
+    assert!(
+        result.comparison["current"]["maxDifference"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    assert_eq!(result.comparison["current"]["from_s"], 0.);
+    source["parts"]["ZOH_I"]["parameters"]["soc"] = json!({"mode":"pwm","pwm":"PWM","position":0});
+    let error = prepare(&source).err().unwrap();
+    assert_eq!(error.reason, Some("buckCurrentSample"));
+    assert_eq!(error.target_id.as_deref(), Some("ZOH_I"));
+
+    let mut light: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/buck.litzsim")).unwrap();
+    light["variables"]["Rload"] = json!(120);
+    light["simulation"]["outputStart_s"] = json!(0.001);
+    light["simulation"]["outputStep_s"] = json!(1e-5);
+    light["parts"]["L1"]["record"]["current"] = json!(false);
+    let error = prepare(&light).err().unwrap();
+    assert_eq!(error.reason, Some("buckDiscontinuous"));
+    assert!(error.actual.unwrap()["time_s"].as_f64().unwrap() < 0.001);
+}
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
