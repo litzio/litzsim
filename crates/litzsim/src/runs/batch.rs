@@ -249,7 +249,7 @@ struct Branches<'a> {
     warnings: Mutex<Vec<solver::Warning>>,
 }
 
-pub(super) fn build_info() -> Result<Value, Value> {
+pub fn build_info() -> Result<Value, Value> {
     let exe = std::env::current_exe().map_err(io_error)?;
     let digest = Sha256::digest(std::fs::read(exe).map_err(io_error)?);
     Ok(json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")}))

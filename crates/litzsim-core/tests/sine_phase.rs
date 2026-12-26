@@ -68,26 +68,35 @@ fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
                 let q = column(&wave, "PARK_q");
                 assert_eq!(wave.channels()[theta].unit, "rad");
                 assert_eq!(wave.rows().count(), numeric.rows().count());
-                for (row, numeric_row) in wave.rows().zip(numeric.rows()) {
+                let mut rows = wave.rows().zip(numeric.rows()).peekable();
+                while let Some((row, numeric_row)) = rows.next() {
                     assert_eq!(row, numeric_row);
                     assert_eq!((1024.0 * row[0]).fract(), 0.0);
                     // Both the grid and these phase offsets are exact fractions of a turn.
                     let turns = 8.0 * row[0] + phase / 360.0;
                     let wrapped = turns.rem_euclid(1.0);
-                    let expected = TAU
+                    let mut expected = TAU
                         * if signed && wrapped >= 0.5 {
                             wrapped - 1.0
                         } else {
                             wrapped
                         };
                     let range = if signed { -PI..PI } else { 0.0..TAU };
-                    assert!(range.contains(&row[theta]));
+                    // Only the left row of a reset holds the upper end.
+                    let left = rows.peek().is_some_and(|(next, _)| next[0] == row[0]);
+                    if left {
+                        assert_eq!(expected, range.start);
+                        expected = range.end;
+                        assert_eq!(row[theta], expected);
+                    } else {
+                        assert!(range.contains(&row[theta]));
+                    }
                     close(row[theta], expected, 1e-12);
                     close(row[d], 100.0, 1e-12);
                     close(row[q], 0.0, 1e-12);
                     max_theta_error = max_theta_error.max((row[theta] - expected).abs());
                     max_dq_error = max_dq_error.max((row[d] - 100.0).abs()).max(row[q].abs());
-                    if phase == 0.0 {
+                    if phase == 0.0 && !left {
                         if row[0] == 0.0 || row[0] == 1.0 / 8.0 {
                             assert_eq!(row[theta], 0.0);
                         } else if row[0] == 1.0 / 16.0 {
