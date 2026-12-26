@@ -16,6 +16,9 @@ impl Control<'_> {
         let value = match &block.equation {
             Equation::Sensor(_, gain, _) => (*gain == 0.).then_some(0.),
             Equation::Sampler => Some(0.),
+            // A clocked command is held at zero until its first real tick.
+            // Its time function is not the pre-tick output.
+            Equation::Step { .. } | Equation::Ramp { .. } if block.clock.is_some() => Some(0.),
             Equation::Integrator {
                 state,
                 min,

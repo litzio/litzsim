@@ -508,14 +508,14 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
     let x = samples(&wave, "State_out");
     let sensed = samples(&wave, "Sensor_out");
     let voltage = samples(&wave, "Drive_V");
-    // The sensor output shows the initial 1 V, but the startup read came before
-    // that solution. The derivative at zero is then -1, and the first prediction
-    // gives x=0.9.
+    // The integrator drives 1 V even before the first sensor read.
+    // At zero, x' = -x - sensed = -2, so the predictor gives 0.8.
     assert_eq!(sensed[0], (0.0, 1.0));
     assert_eq!(voltage[0], (0.0, 1.0));
-    // At 0.1 s the sensor reads the held 1 V, so the new derivative is -1.9.
+    // With 1 V still held, the predicted derivative is -0.8 - 1.
+    // The trapezoidal correction gives 1 + 0.1 * (-2 - 1.8) / 2.
     assert_eq!(sensed[1], (0.1, 1.0));
-    assert!((x[1].1 - 0.855).abs() < 1e-14, "{x:?}");
+    assert!((x[1].1 - 0.81).abs() < 1e-14, "{x:?}");
     // The source stays continuous at the boundary and reaches the new
     // command at the next grid time, where the sensor reads it.
     assert_eq!(voltage[1], (0.1, 1.0));

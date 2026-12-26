@@ -3786,6 +3786,11 @@ mod transfer_tests {
                 }));
         }
         control.prepare_initial(0.5, &[]).unwrap();
+        // Only acceptance establishes the feedback history for prediction.
+        control.capture(0., 0., |_, _| unreachable!()).unwrap();
+        control
+            .finish_initial(&[], &mut |_, _, _| unreachable!(), |_, _| unreachable!())
+            .unwrap();
         let edge = control.next_event(0., false);
         assert_eq!(edge, 0.125);
         let mut trial = control.clone();
