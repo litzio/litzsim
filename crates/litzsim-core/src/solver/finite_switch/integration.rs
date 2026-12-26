@@ -413,6 +413,8 @@ impl<'a> Integration<'a> {
             && at == prior_endpoint
             && crossing.is_none()
             && crossings.is_empty()
+            // A candidate overwrites the endpoint trial even if its extremum never crosses.
+            && candidates.is_empty()
             && interval.before_reservation(at)
             && !restart_until
                 .iter()
