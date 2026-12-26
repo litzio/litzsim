@@ -1,10 +1,16 @@
 use super::*;
 mod constraints;
+mod integrals;
 
 fn run(value: Value) -> (Waveform, Vec<Transition>) {
+    run_fixture(value, Fixture::Other)
+}
+
+fn run_fixture(value: Value, fixture: Fixture) -> (Waveform, Vec<Transition>) {
     paired(
         &Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap(),
         true,
+        fixture,
     )
 }
 
@@ -62,10 +68,18 @@ fn held_capacitors_at_closure() {
             }
             if h == 40e-9 {
                 // #1164 differentiates a consistent DC loop only at startup.
-                check_initial(c.clone(), v / 1e-5);
+                let pulse = check_initial(c.clone(), v / 1e-5);
+                let (q, heat) = match (top, v) {
+                    (_, 0.) => (0., 0.),
+                    (_, -0.7) => (-1.4, 0.49),
+                    (true, _) => (192., 9216.),
+                    (false, _) => (96., 4608.),
+                };
+                integrals::check_windows(pulse, q, heat, 0.);
             }
-            let (wave, events) = run(c);
+            let (wave, events) = run_fixture(c, Fixture::Contact);
             let edge = events.iter().find(|e| e.time == 1e-12).unwrap();
+            assert!(edge.integral.is_some());
             let initial = v / 1e-5;
             near(
                 edge.current("S"),
@@ -103,9 +117,9 @@ fn held_capacitors_at_closure() {
     }
 }
 
-fn check_initial(mut circuit: Value, expected: f64) {
+fn check_initial(mut circuit: Value, expected: f64) -> Pulse {
     circuit["parts"]["S"]["parameters"] = json!({"initiallyClosed":1,"switchTime_s":1.});
-    let (wave, events) = run(circuit);
+    let (wave, events) = run_fixture(circuit, Fixture::Contact);
     let initial = &events[0];
     near(
         initial.current("S"),
@@ -119,6 +133,7 @@ fn check_initial(mut circuit: Value, expected: f64) {
         expected,
         1e-9_f64.max(1e-8 * expected.abs()),
     );
+    initial.pulse.unwrap()
 }
 
 #[test]
@@ -134,12 +149,12 @@ fn initial_feed_and_charge_sharing_currents() {
             "L":{"type":"inductor","parameters":{"inductance_H":1e-3,"initialCurrent_A":2}}
         },
         "nets":{"x":["C.p","S.p","L.n"],"g":["G.ref","C.n","S.n","L.p"]}});
-    check_initial(c.clone(), 2.);
+    integrals::check_windows(check_initial(c.clone(), 2.), 0., 0., 2.);
     c["parts"].as_object_mut().unwrap().remove("L");
     c["parts"]["C"]["parameters"] = json!({"esr_ohm":0,"capacitance_F":1e-9,"initialVoltage_V":4});
     c["parts"]["T"] = json!({"type":"capacitor","parameters":{"esr_ohm":0,"capacitance_F":3e-9,"initialVoltage_V":0}});
     c["nets"] = json!({"x":["C.p","S.p"],"y":["T.p","S.n"],"g":["G.ref","C.n","T.n"]});
-    check_initial(c, 400_000.);
+    integrals::check_windows(check_initial(c, 400_000.), 3., 6., 0.);
 }
 
 #[test]
@@ -174,7 +189,7 @@ fn obc_switching_rows() {
         } else if case == "hard" {
             c["subcircuits"]["CLLC"]["parts"]["PWM"]["parameters"]["deadTime_s"] = json!(20e-9);
         }
-        let (wave, events) = run(c);
+        let (wave, events) = run_fixture(c, Fixture::Obc);
         let name = "X2/Dah_A";
         let i = column(&wave, name);
         let row = wave
@@ -210,6 +225,7 @@ fn obc_switching_rows() {
                 .find(|e| !e.left.modes[dah].1 && e.right.modes[dah].1)
                 .unwrap();
             let left = wave.rows().find(|r| r[0] == e.time).unwrap();
+            integrals::obc(e, left, &wave);
             let v = left[column(&wave, "X2/VdsAh_V")];
             eprintln!(
                 "base v={v} old={}",
@@ -258,6 +274,12 @@ fn obc_switching_rows() {
         assert_ne!(edge.left.modes, edge.right.modes);
         assert!(edge.attempts.last().unwrap().failure.is_some());
         let left = wave.rows().find(|r| r[0] == edge.time).unwrap();
+        if case == "vf" {
+            assert_eq!(edge.pulse.unwrap_err(), Unsupported::ChannelAndDiode);
+            assert!(edge.integral.is_none());
+        } else {
+            integrals::obc(edge, left, &wave);
+        }
         let u = -left[column(&wave, "X2/VdsAh_V")];
         let expected = if case == "vf" {
             (2. * u - 0.7) / 1e-5
@@ -301,12 +323,14 @@ fn boost_extinction_and_output_charge() {
         for (net, pin) in [("ground", "Cs.n"), ("sw", "Cs.p")] {
             c["nets"][net].as_array_mut().unwrap().push(json!(pin));
         }
-        let (wave, events) = run(c);
+        let (wave, events) = run_fixture(c, Fixture::Boost);
         let k = events
             .iter()
             .position(|e| (e.time - 10e-6).abs() < 1e-18)
             .unwrap();
         let (on, off) = (&events[k], &events[k + 1]);
+        assert_eq!(on.pulse.unwrap_err(), Unsupported::MultipleModes);
+        assert!(on.integral.is_none());
         let delay = (off.time - on.time) * 1e12;
         let charge = (stored(&on.right, "C1") - stored(&off.left, "C1")) * 1e4;
         let diode = wave.rows().find(|r| r[0] == off.time).unwrap()[column(&wave, "D1_A")] * 1e-6;
