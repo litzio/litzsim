@@ -606,7 +606,8 @@ impl Document {
                                 }
                             }
                         }
-                        if let Some((moved, outside)) = routed {
+                        if let Some((mut moved, outside)) = routed {
+                            moved.keep_cut_paths(name, fold, self);
                             yielded.extend(trial);
                             *self = moved;
                             return Ok((inside, outside));
@@ -626,6 +627,129 @@ impl Document {
         }
         Err(first_error.unwrap())
     }
+}
+
+impl Document {
+    // Use the former outside terminal as the definition port. This leaves
+    // the cut path (including its turns) in an ordinary, complete tree.
+    // Keep the already routed placement if the tag would obstruct the sheet.
+    fn keep_cut_paths(&mut self, name: &str, fold: &Fold, original: &Document) {
+        let Ok(mut body) = self.scoped(name) else {
+            return;
+        };
+        let source = original
+            .0
+            .require_definition(name)
+            .expect("folded definition");
+        let prefix = format!("{}.", fold.block);
+        for (net, partial) in &source.routes {
+            let Some(outer) = self.0.routes.get(net) else {
+                continue;
+            };
+            let Some(inner) = body.0.routes.get(net) else {
+                continue;
+            };
+            let Some(port) = outer.pins.keys().find_map(|p| p.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let port = port.to_owned();
+            let pin = format!("{port}.p");
+            if !inner.pins.contains_key(&pin) || partial.pins.len() + 1 != inner.pins.len() {
+                continue;
+            }
+            let part = &body.0.parts[&port];
+            let Some((point, wires)) = cut_path(net, partial, outer, &prefix, &pin) else {
+                continue;
+            };
+            let offset = part.pins()[0].1;
+            for rotation in [None, Some(180), Some(90), Some(270)] {
+                let mut at = Placement {
+                    rotation,
+                    ..Default::default()
+                };
+                let [dx, dy] = at.orient(offset);
+                let (Ok(x), Ok(y)) = (
+                    i32::try_from(point[0] - i64::from(dx)),
+                    i32::try_from(point[1] - i64::from(dy)),
+                ) else {
+                    continue;
+                };
+                at.x = x;
+                at.y = y;
+                let mut trial = body.clone();
+                trial.0.layout.insert(port.clone(), at);
+                let positions = crate::circuit::pin_positions(&trial.0.parts, &trial.0.layout);
+                let Ok(Some(tree)) = wires.clone().finish(net, &trial.0.nets[net], &positions)
+                else {
+                    continue;
+                };
+                trial.0.routes.insert(net.clone(), tree);
+                if trial.refresh_projection().is_err()
+                    || !layout::layout(&trial).is_ok_and(|l| l.issues.is_empty())
+                {
+                    continue;
+                }
+                let def = self.0.definitions_mut().get_mut(name).unwrap();
+                let mut next = def.clone();
+                next.layout = trial.0.layout.clone();
+                if !fold_ports(&next)
+                    .iter()
+                    .map(|p| &p.2)
+                    .eq(fold_ports(def).iter().map(|p| &p.2))
+                {
+                    continue;
+                }
+                next.routes = trial.0.routes.clone();
+                *def = next;
+                body = trial;
+                break;
+            }
+        }
+    }
+}
+
+// Keep a path only if it and the surviving outside tree exactly reproduce
+// the original. A cut through several branches may need more than one port.
+fn cut_path(
+    net: &str,
+    partial: &layout::RouteTree,
+    outer: &layout::RouteTree,
+    prefix: &str,
+    pin: &str,
+) -> Option<([i64; 2], Wires)> {
+    let mut outside = Wires::from(outer);
+    outside.pins.retain(|p, _| !p.starts_with(prefix));
+    outside.prune();
+    for (other, &j) in &outer.pins {
+        if other.starts_with(prefix) {
+            continue;
+        }
+        let point = outer.points[j];
+        let Some(k) = partial.points.iter().position(|&p| p == point) else {
+            continue;
+        };
+        let mut path = partial.clone();
+        path.pins.insert(pin.to_owned(), k);
+        let mut wires = Wires::from(&path);
+        wires.prune();
+        let mut joined = wires.clone();
+        joined.pins.remove(pin);
+        joined.pins.extend(outside.pins.clone());
+        joined.edges.extend_from_slice(&outside.edges);
+        let pins: Vec<_> = joined.pins.keys().cloned().collect();
+        let positions = joined
+            .pins
+            .iter()
+            .map(|(p, at)| (p.clone(), at.map(|v| v / layout::GRID_PITCH)))
+            .collect();
+        if let Ok(Some(tree)) = joined.finish(net, &pins, &positions)
+            && tree.points == partial.points
+            && tree.edges == partial.edges
+        {
+            return Some((point, wires));
+        }
+    }
+    None
 }
 
 /// A definition's ports as (side, place along that side, ID), in block order.
@@ -1197,14 +1321,87 @@ type ExpandedLayout = (
     Vec<Wires>,
 );
 
-fn expanded_layout(
+// Index in expanded_layout's ordered route pieces, outside net and block pin.
+type CutPath = (usize, String, String);
+
+fn fold_placement(
+    outer: &Circuit,
     id: &str,
     at: Placement,
     body: &Circuit,
+    parts: &BTreeMap<String, String>,
+) -> (Placement, Vec<CutPath>) {
+    if body.routes.is_empty() || at.rotation.is_some() || at.mirror.is_some() {
+        return (at, vec![]);
+    }
+    let mut cuts = Vec::new();
+    for (index, tree) in body.routes.values().enumerate() {
+        for (pin, &k) in &tree.pins {
+            let port = pin.split_once('.').unwrap().0;
+            if !is_port(&body.parts[port].kind) {
+                continue;
+            }
+            let terminal = format!("{id}.{port}");
+            let Some(net) = outer.net_of(&terminal) else {
+                continue;
+            };
+            let Some(route) = outer.routes.get(net) else {
+                continue;
+            };
+            if route.pins.contains_key(&terminal)
+                && route
+                    .pins
+                    .iter()
+                    .any(|(p, &i)| p != &terminal && route.points[i] == tree.points[k])
+            {
+                cuts.push((index, net.to_owned(), terminal));
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return (at, vec![]);
+    }
+    let center = expansion_center(body, parts, true);
+    if at == center {
+        return (at, cuts);
+    }
+    // A crowded fold can move the block. Replay placement with the original
+    // path as an obstacle. Respect a later move unless the first clean
+    // placement and the generated outside wiring both reproduce this sheet.
+    let mut probe = Document(outer.clone(), None);
+    probe.0.layout.insert(id.into(), center);
+    for (index, net, _) in &cuts {
+        probe.0.routes.insert(
+            net.clone(),
+            body.routes.values().nth(*index).unwrap().clone(),
+        );
+    }
+    let (home, spots) = clear_spots(&probe.0, id);
+    for (_, net, terminal) in &cuts {
+        let mut tree = outer.routes[net].clone();
+        tree.pins.remove(terminal);
+        probe.0.routes.insert(net.clone(), tree);
+    }
+    for spot in home.iter().chain(&spots) {
+        let mut trial = probe.clone();
+        trial.0.layout.insert(id.into(), *spot);
+        if routes::rebuild(&mut trial, vec![], &mut BTreeSet::new(), &BTreeSet::new()).is_ok()
+            && layout::layout(&trial).is_ok_and(|l| l.issues.is_empty())
+        {
+            if *spot == at && trial.0.routes == outer.routes {
+                return (center, cuts);
+            }
+            break;
+        }
+    }
+    (at, vec![])
+}
+
+fn expansion_center(
+    body: &Circuit,
     part_names: &BTreeMap<String, String>,
-    names: &InlineNames<'_>,
     fixed: bool,
-) -> Result<ExpandedLayout, Error> {
+) -> Placement {
     // Generated ports disappear on expansion. Including them in the
     // transform would shift even an untouched, just-folded fixed tree.
     let retained: BTreeMap<_, _> = body
@@ -1213,13 +1410,24 @@ fn expanded_layout(
         .filter(|(id, _)| part_names.contains_key(*id))
         .map(|(id, at)| (id.clone(), *at))
         .collect();
-    let center = if fixed && !retained.is_empty() {
+    if fixed && !retained.is_empty() {
         selection_center(&retained)
     } else if body.layout.is_empty() {
         Placement::default()
     } else {
         selection_center(&body.layout)
-    };
+    }
+}
+
+fn expanded_layout(
+    id: &str,
+    at: Placement,
+    body: &Circuit,
+    part_names: &BTreeMap<String, String>,
+    names: &InlineNames<'_>,
+    fixed: bool,
+) -> Result<ExpandedLayout, Error> {
+    let center = expansion_center(body, part_names, fixed);
     let transforms = std::iter::repeat_n(
         LayoutTransform::Rotate,
         (at.rotation.unwrap_or(0) / 90) as usize,
@@ -1452,7 +1660,8 @@ impl Circuit {
                 .routes
                 .values()
                 .any(|t| t.pins.keys().any(|p| p.split_once('.').unwrap().0 == id));
-        let (layout, bends, pieces) =
+        let (position, cuts) = fold_placement(self, id, position, &body, &part_names);
+        let (layout, bends, mut pieces) =
             expanded_layout(id, position, &body, &part_names, &names, fixed)?;
         // The solver stores transient compiled math programs; the edited file
         // now carries its own expression source with the constants written in.
@@ -1470,6 +1679,30 @@ impl Circuit {
             self.bends.get_or_insert_default().extend(bends);
         }
         inline_for_edit(self, id, body, &names)?;
+        if cuts.is_empty() {
+            return Ok(pieces);
+        }
+        // Drop only the temporary outer leg. The definition already reaches
+        // the original terminal, so no search or change of junction is needed.
+        let positions = crate::circuit::pin_positions(&self.parts, &self.layout);
+        for (index, out, terminal) in cuts {
+            let Some(tree) = self.routes.get(&out) else {
+                continue;
+            };
+            let mut outer = Wires::from(tree);
+            outer.pins.remove(&terminal);
+            outer.prune();
+            let piece = &mut pieces[index];
+            let mut joined = piece.clone();
+            joined.edges.extend(outer.edges);
+            joined.pins.extend(outer.pins);
+            if let Some(pins) = self.nets.get(&out)
+                && let Ok(Some(tree)) = joined.finish(&out, pins, &positions)
+            {
+                *piece = Wires::from(&tree);
+                self.routes.remove(&out);
+            }
+        }
         Ok(pieces)
     }
 

@@ -4230,6 +4230,114 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
     }
 }
 
+fn check_fixed_roundtrip(doc: &Document, net: &str, ids: &[&str]) -> Document {
+    let folded = route_batch(
+        doc,
+        json!([{"op":"createSubcircuit","name":"Power","ids":ids}]),
+    )
+    .document;
+    let folded = Document::from_bytes(&folded.to_bytes()).unwrap();
+    let body = folded.scoped("Power").unwrap();
+    assert!(
+        crate::layout::layout(&body).unwrap().issues.is_empty(),
+        "{ids:?}"
+    );
+    let expanded = route_batch(&folded, json!([{"op":"expandSubcircuit","id":"X1"}])).document;
+    let mut expected = doc.0.routes[net].clone();
+    expected.pins = expected
+        .pins
+        .into_iter()
+        .map(|(pin, index)| {
+            let part = pin.split_once('.').unwrap().0;
+            let name = if ids.contains(&part) {
+                format!("X1_{pin}")
+            } else {
+                pin
+            };
+            (name, index)
+        })
+        .collect();
+    let pin = expected.pins.keys().next().unwrap();
+    let actual = expanded
+        .0
+        .routes
+        .values()
+        .find(|tree| tree.pins.contains_key(pin));
+    assert_eq!(actual, Some(&expected), "{ids:?}");
+    folded
+}
+
+#[test]
+fn fixed_roundtrip_rc() {
+    let rc = Document::from_bytes(RC).unwrap();
+    let doc = route_batch(
+        &rc,
+        json!([{"op":"setNetRoute","netId":"input","route":{
+        "points":[[0,1],[0,-2],[3,-2],[3,1]],"edges":[[0,1],[1,2],[2,3]],"pins":{"V1.p":0,"R1.p":3}
+        }}]),
+    )
+    .document;
+    // Both ends inside, both outside, and either orientation of the cut.
+    let parts = ["V1", "R1", "GND", "C1", "VC"];
+    for mask in 1..(1 << parts.len()) {
+        let ids: Vec<_> = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &id)| (mask & (1 << i) != 0).then_some(id))
+            .collect();
+        let folded = check_fixed_roundtrip(&doc, "input", &ids);
+        if ids == ["V1"] {
+            let moved = route_batch(
+                &folded,
+                json!([{"op":"move","id":"X1","grid":[-8,2]},{"op":"expandSubcircuit","id":"X1"}]),
+            )
+            .document;
+            assert_eq!(moved.0.layout["X1_V1"].x, -8);
+
+            let ops:Vec<Operation>=serde_json::from_value(json!([{"op":"setNetRoute","netId":"input","route":{
+                "points":[[0,1],[0,-4],[3,-4],[3,1]],"edges":[[0,1],[1,2],[2,3]],"pins":{"V1.p":0,"input.p":3}
+            }}])).unwrap();
+            let edited = apply_in(&folded, &folded.revision(), &ops, Some("Power"))
+                .unwrap()
+                .document;
+            let expanded =
+                route_batch(&edited, json!([{"op":"expandSubcircuit","id":"X1"}])).document;
+            assert_eq!(
+                expanded.0.routes["input"].points,
+                [[0, -4], [3, -4], [0, 1], [3, 1]]
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_roundtrip_pfc() {
+    let stage =
+        Document::from_bytes(include_bytes!("../../../../examples/pfc-stage.litzsim")).unwrap();
+    for points in [
+        json!([[-1, -3], [5, -3], [11, -3]]),
+        json!([[-1, -3], [0, -3], [0, -5], [5, -5], [5, -3], [11, -3]]),
+        json!([[-1, -3], [5, -3], [5, -5], [11, -5], [11, -3]]),
+    ] {
+        let last = points.as_array().unwrap().len() - 1;
+        let edges: Vec<_> = (0..last).map(|i| [i, i + 1]).collect();
+        let cdc = points
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|p| *p == json!([5, -3]))
+            .unwrap();
+        let doc = route_batch(
+            &stage,
+            json!([{"op":"setNetRoute","netId":"dc","route":{
+                "points":points,"edges":edges,"pins":{"X2.dc":0,"Cdc.p":cdc,"Load.p":last}
+            }}]),
+        )
+        .document;
+        check_fixed_roundtrip(&doc, "dc", &["Vac", "X2"]);
+    }
+}
+
 #[test]
 fn fixed_pfc_rail_and_automatic_neutral_reach_the_new_ports() {
     let stage =
