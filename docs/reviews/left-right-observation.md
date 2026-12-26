@@ -1,9 +1,9 @@
 # 좌우 관측 병행 검증
 
-이 문서는 [#532](https://github.com/litzio/litzsim/issues/532) 2단계의 검증 기록이다. 같은 시각의 왼쪽·오른쪽 값을 새 경로로 계산해 지금 저장되는 두 행과 나란히 확인한다. **저장되는 파형은 바뀌지 않는다.** 기록 전환은 3단계다. 기준과 기대값은 결과를 보기 전에 정했다.
+이 문서는 [#532](https://github.com/litzio/litzsim/issues/532) 2단계의 검증 기록이다. 같은 시각의 왼쪽·오른쪽 값을 새 경로로 계산해 지금 저장되는 두 행과 나란히 확인한다. **저장되는 파형은 바뀌지 않는다.** 기록 전환은 [3단계](left-right-recording.md)에서 했고, 아래의 `simulate_with_sides`와 `SideTrace`는 그때 없앴다. 코드 연결은 이 기록을 만든 커밋을 가리킨다. 기준과 기대값은 결과를 보기 전에 정했다.
 
-- 구현: [`control/sides.rs`](../../crates/litzsim-core/src/solver/control/sides.rs)(좌우 평가), [`finite_switch/sides.rs`](../../crates/litzsim-core/src/solver/finite_switch/sides.rs)(관측 행)
-- 시험: [`tests/same_time_rows.rs`](../../crates/litzsim-core/tests/same_time_rows.rs)
+- 구현: [`control/sides.rs`](https://github.com/litzio/litzsim/blob/0e2e1aec/crates/litzsim-core/src/solver/control/sides.rs)(좌우 평가), [`finite_switch/sides.rs`](https://github.com/litzio/litzsim/blob/0e2e1aec/crates/litzsim-core/src/solver/finite_switch/sides.rs)(관측 행)
+- 시험: [`tests/same_time_rows.rs`](https://github.com/litzio/litzsim/blob/0e2e1aec/crates/litzsim-core/tests/same_time_rows.rs)
 - 비교 기준: main `0914f648`
 - 측정일: 2026-12-25, 릴리스 빌드
 
