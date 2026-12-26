@@ -1732,8 +1732,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
       if (!sameFile(file, storage.file)) return;
-      await sweep.start(current, storage.file, plan);
-      updateRun(null);
+      if (await sweep.start(current, storage.file, plan)) updateRun(null);
     }, "실행");
   }
 
@@ -2699,7 +2698,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const contextNet = wire && menuWire === wire ? wire.netId : null;
   const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
   const runReason = running || sweep.active || ac.active ? null : runBlockReason(hasParts);
-  const appliedStep = integrationStepText(run?.integrationStep);
+  const appliedStep = integrationStepText(run?.integrationStep, run?.timeStepFormula);
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);

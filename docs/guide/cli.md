@@ -23,7 +23,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - 숫자 변수(`number`)에는 SI 계산값 `value`가 있습니다. s-수식 변수(`transfer`)에는 `value`가 없고 분모 최고차항을 1로 맞춘 내림차순 `numerator`·`denominator`, 분모 차수 `order`, `syntax`가 있습니다. [벅 예제](../../examples/buck-s-variables.litzsim)의 `Gc`는 `[0.02,50]`과 `[1,0]`으로 표시됩니다. `{"op":"setVariable","name":"Gc","value":"Kp + Ki/s"}`와 `{"op":"setParameter","id":"TF1","key":"expression","value":"Gc*Gf"}`처럼 원식을 전달합니다.
 - 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`와 `arguments` 배열의 원소는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`, 접미사와 단위 포함), `name`(`name`), `pi`, `s`, `negate`, `binary`(`operator`, `**`는 `^`로 표시), `call`(원본 함수명 `name`과 순서대로 나열한 `arguments`)입니다. `sqrt`도 `call`로 반환합니다. `tf` 노드의 `numerator`와 `denominator`는 각 계수의 노드 인덱스 배열입니다. 변수 참조는 `name`으로 남습니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 고정 주파수 샘플러는 `key`에 `soc.frequency_Hz` 또는 `soc.phase_deg`를 지정하면 해당 값만 바뀝니다. 이름을 바꿀 때는 `{"op":"renameVariable","name":"f_c","newName":"corner"}`를 씁니다. 같은 범위에서 이 변수를 쓰는 소자 값, 다른 변수의 식, 전달함수의 식과 계수, 수식 블록에서 이름만 바뀝니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
-- `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`과 `simulationRevision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다. 위치를 알 수 있는 수식 오류에는 `expression`도 옵니다. [수식 오류 위치](#수식-오류-위치)를 참고하세요.
+- `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`, `setParameter`, 두 간격의 `setSimulation` 초안을 검사합니다. 성공 응답의 `revision`과 `simulationRevision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영과 `resolvedSimulation`은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다. 위치를 알 수 있는 수식 오류에는 `expression`도 옵니다. [수식 오류 위치](#수식-오류-위치)를 참고하세요.
 - `apply`와 파일을 읽는 명령은 단일 물리 단위가 있는 소자 파라미터에 다른 단위를 붙인 숫자 하나를 거절합니다. 예를 들어 `capacitance_F`는 `47uF`를 받고 `47kHz`를 거절합니다. 오류는 소자 ID, 파라미터 키, 입력한 단위와 필요한 단위를 알려 줍니다. 자세한 입력 방식은 [변수와 수식](file-format.md#변수와-수식)을 참고하세요.
 - `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인·신호 입력 전압원) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다.
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
@@ -242,6 +242,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `invalidGateDriver` | 게이트가 직접 받을 수 없는 출력입니다. `relatedIds`는 [게이트 단자, 출력 단자]입니다. |
 | `invalidGateInverterInput`, `invalidGateLogicInput` | 게이트를 구동하는 NOT 열 또는 논리 회로에 허용되지 않는 신호입니다. `relatedIds`는 [게이트 단자, 거절된 출력 단자], `chain`은 해당 출력에서 게이트까지 거친 블록 ID 순서입니다. |
 | `idealVoltageLoop` | 이상 전압 제약이 폐회로를 이룹니다. `code`는 `singularCircuit`이며 `relatedIds`는 루프에 속한 소자입니다. |
+| `forwardRootResidual` | 다이오드가 켜지는 시각을 다시 찾아도 순방향 전압 초과가 허용폭 안에 들지 않아 해당 구간을 확정하기 전에 해석을 멈췄습니다. `code`는 `simulationFailed`, `targetId`는 접합 소자이며 `message`에 시각과 초과량, 허용폭이 나옵니다. |
 | `invalidSimulationTime` | `targetId`가 가리키는 해석 간격 또는 종료 시각은 양수여야 합니다. |
 | `invalidOutputStep` | 저장 간격은 `expected.multipleOf`(해석 간격)의 정수배여야 합니다. 배수는 `minMultiple`부터 `maxMultiple`까지입니다. |
 | `invalidOutputStart` | 기록 시작은 0 이상, 종료 시각 미만이어야 합니다. |
@@ -350,7 +351,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서), 선택 `in`(복원한 문서에서 도면을 받을 서브회로 정의 이름) |
 | `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서), 선택 `in`(복원한 문서에서 도면을 받을 서브회로 정의 이름) |
-| `preview` | `file` 또는 `document`, `expectedRevision`, `ops`(`setVariable`과 `setParameter` 초안) |
+| `preview` | `file` 또는 `document`, `expectedRevision`, `ops`(`setVariable`, `setParameter`, 두 간격의 `setSimulation` 초안) |
 | `labelRenameMerges` | `document`, 기준 라벨 `partId`, 새 이름 `text`. 새 이름으로 다른 라벨 그룹에 합류하는지 `merges`로 반환합니다. |
 | `save` | `file`, `document`, 기존 파일의 `expectedDiskRevision`. revision을 생략하면 신규 저장을 요청합니다. |
 
@@ -739,6 +740,8 @@ litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
 
 최상위 회로의 `inspect`와 `layout`은 `resolvedSimulation`에 계산한 요청 간격을 초 단위로 표시합니다. `inspect`의 `document.simulation`과 저장 파일에는 원문이 남습니다. 여러 `setSimulation`과 변수 편집은 마지막 상태에서 함께 검사합니다. 스윕에서는 점마다 간격을 다시 계산하고 잘못된 간격은 실행 전에 점 ID와 필드 경로로 알립니다. 간격에 영향을 주는 축에는 `commonUntil_s`를 쓸 수 없습니다.
 
+두 간격 중 하나라도 수식이면 `batch`와 `batchStatus`의 각 유효한 행에 `resolvedSimulation.timeStep_s`가 표시되고 저장 간격도 수식이면 `resolvedSimulation.outputStep_s`가 표시됩니다. 단위는 초입니다. 해석 간격이 수식인 백그라운드 실행은 `status`의 `timeStepFormula`에 원문을, `integrationStep.requested_s`에 계산값을 남깁니다.
+
 최상위 회로의 `inspect` 응답에는 같은 근거와 권장값, 경고 여부 `coarse`를 담은 `stepGuidance`가 들어갑니다. 두 주기 모두 구할 수 없으면 이 항목을 생략합니다. 공진은 권장 간격을 초과해도 주기의 1/20까지는 경고하지 않으므로 `coarse`를 확인하세요. `coarse`가 참이고 저장 간격을 유지할 수 있으면 `applyStep_s`에 적용할 값이 들어갑니다. PFC와 PFC 서브회로 예제는 500 ns마다 해석하고 1 µs마다 기록합니다. 사본에서 `timeStep_s`를 1 µs로 늘리면 권장 상한 800 ns를 넘습니다. 이때 `applyStep_s`는 기록 간격을 정수로 나눌 수 있는 500 ns를 제안합니다. 이 값으로 `setSimulation`의 `timeStep_s`를 바꿀 수 있습니다. 안내 자체는 회로에 저장하지 않습니다.
 
 #### 짧은 펄스가 보이지 않을 때
@@ -815,6 +818,16 @@ Windows에서는 실행 완료 JSON의 `solverThreadCycles`에 솔버 스레드�
 Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤, 단자 `p`를 측정할 네트의 단자에 연결합니다. 실행 후 **파형 화면 → 그래프 추가 → 신호 추가**에서 전기 네트의 `VP1_V (V)` 또는 신호 네트의 `VP1 (1)`을 선택할 수 있습니다. 두 단자 전압계와 전류계는 전기 네트에 연결합니다.
 
 [전원과 전기 소자 규격](file-format.md#전원과-전기-소자)을 참고합니다.
+
+### 다이오드가 켜지는 시각
+
+다이오드와 MOSFET의 몸체 다이오드가 켜질 때, 전환 직전의 순방향 전압이 문턱을 얼마나 지났는지 확인합니다. 초과량이 크면 같은 저장 상태에서 시각을 좁혀 다시 풉니다. 저장 간격을 바꾸지 않아도 전환 시각과 이후의 파형이 달라질 수 있습니다.
+
+구간 시작 때 순방향으로 이어진 두 접합의 양 끝 전압 차이(절댓값)에 두 접합의 순방향 전압 설정값(Vf)을 더하고 1,600으로 나눕니다. 경로가 여러 개면 가장 작은 값을 씁니다. 짝이 없으면 해당 접합 전압의 절댓값에 그 접합의 Vf를 더하고 1,600으로 나눕니다. 기본 허용폭은 최소 1 µV, 최대 0.25 V입니다. 출력이 0 V에 가까워도 각 Vf가 0.7 V인 브리지에서는 약 0.875 mV입니다.
+
+전환 전후의 두 후보 시각 사이에 컴퓨터가 표현할 수 있는 시각이 더 없을 때가 있습니다. 같은 저장 상태에서 전진해 문턱 양쪽임을 확인한 경우에만 그 한 눈금 동안의 접합 전압 차이까지 허용합니다. 이때도 0.25 V를 넘길 수 없습니다. 이 허용폭은 전환 탐색에만 적용됩니다.
+
+추가 탐색 32회 또는 시각 해상도 한계에 이르러도 초과가 남거나, 오른쪽 재검사로 옮긴 시각에서 기본 허용폭을 넘으면 `forwardRootResidual`로 중단합니다. 오류에 표시된 소자의 Vf와 단위, 직렬 인덕턴스와 전원 설정을 확인하세요. 해석 간격을 줄여도 같은 시각에서 표현할 수 있는 시간 눈금은 바뀌지 않습니다.
 
 ### 시작 시각의 전압과 전류
 
