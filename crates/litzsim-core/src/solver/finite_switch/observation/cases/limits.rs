@@ -146,3 +146,26 @@ fn a_floating_inductor_loop_cannot_supply_interval_data() {
         assert_eq!(pulse.unwrap_err(), expected);
     }
 }
+
+#[test]
+fn dc_current_injection_propagates_the_initialization_limit() {
+    let node = Some(0);
+    let devices = [
+        part("I", Kind::DcCurrent(2.), None, node, None),
+        part(
+            "R",
+            Kind::Resistance {
+                ohms: 10.,
+                input: None,
+            },
+            node,
+            None,
+            None,
+        ),
+    ];
+    let reason = consistent::Failure::UnsupportedCommand;
+    assert_eq!(
+        rejected(&devices, 1, &[], Unsupported::Initialization(reason)).unwrap_err(),
+        reason
+    );
+}

@@ -46,6 +46,12 @@ const LOGIC_NOTES = [
 ];
 
 export const PART_HELP = {
+  dcCurrent: {
+    summary: "화살표 방향으로 일정한 전류를 흘립니다.",
+    formula: [["전류(A)", String.raw`i_{p\to n}=I`]],
+    pins: { p: "양의 전류가 들어오는 단자", n: "양의 전류가 나가는 단자" },
+    notes: ["음수를 입력하면 반대 방향으로 흐릅니다. 전압은 p에서 n을 뺀 값입니다."],
+  },
   dc: {
     summary: "일정한 전압을 내는 전원입니다.",
     formula: [["Rᵢ는 내부 저항", String.raw`v_p-v_n=V+R_i\,i_{p\to n}`]],

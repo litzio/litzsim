@@ -265,6 +265,11 @@ impl System {
                 connected.insert(&port, None)?;
                 continue;
             }
+            // The test-only system requires a branch equation for each
+            // imposed current. DC injections have only a nodal RHS.
+            if matches!(d.kind, Kind::DcCurrent(_)) {
+                return Err(Failure::UnsupportedCommand);
+            }
             let k = d.branch();
             for &(i, a) in &port.terms {
                 system.original[i].add(Some(k), a);
@@ -310,7 +315,7 @@ impl System {
                     }
                 }
                 Kind::IdealTransformer { .. } | Kind::Ammeter => {}
-                Kind::Resistance { .. } | Kind::Voltmeter => unreachable!(),
+                Kind::DcCurrent(_) | Kind::Resistance { .. } | Kind::Voltmeter => unreachable!(),
             }
             if current {
                 row.terms.clear();
