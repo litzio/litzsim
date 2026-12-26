@@ -738,7 +738,7 @@ export function stepLimitText(seconds) {
 
 export function integrationStepText(step, formula) {
   if (!step || (!formula && !(step.applied_s < step.requested_s))) return null;
-  const requested = unitValue(step.requested_s, "s") + (formula ? " (" + formula + ")" : "");
+  const requested = unitValue(step.requested_s, "s") + (formula ? " (" + formula.trim() + ")" : "");
   const applied = unitValue(step.applied_s, "s");
   const frequency = step.limitingFrequency_Hz && unitValue(step.limitingFrequency_Hz, "Hz");
   const limit = [step.limitingPartId, frequency].filter(Boolean).join(" ");

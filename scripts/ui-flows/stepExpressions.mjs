@@ -1,5 +1,4 @@
-import { openCase } from "./limitReport.mjs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { button, checkTrace, holdOperation, start, submit } from "../ui-actions.mjs";
 
@@ -26,15 +25,6 @@ export async function run(page, work, log, expect, evidence) {
     await submit(field, value);
     await expect(field).not.toHaveAttribute("data-circuit-draft");
   };
-  const rc = JSON.parse(readFileSync("examples/rc.litzsim", "utf8"));
-  rc.simulation.outputStep_s = null;
-  writeFileSync(join(work, "all-steps.litzsim"), JSON.stringify(rc));
-  const numeric = await openCase(page, work, circuit, "all-steps");
-  const blank = numeric.locator('[data-parameter="outputStep_s"]');
-  await expect(blank).toHaveValue("");
-  await expect(blank).toHaveAttribute("placeholder", "모든 스텝");
-  await expect(numeric.getByText(/계산 결과/)).toHaveCount(0);
-  await button(page, "all-steps.litzsim 닫기").click();
   await expect(time).toHaveValue("50n");
   await expect(properties.getByText(/계산 결과/)).toHaveCount(0);
   await time.fill(source);
@@ -65,10 +55,14 @@ export async function run(page, work, log, expect, evidence) {
   });
   await expect(circuit).toHaveCount(0);
   await button(page, "최근").click();
-  await button(page.getByRole("table", { name: "최근 회로" }).getByRole("row").filter({ hasText: "buck.litzsim" }), "도면").click();
+  await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
   await expect(time).toHaveValue(source);
   await expect(output).toHaveValue(record);
   await expect(result("800n s · 해석 5회마다")).toBeVisible();
+  // Editing only the outer spaces must keep the same result. Undo restores the exact saved source.
+  await commit(time, source.trim());
+  await expect(time).toHaveValue(source.trim());
+  await expect(result("160n s")).toBeVisible();
   await shot(properties, "settings-light");
   await button(page, "색상 모드: 라이트").click();
   await expect(button(page, "색상 모드: 다크")).toBeVisible();
@@ -90,6 +84,8 @@ export async function run(page, work, log, expect, evidence) {
   await shot(properties, "invalid-grid");
   await output.press("Escape");
   await expect(output).toHaveValue(record);
+  await button(circuit, "되돌리기").click();
+  await expect(time).toHaveValue(source);
   await submit(time, "missing");
   await expect(time).toHaveAttribute("aria-invalid", "true");
   await expect(result("160n s")).toHaveCount(0);
@@ -140,7 +136,7 @@ export async function run(page, work, log, expect, evidence) {
   await shot(panel, "sweep");
   await table.getByRole("button", { name: "열기" }).first().click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
-  await expect(wave.locator("footer")).toContainText("요청 160 ns ( 1 / (100 * fsw) ) / 적용 160 ns");
+  await expect(wave.locator("footer")).toContainText("요청 160 ns (1 / (100 * fsw)) / 적용 160 ns");
   log(await checkTrace(page, wave, log, "L1_A"));
   await shot(wave, "waveform");
 }

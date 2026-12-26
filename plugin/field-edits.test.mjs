@@ -54,11 +54,11 @@ test("interval sweep, run changes and waveform use the recorded point", () => {
   assert.match(sweepProblem({ path: "/simulation/outputStep_s", targetId: "outputStep_s", message: "c2: grid" }, [1, 2]), /조건 2 .*저장 간격.*정수배/);
   assert.match(sweepProblem({ message: "fsw drives a simulation interval; commonUntil_s cannot be used" }), /재사용할 수 없/);
   for (const [key, label] of [["timeStep_s", "해석 간격"], ["outputStep_s", "저장 간격"]]) {
-    assert.equal(changeText({ kind: "simulation", key, from: "1/f", to: "2/f" }), label + " 1/f → 2/f");
+    assert.equal(changeText({ kind: "simulation", key, from: " 1 / f ", to: " 2 / f " }), label + " 1 / f → 2 / f");
   }
   const step = { requested_s: 160e-9, applied_s: 160e-9 };
   assert.equal(integrationStepText(step), null);
-  assert.equal(integrationStepText(step, "1/f"), "요청 160 ns (1/f) / 적용 160 ns");
+  assert.equal(integrationStepText(step, " 1 / f "), "요청 160 ns (1 / f) / 적용 160 ns");
 });
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {

@@ -50,10 +50,12 @@ function valueText(value, key = "", exact = false, digits = 6) {
 }
 
 function fromTo({ from, to }, key) {
-  let pair = [from, to].map(value => valueText(value, key));
+  const values = [from, to].map(value =>
+    Object.hasOwn(INTERVAL_LABELS, key) && typeof value === "string" ? value.trim() : value);
+  let pair = values.map(value => valueText(value, key));
   // Rounding must not hide a small change, nor 1000 typed as 1k look like nothing happened.
-  if (pair[0] === pair[1]) pair = [from, to].map(value => valueText(value, key, true));
-  if (pair[0] === pair[1]) pair = [from, to].map(value => JSON.stringify(value) ?? "없음");
+  if (pair[0] === pair[1]) pair = values.map(value => valueText(value, key, true));
+  if (pair[0] === pair[1]) pair = values.map(value => JSON.stringify(value) ?? "없음");
   return pair.join(" → ");
 }
 

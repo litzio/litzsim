@@ -1604,6 +1604,11 @@ fn sweep_resolves_intervals_per_case_and_checks_before_start() {
     list["commonUntil_s"] = json!(0.000016);
     let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
     assert!(error.message.contains("commonUntil_s"), "{error:?}");
+    // plugin/rules.js가 이 문장을 찾는다.
+    assert_eq!(
+        error.message,
+        "fsw drives a simulation interval; commonUntil_s cannot be used"
+    );
     list.as_object_mut().unwrap().remove("commonUntil_s");
     list["cases"][1]["values"]["f"] = json!(-1.);
     let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
