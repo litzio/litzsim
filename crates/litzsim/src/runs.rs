@@ -101,6 +101,8 @@ struct Status {
     warnings: Vec<solver::Warning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration_step: Option<solver::IntegrationStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time_step_formula: Option<String>,
     /// Absent until the run ends, and in runs made before this was recorded.
     #[serde(
         default,
@@ -793,6 +795,10 @@ impl RunGroup {
             solver_pid: None,
             warnings: solver::warnings(numeric),
             integration_step: solver::integration_step(numeric).ok(),
+            time_step_formula: document
+                .interval_formulas()
+                .find(|(key, _)| *key == "timeStep_s")
+                .map(|(_, text)| text.to_owned()),
             limits: None,
             recording: None,
             solver_thread_cycles: None,
