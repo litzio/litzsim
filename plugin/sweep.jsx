@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval } from "./rules.js";
+import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval, sweepWarningText } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
@@ -345,6 +345,11 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const value = v => v + (unit ? " " + unit : "");
   const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
   const errors = rows.filter(r => r.status === "failed");
+  const warned = rows.filter(r => r.warnings?.length).length;
+  const [expanded, expand] = useState(null);
+  // Focus opens the explanation before click. Collapsing it on blur would move the next row under the pointer.
+  const closing = useRef(false);
+  const detailId = React.useId();
   return <>
     <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
       <strong>{"조건 " + values.length + "개"}</strong>
@@ -352,6 +357,7 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
         ? "완료 " + result.completed + (active ? " · 실행 중 " + running.length : "") + " · 실패 " + errors.length
         : targetName(target) + " · " + channel + " · " + from + "–" + to + " ms"}</span>
     </div>
+    {warned > 0 && <div role="status">조건 {values.length}개 가운데 {warned}개에서 해석 경고가 났습니다.</div>}
     <div style={{ overflowX: "auto", flex: "none" }}>
       <table aria-label="스윕 결과" style={{ width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
         <thead style={{ background: "var(--id-color-surface-subtle)" }}><tr>
@@ -366,7 +372,9 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           const running = active && inProgress.has(i);
           const state = pruned ? "정리됨" : r ? states[r.status] : running ? "실행 중" : result.lost || "대기";
           const picked = selected === i || running;
-          return <tr key={i} aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
+          const warnings = r?.warnings ?? [];
+          const shown = expanded === i;
+          return <React.Fragment key={i}><tr aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
             style={{ cursor: "pointer", ...(picked && selectedStyle) }}>
             <td style={cell}><ui.Button variant="ghost" size="sm" onClick={() => select(i)}>{v}</ui.Button></td>
             {stats.map(stat => {
@@ -374,10 +382,27 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
               return <td style={cell} key={stat} title={n?.toString()}>{n == null ? "—" :
                 n && Math.abs(n) < 0.0001 ? n.toExponential(4) : n.toFixed(4)}</td>;
             })}
-            <td style={{ ...cell, ...(r?.error && r.status === "failed" && danger) }}>{state}</td>
+            <td style={{ ...cell, ...(r?.error && r.status === "failed" && danger) }}>{state}
+              {warnings.length > 0 && <> · <ui.Button size="sm" variant="ghost"
+                style={{ color: "var(--id-color-warning)", paddingInline: "var(--space-1)" }}
+                aria-expanded={shown} aria-describedby={shown ? detailId : undefined}
+                onFocus={() => expand(i)} onPointerDown={() => { closing.current = shown; }}
+                onClick={event => {
+                  event.stopPropagation();
+                  expand((event.detail ? closing.current : shown) ? null : i);
+                }}
+                onKeyDown={event => { if (event.key === "Escape") expand(null); }}>
+                경고 {warnings.length}
+              </ui.Button></>}
+            </td>
             <td style={cell}><ui.Button size="sm" variant="ghost" disabled={!!pruned || !readableRun(available?.get(id))}
               onClick={() => showWave(id)}>열기</ui.Button></td>
-          </tr>;
+          </tr>
+          {shown && <tr><td colSpan={stats.length + 3} id={detailId}
+            style={{ textAlign: "left", padding: "var(--space-2)", borderBottom: border, overflowWrap: "anywhere" }}>
+            {warnings.map((warning, index) => <div key={index}>{sweepWarningText(warning)}</div>)}
+          </td></tr>}
+          </React.Fragment>;
         })}</tbody>
       </table>
     </div>
