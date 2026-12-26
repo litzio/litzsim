@@ -19,6 +19,30 @@ import { MAX_CIRCUITS, MAX_STATE_BYTES, STATE_KEY, circuitStates } from "./circu
 import { observeRun, runDisplay } from "./run-progress.js";
 import { locatedPart } from "./subcircuits.js";
 
+test("open plots redraw on theme changes and stop watching after cleanup", async () => {
+  const { watchPlotTheme } = await import("./plot.js");
+  const root = {};
+  let notify, draws = 0;
+  const view = {
+    document: { documentElement: root },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target, options) {
+        assert.equal(target, root);
+        assert.deepEqual(options, { attributes: true, attributeFilter: ["data-theme"] });
+        notify = this.callback;
+      }
+      disconnect() { notify = null; }
+    },
+  };
+  const stop = watchPlotTheme(view, () => draws++);
+  notify();
+  notify();
+  assert.equal(draws, 2);
+  stop();
+  assert.equal(notify, null);
+});
+
 test("the waveform launch reuses the circuit tab and requests the exact completed or recording run", async () => {
   const file = path.resolve("buck.litzsim");
   const alias = file.toUpperCase().replaceAll("\\", "/");

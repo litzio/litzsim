@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { button, chooseRun, openRuns, runAgain, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "전환 직전 값의 기록 방식";
-export const expected = "실행 기록과 커서 값 표에서 왼쪽 값을 따로 계산하지 않은 신호를 구별한다";
+export const expected = "실행 기록과 커서 값 표에서 왼쪽 값을 따로 계산하지 않은 신호를 구별하고 색상 모드를 바꾸면 그래프 배경도 바뀐다";
 export const files = ["plugin/plot.js", "plugin/run-table.jsx", "plugin/waveform.jsx"];
 
 export async function run(page, work, log, expect, evidence) {
@@ -34,12 +34,21 @@ export async function run(page, work, log, expect, evidence) {
       const theme = page.getByRole("button", { name: /^색상 모드/ });
       await theme.click();
       await expect(theme).toHaveAccessibleName(/다크/);
-      // Redraw the canvas in the new theme before capturing it.
-      await button(wave, "커서").click();
-      await expect(table).toBeHidden();
-      await button(wave, "커서").click();
-      await expect(table.getByText("TH_out")).toBeVisible();
     }
+    await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+    await expect.poll(() => wave.getByLabel(/^그래프 1:/).evaluate(canvas => {
+      // Resolve the surface token through a 1px canvas so any CSS color syntax works.
+      const sample = document.createElement("canvas").getContext("2d");
+      sample.fillStyle = getComputedStyle(canvas).getPropertyValue("--id-color-surface").trim();
+      sample.fillRect(0, 0, 1, 1);
+      const [surface] = new Uint32Array(sample.getImageData(0, 0, 1, 1).data.buffer);
+      const { width, height } = canvas;
+      const center = canvas.getContext("2d").getImageData(width / 4, height * 0.4, width / 2, height / 3);
+      const pixels = new Uint32Array(center.data.buffer);
+      let matches = 0;
+      for (let i = 0; i < pixels.length; i += 37) if (pixels[i] === surface) matches++;
+      return matches / Math.ceil(pixels.length / 37);
+    }), { message: mode + " 그래프 배경" }).toBeGreaterThan(0.5);
     await marker.hover();
     await expect(hint).toBeVisible();
     const message = await hint.innerText();

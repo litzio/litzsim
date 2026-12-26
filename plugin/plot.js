@@ -2,6 +2,13 @@
 // and the default run. Kept free of React so `node --test plugin` can check them.
 import { formatSI, parseSI } from "./parts.js";
 
+// Litzio updates the window's root attribute without resizing the canvases.
+export function watchPlotTheme(view, redraw) {
+  const observer = new view.MutationObserver(redraw);
+  observer.observe(view.document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
+
 /**
  * Trace colors tell signals apart in light and dark themes. Litzio tokens name roles, not
  * series, so these are the documented token exception (docs/guide/waveform.md, "화면에서 파형 보기").
