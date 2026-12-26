@@ -117,9 +117,10 @@ impl<'a> Recorder<'a> {
         let settings = &state.document.circuit().simulation;
         let start = state.document.output_start_s();
         let stop = settings.stop_time_s;
-        let stride = settings.output_step_s.map(|output| {
-            ((output / settings.time_step_s).round() as u64).saturating_mul(state.divisions)
-        });
+        let time_step = settings.time_step()?;
+        let stride = settings
+            .output_step()?
+            .map(|output| ((output / time_step).round() as u64).saturating_mul(state.divisions));
         let (channels, wave) = if let Some(prefix) = prefix {
             let wave = prefix
                 .branch()
@@ -149,9 +150,13 @@ impl<'a> Recorder<'a> {
         (self.wave, self.channels)
     }
 
+    fn started(&self, time: f64) -> bool {
+        time >= self.start || same_clock_time(time, self.start)
+    }
+
     /// Whether a row belongs to this boundary of the run.
     pub fn stores(&self, time: f64, tick: u64, on_grid: bool) -> bool {
-        time >= self.start
+        self.started(time)
             && (time == 0.0
                 || time == self.stop
                 || self
@@ -161,7 +166,7 @@ impl<'a> Recorder<'a> {
 
     /// Events between the boundaries add no row with an explicit output step.
     pub fn stores_between(&self, time: f64) -> bool {
-        self.stride.is_none() && time >= self.start
+        self.stride.is_none() && self.started(time)
     }
 
     /// Read the left side, before anything of this boundary happens. `closes`

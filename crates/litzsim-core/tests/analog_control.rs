@@ -2239,7 +2239,7 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
 
 fn product_case() -> serde_json::Value {
     json!({
-        "version":33, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
+        "version":34, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
         "parts":{
             "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
             "One":{"type":"constant","parameters":{"value":1}},

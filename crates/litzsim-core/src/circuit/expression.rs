@@ -517,6 +517,10 @@ impl<'a> Expression<'a> {
         result
     }
 
+    pub(super) fn has_unit(&self) -> bool {
+        self.0.iter().any(|node|matches!(node,Node::Number{literal,unit_start,..} if *unit_start < literal.len()))
+    }
+
     pub fn validate_units(&self, is_defined: impl Fn(&str) -> bool) -> Result<(), Problem> {
         for node in &self.0 {
             if let Node::Number {

@@ -696,6 +696,13 @@ fn observation_captures_its_input_at_its_own_time() {
     let wave = run(&observation_between_grid_times());
     assert_eq!(sides(&wave, 0.625, "Z_out"), [0.0, 10.0]);
     assert_eq!(sides(&wave, 0.625, "T_out"), [0.0, 0.625]);
+
+    // The sampler fires between integration ticks. Its two limits must
+    // survive a recording start rounded one representable value higher.
+    let mut circuit = observation_between_grid_times();
+    circuit["simulation"]["outputStart_s"] = json!(0.625_f64.next_up());
+    let tail = run(&circuit);
+    assert_eq!(sides(&tail, 0.625, "Z_out"), [0.0, 10.0]);
 }
 
 #[test]

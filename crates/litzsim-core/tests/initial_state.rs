@@ -457,7 +457,7 @@ fn initial_wave(input: &Value) -> Waveform {
 }
 
 fn phase_capacitor(phase: f64, voltage: f64, meter: bool) -> Value {
-    let mut input = json!({"version":33,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
+    let mut input = json!({"version":34,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10,"phase_deg":phase}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":voltage,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -500,6 +500,48 @@ fn truncated_sine_initial_voltage_still_uses_the_conflict_probe() {
 }
 
 #[test]
+fn rectifier_right_currents_follow_the_source_between_grid_points() {
+    for (frequency, step, stop, initial, expected_pairs) in [
+        (60., 1e-6, 85e-3, 0., 11),
+        (1000., 3e-6, 10.2e-3, 0., 21),
+        (1000., 0.7e-6, 5.1e-3, 0., 11),
+        // A conflicting startup must not supply cached factors to a later aligned loop.
+        (1000., 1e-6, 510e-6, 1., 2),
+    ] {
+        let mut input = phase_capacitor(0., initial, true);
+        input["simulation"] = json!({"timeStep_s":step,"stopTime_s":stop});
+        input["parts"]["V"]["parameters"]["frequency_Hz"] = json!(frequency);
+        input["parts"]["V"]["record"] = json!({"current":true});
+        input["parts"]["D"] = json!({"type":"diode","parameters":{}});
+        input["parts"]["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":100},"record":{"current":true}});
+        input["nets"]["bus"] = json!(["AM.n", "C.p", "D.a"]);
+        input["nets"]["load"] = json!(["D.k", "R.p"]);
+        input["nets"]["ground"] = json!(["G.ref", "V.n", "C.n", "R.n"]);
+        let wave = initial_wave(&input);
+        let [c, v, r, m] = ["C_A", "V_A", "R_A", "AM_A"].map(|name| channel(&wave, name));
+        if initial != 0. {
+            assert!((wave.rows().next().unwrap()[c] + 10_000.).abs() < 1e-9);
+        }
+        let omega = std::f64::consts::TAU * frequency;
+        let mut pairs = 0;
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            if right[0] > 0. && left[0] == right[0] {
+                pairs += 1;
+                let cap = 1e-6 * 10. * omega * (omega * right[0]).cos();
+                let input = cap + right[r];
+                assert!(
+                    (right[c] - cap).abs() < 1e-9
+                        && (right[v] + input).abs() < 1e-9
+                        && (right[m] - input).abs() < 1e-9,
+                    "{frequency} Hz, {step} s: {right:?}"
+                );
+            }
+        }
+        assert_eq!(pairs, expected_pairs);
+    }
+}
+
+#[test]
 fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
     let mut input = phase_capacitor(0., 0., true);
     input["simulation"]["stopTime_s"] = json!(510e-6);
@@ -521,15 +563,15 @@ fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
             break rows.next().unwrap();
         }
     };
-    // Bound by C times the largest source slope without requiring a zero
-    // right current while positive-time observation remains unresolved.
     let peak = 1e-6 * 10. * std::f64::consts::TAU * 1000.;
     assert!(right[channel(&wave, "C_A")].abs() <= peak + 1e-6);
+    let expected = peak * (std::f64::consts::TAU * 1000. * right[0]).cos();
+    assert!((right[channel(&wave, "C_A")] - expected).abs() < 1e-9);
 }
 
 #[test]
 fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() {
-    let mut input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let mut input = json!({"version":34,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10},"record":{"current":true}},
         "C1":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}},
@@ -563,7 +605,7 @@ fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() 
 
 #[test]
 fn conflicting_dc_start_keeps_the_probe_and_restart_currents() {
-    let input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let input = json!({"version":34,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":5}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
