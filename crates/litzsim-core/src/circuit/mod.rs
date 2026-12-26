@@ -97,7 +97,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 34;
+const FILE_VERSION: i32 = 35;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1668,7 +1668,8 @@ impl Circuit {
                     connections::read_text(id, part.parameters.get("text"))?;
                     continue;
                 }
-                PartKind::Dc
+                PartKind::DcCurrent
+                | PartKind::Dc
                 | PartKind::Sine
                 | PartKind::SignalVoltage
                 | PartKind::SignalCurrent
