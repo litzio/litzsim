@@ -31,7 +31,7 @@ NMOS의 바디 다이오드는 기본으로 0 V부터 도통한다. 데드타임
 
 제어 배선은 `inspect FILE --json --only signalFlow`로 출력 단자에서 입력 단자들까지 따라간다. `inspect`, `layout`, `apply`의 `--only`에는 `quality,issues`처럼 최상위 필드 이름을 쉼표로 구분해 넘긴다. 편집 뒤 영수증과 새 문서 revision만 필요하면 `apply`에 `--only receipt`를 붙인다.
 
-입력 샘플링을 따르는 PI·적분기의 갱신 시점은 `layout FILE --json --only inheritedClocks`로 확인한다. `state`가 `unresolved`이면 `pin`에 나온 단자(예: `I.in`)의 신호 연결을 확인한다. 항목이 없거나 모르는 상태이면 갱신 시점을 단정하지 않는다.
+입력 샘플링을 따르는 PI·적분기의 갱신 시점은 `layout FILE --json --only inheritedClocks`로 확인한다. `state`가 `unresolved`이면 `pin`에 나온 단자(예: `I.in`)의 신호 연결을 확인한다. `inactiveDriver`이면 `driver`의 상태를 확인한다. `algebraicLoop`와 `clockedFeedback`이면 `blocks`의 고리와 후자의 `source`를 확인한다. `definitionOnly`의 `update`는 바깥 입력을 반영하지 않은 정의 안의 결과다. 항목이 없거나 모르는 상태이면 갱신 시점을 단정하지 않는다.
 
 PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency_Hz`와 `phase_deg`에 숫자 대신 회로 변수나 수식(`"fsw"`, `"360/4"`)을 적을 수 있다. `sampleClock`에는 숫자만 적는다.
 
