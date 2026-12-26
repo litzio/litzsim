@@ -1393,7 +1393,10 @@ export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }
 
-export const WAVE_POINT = Object.freeze({ format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16 });
+export const WAVE_POINT = Object.freeze({
+  format: "f64le", bytes: 24, row: 0, t_s: 8, value: 16,
+  compact: Object.freeze({ bytes: 18, row: 0, t_s: 2, value: 10 }),
+});
 
 // Decode only current replies. Empty channels keep their original points array.
 function unpackWavePoints(trace) {
@@ -1408,15 +1411,19 @@ function unpackWavePoints(trace) {
       for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
     }
     const data = new DataView(bytes.buffer);
-    const points = new Array(bytes.length / WAVE_POINT.bytes);
+    const base = channel.rowBase;
+    const compact = base !== undefined;
+    const layout = compact ? WAVE_POINT.compact : WAVE_POINT;
+    const points = new Array(bytes.length / layout.bytes);
     for (let i = 0; i < points.length; i++) {
-      const offset = i * WAVE_POINT.bytes;
+      const offset = i * layout.bytes;
       points[i] = {
-        row: data.getFloat64(offset + WAVE_POINT.row, true),
-        t_s: data.getFloat64(offset + WAVE_POINT.t_s, true),
-        value: data.getFloat64(offset + WAVE_POINT.value, true),
+        row: compact ? base + data.getUint16(offset, true) : data.getFloat64(offset + layout.row, true),
+        t_s: data.getFloat64(offset + layout.t_s, true),
+        value: data.getFloat64(offset + layout.value, true),
       };
     }
+    if (compact) delete channel.rowBase;
     channel.points = points;
   }
 }
@@ -1424,7 +1431,7 @@ function unpackWavePoints(trace) {
 /** Read visible traces and any missing extrema as one update of the current view. */
 export async function readWaveFrame(call, params, current, extremaQuery) {
   if (!current()) return null;
-  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format });
+  const trace = await call("wave", { ...params, pointFormat: WAVE_POINT.format, compactRows: true });
   if (!current()) return null;
   unpackWavePoints(trace);
   const query = extremaQuery(trace);
