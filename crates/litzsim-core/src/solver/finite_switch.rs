@@ -2,6 +2,7 @@
 mod chatter;
 mod control_update;
 mod events;
+mod forward_root;
 mod initial_loops;
 mod integration;
 mod recording;
@@ -1167,6 +1168,7 @@ fn bracket_root(
 }
 
 struct JunctionSearch {
+    start_probe: bool,
     junctions: Vec<usize>,
     candidates: Vec<(usize, f64, f64)>,
 }
@@ -1217,26 +1219,71 @@ fn crossing(
     while let Some((i, hi, after)) = candidates.next() {
         let device = &devices[i];
         let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
-        let (mut at, _) = bracket_root(
-            start,
-            hi,
-            margin_residual(device, left).expect("passive junction"),
-            after,
-            width,
-            // A first-stage margin is not a value of the search below.
-            hi != end,
-            |at| {
-                let bits = at.to_bits();
-                if let Some((_, x)) = probes.iter().find(|(key, _)| *key == bits) {
-                    return Ok(margin_residual(device, x).expect("passive junction"));
-                }
+        let initial = margin_residual(device, left).expect("passive junction");
+        let mut lower = (start, initial);
+        let mut evaluate = |at: f64| {
+            let bits = at.to_bits();
+            let value = if let Some((_, x)) = probes.iter().find(|(key, _)| *key == bits) {
+                margin_residual(device, x)
+            } else {
                 rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
                 if candidates.len() > 0 {
                     probes.push((bits, rows.x.clone()));
                 }
+                margin_residual(device, &rows.x)
+            };
+            Ok(value.expect("passive junction"))
+        };
+        let (mut at, residual) = bracket_root(start, hi, initial, after, width, hi != end, |t| {
+            let m = evaluate(t)?;
+            if m >= 0. && t > lower.0 {
+                lower = (t, m);
+            }
+            Ok(m)
+        })?;
+        let limit = if !device.conducting {
+            forward_root::limit(device, left, devices, &search.junctions)
+        } else {
+            f64::INFINITY
+        };
+        if residual < -limit {
+            let mut upper = (at, residual);
+            // A paired junction may already have narrowed this bracket.
+            for (bits, x) in &probes {
+                let t = f64::from_bits(*bits);
+                if lower.0 < t && t < upper.0 {
+                    let m = margin_residual(device, x).expect("passive junction");
+                    if m < 0. {
+                        upper = (t, m);
+                    } else {
+                        lower = (t, m);
+                    }
+                }
+            }
+            let probe = search.start_probe && lower.0 == start;
+            let estimate =
+                if probe && *solved_at == Some(upper.0.to_bits()) && rows.stage_end.is_some() {
+                    let stage = margin_residual(device, &rows.stage_x).expect("passive junction");
+                    forward_root::estimate(
+                        upper.0 - start,
+                        rows.step * INSTANT_PROBE_FRACTION,
+                        initial,
+                        stage,
+                        upper.1,
+                        limit,
+                    )
+                    .map(|h| start + h)
+                } else {
+                    None
+                };
+            at = forward_root::refine(device.id, lower, upper, limit, probe, estimate, |t| {
+                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                if candidates.len() > 0 {
+                    probes.push((t.to_bits(), rows.x.clone()));
+                }
                 Ok(margin_residual(device, &rows.x).expect("passive junction"))
-            },
-        )?;
+            })?;
+        }
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
         let mut test_right = |at| {
@@ -1253,6 +1300,13 @@ fn crossing(
                 continue;
             }
             (at, _) = bracket_root(at, end, before, after, width, false, test_right)?;
+            if !device.conducting {
+                rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+                let m = margin_residual(device, &rows.x).expect("passive junction");
+                if m < -limit {
+                    return Err(forward_root::failure(device.id, at, m, limit));
+                }
+            }
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
@@ -1728,6 +1782,53 @@ mod tests {
         .unwrap();
         assert_eq!(at, hi);
         assert!(margin > 0., "margin {margin}");
+    }
+
+    #[test]
+    fn forward_voltage_budget_scales_with_the_rectifier_bus() {
+        for bus in [5., 50.] {
+            let mut input: serde_json::Value =
+                serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim"))
+                    .unwrap();
+            for part in input["parts"].as_object_mut().unwrap().values_mut() {
+                for key in ["voltage_V", "initialVoltage_V", "initialCurrent_A"] {
+                    if let Some(value) = part["parameters"][key].as_f64() {
+                        part["parameters"][key] = serde_json::json!(value * bus / 400.);
+                    }
+                }
+            }
+            let circuit = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+            let wave = super::super::simulate(&circuit, || false).unwrap();
+            let i = wave
+                .channels()
+                .iter()
+                .position(|c| c.name == "Vab_V")
+                .unwrap();
+            let peak = wave.rows().map(|row| row[i].abs()).fold(0., f64::max);
+            // Two junction budgets plus the on-state drop.
+            assert!(
+                peak >= bus && peak <= bus * 1.0013,
+                "bus {bus}, peak {peak}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_voltage_search_reports_an_unresolved_crossing() {
+        for end in [1_f64.next_up(), 2.] {
+            let mut trials = 0;
+            let error =
+                forward_root::refine("X/D", (1., 1.), (end, -1.), 0.25, false, None, |_| {
+                    trials += 1;
+                    Ok(1.)
+                })
+                .unwrap_err();
+            assert_eq!(trials, if end == 2. { 32 } else { 0 });
+            assert_eq!(error.reason, Some("forwardRootResidual"));
+            assert_eq!(error.target_id.as_deref(), Some("X/D"));
+            assert!(error.message.contains(&format!("{end} s")));
+            assert!(error.message.contains("1 V > 0.25 V"));
+        }
     }
 
     #[test]
