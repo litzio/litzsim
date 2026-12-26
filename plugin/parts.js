@@ -366,7 +366,11 @@ export function shortcutProblem(event, table, id) {
   const action = reserved.get(key) ?? reserved.get(event.key);
   if (action) return `‘${action}’ 단축키와 겹칩니다.`;
   if (!placementKey.test(key)) return "영문자 하나를 누르거나 Shift와 함께 누르세요.";
-  const owner = table.byKey.get(key);
+  return shortcutOwnerProblem(table, id, key);
+}
+
+function shortcutOwnerProblem(table, id, key) {
+  const owner = table?.byKey.get(key);
   return owner && tileId(owner) !== id ? `‘${owner.label}’ 단축키와 겹칩니다.` : "";
 }
 
@@ -399,5 +403,22 @@ export function partShortcuts(parts, saved) {
 
 const shortcutKey = "part-shortcuts";
 export const readShortcuts = storage => storage.get(shortcutKey);
-export const writeShortcuts = (storage, overrides) => Object.keys(overrides).length
-  ? storage.set(shortcutKey, overrides) : storage.delete(shortcutKey);
+
+// Tabs share storage, but not their snapshots. Only the edited tile belongs to
+// this write. Recheck ownership even when the requested key is the default.
+export async function writeShortcuts(storage, change, parts) {
+  if (!change) {
+    await storage.delete(shortcutKey);
+    return { overrides: {} };
+  }
+  const { id, key } = change;
+  const latest = partShortcuts(parts, await readShortcuts(storage));
+  const problem = shortcutOwnerProblem(latest, id, key);
+  const { overrides } = latest;
+  if (problem) return { overrides, problem };
+  if (key === latest.byId.get(id).defaultKey) delete overrides[id];
+  else overrides[id] = key;
+  if (Object.keys(overrides).length) await storage.set(shortcutKey, overrides);
+  else await storage.delete(shortcutKey);
+  return { overrides };
+}

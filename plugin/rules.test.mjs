@@ -1044,13 +1044,32 @@ test("capture names reserved commands and the other part without stealing a bind
   assert.equal(conflict({ key: "B", shiftKey: true }), "");
 });
 
+test("two circuit tabs keep both edits and reject a key claimed since opening", async () => {
+  const storage = new Map();
+  const parts = Object.values(PARTS);
+  const first = partShortcuts(parts, await readShortcuts(storage));
+  const second = partShortcuts(parts, await readShortcuts(storage));
+  await writeShortcuts(storage, { id: tileId(second.byKey.get("R")), key: "B" }, parts);
+  const merged = await writeShortcuts(storage, { id: tileId(first.byKey.get("C")), key: "K" }, parts);
+  assert.deepEqual(merged.overrides, { resistor: "B", capacitor: "K" });
+  assert.deepEqual(await readShortcuts(storage), { resistor: "B", capacitor: "K" });
+  const result = await writeShortcuts(storage, { id: "diode", key: "B" }, parts);
+  assert.match(result.problem, /저항/);
+  assert.deepEqual(result.overrides, await readShortcuts(storage));
+  assert.deepEqual(result.overrides, { resistor: "B", capacitor: "K" });
+  await writeShortcuts(storage, { id: "resistor", key: "R" }, parts);
+  assert.deepEqual(await readShortcuts(storage), { capacitor: "K" });
+});
+
 test("plugin storage round trips only deviations and removes the key on reset", async () => {
   const storage = new Map();
   const parts = Object.values(PARTS);
-  await writeShortcuts(storage, partShortcuts(parts, { dc: "V", resistor: "", label: "B" }).overrides);
+  for (const [id, key] of Object.entries({ dc: "V", resistor: "", label: "B" })) {
+    await writeShortcuts(storage, { id, key }, parts);
+  }
   assert.deepEqual(await readShortcuts(storage), { resistor: "", label: "B" });
   assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("B").type, "label");
-  await writeShortcuts(storage, {});
+  await writeShortcuts(storage, null, parts);
   assert.equal(storage.size, 0);
   assert.equal(partShortcuts(parts, await readShortcuts(storage)).byKey.get("R").type, "resistor");
 });

@@ -471,24 +471,45 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [savedKeys, setSavedKeys] = useState(null);
   const [keyStatus, setKeyStatus] = useState("단축키를 불러오는 중입니다.");
   const [keyError, setKeyError] = useState("");
-  async function saveKeys(next) {
+  const keyRequest = useRef(0);
+  const savingKeys = useRef(false);
+  async function loadKeys() {
+    if (savingKeys.current) return;
+    const request = ++keyRequest.current;
+    setKeyStatus("단축키를 불러오는 중입니다.");
+    setKeyError("");
+    try {
+      const value = await readShortcuts(adapter.storage);
+      if (request === keyRequest.current) {
+        setSavedKeys(value);
+        setKeyStatus("");
+      }
+    } catch {
+      if (request === keyRequest.current) setKeyStatus("단축키를 불러오지 못했습니다. 설정을 다시 열어 주세요.");
+    }
+  }
+  async function saveKeys(change) {
+    savingKeys.current = true;
     setKeyStatus("단축키를 저장하는 중입니다.");
     setKeyError("");
     try {
-      await writeShortcuts(adapter.storage, next);
-      setSavedKeys(next);
+      const result = await writeShortcuts(adapter.storage, change, shortcutParts);
+      setSavedKeys(result.overrides);
+      return result.problem;
     } catch {
       setKeyError("단축키를 저장하지 못했습니다. 다시 시도하세요.");
     } finally {
+      savingKeys.current = false;
       setKeyStatus("");
     }
   }
-  const shortcuts = useMemo(() => {
+  const shortcutParts = useMemo(() => {
     // Include ports even at the root so editing another binding preserves them.
     const groups = libraryCategories({ controlKinds: sheet?.layout.controlKinds,
       powerSwitchKinds: sheet?.layout.powerSwitchKinds, scope: true });
-    return partShortcuts(groups.flatMap(group => group.parts), savedKeys);
-  }, [sheet?.layout.controlKinds, sheet?.layout.powerSwitchKinds, savedKeys]);
+    return groups.flatMap(group => group.parts);
+  }, [sheet?.layout.controlKinds, sheet?.layout.powerSwitchKinds]);
+  const shortcuts = useMemo(() => partShortcuts(shortcutParts, savedKeys), [shortcutParts, savedKeys]);
   const [quickInsert, setQuickInsert] = useState(null);
   const [nameEdit, setNameEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
@@ -587,15 +608,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   useEffect(() => {
     let live = true;
     viewState.current.restore().then(stored => { if (live && stored) setPanels(stored); });
-    readShortcuts(adapter.storage).then(value => {
-      if (live) {
-        setSavedKeys(value);
-        setKeyStatus("");
-      }
-    }, () => {
-      if (live) setKeyStatus("단축키를 불러오지 못했습니다. 회로를 다시 열어 주세요.");
-    });
-    return () => { live = false; };
+    loadKeys();
+    return () => { live = false; keyRequest.current++; };
   }, []);
 
   function updatePanels(change) {
@@ -2795,6 +2809,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const canTransform = selected.parts.length > 0;
   const pendingYield = preview && check?.ok ? yieldNotice(check.response.receipt, true) : null;
   const notice = pendingYield ?? (routeNotice?.sheet === sheet && routeNotice.selection === selectionVersion.current ? routeNotice : null);
+  const resistorKey = shortcuts.byId.get("resistor").key;
   const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
   const hint = contextNet ? `${contextNet} 전체 · 자동 배선은 연결 유지 · 도선 삭제는 선택한 가지만`
     : preview && check && !check.ok ? (check.reason === "routeConflict" ? `${check.targetId} 배선과 충돌 · 이동할 수 없습니다`
@@ -2807,7 +2822,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · 원은 분기점, 사각형은 선분 이동 · 선을 끌면 새 가지 · Delete 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택${canTransform ? ` · ${transformHint}` : ""} · Delete 삭제 · Esc 해제`
             : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
-              : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
+              : `빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동${resistorKey ? ` · ${resistorKey} 저항` : ""} · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기`;
 
   const block = selection?.type === "subcircuit";
   const expandReason = block ? expandBlockReason(sheet, selection) : undefined;
@@ -2926,7 +2941,10 @@ export function Editor({ ui, adapter, fileOpen }) {
             <div style={{ ...styles.libraryHead, justifyContent: "space-between" }}>
               <h3 style={{ margin: 0 }}>부품</h3>
               <ui.Button type="button" size="sm" variant="ghost" aria-pressed={settingKeys}
-                onClick={() => setSettingKeys(value => !value)}>{settingKeys ? "설정 닫기" : "단축키 설정"}</ui.Button>
+                onClick={() => {
+                  if (!settingKeys) loadKeys();
+                  setSettingKeys(value => !value);
+                }}>{settingKeys ? "설정 닫기" : "단축키 설정"}</ui.Button>
             </div>
             {settingKeys ? <>
               {keyError && <div role="alert">{keyError}</div>}
