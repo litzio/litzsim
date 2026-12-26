@@ -2292,6 +2292,57 @@ fn diode_edges(wave: &Waveform, id: &str, vf: f64) -> Vec<(f64, bool)> {
         .collect()
 }
 
+fn series_rectifier() -> Value {
+    let mut input = offset_rectifier(0.);
+    input["parts"]["V"] = input["parts"]["S"].clone();
+    input["parts"]["V"]["parameters"]["phase_deg"] = json!(90);
+    input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(1);
+    input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(1.3);
+    input
+}
+
+#[test]
+fn sine_extrema_find_the_pulse_between_individual_crests() {
+    let input = series_rectifier();
+    // sin(wt) + cos(wt) = sqrt(2) cos(w(t - 125 us)).
+    let half_width = (1.3 / 2_f64.sqrt()).acos() / (TAU * 1000.);
+    for method in [BackwardEuler, Trapezoidal] {
+        let edges = diode_edges(&default_wave(method, &input), "D", 1.3);
+        let [(on, true), (off, false)] = edges.as_slice() else {
+            panic!("{method:?}: {edges:?}")
+        };
+        close(*on, 125e-6 - half_width, 10e-9);
+        close(*off, 125e-6 + half_width, 10e-9);
+    }
+}
+
+#[test]
+fn sine_extrema_rejected_series_probes_preserve_storage_bits() {
+    let mut input = series_rectifier();
+    input["simulation"] = json!({"timeStep_s":0.0004,"stopTime_s":0.002});
+    input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(3);
+    input["parts"]["C"] = half_wave_with_capacitor_history(0.)["parts"]["C"].clone();
+    input["parts"]["C"]["parameters"]["initialVoltage_V"] = json!(1);
+    input["nets"]["load"] = json!(["D.k", "R.p", "C.p"]);
+    input["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n"]);
+    // A non-loading tap suppresses only the composite probes.
+    let mut tapped = input.clone();
+    tapped["parts"]["VM"] = json!({"type":"voltmeter","parameters":{}});
+    tapped["nets"]["offset"] = json!(["V.p", "S.n", "VM.p"]);
+    tapped["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n"]);
+    for method in [BackwardEuler, Trapezoidal] {
+        let bits = |circuit| {
+            let wave = default_wave(method, circuit);
+            assert!(diode_edges(&wave, "D", 3.).is_empty());
+            let columns = ["C_V", "C_A", "D_V", "D_A", "R_A"].map(|name| channel(&wave, name));
+            wave.rows()
+                .map(|r| (r[0].to_bits(), columns.map(|i| r[i].to_bits())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&input), bits(&tapped));
+    }
+}
+
 #[test]
 fn sine_extrema_find_each_charging_pulse() {
     let mut input = half_wave(0.);
