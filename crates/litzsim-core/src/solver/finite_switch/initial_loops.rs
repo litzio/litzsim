@@ -75,15 +75,18 @@ pub(super) fn stamp(
             let Some(c) = capacitance else { continue };
             let edges = path(&tree, n, p).expect("connected tree vertices");
             let row = d.branch();
-            // Tree rows always retain their original voltage RHS. Only
-            // allow rounding in the signed sum, never an absolute floor.
+            // Tree rows always retain their original voltage RHS.
             let mut residual = rhs[row];
             let mut magnitude = residual.abs();
+            let mut additions = 0.;
             let mut slope = 0.;
             let mut scale = c;
             for edge in &edges {
                 let device = &devices[edge.device];
                 let voltage = rhs[device.branch()];
+                if voltage != 0. && magnitude != 0. {
+                    additions += 1.;
+                }
                 residual += edge.sign * voltage;
                 magnitude += voltage.abs();
                 match device.kind {
@@ -100,7 +103,8 @@ pub(super) fn stamp(
             if width > 0. && slope == 0. {
                 continue;
             }
-            if residual.abs() > edges.len().saturating_sub(1) as f64 * f64::EPSILON * magnitude
+            // Allow 4ε per term for radians, sin and amplitude rounding, plus ε per nonzero addition.
+            if residual.abs() > (4. + additions) * f64::EPSILON * magnitude
                 || !magnitude.is_finite()
                 || !(scale * slope).is_finite()
             {
