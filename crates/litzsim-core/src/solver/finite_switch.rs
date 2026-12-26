@@ -485,6 +485,11 @@ impl Rows {
         }
     }
 
+    // DC injections can force a storage jump without a control graph.
+    fn has_conflict_sources(&self) -> bool {
+        !self.sources.is_empty() || !self.injections.is_empty()
+    }
+
     /// Keep the variables of blocks without a discontinuity at their left
     /// limits `x` in the following instantaneous solves.
     fn pin(&mut self, blocks: &Blocks, dirty: &[bool], x: &[f64]) {
@@ -2175,6 +2180,50 @@ mod tests {
     }
 
     #[test]
+    fn dc_current_accepts_the_same_initial_inductor_jump_as_a_constant_signal() {
+        use serde_json::json;
+        for method in ["trapezoidal", "backwardEuler"] {
+            let mut circuit = json!({
+                "version":35,"layout":{},
+                "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-4,"integrationMethod":method},
+                "parts":{
+                    "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"voltage":true,"current":true}},
+                    "L2":{"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0},"record":{"voltage":true,"current":true}},
+                    "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
+                    "G":{"type":"ground","parameters":{}}
+                },
+                "nets":{"a":["I1.n","L2.p"],"b":["L2.n","R.p"],"g":["G.ref","I1.p","R.n"]}
+            });
+            let run = |input: &serde_json::Value| {
+                let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+                simulate(&doc, None, None, &mut None, |_| false).unwrap()
+            };
+            let (dc, warnings, _) = run(&circuit);
+            circuit["parts"]["I1"]["type"] = json!("signalCurrent");
+            circuit["parts"]["I1"]["parameters"] = json!({"gain":1});
+            circuit["parts"]["K"] = json!({"type":"constant","parameters":{"value":2}});
+            circuit["nets"]["command"] = json!(["K.out", "I1.in"]);
+            let (reference, expected, _) = run(&circuit);
+            assert_eq!(warnings, expected, "{method}");
+            assert_eq!(warnings[0].code, "sourceStorageConflict");
+            assert_eq!(warnings[0].part_ids, ["L2"]);
+            assert_eq!(dc.channels(), reference.channels());
+            assert_eq!(dc.row_count(), reference.row_count());
+            let column = dc.channels().iter().position(|c| c.name == "L2_V").unwrap();
+            assert!(dc.rows().nth(1).unwrap()[column].abs() < 1e-8, "{method}");
+            for (a, b) in dc.rows().zip(reference.rows()) {
+                assert_eq!(a.len(), b.len());
+                for (&x, &y) in a.iter().zip(b) {
+                    assert!(
+                        (x - y).abs() <= 1e-8 + 1e-12 * y.abs(),
+                        "{method} {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dc_current_drives_passive_loads_and_reports_cutsets() {
         use serde_json::json;
         for method in ["trapezoidal", "backwardEuler"] {
@@ -2195,6 +2244,13 @@ mod tests {
             let check = |v: f64, expected: f64| {
                 assert!((v - expected).abs() < 1e-8, "{method}: {v} vs {expected}")
             };
+            let mut parallel = base.clone();
+            parallel["parts"]["I2"] = json!({"type":"dcCurrent","parameters":{"current_A":3}});
+            parallel["nets"]["out"] = json!(["I1.n", "I2.n", "R.p"]);
+            parallel["nets"]["ref"] = json!(["I1.p", "I2.p", "R.n", "G.ref"]);
+            for row in run(&parallel).unwrap().rows() {
+                check(row[3], 50.);
+            }
             for (i, reverse) in [(2., false), (-2., false), (0., false), (2., true)] {
                 let mut c = base.clone();
                 c["parts"]["I1"]["parameters"]["current_A"] = json!(i);

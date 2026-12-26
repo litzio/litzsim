@@ -610,6 +610,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             "sampleClock is optional. It updates at a fixed frequency or follows a PWM: {\"mode\":\"pwm\",\"pwm\":\"PWM1\",\"position\":0}. pwm is NAME on the same sheet, X2/PWM1 inside block X2, or @sync for a clock input, only inside a definition.",
         ),
         SignalVoltage => Some("V(p) - V(n) = gain * in."),
+        DcCurrent => Some("I(p -> n) = current_A. Positive current flows from p to n."),
         SignalCurrent => Some("I(p -> n) = gain * in."),
         Sin | Cos => Some("Input is in radians."),
         Multiply => Some(
@@ -634,10 +635,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         Subcircuit => Some(
             "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. If parts inside follow a PWM outside, inspect lists the definition's clockInputs and the block names a PWM for each: \"clockInputs\":{\"sync\":\"DPWM1\"}, or \"X2/DPWM1\" for a PWM inside block X2. Create from a selection with apply createSubcircuit, import a definition with litzsim import, or edit it with apply --in NAME.",
         ),
-        DcCurrent | Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode
-        | Nmos | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter
-        | Ammeter | VoltageSensor | CurrentSensor | Constant | AbcToAlphaBeta | AlphaBetaToAbc
-        | Gain | Limiter | AcInjection | Not => None,
+        Dc | Resistor | VariableResistor | Inductor | Capacitor | Ground | Diode | Nmos
+        | TimedSwitch | Pwm | DutyPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        | VoltageSensor | CurrentSensor | Constant | AbcToAlphaBeta | AlphaBetaToAbc | Gain
+        | Limiter | AcInjection | Not => None,
     };
     let output_recording = (matches!(kind, AbcToAlphaBeta | AlphaBetaToAbc)
         || matches!(kind, Sine | Atan2))
