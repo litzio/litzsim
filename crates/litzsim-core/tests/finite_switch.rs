@@ -171,6 +171,101 @@ fn periodic_event_limit_distinguishes_observer_corners_from_unused_phase() {
 }
 
 #[test]
+fn series_inductor_bridge_preserves_blocking_intervals() {
+    use serde_json::{Value, json};
+    // Before turn-off refinement the 6118 Hz and capacitor cases produced
+    // 239931 and 139253 rows. Count both sides even at a coarse step.
+    for (hz, expected_rows, times_us) in [
+        (6118, 407, &[4.694658, 78.485570, 86.420713][..]),
+        (6121, 407, &[4.692357, 78.447810, 86.378356][..]),
+        (
+            1000,
+            19,
+            &[
+                25.961, 279.234, 624.339, 782.286, 1125.144, 1282.719, 1625.132, 1782.712,
+            ][..],
+        ),
+    ] {
+        let cap = hz == 1000;
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+        input["simulation"] = if cap {
+            json!({"timeStep_s":0.001,"stopTime_s":0.002})
+        } else {
+            json!({"timeStep_s":327e-9,"stopTime_s":130.8e-6})
+        };
+        input["nets"]["acPlus"][0] = json!("L.n");
+        input["nets"]["src"] = json!(["V.p", "L.p"]);
+        input["layout"]["L"] = json!({"x":2,"y":2});
+        if cap {
+            input["parts"]["C"] = json!({"type":"capacitor","parameters":{"capacitance_F":10e-6,"esr_ohm":0,"initialVoltage_V":2}});
+            input["layout"]["C"] = json!({"x":17,"y":5});
+            for (net, pin) in [("dcPlus", "C.p"), ("dcMinus", "C.n")] {
+                input["nets"][net].as_array_mut().unwrap().push(json!(pin));
+            }
+        }
+        let parts = &mut input["parts"];
+        let (amp, rs, r, l, vf) = if cap {
+            (12., 0.5, 100., 20e-6, 0.)
+        } else {
+            (39., 0., 0.762, 1.115e-6, 3.5)
+        };
+        parts["V"]["parameters"] =
+            json!({"frequency_Hz":hz,"amplitude_V":amp,"internalResistance_ohm":rs});
+        parts["R"]["parameters"]["resistance_ohm"] = json!(r);
+        parts["L"] = json!({"type":"inductor","parameters":{"inductance_H":l,"initialCurrent_A":0},"record":{"current":true,"voltage":true}});
+        for i in 1..=4 {
+            let d = &mut parts[format!("D{i}")];
+            d["parameters"]["forwardVoltage_V"] = json!(vf);
+            d["record"] = json!({"current":true,"voltage":true});
+        }
+        let wave = run_value(&input);
+        assert_eq!(wave.rows().len(), expected_rows, "{hz}");
+        let diodes = [1, 2, 3, 4].map(|i| {
+            (
+                column(&wave, &format!("D{i}_V")),
+                column(&wave, &format!("D{i}_A")),
+            )
+        });
+        let mode = |row: &[f64]| {
+            diodes.map(|(v, i)| (row[v] - vf - 1e-5 * row[i]).abs() < (row[v] - 1e7 * row[i]).abs())
+        };
+        let off = [false; 4];
+        let pairs = [[true, false, true, false], [false, true, false, true]];
+        let il = column(&wave, "L_A");
+        let mut edges = 0;
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            if left[0] != right[0] {
+                continue;
+            }
+            let pair = pairs[edges / 2 % 2];
+            let expected = if edges % 2 == 0 {
+                (off, pair)
+            } else {
+                (pair, off)
+            };
+            assert_eq!((mode(left), mode(right)), expected, "{hz} at {}", left[0]);
+            assert!((left[il] - right[il]).abs() < 1e-9);
+            if hz == 6121 && edges == 1 {
+                // Already inside the blocking band. Refining every turn-off
+                // would move this edge and change the held current's sign.
+                assert_eq!(left[0], 7.844782027865555e-5);
+            }
+            // Independent piecewise solutions in the bridge chatter study.
+            // Only require the correct quarter cycle at the 1 ms step.
+            let t = left[0] * 1e6;
+            if cap {
+                assert_eq!((t / 250.).floor(), (times_us[edges] / 250_f64).floor());
+            } else {
+                assert!((t - times_us[edges]).abs() < 0.001);
+            }
+            edges += 1;
+        }
+        assert_eq!(edges, times_us.len());
+    }
+}
+
+#[test]
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};
 

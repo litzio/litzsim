@@ -1,4 +1,5 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod bridge;
 mod chatter;
 mod control_update;
 mod events;
@@ -1343,6 +1344,16 @@ fn crossing(
                     return Err(forward_root::failure(device.id, at, m, limit));
                 }
             }
+        } else if device.conducting
+            && residual < MARGIN_FLOOR
+            && bridge::overshot(devices, &search.junctions, &rows.x)
+        {
+            at = bridge::refine(lower.0, at, |t| {
+                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                let m = margin_residual(device, &rows.x).expect("passive junction");
+                let rejected = (MARGIN_FLOOR..0.).contains(&m) && right_margin(rows, t, i)? < 0.;
+                Ok((m, rejected))
+            })?;
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
