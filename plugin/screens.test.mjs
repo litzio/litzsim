@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { EXAMPLES_REQUEST_KEY, EXAMPLES_REQUEST_MS, circuitTab, openExamples, startTab, watchExamplesRequests, waveformTab, fileCommands, runCommands, saveCircuit } from "./editor-commands.js";
 import { startRequest, waveformOpens } from "./host.mjs";
-import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
+import { TRACE_COLORS, recordingDetail, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
   MAX_GRAPHS, addCircuitSignal, circuitResult, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
@@ -1510,6 +1510,12 @@ test("the selected execution's state is available without enabling partial plott
   assert.deepEqual(waveformChoices(listing, file).map(item => item.runId),
     ["active", "stopped", "failed", "complete"]);
   assert.deepEqual(waveformChoices(listing, null), [completed]);
+
+  const recorded = keptChannels => ({ ...completed, recording: { convention: "leftRight", keptChannels } });
+  assert.match(recordingDetail(recorded(["Hz_out", "PD_out", "TH_out"])), /^Hz_out, PD_out, TH_out .*전환 직전.*어느 시각/);
+  assert.equal(recordingDetail(recorded([])), null);
+  for (const old of [completed, retained]) assert.match(recordingDetail(old), /기록 방식을 알 수 없/);
+  for (const empty of [failed, stopped]) assert.equal(recordingDetail(empty), null);
 
   for (const [persisted, report, label, plottable] of [
     [active, null, "실행 중", true],

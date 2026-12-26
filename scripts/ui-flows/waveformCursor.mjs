@@ -1,4 +1,6 @@
-import { chooseRun, runPicker, button, checkTrace, cursorAverage, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { openRuns, chooseRun, runPicker, button, checkTrace, cursorAverage, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
 import { parseSI } from "../../plugin/parts.js";
 
 export const feature = "파형 커서와 이전 실행 결과";
@@ -18,7 +20,7 @@ function pixelsChangedSince(canvas, remember) {
   return changed;
 }
 
-export async function run(page, work, log, expect) {
+export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
   await button(circuit, "실행").click();
@@ -47,6 +49,15 @@ export async function run(page, work, log, expect) {
   log(`Cursor A ${beforeTime} s ${beforeValue} -> ${await time()} s ${await value.innerText()}`);
 
   const first = await runPicker(wave).getAttribute("data-run-id");
+  const status = JSON.parse(readFileSync(join(work, "runs", first, "status.json"), "utf8"));
+  expect(status.recording.keptChannels).toEqual([]);
+  await expect(wave.getByRole("table", { name: "커서 값" }).getByRole("img")).toHaveCount(0);
+  const history = await openRuns(wave);
+  await expect(page.getByText(/파형 기록/)).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: join(evidence, "empty.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await history.waitFor({ state: "hidden" });
   await button(circuit, "전체 보기").click();
   await graph.evaluate(pixelsChangedSince, true);
   const changed = () => graph.evaluate(pixelsChangedSince);
