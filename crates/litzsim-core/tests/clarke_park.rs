@@ -126,9 +126,8 @@ fn balanced_cosines_produce_dc_in_both_alignments_and_round_trip_without_zero() 
 }
 
 #[test]
-#[ignore = "#269: two Park threshold crossings inside one step are missed"]
 fn comparator_finds_two_crossings_on_the_secondary_park_output() {
-    let value = json!({
+    let mut value = json!({
         "version": 19, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {
@@ -143,25 +142,26 @@ fn comparator_finds_two_crossings_on_the_secondary_park_output() {
             "reference": ["REF.out", "CMP.minus"]
         }
     });
-    let doc = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
-    let waveform = simulate(&doc, || false).unwrap();
-    let output = column(&waveform, "CMP_out");
-    let mut level = 0.0;
-    let mut edges = Vec::new();
-    for row in waveform.rows() {
-        if row[output] != level {
-            level = row[output];
-            edges.push((row[0], level));
-        }
-    }
-    // q = sin(pi*t). Both ends of the sole grid step lie below 0.5.
-    assert_eq!(edges.len(), 2, "{edges:?}");
-    for ((time, level), (expected, expected_level)) in
-        edges.into_iter().zip([(1.0 / 6.0, 1.0), (5.0 / 6.0, 0.0)])
-    {
-        assert!((time - expected).abs() <= 1e-12, "{time} vs {expected}");
-        assert_eq!(level, expected_level);
-    }
+    super::pulse_edges(
+        value.clone(),
+        "CMP_out",
+        [0.01, 1.],
+        None,
+        [(1. / 6., 1.), (5. / 6., 0.)],
+    );
+    // q = cos(2πt) + sin(2πt) = √2 cos(2πt − π/4).
+    value["parts"]["A"] = constant(1.);
+    value["parts"]["B"] = constant(1.);
+    value["parts"]["REF"] = constant(1.5_f64.sqrt());
+    value["parts"]["THETA"]["parameters"] =
+        json!({"startTime_s":0,"slope_per_s":-TAU,"finalValue":-10});
+    super::pulse_edges(
+        value,
+        "CMP_out",
+        [0.01, 1.],
+        None,
+        [(1. / 24., 1.), (5. / 24., 0.)],
+    );
 }
 
 #[test]
