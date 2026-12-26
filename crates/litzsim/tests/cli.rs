@@ -6500,6 +6500,8 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
 
 #[test]
 fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points() {
+    use std::io::Write;
+
     let folder = TestDirectory::new("ac-interrupted");
     let file = "buck.litzsim";
     std::fs::write(
@@ -6525,7 +6527,21 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
         point(1, 1, -150),
         point(5, 1, -150)
     );
-    std::fs::write(root.join("42.jsonl"), log).unwrap();
+    let mut journal = std::fs::File::create_new(root.join("42.jsonl")).unwrap();
+    let list = || folder.run(&["runs", file, "--sweeps"], true)["sweeps"].clone();
+    // Pause the writer at creation and again inside the first line.
+    let (prefix, rest) = log.split_at(2);
+    for chunk in ["", prefix] {
+        journal.write_all(chunk.as_bytes()).unwrap();
+        assert_eq!(list(), json!([]));
+        let result = folder.run(&["runs", file, "--sweep", "42"], true);
+        assert_eq!(
+            result["sweep"],
+            json!({"sweepId":"42","state":"incomplete","ok":false,"rows":[]})
+        );
+    }
+    journal.write_all(rest.as_bytes()).unwrap();
+    assert_eq!(list(), json!(["42"]));
     let result = folder.run(&["runs", file, "--sweep", "42"], true);
     let sweep = &result["sweep"];
     assert!(sweep.get("measuredDocument").is_none());
