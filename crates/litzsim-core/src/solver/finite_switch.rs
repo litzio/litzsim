@@ -328,6 +328,7 @@ struct Rows {
     time_sources: Vec<usize>,
     key_devices: Vec<usize>,
     rhs_devices: Vec<usize>,
+    injections: Vec<(usize, f64)>,
     rhs_rows: Vec<usize>,
     forward_drops: Vec<(usize, usize, f64)>,
     /// Each storage device's companion in the current solve.
@@ -405,6 +406,17 @@ impl Rows {
                 _ => None,
             })
             .collect();
+        // Constant nodal RHS, including shared terminals only once in the sparse solve.
+        let mut injections = std::collections::BTreeMap::new();
+        for d in devices {
+            if let Kind::DcCurrent(i) = d.kind {
+                for (node, value) in [(d.p, -i), (d.n, i)] {
+                    if let Some(row) = node {
+                        *injections.entry(row).or_insert(0.) += value;
+                    }
+                }
+            }
+        }
         let rhs_devices: Vec<_> = devices
             .iter()
             .enumerate()
@@ -458,8 +470,10 @@ impl Rows {
             rhs_rows: rhs_devices
                 .iter()
                 .map(|&i| devices[i].branch())
+                .chain(injections.keys().copied())
                 .chain(forward_drops.iter().map(|&(_, row, _)| row))
                 .collect(),
+            injections: injections.into_iter().collect(),
             forward_drops,
             rhs_devices,
             companions: vec![None; devices.len()],
@@ -469,6 +483,11 @@ impl Rows {
             pinned: Vec::new(),
             pin_values: Vec::new(),
         }
+    }
+
+    // DC injections can force a storage jump without a control graph.
+    fn has_conflict_sources(&self) -> bool {
+        !self.sources.is_empty() || !self.injections.is_empty()
     }
 
     /// Keep the variables of blocks without a discontinuity at their left
@@ -777,6 +796,11 @@ impl Rows {
         let reuse_trial = previous || earlier.is_some();
         self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
+        for &(row, value) in &self.injections {
+            if !self.gauges.contains(&row) {
+                self.b[row] = value;
+            }
+        }
         // The conducting row is V(a) - V(k) - Ron * I = Vf, even on a cache hit.
         for &(i, row, vf) in &self.forward_drops {
             if devices[i].conducting {
@@ -1831,6 +1855,9 @@ fn advance<'a>(
             break;
         }
 
+        if closes {
+            updates.start_interval(&electrical, switched)?;
+        }
         let target = solver.prepare_interval(&mut electrical, time, &interval)?;
         let endpoint = solver.trial(&electrical, &updates, time, &interval, target)?;
         if updates.observing {
@@ -2159,6 +2186,149 @@ mod tests {
             (coarse_peak - fine_peak).abs() < 5e-5,
             "coarse {coarse_peak}, fine {fine_peak}"
         );
+    }
+
+    #[test]
+    fn dc_current_accepts_the_same_initial_inductor_jump_as_a_constant_signal() {
+        use serde_json::json;
+        for method in ["trapezoidal", "backwardEuler"] {
+            let mut circuit = json!({
+                "version":35,"layout":{},
+                "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-4,"integrationMethod":method},
+                "parts":{
+                    "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"voltage":true,"current":true}},
+                    "L2":{"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0},"record":{"voltage":true,"current":true}},
+                    "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
+                    "G":{"type":"ground","parameters":{}}
+                },
+                "nets":{"a":["I1.n","L2.p"],"b":["L2.n","R.p"],"g":["G.ref","I1.p","R.n"]}
+            });
+            let run = |input: &serde_json::Value| {
+                let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+                simulate(&doc, None, None, &mut None, |_| false).unwrap()
+            };
+            let (dc, warnings, _) = run(&circuit);
+            circuit["parts"]["I1"]["type"] = json!("signalCurrent");
+            circuit["parts"]["I1"]["parameters"] = json!({"gain":1});
+            circuit["parts"]["K"] = json!({"type":"constant","parameters":{"value":2}});
+            circuit["nets"]["command"] = json!(["K.out", "I1.in"]);
+            let (reference, expected, _) = run(&circuit);
+            assert_eq!(warnings, expected, "{method}");
+            assert_eq!(warnings[0].code, "sourceStorageConflict");
+            assert_eq!(warnings[0].part_ids, ["L2"]);
+            assert_eq!(dc.channels(), reference.channels());
+            assert_eq!(dc.row_count(), reference.row_count());
+            let column = dc.channels().iter().position(|c| c.name == "L2_V").unwrap();
+            assert!(dc.rows().nth(1).unwrap()[column].abs() < 1e-8, "{method}");
+            for (a, b) in dc.rows().zip(reference.rows()) {
+                assert_eq!(a.len(), b.len());
+                for (&x, &y) in a.iter().zip(b) {
+                    assert!(
+                        (x - y).abs() <= 1e-8 + 1e-12 * y.abs(),
+                        "{method} {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dc_current_drives_passive_loads_and_reports_cutsets() {
+        use serde_json::json;
+        for method in ["trapezoidal", "backwardEuler"] {
+            let base = json!({
+                "version":35, "layout":{},
+                "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001,"integrationMethod":method},
+                "parts":{
+                    "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"current":true,"voltage":true}},
+                    "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
+                    "G":{"type":"ground","parameters":{}}
+                },
+                "nets":{"out":["I1.n","R.p"],"ref":["I1.p","R.n","G.ref"]}
+            });
+            let run = |input: &serde_json::Value| {
+                let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+                super::super::simulate(&doc, || false)
+            };
+            let check = |v: f64, expected: f64| {
+                assert!((v - expected).abs() < 1e-8, "{method}: {v} vs {expected}")
+            };
+            let mut parallel = base.clone();
+            parallel["parts"]["I2"] = json!({"type":"dcCurrent","parameters":{"current_A":3}});
+            parallel["nets"]["out"] = json!(["I1.n", "I2.n", "R.p"]);
+            parallel["nets"]["ref"] = json!(["I1.p", "I2.p", "R.n", "G.ref"]);
+            for row in run(&parallel).unwrap().rows() {
+                check(row[3], 50.);
+            }
+            for (i, reverse) in [(2., false), (-2., false), (0., false), (2., true)] {
+                let mut c = base.clone();
+                c["parts"]["I1"]["parameters"]["current_A"] = json!(i);
+                if reverse {
+                    c["nets"]["out"][0] = json!("I1.p");
+                    c["nets"]["ref"][0] = json!("I1.n");
+                }
+                let wave = run(&c).unwrap();
+                for row in wave.rows() {
+                    check(row[1], -10. * i);
+                    check(row[2], i);
+                    check(row[3], if reverse { -10. * i } else { 10. * i });
+                }
+            }
+            let mut c = base.clone();
+            c["parts"]["R"] = json!({"type":"capacitor","parameters":{"capacitance_F":0.001,"initialVoltage_V":0,"esr_ohm":0}});
+            let wave = run(&c).unwrap();
+            for row in wave.rows() {
+                check(row[1], -2000. * row[0]);
+            }
+            check(wave.rows().last().unwrap()[1], -2.);
+            let mut c = base.clone();
+            c["parts"]["L"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0,"dcr_ohm":0}});
+            c["nets"]["out"] = json!(["I1.n", "R.p", "L.p"]);
+            c["nets"]["ref"] = json!(["I1.p", "R.n", "G.ref", "L.n"]);
+            let v = run(&c).unwrap().rows().last().unwrap()[3];
+            assert!(
+                (v - 20. / std::f64::consts::E).abs() < 0.01,
+                "{method}: {v}"
+            );
+            for initial in [0, 2] {
+                let mut c = base.clone();
+                c["parts"]["R"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":initial,"dcr_ohm":0},"record":{"current":true}});
+                check(run(&c).unwrap().rows().last().unwrap()[3], 2.);
+            }
+            for (kind, params, voltage) in [
+                ("dc", json!({"voltage_V":5}), 5.),
+                (
+                    "timedSwitch",
+                    json!({"initiallyClosed":0,"switchTime_s":1}),
+                    2e7,
+                ),
+                ("diode", json!({}), -2e7),
+            ] {
+                let mut c = base.clone();
+                c["parts"]["R"] = json!({"type":kind,"parameters":params});
+                if kind == "diode" {
+                    c["nets"]["out"][1] = json!("R.a");
+                    c["nets"]["ref"][1] = json!("R.k");
+                    c["parts"]["I1"]["parameters"]["current_A"] = json!(-2);
+                }
+                check(run(&c).unwrap().rows().last().unwrap()[1], -voltage);
+            }
+            let mut c = base.clone();
+            c["parts"]["V"] = json!({"type":"dc","parameters":{"voltage_V":5}});
+            c["nets"]["ref"][1] = json!("V.n");
+            c["nets"]["mid"] = json!(["V.p", "R.n"]);
+            check(run(&c).unwrap().rows().last().unwrap()[1], -25.);
+            for other in [1, 2] {
+                let mut c = base.clone();
+                c["parts"]["R"] = json!({"type":"dcCurrent","parameters":{"current_A":other}});
+                let error = run(&c).err().unwrap();
+                assert!(
+                    error.message.contains("DC current source cutset"),
+                    "{error:?}"
+                );
+                assert_eq!(error.target_id.as_deref(), Some("I1"));
+            }
+        }
     }
 
     #[test]

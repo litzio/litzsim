@@ -90,6 +90,7 @@ fn side(devices: &[Device], x: &[f64], time: f64) -> Side {
         let v = d.voltage(x);
         let i = match d.kind {
             Kind::Voltmeter => continue,
+            Kind::DcCurrent(i) => i,
             Kind::Resistance { ohms, .. } => v / ohms,
             _ => x[d.branch()],
         };

@@ -341,7 +341,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v34 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v35 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `undo`, `redo`, `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
@@ -851,6 +851,8 @@ Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤,
 직류·사인 전압원과 커패시터가 직렬 저항 없이 닫힌 경로를 이루고 초기 전압이 서로 맞으면, 전압이 변하는 속도로 첫 전류를 구합니다. 경로에 전류계나 전류 센서가 있어도 같습니다. 예를 들어 0 V에서 상승하는 10 V(첨두값)·1 kHz 사인 전압원에 1 µF를 바로 연결하면 첫 전류는 `C × dV/dt = 1 µF × 2π × 1 kHz × 10 V ≈ 62.832 mA`입니다. 시각 0에 센서가 읽는 전기 해와 제어 신호를 적용한 뒤 기록하는 전기 해에 같은 규칙을 씁니다. 첫 표본으로 게이트를 정하면 두 해의 스위치 상태는 다를 수 있습니다.
 
 벅 변환기에서 스위치와 다이오드가 모두 꺼져 있어도 각 소자에는 10 MΩ의 누설 저항이 있습니다. 입력이 5 V이고 인덕터 초기 전류가 0 A이면 두 저항이 전압을 반씩 나눠 스위칭 마디는 2.5 V로 시작합니다. 출력 초기 전압이 0 V라면 아주 짧은 과도 뒤에 이 마디도 0 V에 가까워집니다. 인덕터가 100 µH일 때 시정수는 `L / (R ∥ R) = 20 ps`입니다. 해석 간격이 1 µs이면 첫 행과 다음 행 사이의 이 빠른 변화를 구분할 수 없습니다.
+
+`litzsim parts dcCurrent`로 [직류 전류원](file-format.md#직류-전류원)의 단자와 단위를 조회합니다. `{"op":"setParameter","id":"I1","key":"current_A","value":2}`로 전류를 바꿉니다. I1.n을 10 Ω 저항의 p에, I1.p를 저항의 n에 연결하면 저항 전압은 20 V, I1_V는 −20 V입니다.
 
 5 V 직류 전압원에 초기 전압 0 V인 커패시터를 바로 연결하면 두 전압 조건을 동시에 만족할 수 없습니다. 해석은 시작하지만 첫 전류는 해석 간격에 따라 달라지므로 실제 돌입 전류의 피크를 예측하는 데 쓰지 마세요.
 

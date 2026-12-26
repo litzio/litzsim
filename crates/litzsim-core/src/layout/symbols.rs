@@ -349,11 +349,11 @@ fn control_block(
     body
 }
 
-/// A sum or multiply block. `placement` keeps division signs level on a turned block.
+/// A sum or multiply block. `placement` keeps minus and division signs level.
 fn input_list_strokes(list: &InputList, placement: Placement) -> Vec<Stroke> {
     let pitch = GRID_PITCH as i32;
     let column = list.output_column();
-    // The circle of the sources and sensors, on the 12-unit lead of every block.
+    // The circle of the sources and meters, on the 12-unit lead of every block.
     let radius = column * pitch - if column == 1 { 12 } else { 24 };
     let mut strokes = if list.round {
         vec![Stroke::Circle {
@@ -558,13 +558,30 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             strokes
         }
         VoltageSensor | CurrentSensor => {
-            let (meter, lead) = if kind == VoltageSensor {
-                (Voltmeter, [[20, 0], [32, 0]])
+            // Keep the old 40 by 40 envelope. The open head on the output
+            // lead turns with the body, unlike the upright measurement letter.
+            let mut body = vec![line(&[
+                [-20, -20],
+                [20, -20],
+                [20, 20],
+                [-20, 20],
+                [-20, -20],
+            ])];
+            if kind == VoltageSensor {
+                body.extend([
+                    line(&[[0, -32], [0, -20]]),
+                    line(&[[0, 20], [0, 32]]),
+                    line(&[[20, 0], [32, 0]]),
+                    line(&[[23, -4], [28, 0], [23, 4]]),
+                ]);
             } else {
-                (Ammeter, [[0, -20], [0, -32]])
-            };
-            let mut body = strokes(meter, false);
-            body.push(line(&lead));
+                body.extend([
+                    line(&[[-32, 0], [-20, 0]]),
+                    line(&[[20, 0], [32, 0]]),
+                    line(&[[0, -20], [0, -32]]),
+                    line(&[[-4, -23], [0, -28], [4, -23]]),
+                ]);
+            }
             body
         }
         Constant => control_block(kind, zero, [line(&[[-12, 0], [12, 0]])]),
@@ -643,7 +660,7 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
-        Voltmeter | Sine => {
+        DcCurrent | Voltmeter | Sine => {
             let mut strokes = vec![
                 Stroke::Circle {
                     center: [0, 0],
@@ -653,6 +670,14 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
                 line(&[[0, -32], [0, -20]]),
                 line(&[[0, 20], [0, 32]]),
             ];
+            if kind == DcCurrent {
+                strokes.extend([
+                    line(&[[0, -10], [0, 10]]),
+                    Stroke::FilledTriangle {
+                        points: [[-5, 3], [5, 3], [0, 11]],
+                    },
+                ]);
+            }
             if kind == Sine {
                 strokes.extend([
                     Stroke::Cubic {
@@ -962,6 +987,7 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         Resistor => ("resistance_ohm", "Ω", 1.0),
         Inductor => ("inductance_H", "H", 1.0),
         Capacitor => ("capacitance_F", "F", 1.0),
+        DcCurrent => ("current_A", "A", 1.0),
         Dc => ("voltage_V", "V", 1.0),
         Sine => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
         Pwm | DutyPwm | DigitalPwm => ("frequency_Hz", "Hz", 1.0),
@@ -1490,9 +1516,9 @@ pub(super) fn geometry<'a>(
         Sin => Some("sin"),
         Cos => Some("cos"),
         Atan2 => Some("atan2"),
-        Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
-        | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
+        DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+        | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
+        | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Integrator | Multiply | Sum | Sampler | Limiter | Not | And | Or | Xor | Port
         | InputPort | OutputPort | Subcircuit | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
@@ -1521,7 +1547,7 @@ pub(super) fn geometry<'a>(
             });
             meter_mark = Some(MeterMark {
                 at: at([0, -7]),
-                text: "A".into(),
+                text: if kind == CurrentSensor { "I" } else { "A" }.into(),
             });
         } else {
             meter_mark = Some(MeterMark {

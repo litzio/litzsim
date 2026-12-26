@@ -376,9 +376,10 @@ impl Equation {
             AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
                 Self::Transform(TransformOutput::new(part, pin))
             }
-            Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
-            | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => {
+            DcCurrent | Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+            | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+            | Voltmeter | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort
+            | Subcircuit => {
                 unreachable!("control library and equations use the same block types")
             }
         })
@@ -1182,6 +1183,7 @@ pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     command_read: Option<CommandRead>,
     order: Vec<usize>,
+    history_path: Vec<usize>,
     trial_states: Vec<usize>,
     between_ticks: Vec<usize>,
     next_ticks: [f64; 2],
@@ -1295,11 +1297,11 @@ impl<'a> Control<'a> {
                         extras.push((owner, name));
                     }
                 }
-                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
-                | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
-                | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                DcCurrent | Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+                | Pwm | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe
+                | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
+                | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
                 | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
                 | InputPort | OutputPort | Subcircuit => {}
             }
@@ -1410,8 +1412,8 @@ impl<'a> Control<'a> {
                     VariableResistor => Some("r"),
                     SignalVoltage | SignalCurrent => Some("in"),
                     Nmos => None,
-                    Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground
-                    | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
+                    DcCurrent | Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer
+                    | Ground | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
                     | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
                     | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                     | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
@@ -2024,6 +2026,33 @@ impl<'a> Control<'a> {
             values[index] = not(values[blocks[index].inputs[0]]);
         }
         let late_affected = vec![false; blocks.len()];
+        // Follow direct inputs only. A cut state contributes its fixed
+        // output, but its own next input is a separate history target.
+        let mut needed = vec![false; blocks.len()];
+        for (i, block) in blocks.iter().enumerate() {
+            if matches!(block.equation, Equation::TransferFunction(_))
+                || (feedback_of[i].is_some() && block.is_state())
+            {
+                needed[block.inputs[0]] = true;
+            }
+        }
+        let mut history_path = Vec::new();
+        for &i in order.iter().rev() {
+            let block = &blocks[i];
+            if needed[i]
+                && block.clock.is_none()
+                && !block.equation.breaks_feedback()
+                && (block.equation.is_combinational()
+                    || block.is_state()
+                    || matches!(block.equation, Equation::Sensor(..)))
+            {
+                history_path.push(i);
+                for &input in &block.inputs {
+                    needed[input] = true;
+                }
+            }
+        }
+        history_path.reverse();
         let mut order: Vec<_> = order
             .into_iter()
             .filter_map(|index| match feedback_of[index] {
@@ -2131,6 +2160,7 @@ impl<'a> Control<'a> {
             next_ticks: [f64::INFINITY; 2],
             command_read: None,
             order,
+            history_path,
             trial_states,
             feedback,
             values,
@@ -3008,6 +3038,70 @@ impl<'a> Control<'a> {
             None,
             sense,
         )
+    }
+
+    /// Read the settled solution without publishing any outputs. In particular,
+    /// a PI whose input did not change keeps its possibly refused candidate.
+    pub(super) fn start_interval(
+        &mut self,
+        time: f64,
+        values: &mut Vec<f64>,
+        sense: impl Fn(usize, RecordQuantity) -> f64,
+    ) -> Result<(), Error> {
+        if self.feedback.is_empty()
+            && self.history_path.is_empty()
+            && !self
+                .trial_states
+                .iter()
+                .any(|&i| matches!(self.blocks[i].equation, Equation::TransferFunction(_)))
+        {
+            return Ok(());
+        }
+        values.clone_from(&self.values);
+        for &i in &self.history_path {
+            let block = &self.blocks[i];
+            let input = |pin: usize| values[block.inputs[pin]];
+            let value = match &block.equation {
+                Equation::Sensor(q, gain, device) => sense(*device, *q) * gain,
+                Equation::Pi {
+                    kp,
+                    state,
+                    min,
+                    max,
+                    ..
+                } => {
+                    if input(0) == self.values[block.inputs[0]] {
+                        continue;
+                    }
+                    (kp * input(0) + state).clamp(*min, *max)
+                }
+                Equation::TransferFunction(space) => space.output_for(input(0)),
+                equation => {
+                    equation.combinational_value(block.id, time, input, block.inputs.len())?
+                }
+            };
+            if !value.is_finite() {
+                return Err(Error::invalid(
+                    block.id,
+                    format!("Non-finite control output at {time} s"),
+                ));
+            }
+            values[i] = value;
+        }
+        for &i in &self.trial_states {
+            let block = &mut self.blocks[i];
+            if let Equation::TransferFunction(space) = &mut block.equation {
+                let u = Some(values[block.inputs[0]]);
+                match space {
+                    TransferState::Low(s) => s.input = u,
+                    TransferState::High(s) => s.input = u,
+                }
+            }
+        }
+        for member in self.feedback.iter_mut().flatten() {
+            member.previous_input = values[self.blocks[member.index].inputs[0]];
+        }
+        Ok(())
     }
 
     pub(super) fn run_step(
