@@ -6,6 +6,61 @@ import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariab
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
+import { intervalUse } from "./parts.js";
+import { changeText } from "./run-changes.js";
+import { integrationStepText, intervalResult, settingInput, stepAction, sweepIntervals, sweepProblem } from "./rules.js";
+
+test("interval drafts retain source and use only the current core projection", async () => {
+  const key = "timeStep_s", output = "outputStep_s";
+  const text = " 1 / (100 * fsw) ";
+  const op = (key, text) => ({ op: "setSimulation", key, value: settingInput(key, text) });
+  assert.equal(settingInput(key, "100n"), 1e-7);
+  for (const name of ["stopTime_s", "outputStart_s"]) assert.ok(Number.isNaN(settingInput(name, text)));
+  const sheet = await apply(await call("new"), [
+    { op: "setVariable", name: "fsw", value: 62500 }, op(key, text), op(output, "1/(20*fsw)"),
+  ]);
+  const { document, revision, layout } = sheet;
+  assert.equal(document.simulation[key], text);
+  assert.equal(intervalResult(key, text, layout.resolvedSimulation), "계산 결과 160n s");
+  assert.equal(intervalResult(output, document.simulation[output], layout.resolvedSimulation), "계산 결과 800n s · 해석 5회마다");
+  assert.equal(intervalResult(key, 1e-7, layout.resolvedSimulation), null);
+  assert.deepEqual(layout.variables.fsw.uses.map(intervalUse).sort(), ["해석 설정 · 저장 간격", "해석 설정 · 해석 간격"]);
+  const preview = await call("preview", { document, expectedRevision: revision, ops: [op(key, "1/(200*fsw)")] });
+  assert.equal(intervalResult(key, "1/(200*fsw)", preview.resolvedSimulation), "계산 결과 80n s");
+  const field = draftField(text);
+  for (const bad of ["unknown", "0*fsw", "-1/fsw", "160ns", "1/(21*fsw)"]) {
+    field.change(bad);
+    await field.submit(async read => {
+      const reply = await send("preview", { document, expectedRevision: revision, ops: read() });
+      assert.match(reply.error.path, /^\/simulation\/(timeStep_s|outputStep_s)$/);
+      assert.equal(intervalResult(key, bad, reply.resolvedSimulation), null);
+      return { problem: reply.error };
+    }, draft => [op(key, draft)]);
+    assert.equal(await field.commits.accepted(), false);
+    assert.equal(field.view.text, bad);
+  }
+  field.change(null);
+  assert.equal(await field.commits.accepted(), true);
+  const next = await apply(sheet, [op(key, "80n")]);
+  assert.equal(stepAction(next.document.simulation[key]), "권장값 적용");
+  const restored = await call("undo", { document: next.document, previous: document, expectedAfter: next.revision, expectedBefore: revision });
+  assert.equal(restored.document.simulation[key], text);
+  assert.equal(stepAction(text), "숫자로 바꿔 적용");
+});
+
+test("interval sweep, run changes and waveform use the recorded point", () => {
+  assert.equal(sweepIntervals({ timeStep_s: 160e-9, outputStep_s: 800e-9 }), "해석 160n s · 저장 800n s");
+  assert.equal(sweepIntervals(undefined), null);
+  assert.match(sweepProblem({ path: "/simulation/outputStep_s", targetId: "outputStep_s", message: "c2: grid" }, [1, 2]), /조건 2 .*저장 간격.*정수배/);
+  assert.match(sweepProblem({ message: "fsw drives a simulation interval; commonUntil_s cannot be used" }), /재사용할 수 없/);
+  for (const [key, label] of [["timeStep_s", "해석 간격"], ["outputStep_s", "저장 간격"]]) {
+    assert.equal(changeText({ kind: "simulation", key, from: " 1 / f ", to: " 2 / f " }), label + " 1 / f → 2 / f");
+  }
+  const step = { requested_s: 160e-9, applied_s: 160e-9 };
+  assert.equal(integrationStepText(step), null);
+  assert.equal(integrationStepText(step, " 1 / f "), "요청 160 ns (1 / f) / 적용 160 ns");
+});
+
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
   const sheet = {
     document: { parts: {

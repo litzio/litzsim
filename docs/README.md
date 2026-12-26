@@ -24,6 +24,7 @@
 - [계단 응답 비교](guide/editor.md#계단-응답)
 - [화면에서 파형 보기](guide/waveform.md)
 - [CLI로 회로 편집·해석하기](guide/cli.md)
+- [CLI로 해석 간격과 모델을 바꿔 결과 비교하기](guide/compare-runs.md)
 - [제어 신호와 제어 블록](guide/control.md)
 - [단일단 OBC의 전력 전달과 전류 제어](guide/obc-single-stage.md)
 - [단일단 OBC · 기초 블록 변조](guide/obc-single-stage-primitive.md)

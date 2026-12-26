@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval, sweepWarningText } from "./rules.js";
+import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval, sweepIntervals, sweepProblem, sweepWarningText } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { numericTargets, valueParameters } from "./value-fields.js";
 import { readableRun, useRunList } from "./run-progress.jsx";
@@ -106,6 +106,7 @@ function ChannelPicker({ ui, channels, channel, change }) {
 
 // Keep the poll and the immutable result above the collapsible panel.
 export function useSweep(adapter, file, setError) {
+  const [refusal, setRefusal] = useState(null);
   const [form, setForm] = useState(initial);
   const [result, setResult] = useState(null);
   const job = useRef(null);
@@ -115,6 +116,7 @@ export function useSweep(adapter, file, setError) {
   useEffect(() => {
     const screen = { attached: false };
     session.current = screen;
+    setRefusal(null);
     setForm(initial);
     setResult(null);
     if (file) call.current("readSweep", { file }, () => session.current === screen && !screen.attached).then(reply => {
@@ -148,9 +150,18 @@ export function useSweep(adapter, file, setError) {
     const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
     const { batch, ...settings } = plan;
     const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision };
-    const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
-      expectedRevision: sheet.revision, batch: { ...batch, measures }, snapshot });
-    if (session.current === screen) attach(snapshot, batchId, { rows: [] });
+    setRefusal(null);
+    try {
+      const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
+        expectedRevision: sheet.revision, batch: { ...batch, measures }, snapshot });
+      if (session.current === screen) attach(snapshot, batchId, { rows: [] });
+      return true;
+    } catch (error) {
+      const message = sweepProblem(error, plan.values);
+      if (!message) throw error;
+      if (session.current === screen) setRefusal({ form, revision: sheet.revision, message });
+      return false;
+    }
   }
 
   function attach(snapshot, batchId, status) {
@@ -207,7 +218,7 @@ export function useSweep(adapter, file, setError) {
   function renameVariable(document, scope, rename) {
     setForm(previous => renamedSweepForm(previous, document, scope, rename));
   }
-  return { form, status, renameVariable, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
+  return { form, status, refusal, renameVariable, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
     active: !!result?.active, progress: result?.progress, job, applied };
 }
 
@@ -317,6 +328,8 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
         </div>}
       </div>
       {slope && !validSlope && <div style={muted}>측정 항목을 고르고 같은 간격의 세 조건을 선택하세요.</div>}
+      {sweep.refusal?.form === form && sweep.refusal.revision === sheet.revision &&
+        <div role="alert" style={danger}>{sweep.refusal.message}</div>}
       {error && <div style={danger}>{error}</div>}
       <div style={between}>
         <span style={{ ...muted, overflowWrap: "anywhere", maxHeight: "5em", overflow: "auto" }}>{values.join(", ")} {unit}</span>
@@ -375,7 +388,9 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           const shown = expanded === i;
           return <React.Fragment key={i}><tr aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
             style={{ cursor: "pointer", ...(picked && selectedStyle) }}>
-            <td style={cell}><ui.Button variant="ghost" size="sm" onClick={() => select(i)}>{v}</ui.Button></td>
+            <td style={cell}><ui.Button variant="ghost" size="sm" onClick={() => select(i)}>{v}</ui.Button>
+              {r?.resolvedSimulation && <div style={{ ...muted, whiteSpace: "normal" }}>{sweepIntervals(r.resolvedSimulation)}</div>}
+            </td>
             {stats.map(stat => {
               const n = r?.measures[stat];
               return <td style={cell} key={stat} title={n?.toString()}>{n == null ? "—" :
