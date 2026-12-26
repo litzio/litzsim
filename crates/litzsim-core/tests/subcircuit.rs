@@ -1944,6 +1944,11 @@ fn pwm_bound_edits_name_the_operation_even_across_imports() {
         ),
         (json!([delay, frequency]), 2, "operationFailed"),
         (json!([frequency, delay]), 2, "operationFailed"),
+        (
+            json!([set("delay", -1e-7), frequency]),
+            1,
+            "operationFailed",
+        ),
     ] {
         let error = edit(&doc, None, batch).unwrap_err();
         assert_eq!(error.operation, Some(index), "{error:?}");
@@ -1959,6 +1964,13 @@ fn pwm_bound_edits_name_the_operation_even_across_imports() {
             "Dead time must be nonnegative and shorter than half the shortest period"
         );
     }
+
+    // Keep the PI limits valid so only the PWM rejects the new minimum.
+    source["subcircuits"]["CLLC"]["parts"]["PI"]["parameters"]["min"] = json!(90000);
+    let batch = json!([import, set("fmin", 160000.0)]);
+    let error = edit(&document(&source), None, batch).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X2/PWM"));
+    assert_eq!(error.operation, Some(2), "{error:?}");
 }
 
 #[test]
