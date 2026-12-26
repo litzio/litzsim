@@ -362,6 +362,18 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
     );
     assert_eq!(result.gain_crossings.len(), 3);
     assert_eq!(result.gain_crossings[2].hz, 3000.);
+    // The same rounded plateau counts once for transfer and loop gain.
+    let near = [
+        point(10., 1., -90.),
+        point(20., -f64::EPSILON, -91.),
+        point(30., f64::EPSILON, -92.),
+        point(40., -1., -93.),
+    ];
+    for loop_gain in [false, true] {
+        let trace = response(near, loop_gain);
+        assert_eq!(trace.gain_crossings.len(), 1);
+        assert_eq!(trace.gain_crossings[0].hz, 20.);
+    }
     assert_eq!(result.phase_crossings.len(), 2);
     let hit = &result.gain_crossings[0];
     assert_eq!(hit.bracket, [10., 100.]);
@@ -408,7 +420,22 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
     assert_eq!(list.eligible[0].id, "PI");
     assert_eq!(list.eligible[0].targets.len(), 2);
     source["parts"]["PI"]["parameters"]["kp"] = json!(0.05);
-    let result = predict(&base, &read(&source), "INJ", "PI", rows).unwrap();
+    let draft = read(&source);
+    let result = predict(&base, &draft, "INJ", "PI", rows).unwrap();
+    // Isolate the gain change of the direct Kp edit, then put its predicted
+    // single sample just inside and just outside the relative tolerance.
+    let single = |db| predict(&base, &draft, "INJ", "PI", [sample(120., db, -90.)]).unwrap();
+    let change = single(0.).points[0].unwrap().gain_db;
+    let limit = 20. * (1. + 16. * f64::EPSILON).log10();
+    for sign in [-1., 1.] {
+        let hit = single(-change + sign * 0.99 * limit);
+        assert_eq!(hit.response.summary.gain_crossover, Some(120.));
+        assert_eq!(hit.response.gain_crossings[0].bracket, [120., 120.]);
+        let miss = single(-change + sign * 1.01 * limit);
+        assert!(miss.points[0].unwrap().gain_db * sign > limit);
+        assert!(miss.response.gain_crossings.is_empty());
+        assert!(miss.response.summary.phase_margin.is_none());
+    }
     assert_eq!(result.advisory, None);
     let hits = &result.response.gain_crossings;
     assert_eq!(hits.len(), 3);
@@ -1203,6 +1230,40 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
     use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
     let doc =
         Document::from_bytes(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    // 11 ohm buck, with and without neighbors on either side of the design sample.
+    let samples = [
+        sample(50., 6., -90.),
+        sample(100., 0.38600851950276294, -86.04818587485069),
+        sample(200., -6., -90.),
+    ];
+    for points in [&samples[1..], &samples[..2], &samples[..]] {
+        for margin in [
+            90_f64.next_down(),
+            90.,
+            90_f64.next_up(),
+            90.000000001,
+            90.000001,
+            99.,
+        ] {
+            let goal = Goal {
+                hz: 100.,
+                margin: Some(margin),
+            };
+            let r = request(
+                &doc,
+                &doc,
+                &doc.revision(),
+                "INJ",
+                points,
+                Some(("PI", Preview::Goal(goal))),
+            )
+            .unwrap();
+            assert_eq!(r["goalCrossing"], 1);
+            assert_eq!(r["gainCrossings"].as_array().unwrap().len(), 1);
+            assert_eq!(r["summary"]["gainCrossover_Hz"], 100.);
+            assert!((r["summary"]["phaseMargin_deg"].as_f64().unwrap() - margin).abs() < 1e-10);
+        }
+    }
     let run = |rows: &[Option<Point>], margin| {
         request(
             &doc,
