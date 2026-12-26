@@ -759,6 +759,11 @@ export function sourcePreviewRequest(document, partId) {
 function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], actual }) {
   const [first, second] = relatedIds;
   switch (reason) {
+    case "timeStepLimitExceeded": {
+      const steps = Number.isFinite(actual.steps) ? actual.steps.toExponential(3) : "1.79e308 초과";
+      return "적용 해석 간격 " + actual.applied_s + " s로 종료 시각 " + actual.stopTime_s
+        + " s까지 계산하면 필요한 스텝 수(약 " + steps + ")가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.";
+    }
     case "periodicEventLimitExceeded": {
       if (!targetId || !Number.isFinite(actual?.frequency_Hz) || !Number.isFinite(actual.stopTime_s)) return null;
       const field = path?.endsWith("/soc/frequency_Hz") ? "샘플링 주파수"

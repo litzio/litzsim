@@ -630,3 +630,46 @@ fn a_restart_ends_one_step_after_an_off_grid_step() {
         -e / 0.1
     );
 }
+
+#[test]
+fn time_step_limit_checks_the_full_grid_before_recording() {
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    let limit = 2_f64.powi(-53);
+    for (step, record, rejected) in [
+        (1e-9, false, false),
+        (limit.next_up(), false, false),
+        (limit, false, false),
+        (limit.next_down(), false, true),
+        (limit, true, false),
+        (limit.next_down(), true, true),
+        (1e-30, true, true),
+        (1e-310, false, true),
+    ] {
+        input["simulation"] = json!({"stopTime_s":1, "timeStep_s":step});
+        if record {
+            input["simulation"]["outputStart_s"] = json!(0.999);
+            input["simulation"]["outputStep_s"] = json!(step * 8.);
+        }
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let error = simulate(&doc, || true).err().unwrap();
+        if rejected {
+            assert_eq!(error.reason, Some("timeStepLimitExceeded"), "{step:e}");
+            assert_eq!(error.path.as_deref(), Some("/simulation/timeStep_s"));
+            assert_eq!(error.actual.as_ref().unwrap()["stopTime_s"], 1.0);
+            assert_eq!(error.expected, Some(json!(1_u64 << 53)));
+        } else {
+            assert_eq!(error.code, "simulationCanceled", "{step:e}");
+        }
+    }
+
+    input["variables"] = json!({"fsw": 1e300});
+    input["simulation"] = json!({"stopTime_s":0.005, "timeStep_s":"1/(100*fsw)"});
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let error = simulate(&doc, || panic!("entered time loop"))
+        .err()
+        .unwrap();
+    assert_eq!(error.reason, Some("timeStepLimitExceeded"));
+    assert_eq!(error.actual.as_ref().unwrap()["applied_s"], 1e-302);
+}
