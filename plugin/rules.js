@@ -1034,7 +1034,25 @@ function chatterNotice(run) {
   return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning", message: chatterText(parts) };
 }
 
-export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+export function startupWarningText(warning) {
+  const { partIds = [], message } = warning;
+  const code = warning.code ?? warning;
+  const targets = partIds.length ? ` 관련 소자 ${partIds.join(", ")}` : "";
+  if (code === "temporaryDrive") {
+    return `0초에 임시로 끈 구동이 첫 표본이나 제어 판정에 영향을 줄 수 있습니다. 초기 지령과 표본 시각을 확인하세요.${targets}`;
+  }
+  // The solver appends the sample diagnostic to a jump on the same parts.
+  const combined = code === "sourceStorageConflict" && message?.includes("first sample");
+  if (code === "firstSampleConflict" || combined) {
+    const jump = combined ? "저장 소자의 상태가 갑자기 바뀌어 전압이나 전류의 최댓값이 해석 간격에 따라 달라집니다. " : "";
+    return `${jump}0초의 첫 표본 값이 탐침 폭에 따라 달라집니다. 전원과 저장 소자의 초기값을 맞추세요.${targets}`;
+  }
+}
+
+export function sweepWarningText(warning) {
+  const startup = startupWarningText(warning);
+  if (startup) return startup;
+  const { code, partIds = [], basis, recommendedStep_s, message } = warning;
   if (code === "comparatorChatter") return chatterText(partIds);
   if (code === "coarseTimeStep") {
     const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
@@ -1049,7 +1067,11 @@ export function editorNotices(error, run, start) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  return [error, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
+  const startup = (run?.warnings ?? []).flatMap(w => {
+    const message = startupWarningText(w);
+    return message ? [{ id: `startup:${run.runId}:${w.code}`, severity: "warning", message }] : [];
+  });
+  return [error, ...startup, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's

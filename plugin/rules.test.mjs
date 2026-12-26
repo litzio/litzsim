@@ -1,6 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { acMessage } from "./ac-sweep.js";
+import { acMessage, pointWarnings } from "./ac-sweep.js";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -2823,4 +2823,33 @@ test("the sheet draws with the font the core measured", async () => {
   const { SCHEMATIC_FONT } = await import("./vendor/litzsim-schematic-sans/font.js");
   const font = readFileSync(path.join(import.meta.dirname, "../crates/litzsim-core/src/layout/text/litzsim-schematic-sans.woff2"));
   assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
+});
+
+test("첫 포착 경고는 스위치와 비교기 경로를 실행과 스윕에 함께 표시한다", () => {
+  const warning = { code: "temporaryDrive", partIds: ["X1/FastL", "X1/FastHcmd"] };
+  const [card] = editorNotices(null, { runId: "run", warnings: [warning] });
+  assert.equal(card.message, sweepWarningText(warning));
+  assert.match(card.message, /X1\/FastL, X1\/FastHcmd/);
+  assert.equal(card.severity, "warning");
+});
+
+test("첫 표본과 저장 상태 변화가 한 경고에 담겨도 실행과 스윕에 두 원인을 모두 표시한다", () => {
+  const jump = { code: "sourceStorageConflict", partIds: ["X1/C"],
+    message: "Storage state changed discontinuously at 0 s. The voltage or current peak depends on the time step." };
+  const combined = { ...jump, message: jump.message +
+    " At 0 s the first sample depends on the probe width. Match the initial storage state to the source." };
+  const [card] = editorNotices(null, { runId: "run", warnings: [jump, combined] });
+  assert.equal(editorNotices(null, { runId: "run", warnings: [jump] }).length, 0);
+  assert.equal(card.message, sweepWarningText(combined));
+  assert.match(card.message, /저장 소자.*해석 간격.*첫 표본.*탐침 폭.*X1\/C/);
+  assert.doesNotMatch(card.message, /Storage|first sample/);
+  assert.equal(pointWarnings({ warnings: [], solverWarnings: [combined] }), card.message);
+});
+
+test("AC 스윕은 첫 구동과 첫 표본 경고를 관련 소자와 함께 구분한다", () => {
+  const drive = { code: "temporaryDrive", partIds: ["Q1", "CMP"] };
+  const sample = { code: "firstSampleConflict", partIds: ["C1"] };
+  const text = pointWarnings({ warnings: ["weakReference"], solverWarnings: [drive, sample] });
+  assert.match(text, /기준 신호 약함 · .*임시로 끈 구동.*Q1, CMP · .*첫 표본.*탐침 폭.*C1/);
+  assert.doesNotMatch(text, /측정 경고/);
 });
