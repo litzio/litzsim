@@ -3075,13 +3075,20 @@ impl<'a> Control<'a> {
                 {
                     continue;
                 }
-                evaluate_feedback(
-                    component,
-                    &mut self.blocks,
-                    &mut self.values,
-                    time,
-                    interval,
-                )?;
+                if publishing && self.scratch.interval.is_some() {
+                    let left = self.scratch.control.as_deref().unwrap();
+                    let group = index - self.blocks.len();
+                    component.clone_from(&left.feedback[group]);
+                    publish_feedback(component, &mut self.blocks, &mut self.values, left, time)?;
+                } else {
+                    evaluate_feedback(
+                        component,
+                        &mut self.blocks,
+                        &mut self.values,
+                        time,
+                        interval,
+                    )?;
+                }
                 #[cfg(test)]
                 if evaluation == Evaluation::Accept {
                     for member in &*component {
@@ -3830,6 +3837,39 @@ fn feedback_value(
         ));
     }
     Ok(value)
+}
+
+/// Prediction and simultaneous correction are complete. Keep the cut
+/// outputs fixed while the new commands propagate in direct-path order.
+fn publish_feedback<'a>(
+    members: &mut [FeedbackBlock],
+    blocks: &mut [Block<'a>],
+    values: &mut [f64],
+    left: &Control<'a>,
+    time: f64,
+) -> Result<(), Error> {
+    for member in &*members {
+        let index = member.index;
+        let block = &mut blocks[index];
+        values[index] = if block.equation.breaks_feedback() {
+            block.take_evaluated_state(&left.blocks[index]);
+            member.corrected
+        } else if block.is_state() {
+            block.publish(left, index, values[block.inputs[0]])
+        } else {
+            feedback_value(block, values, member.previous_input, time, 0.0, false)?
+        };
+        if !values[index].is_finite() {
+            return Err(Error::invalid(
+                block.id,
+                format!("Non-finite control output at {time} s"),
+            ));
+        }
+    }
+    for member in members {
+        member.previous_input = values[blocks[member.index].inputs[0]];
+    }
+    Ok(())
 }
 
 fn evaluate_feedback(

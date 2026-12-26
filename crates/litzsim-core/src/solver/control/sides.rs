@@ -589,7 +589,7 @@ impl<'a> Sides<'a> {
         let input = block.inputs[0];
         let sides = [self.values[0][input], self.values[1][input]];
         let right = settled.values[input];
-        let used = if settled.scratch.interval.is_some() && self.component[index].is_none() {
+        let used = if settled.scratch.interval.is_some() {
             settled.scratch.control.as_ref().unwrap().values[input]
         } else {
             right

@@ -409,7 +409,7 @@ fn releasing_the_pi_limit_reveals_the_integral_saved_before_the_step() {
 }
 
 #[test]
-fn feedback_correction_and_next_prediction_use_the_step_after_sampling() {
+fn feedback_correction_precedes_the_step_and_next_prediction_uses_it() {
     let wave = run(&circuit(
         json!({
             "STEP": block("step", json!({"stepTime_s": 1, "before": 0, "after": 2})),
@@ -420,12 +420,30 @@ fn feedback_correction_and_next_prediction_use_the_step_after_sampling() {
         json!({"step": ["STEP.out", "ERR.in1"], "error": ["ERR.out", "I.in"],
                "state": ["I.out", "ERR.in2", "Z.in"]}),
     ));
-    // #1120: x' = step - x. The sample sees zero but the current
-    // correction adds (0 + 2)/8. Next, predict 1/4 + 1.75/4 = 11/16
-    // and correct to 1/4 + (1.75 + 2 - 11/16)/8 = 81/128.
+    // x' = step - x stays zero through 1 s, then predicts 1/2
+    // and corrects to (2 + 1.5)/8 = 7/16.
     assert_eq!(sides(&wave, 1.0, "Z_out"), [0.0; 2]);
-    assert_eq!(sides(&wave, 1.0, "I_out"), [0.25; 2]);
-    assert_eq!(sides(&wave, 1.25, "I_out"), [0.6328125; 2]);
+    assert_eq!(sides(&wave, 1.0, "I_out"), [0.; 2]);
+    assert_eq!(sides(&wave, 1.25, "I_out"), [0.4375; 2]);
+}
+
+#[test]
+fn feedback_direct_terms_see_the_step_without_advancing_either_integral() {
+    let wave = run(&circuit(
+        json!({
+            "STEP": block("step", json!({"stepTime_s":1,"before":0,"after":2})),
+            "ERR": sum("+-"),
+            "PI": pi(json!(9)),
+            "TF": lead(),
+            "I": block("integrator", json!({"initialValue":0,"min":"-inf","max":"inf"}))
+        }),
+        json!({"s":["STEP.out","ERR.in1"],"e":["ERR.out","PI.in"],
+               "p":["PI.out","TF.in"],"y":["TF.out","I.in"],"x":["I.out","ERR.in2"]}),
+    ));
+    // All integrals are zero. Only min(8·2, 9) and its direct gain 4 remain.
+    assert_eq!(sides(&wave, 1., "PI_out"), [0., 9.]);
+    assert_eq!(sides(&wave, 1., "TF_out"), [0., 36.]);
+    assert_eq!(sides(&wave, 1., "I_out"), [0.; 2]);
 }
 
 #[test]
