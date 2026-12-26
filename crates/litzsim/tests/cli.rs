@@ -4500,6 +4500,24 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
 }
 
 #[test]
+fn plot_accepts_decimal_recording_boundaries() {
+    let folder = TestDirectory::new("plot-boundaries");
+    let mut rc: Value = serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    rc["simulation"]["timeStep_s"] = json!(1.1e-6);
+    rc["simulation"]["outputStep_s"] = json!(1.1e-6);
+    rc["simulation"]["outputStart_s"] = json!(1.21e-5);
+    std::fs::write(folder.0.join("rc.litzsim"), rc.to_string()).unwrap();
+    folder.run(&["run", "rc.litzsim", "out.litzwave"], true);
+    let plot = ["plot", "out.litzwave", "out.svg", "--panel", "VC_V"];
+    let export = |args: &[&str], ok| folder.run(&[&plot[..], args].concat(), ok);
+    export(&["--from", "1.21e-05"], true);
+    export(&["--to", "0.005000000000000001"], true);
+    export(&["--from", "1.20e-05"], false);
+    export(&["--to", "0.00501"], false);
+    export(&["--from", "0.004", "--to", "0.003"], false);
+}
+
+#[test]
 fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let folder = TestDirectory::new("managed-buck");
     let mut buck: Value =
