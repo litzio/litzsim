@@ -826,7 +826,8 @@ mod tests {
                 json!({"error": ["K.in"], "sample": ["K.out", "P.in"]}),
                 &|k, _| {
                     if k == 0 {
-                        0.0
+                        // The simultaneous latch reads the limited initial integral.
+                        3.0
                     } else {
                         3.0 + ERROR * (KP + KI * k as f64 / RATE)
                     }
