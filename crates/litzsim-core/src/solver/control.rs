@@ -376,9 +376,10 @@ impl Equation {
             AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
                 Self::Transform(TransformOutput::new(part, pin))
             }
-            Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-            | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Voltmeter
-            | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort | Subcircuit => {
+            DcCurrent | Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+            | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+            | Voltmeter | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort
+            | Subcircuit => {
                 unreachable!("control library and equations use the same block types")
             }
         })
@@ -1295,11 +1296,11 @@ impl<'a> Control<'a> {
                         extras.push((owner, name));
                     }
                 }
-                Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor | Inductor
-                | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
-                | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
-                | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
-                | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
+                DcCurrent | Dc | SignalVoltage | SignalCurrent | Resistor | VariableResistor
+                | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
+                | Pwm | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe
+                | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
+                | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
                 | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
                 | InputPort | OutputPort | Subcircuit => {}
             }
@@ -1410,8 +1411,8 @@ impl<'a> Control<'a> {
                     VariableResistor => Some("r"),
                     SignalVoltage | SignalCurrent => Some("in"),
                     Nmos => None,
-                    Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer | Ground
-                    | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
+                    DcCurrent | Dc | Sine | Resistor | Inductor | Capacitor | IdealTransformer
+                    | Ground | Diode | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm
                     | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
                     | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                     | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta

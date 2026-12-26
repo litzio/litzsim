@@ -197,7 +197,7 @@ impl Device<'_> {
                     ratio,
                 });
             }
-            Kind::Voltmeter => return,
+            Kind::DcCurrent(_) | Kind::Voltmeter => return,
             Kind::Resistance { ohms, .. } => return emit(Relation::Conductance(port, ohms)),
             Kind::Dc(v) => Law::Dc(v),
             Kind::SignalSource { .. } => {
