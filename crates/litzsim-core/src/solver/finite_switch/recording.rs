@@ -149,9 +149,13 @@ impl<'a> Recorder<'a> {
         (self.wave, self.channels)
     }
 
+    fn started(&self, time: f64) -> bool {
+        time >= self.start || same_clock_time(time, self.start)
+    }
+
     /// Whether a row belongs to this boundary of the run.
     pub fn stores(&self, time: f64, tick: u64, on_grid: bool) -> bool {
-        time >= self.start
+        self.started(time)
             && (time == 0.0
                 || time == self.stop
                 || self
@@ -161,7 +165,7 @@ impl<'a> Recorder<'a> {
 
     /// Events between the boundaries add no row with an explicit output step.
     pub fn stores_between(&self, time: f64) -> bool {
-        self.stride.is_none() && time >= self.start
+        self.stride.is_none() && self.started(time)
     }
 
     /// Read the left side, before anything of this boundary happens. `closes`

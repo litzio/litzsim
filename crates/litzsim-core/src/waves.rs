@@ -766,6 +766,10 @@ mod tests {
         assert_eq!((before.average, before.maximum), (Some(0.0), Some(0.0)));
         let after = measure(2.0, 3.0);
         assert_eq!((after.average, after.minimum), (Some(1.0), Some(1.0)));
+        let rounded_start = measure(2.0_f64.next_down(), 3.0);
+        assert_eq!(rounded_start.minimum, Some(1.0));
+        let rounded_end = measure(1.0, 2.0_f64.next_up());
+        assert_eq!(rounded_end.maximum, Some(0.0));
         // Half a cycle of DC distinguishes both limits and must not be detrended.
         let tone = |from, to| {
             step.measure_with_frequency(&channels, from, to, Some(0.5))
@@ -2381,13 +2385,24 @@ impl<'a> Query<'a, '_> {
             return Err(invalid("Expected a positive finite frequency in Hz"));
         }
         let last = self.count - 1;
-        let (low, high) = (
-            from.min(to).max(self.row(0)?[0]),
-            from.max(to).min(self.row(last)?[0]),
-        );
         let (from_row, to_row) = (self.nearest(from)?, self.nearest(to)?);
+        // A rounded endpoint must not put the other side of a jump inside
+        // the interval. Keep the requested cursor times in the response.
+        let endpoint = |time, sample| {
+            if crate::solver::same_clock_time(time, sample) {
+                sample
+            } else {
+                time
+            }
+        };
+        let start = endpoint(from, self.row(from_row)?[0]);
+        let end = endpoint(to, self.row(to_row)?[0]);
+        let (low, high) = (
+            start.min(end).max(self.row(0)?[0]),
+            start.max(end).min(self.row(last)?[0]),
+        );
         let columns = self.columns(channels)?;
-        let full = low < high && low == from.min(to) && high == from.max(to);
+        let full = low < high && low == start.min(end) && high == start.max(end);
         let hz = frequency_hz.filter(|_| full);
         let width = high - low;
         let intervals = (low <= high)
