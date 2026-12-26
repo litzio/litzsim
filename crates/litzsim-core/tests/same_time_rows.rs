@@ -336,29 +336,18 @@ fn transfer_function_steps_by_its_direct_feedthrough() {
 
 #[test]
 fn both_sides_share_the_accepted_integral() {
-    // The accepted update reads u(1⁺) = 3 over the whole last interval. The PI
-    // integral is 1/4·(1/4 + 1/2 + 3/4) = 3/8 before it, and 9/8 after it. The
-    // trapezoidal integral is 1/2 plus h/2 times the step of 2, or 3/4. Both
-    // sides share it and differ only by kp·2 = 16 or 4·2 = 8.
+    // Closing at u(1-) = 1 gives 3/8 + 1/4 for PI and 1/2 for TF.
     let wave = run(&stepped_pis());
-    assert_eq!(sides(&wave, 1.0, "FREE_out"), [9.125, 25.125]);
-    assert_eq!(sides(&wave, 1.0, "ENTERS_out"), [9.125, 10.0]);
+    assert_eq!(sides(&wave, 1.0, "FREE_out"), [8.625, 24.625]);
+    assert_eq!(sides(&wave, 1.0, "ENTERS_out"), [8.625, 10.0]);
     assert_eq!(rows_at(&wave, 0.75), 1);
     let wave = run(&ramp_with_step(json!({"TF": lead()})));
-    assert_eq!(sides(&wave, 1.0, "TF_out"), [4.75, 12.75]);
+    assert_eq!(sides(&wave, 1.0, "TF_out"), [4.5, 12.5]);
     assert_eq!(rows_at(&wave, 0.75), 1);
 }
 
 #[test]
-fn a_later_step_changes_the_accepted_left_state_but_no_sample() {
-    // Two circuits share their past and differ only in the step at 1 s. Three
-    // choices of the state on the left side of 1 s differ here:
-    //   accepted: the integral that the update used, shared by both sides
-    //   sampled:  the left inputs on the left, the accepted value on the right
-    //   before:   the state from the left inputs, shared by both sides
-    // Only `before` keeps the past the same and the integral continuous. It is
-    // checked against the samples and is not what the solver accepts. The rows
-    // hold `accepted`, so their left state is not a causal one.
+fn a_later_step_preserves_the_left_state_and_samples() {
     let circuit = |step: f64| {
         let mut value = ramp_with_step(json!({
             "PI": pi(json!("inf")), "NINE": pi(json!(9)), "TF": lead(),
@@ -377,10 +366,9 @@ fn a_later_step_changes_the_accepted_left_state_but_no_sample() {
     // By hand: u(1⁻) = 1 and the integral from the left inputs is 5/8 for the
     // rectangle rule and 1/2 for the trapezoidal rule.
     let before = [8.625, 8.625, 4.5, 0.625];
-    let accepted = [[9.125, 25.125], [9.0, 9.0], [4.75, 12.75], [1.125, 1.125]];
-    // #1120, current rule: add 3.25/4 to 9/8, or (3 + 3.25)/8 to
-    // 3/4 for TF. The direct terms use 3.25 and NINE stays limited.
-    let following = [27.9375, 9.0, 14.53125, 1.9375];
+    let accepted = [[8.625, 24.625], [8.625, 9.0], [4.5, 12.5], [0.625; 2]];
+    // Add 3.25/4 to 5/8, or (3 + 3.25)/8 to 1/2 for TF.
+    let following = [27.4375, 9.0, 14.28125, 1.4375];
     for (i, id) in ["PI", "NINE", "TF", "I"].into_iter().enumerate() {
         let sampled = |wave: &Waveform| sides(wave, 1.0, &format!("Z{id}_out"))[1];
         assert_eq!([sampled(&flat), sampled(&stepped)], [before[i]; 2], "{id}");
@@ -389,11 +377,9 @@ fn a_later_step_changes_the_accepted_left_state_but_no_sample() {
         assert_eq!(sides(&flat, 1.0, &name), [before[i]; 2], "{id}");
         let values = sides(&stepped, 1.0, &name);
         assert_eq!(values, accepted[i], "{id}");
-        assert_ne!(values[0], sampled(&stepped), "{id}: a causal left side");
+        assert_eq!(values[0], sampled(&stepped), "{id}: a causal left side");
         if id == "I" {
-            // The sampled left side would draw a step of h·2 = 1/2 in an
-            // integral that has none.
-            assert_eq!(values[1] - before[i], 0.5);
+            assert_eq!(values[1] - before[i], 0.0);
         }
         // The next update starts again from the accepted state.
         let next = sides(&stepped, 1.25, &name);
@@ -415,12 +401,11 @@ fn releasing_the_pi_limit_reveals_the_integral_saved_before_the_step() {
     value["parts"]["Z"] = sampler(0.5, 180.0);
     value["nets"]["pi"] = json!(["PI.out", "Z.in"]);
     let wave = run(&value);
-    // #1120: the sample sees 8 + 5/8. The current update rejects
-    // 3/8 + 3/4 because the new proportional term is already 24.
+    // At 1 s, 8 + 5/8 is accepted. At 1.25 s, 24 + 5/8 + 3/4 is refused.
     assert_eq!(sides(&wave, 1.0, "Z_out"), [0.0, 8.625]);
-    assert_eq!(sides(&wave, 1.0, "PI_out"), [9.0; 2]);
-    assert_eq!(sides(&wave, 1.25, "PI_out"), [9.0, 0.375]);
-    assert_eq!(sides(&wave, 1.5, "PI_out"), [0.375; 2]);
+    assert_eq!(sides(&wave, 1.0, "PI_out"), [8.625, 9.0]);
+    assert_eq!(sides(&wave, 1.25, "PI_out"), [9.0, 0.625]);
+    assert_eq!(sides(&wave, 1.5, "PI_out"), [0.625; 2]);
 }
 
 #[test]
@@ -456,9 +441,9 @@ fn rejected_pi_candidate_is_visible_until_the_input_returns_to_zero() {
             json!({"u": ["U.out", "SUM.in1"], "end": ["END.out", "SUM.in2"],
                    "error": ["SUM.out", "PI.in"]}),
         ));
-        // At every positive step up to 1 s the candidate is at least
-        // 1 + 0.9 + 0.25. Even a small jump currently leaves it clipped.
-        assert_eq!(sides(&wave, 1.0, "PI_out"), [2.0; 2]);
+        // Refuse 1 + 0.9 + 0.25. A changed input exposes 0.9 + (1 + jump).
+        let right = if jump == 0.0 { 2.0 } else { 1.90000001 };
+        assert_near(sides(&wave, 1.0, "PI_out"), [2.0, right], 1e-12);
         assert_eq!(sides(&wave, 1.25, "PI_out")[1], 0.9);
     }
 }

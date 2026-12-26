@@ -516,6 +516,9 @@ fn roots_at_interval_start_apply_the_right_gate_without_an_extra_step() {
                 ("reset reverse", 1.0),
                 ("ramp", 1.0),
                 ("integrator", 1.0),
+                // A threshold of 200000·h delays the crossing by 2h:
+                // the integrator now starts at zero and gains 100000/s on the carrier.
+                ("offset integrator", 1.0 - 2.0 * step / PERIOD),
                 ("equal constants", 0.0),
             ] {
                 let mut value = reversed_sawtooth();
@@ -529,13 +532,14 @@ fn roots_at_interval_start_apply_the_right_gate_without_an_extra_step() {
                             json!({"type":"constant","parameters":{"value":0}});
                         value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1000,"finalValue":1}});
                     }
-                    "integrator" => {
+                    "integrator" | "offset integrator" => {
+                        if cause == "offset integrator" && start == 0.0 {
+                            continue;
+                        }
                         value["parts"]["CMD"] = json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}});
                         value["parts"]["K"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":0,"after":200000}});
                         value["nets"]["slope"] = json!(["K.out", "CMD.in"]);
-                        if start > 0.0 {
-                            // Match the accumulated value at the activation
-                            // boundary, so the positive-start case is a tie too.
+                        if cause == "offset integrator" {
                             value["parts"]["CMD"]["parameters"]["max"] = json!(2.0);
                             let tick = (start / step).round();
                             let elapsed = tick * step - (tick - 1.0) * step;
@@ -1436,12 +1440,22 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
             watch.rows().rfind(|r| r[0] == 5e-6).unwrap()[obs],
             threshold
         );
-        // OUT samples the ramp at 10 µs (1.0 > 0.25), and the step integral
-        // is 1.0 > 0.75. The finite switch divides the 12 V supply with the
-        // 2.5 Ω load.
+        // The ramp sample is 1. The step starts at 10 µs, so only
+        // 1 µs contributes to the final integral: 100000 × 1e-6 = 0.1.
         let last = watch.rows().last().unwrap();
-        assert_eq!(last[column(&watch, "C_out")], 1.0);
-        let load = 12.0 * 2.5 / (2.5 + SWITCH_ON_OHMS);
+        if !sample {
+            assert!((last[column(&watch, "OUT_out")] - 0.1).abs() < 1e-15);
+        }
+        assert_eq!(
+            last[column(&watch, "C_out")],
+            if sample { 1.0 } else { 0.0 }
+        );
+        let resistance = if sample {
+            SWITCH_ON_OHMS
+        } else {
+            SWITCH_OFF_OHMS
+        };
+        let load = 12.0 * 2.5 / (2.5 + resistance);
         let measured = last[column(&watch, "VM_V")];
         assert!((measured - load).abs() <= 1e-12 * load, "{measured} V");
         if sample {

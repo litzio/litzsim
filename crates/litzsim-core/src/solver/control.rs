@@ -1056,7 +1056,34 @@ impl Block<'_> {
         });
     }
 
-    fn take_evaluated_state(&mut self, evaluated: &Self) {
+    /// Commit the left proposal once. Only a changed direct input can
+    /// replace its output, even when the PI refused the increment.
+    fn publish(&mut self, left: &Control<'_>, index: usize, u: f64) -> f64 {
+        self.take_evaluated_state(&left.blocks[index]);
+        if u == left.values[self.inputs[0]] {
+            return left.values[index];
+        }
+        match &mut self.equation {
+            Equation::Pi {
+                state,
+                kp,
+                min,
+                max,
+                limited,
+                ..
+            } => {
+                let raw = *kp * u + *state;
+                *limited = limits::side(raw, *min, *max);
+                raw.clamp(*min, *max)
+            }
+            // Zero elapsed time updates the direct term and input history only.
+            Equation::TransferFunction(space) => space.advance(u, 0.0),
+            Equation::Integrator { .. } => left.values[index],
+            _ => unreachable!("continuous state"),
+        }
+    }
+
+    fn take_evaluated_state(&mut self, evaluated: &Block<'_>) {
         match (&mut self.equation, &evaluated.equation) {
             (
                 Equation::Pi {
@@ -2738,9 +2765,7 @@ impl<'a> Control<'a> {
                     .iter()
                     .any(|&i| self.blocks[i].equation.left_override(time).is_some()))
         {
-            // Stage 2 does not publish the proposal. Keep a left-only
-            // domain error with it. Capture and acceptance still propagate
-            // every error on their own paths.
+            // Keep errors local until this endpoint is actually published.
             Some(
                 self.left_endpoint(
                     time,
@@ -3018,6 +3043,13 @@ impl<'a> Control<'a> {
         } else {
             &self.order[..]
         };
+        let publishing = matches!(evaluation, Evaluation::Accept | Evaluation::Observe);
+        if publishing
+            && matches!(self.scratch.interval, Some(Err(_)))
+            && let Some(Err(error)) = self.scratch.interval.take()
+        {
+            return Err(*error);
+        }
         let mut advanced = false;
         for &index in order {
             if index >= self.blocks.len() {
@@ -3173,7 +3205,14 @@ impl<'a> Control<'a> {
                         .iter()
                         .all(|&i| self.values[i].to_bits() == trial.values[i].to_bits())
             });
-            let value = if let Some(trial) = reusable {
+            let value = if publishing
+                && self.scratch.interval.is_some()
+                && block.interval_input
+                && block.is_state()
+            {
+                let u = input(0);
+                block.publish(self.scratch.control.as_deref().unwrap(), index, u)
+            } else if let Some(trial) = reusable {
                 block.take_evaluated_state(&trial.blocks[index]);
                 trial.values[index]
             } else {
@@ -3306,7 +3345,8 @@ impl<'a> Control<'a> {
                     read,
                 );
                 self.scratch.control = Some(left);
-                self.scratch.interval = Some(result.map_err(Box::new));
+                result?;
+                self.scratch.interval = Some(Ok(()));
             }
             self.values[index] = value;
         }

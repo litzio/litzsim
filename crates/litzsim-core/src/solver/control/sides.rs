@@ -588,7 +588,12 @@ impl<'a> Sides<'a> {
         let block = &settled.blocks[index];
         let input = block.inputs[0];
         let sides = [self.values[0][input], self.values[1][input]];
-        let used = settled.values[input];
+        let right = settled.values[input];
+        let used = if settled.scratch.interval.is_some() && self.component[index].is_none() {
+            settled.scratch.control.as_ref().unwrap().values[input]
+        } else {
+            right
+        };
         let accepted = settled.values[index];
         let mut result = StateSides {
             values: [accepted; 2],
@@ -609,6 +614,8 @@ impl<'a> Sides<'a> {
                 result.wrapped = wrap && !(min..max).contains(&advanced);
             }
             Equation::Pi {
+                candidate,
+                rejected,
                 state: stored,
                 kp,
                 ki,
@@ -617,13 +624,15 @@ impl<'a> Sides<'a> {
                 ..
             } => {
                 let saved = self.saved(at, index);
-                // The output uses this integral even when a limit rejects it.
-                let shared = saved.integral(ki, used, h);
-                let output = |u: f64| (kp * u + shared).clamp(min, max);
-                result.values = sides.map(output);
-                result.rejected = !same(stored, shared);
-                result.reproduced =
-                    same(output(used), accepted) && (!result.rejected || same(stored, saved.state));
+                // The left output includes even a refused increment. Only
+                // a change at publication exposes the stored integral.
+                let published = if used == right { candidate } else { stored };
+                let output = |u: f64, integral: f64| (kp * u + integral).clamp(min, max);
+                result.values = [output(sides[0], candidate), output(sides[1], published)];
+                result.rejected = rejected;
+                result.reproduced = same(candidate, saved.integral(ki, used, h))
+                    && same(output(right, published), accepted)
+                    && same(stored, if rejected { saved.state } else { candidate });
             }
             Equation::TransferFunction(ref space) => {
                 result.values = sides.map(|u| space.output_for(u));
@@ -633,7 +642,7 @@ impl<'a> Sides<'a> {
                     .is_some_and(|used| same(space.output_for(used), accepted));
                 #[cfg(test)]
                 if let Some(before) = self.check.as_ref().filter(|_| at.held.is_some()) {
-                    result.reproduced &= self.replays(before, space, index, accepted);
+                    result.reproduced &= self.replays(before, space, index, used, accepted);
                 }
             }
             _ => unreachable!("continuous state"),
@@ -664,13 +673,13 @@ impl<'a> Sides<'a> {
         before: &Control<'a>,
         space: &TransferState,
         index: usize,
+        used: f64,
         accepted: f64,
     ) -> bool {
         let Equation::TransferFunction(mut replay) = before.blocks[index].equation.clone() else {
             unreachable!("transfer function")
         };
-        let used = space.input().expect("an input");
-        let output = match self.component[index] {
+        match self.component[index] {
             Some(c) => {
                 let mut members = before.feedback[c].iter();
                 let member = members.find(|member| member.index == index);
@@ -679,8 +688,10 @@ impl<'a> Sides<'a> {
             }
             None => replay.advance(used, self.interval),
         };
-        same(output, accepted)
-            && std::iter::zip(replay.state(), space.state()).all(|(&a, &b)| same(a, b))
+        same(
+            replay.output_for(space.input().expect("an input")),
+            accepted,
+        ) && std::iter::zip(replay.state(), space.state()).all(|(&a, &b)| same(a, b))
     }
 
     #[cfg(test)]
@@ -791,7 +802,7 @@ impl Equation {
 }
 
 impl Block<'_> {
-    fn is_state(&self) -> bool {
+    pub(super) fn is_state(&self) -> bool {
         matches!(
             self.equation,
             Equation::Pi { .. } | Equation::Integrator { .. } | Equation::TransferFunction(_)
