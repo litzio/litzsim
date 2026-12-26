@@ -370,7 +370,6 @@ fn aligned_sine_capacitor(phase: f64) -> (Value, f64) {
 }
 
 #[test]
-#[ignore = "#879: a capacitor directly on a voltage source starts at zero current"]
 fn sine_phase_sets_the_initial_current_of_a_direct_capacitor() {
     for method in METHODS {
         for phase in [90., 30.] {

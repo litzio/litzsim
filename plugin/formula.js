@@ -26,6 +26,15 @@ const REASONS = {
   tooDeep: () => "괄호나 함수가 너무 깊게 겹쳤습니다.",
 };
 
+function instanceProblem(problem) {
+  const message = expressionProblem(problem);
+  if (!problem.targetId?.includes("/")) return { message };
+  const paths = [...new Set([problem.targetId, ...(problem.relatedIds ?? [])].filter(id => id.includes("/")))];
+  const instances = paths.slice(0, 3);
+  const more = paths.length > 3 ? ` 외 ${paths.length - 3}곳` : "";
+  return { message: `${instances.join(", ")}${more} · ${message}`, instances };
+}
+
 /**
  * What to show for a refused variable edit, and the range to select in `source`.
  * The core can refuse the edit because of another formula. Its range then belongs to that text.
@@ -41,7 +50,7 @@ export function formulaProblem(problem, source, name) {
     const found = chain.includes(name) && next && new RegExp(`(?<!\\w)${next}(?!\\w)`).exec(source);
     return found ? { message, start: found.index, end: found.index + next.length } : { message };
   }
-  if (!own || !expression) return { message: expressionProblem(problem) };
+  if (!own || !expression) return instanceProblem(problem);
   const { start, end } = expression;
   const message = Object.hasOwn(REASONS, expression.reason)
     ? REASONS[expression.reason](source.slice(start, end)) : expressionProblem(problem);

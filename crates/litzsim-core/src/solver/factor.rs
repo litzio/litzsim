@@ -106,19 +106,17 @@ impl MatrixBuffer {
     }
 
     pub(super) fn set_gauge(&mut self, i: usize) {
+        self.clear_equation(i);
+        self.add(i, i, 1.);
+    }
+
+    pub(super) fn clear_equation(&mut self, i: usize) {
         let row = &mut self.rows[i];
         match &mut self.touched {
-            Touched::Narrow(masks) => {
-                clear_row(row, &mut masks[i]);
-                masks[i] = 1 << i;
-            }
-            Touched::Wide(masks) => {
-                clear_row(row, &mut masks[i]);
-                masks[i] = 1 << i;
-            }
+            Touched::Narrow(masks) => clear_row(row, &mut masks[i]),
+            Touched::Wide(masks) => clear_row(row, &mut masks[i]),
             Touched::Dense => row.fill(0.),
         }
-        row[i] = 1.;
     }
 
     pub(super) fn clear(&mut self) {

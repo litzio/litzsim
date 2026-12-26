@@ -117,6 +117,8 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 
 ### RC 실행과 측정
 
+첫 표본을 해석하거나 돌입 전류를 측정할 때는 [시작 시각의 전압과 전류](docs/guide/cli.md#시작-시각의-전압과-전류)를 참고하세요.
+
 ```powershell
 $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 & $cli measure $result.waveFile --channel VC_V --from 0 --to 0.005
@@ -129,6 +131,7 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 회로 위 [계단 응답](docs/guide/editor.md#계단-응답)에서 상수·계단 지령이나 저항 부하를 바꿔 보세요. AC 스윕 없이도 보상기 조정 전후의 출력 파형과 오버슈트·정착 시간을 비교하고 선택한 값을 회로에 적용할 수 있습니다.
 
 [CLI의 `tuning-map`](docs/guide/cli.md#pi-응답-지도)으로 PI를 지정하면 원본을 유지한 채 AC 스윕 한 번으로 교차 주파수와 위상 여유별 실제 스위칭 계단 응답을 비교합니다. 이중 루프 벅의 안쪽 PI는 원래 회로에서 측정한 전류 지령을 사용합니다.
+[0 dB 교차 판정](docs/guide/cli.md#ac-스윕)은 실측과 보상기 조정에 공통으로 적용하며, 스윕 양 끝과 단일 측정점에서도 반올림 범위 안의 교차를 한 번만 셉니다.
 
 [CLI의 `ac-target`](docs/guide/cli.md#ac-스윕-대상과-실행-사본)으로 PI나 신호선을 고르면 해석 전에 교란 위치와 출력·기준 채널을 확인하고 원본을 유지한 채 주입과 기록을 켠 실행 사본을 만들 수 있습니다.
 

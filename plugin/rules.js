@@ -698,6 +698,9 @@ function clockDescription(clock) {
 }
 
 export function inheritedClockText(inherited) {
+  if (inherited.state === "unresolved" && inherited.pin) {
+    return `갱신 시점을 알 수 없습니다. ${inherited.pin} 단자의 연결을 확인하세요.`;
+  }
   switch (inherited.state) {
     case "continuous": return "현재: 매 해석 스텝";
     case "inactive": return null;
@@ -735,8 +738,53 @@ export function sourcePreviewRequest(document, partId) {
 // while its ID stays listed, so an ID is reused only to update the same cause.
 
 /** The text a card shows for a core or Host failure; never empty. */
+// Edits, run failures and field errors share the core's structured diagnostics.
+function circuitProblem({ reason, path, relatedIds = [], chain = [], actual }) {
+  const [first, second] = relatedIds;
+  switch (reason) {
+    case "domain":
+      return /\/parameters\/(soc|sampleClock)\/phase_deg$/.test(path)
+        ? "위상은 0° 이상 360° 미만이어야 합니다." : null;
+    case "clockPositionOutOfRange":
+      return "주기 내 위치는 0 이상 1 이하여야 합니다.";
+    case "invalidResistance": {
+      if (!first) return null;
+      const value = Number.isFinite(actual) ? `(${actual} Ω)` : "";
+      return `${first}의 저항값${value}을 사용할 수 없습니다. 0보다 큰 유한한 저항값을 입력하세요.`;
+    }
+    case "idealVoltageLoop": {
+      if (!first) return null;
+      return second
+        ? `${relatedIds.join(", ")} 소자가 저항 없이 한 고리로 이어져 있습니다. 연결을 확인하거나 고리에 직렬 저항을 넣으세요.`
+        : `${first}의 양쪽 단자가 같은 마디에 연결되어 있습니다. 연결을 확인하거나 직렬 저항을 넣으세요.`;
+    }
+    case "multipleSignalOutputs":
+      return first && second ? `${first}, ${second} 두 출력이 같은 신호선에 연결되어 있습니다. 출력은 하나만 남기세요.` : null;
+    case "mixedTerminalDomains":
+      return first && second ? `${first}, ${second} 중 하나는 전기 단자이고 다른 하나는 신호 단자입니다. 같은 종류의 단자끼리 연결하세요.` : null;
+    case "injectionRequiresSignal":
+      return first && second ? `${first}, ${second} 사이에 전기선이 연결되어 있습니다. AC 주입에는 신호선을 연결하세요.` : null;
+    case "invalidGateDriver":
+    case "invalidGateInverterInput":
+    case "invalidGateLogicInput": {
+      if (!first || !second || (reason !== "invalidGateDriver" && !chain.length)) return null;
+      const via = chain.length ? `에서 ${chain.join(" → ")} 블록을 거쳐 온` : "의";
+      const cause = `${first} 게이트는 ${second}${via} 신호를 받을 수 없습니다.`;
+      if (reason === "invalidGateLogicInput") {
+        return `${cause} 논리 블록에는 PWM·비교기 출력, 디지털 PWM·위상천이 PWM의 게이트 출력 또는 상수를 연결하세요.`;
+      }
+      if (reason === "invalidGateInverterInput") {
+        return `${cause} NOT에는 PWM·비교기 출력 또는 디지털 PWM의 게이트 출력을 연결하세요.`;
+      }
+      return `${cause} PWM 또는 비교기 출력을 연결하세요.`;
+    }
+    default:
+      return null;
+  }
+}
+
 export function failureText(failure) {
-  const known = failure && (clockFailureText(failure) ?? structureFailureText(failure));
+  const known = failure && (circuitProblem(failure) ?? clockFailureText(failure) ?? structureFailureText(failure));
   if (known) return known;
   const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
   const code = failure?.code !== CORE_STOPPED && failure?.code;
@@ -777,9 +825,9 @@ function structureFailureText({ reason, path, targetId: id, uses = [], chain = [
   return null;
 }
 
-export function runFailureText(failure, fallback = failureText(failure)) {
+export function runFailureText(failure, fallback) {
   const id = failure.targetId;
-  if (!id) return fallback;
+  if (!id) return fallback === undefined ? failureText(failure) : fallback;
   const related = failure.relatedIds ?? [];
   switch (failure.reason) {
     case "missingReferenceGround":
@@ -805,7 +853,7 @@ export function runFailureText(failure, fallback = failureText(failure)) {
     case "disabledReferenceGround":
       return related.length > 1 ? `기준 접지가 모두 비활성입니다. ${related.join(", ")}` : `유일한 기준 접지 ${id}가 비활성입니다.`;
     default:
-      return fallback;
+      return fallback === undefined ? failureText(failure) : circuitProblem(failure) ?? fallback;
   }
 }
 
@@ -825,7 +873,7 @@ export function subcircuitFailureText(failure) {
   }
 }
 
-// The core refuses a circuit setting with its key as target and no reason.
+// Older cores and nonnumeric edits can omit the reason.
 const SETTING_PROBLEMS = {
   timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
   stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
@@ -835,13 +883,14 @@ const SETTING_PROBLEMS = {
 
 /** Why the core refused a value of the circuit settings. A part can have the same name as a setting. */
 export function settingProblem(failure) {
-  return !failure.reason && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
+  const setting = !failure.reason || ["invalidSimulationTime", "invalidOutputStart", "invalidOutputStep"].includes(failure.reason);
+  return setting && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
     ? SETTING_PROBLEMS[failure.targetId] : expressionProblem(failure);
 }
 
 export function expressionProblem(failure) {
-  const clock = clockFailureText(failure);
-  if (clock) return clock;
+  const problem = circuitProblem(failure) ?? clockFailureText(failure);
+  if (problem) return problem;
   if (failure.reason === "inputOperators") {
     return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
   }
@@ -906,12 +955,29 @@ export function chatteringParts(run) {
   return (run?.warnings ?? []).filter(warning => warning.code === "comparatorChatter").flatMap(warning => warning.partIds);
 }
 
+function warningTargets(parts) {
+  return parts.length ? `: ${parts.join(", ")}` : "";
+}
+
+function chatterText(parts) {
+  return `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다${warningTargets(parts)}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.`;
+}
+
 /** One card per run. A comparator found later replaces the card under a new ID, so it shows again. */
 function chatterNotice(run) {
   const parts = chatteringParts(run);
   if (!parts.length) return null;
-  return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning",
-    message: `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.` };
+  return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning", message: chatterText(parts) };
+}
+
+export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+  if (code === "comparatorChatter") return chatterText(partIds);
+  if (code === "coarseTimeStep") {
+    const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
+    const action = recommendedStep_s == null ? "해석 간격을 줄이세요." : `${stepLimitText(recommendedStep_s)} 이하로 줄이세요.`;
+    return `해석 간격이 ${period}에 비해 깁니다${warningTargets(partIds)}. ${action}`;
+  }
+  return [...partIds, message].join(" · ");
 }
 
 /** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */
@@ -1115,6 +1181,7 @@ export function coreCall(invoke) {
       error.sceneArea = response?.error?.sceneArea;
       error.hint = response?.error?.hint;
       error.reason = response?.error?.reason;
+      error.actual = response?.error?.actual;
       error.expected = response?.error?.expected;
       error.relatedIds = response?.error?.relatedIds;
       error.validClockTargets = response?.error?.validClockTargets;

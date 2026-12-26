@@ -261,6 +261,14 @@ fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
     })
 }
 
+// Compare linear magnitudes by ratio. Allow 16 f64 rounding steps for
+// scaling, projecting and reconstructing the compensator, then converting
+// back to dB. Only the zero-crossing test uses this tolerance.
+fn gain_offset(db: f64) -> f64 {
+    let tolerance_db = 20. * (16. * f64::EPSILON).ln_1p() / std::f64::consts::LN_10;
+    if db.abs() <= tolerance_db { 0. } else { db }
+}
+
 /// Each contiguous segment starts on the measured (-180, 180] branch.
 pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
     let mut phases = Vec::new();
@@ -276,7 +284,7 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
         let a = previous.unwrap_or(b);
         b.phase_deg += 360. * ((a.phase_deg - b.phase_deg) / 360.).round();
         phases.push(Some(b.phase_deg));
-        if let Some(mut hit) = crossing(a, b, a.gain_db, b.gain_db) {
+        if let Some(mut hit) = crossing(a, b, gain_offset(a.gain_db), gain_offset(b.gain_db)) {
             hit.gain_db = 0.;
             gain_crossings.push(hit);
         }
