@@ -104,14 +104,16 @@ impl<'a> Integration<'a> {
         }
         // Only diodes and MOSFET body diodes can produce a passive margin.
         // Their order is fixed; margin_residual still checks the current drive.
+        let junctions: Vec<_> = electrical
+            .devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| matches!(d.kind, Kind::Diode(_) | Kind::Nmos(_)).then_some(i))
+            .collect();
         let junction_search = JunctionSearch {
             start_probe,
-            junctions: electrical
-                .devices
-                .iter()
-                .enumerate()
-                .filter_map(|(i, d)| matches!(d.kind, Kind::Diode(_) | Kind::Nmos(_)).then_some(i))
-                .collect(),
+            bridge: bridge::Bridge::identify(&electrical.devices, &junctions),
+            junctions,
             candidates: Vec::new(),
         };
         let trial = updates

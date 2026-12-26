@@ -136,6 +136,14 @@ fn default_wave(method: IntegrationMethod, input: &Value) -> Waveform {
 }
 
 fn checked_wave(method: IntegrationMethod, input: &Value, coarse_source: Option<&str>) -> Waveform {
+    checked_sources_wave(method, input, coarse_source.as_slice())
+}
+
+fn checked_sources_wave(
+    method: IntegrationMethod,
+    input: &Value,
+    coarse_sources: &[&str],
+) -> Waveform {
     let mut input = input.clone();
     input["simulation"]["integrationMethod"] = json!(match method {
         BackwardEuler => "backwardEuler",
@@ -143,14 +151,14 @@ fn checked_wave(method: IntegrationMethod, input: &Value, coarse_source: Option<
     });
     let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&document, |_| false).unwrap();
-    if let Some(id) = coarse_source {
+    if !coarse_sources.is_empty() {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].code, "coarseTimeStep");
         assert_eq!(
             warnings[0].basis,
             Some(litzsim_core::solver::StepBasis::Source)
         );
-        assert_eq!(warnings[0].part_ids, [id]);
+        assert_eq!(warnings[0].part_ids, coarse_sources);
     } else {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
@@ -2305,6 +2313,91 @@ fn diode_edges(wave: &Waveform, id: &str, vf: f64) -> Vec<(f64, bool)> {
         .filter(|(a, b)| a[0] == b[0] && on(a) != on(b))
         .map(|(_, b)| (b[0], on(b)))
         .collect()
+}
+
+fn series_rectifier() -> Value {
+    let mut input = offset_rectifier(0.);
+    input["version"] = json!(35);
+    input["parts"]["V"] = input["parts"]["S"].clone();
+    input["parts"]["V"]["parameters"]["phase_deg"] = json!(90);
+    input["parts"]["R"]["parameters"]["resistance_ohm"] = json!(1);
+    input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(1.3);
+    input
+}
+
+#[test]
+fn sine_extrema_find_the_pulse_between_individual_crests() {
+    let input = series_rectifier();
+    // sin(wt) + cos(wt) = sqrt(2) cos(w(t - 125 us)).
+    let half_width = (1.3 / 2_f64.sqrt()).acos() / (TAU * 1000.);
+    for method in [BackwardEuler, Trapezoidal] {
+        let edges = diode_edges(&checked_sources_wave(method, &input, &["S", "V"]), "D", 1.3);
+        let [(on, true), (off, false)] = edges.as_slice() else {
+            panic!("{method:?}: {edges:?}")
+        };
+        close(*on, 125e-6 - half_width, 10e-9);
+        close(*off, 125e-6 + half_width, 10e-9);
+    }
+}
+
+#[test]
+fn sine_extrema_keep_the_same_pulse_with_voltage_measurements() {
+    let input = series_rectifier();
+    let expected = diode_edges(
+        &checked_sources_wave(BackwardEuler, &input, &["S", "V"]),
+        "D",
+        1.3,
+    );
+    assert_eq!(expected.len(), 2);
+    for kind in ["voltmeter", "voltageProbe", "voltageSensor"] {
+        let mut measured = input.clone();
+        let parameters = if kind == "voltageSensor" {
+            json!({"gain":1})
+        } else {
+            json!({})
+        };
+        measured["parts"]["M"] = json!({"type":kind,"parameters":parameters});
+        measured["nets"]["offset"] = json!(["V.p", "S.n", "M.p"]);
+        if kind != "voltageProbe" {
+            measured["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "M.n"]);
+        }
+        let actual = diode_edges(
+            &checked_sources_wave(BackwardEuler, &measured, &["S", "V"]),
+            "D",
+            1.3,
+        );
+        assert_eq!(actual, expected, "{kind}");
+    }
+}
+
+#[test]
+fn sine_extrema_rejected_series_probes_preserve_storage_bits() {
+    let mut input = series_rectifier();
+    input["simulation"] = json!({"timeStep_s":0.0004,"stopTime_s":0.002});
+    input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(3);
+    input["parts"]["C"] = half_wave_with_capacitor_history(0.)["parts"]["C"].clone();
+    input["parts"]["C"]["parameters"]["initialVoltage_V"] = json!(1);
+    input["nets"]["load"] = json!(["D.k", "R.p", "C.p"]);
+    input["parts"]["VM"] = json!({"type":"voltmeter","parameters":{}});
+    input["nets"]["offset"] = json!(["V.p", "S.n", "VM.p"]);
+    input["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n"]);
+    // A zero-current branch breaks the chain without loading the midpoint.
+    let mut tapped = input.clone();
+    tapped["parts"]["I"] = json!({"type":"dcCurrent","parameters":{"current_A":0}});
+    tapped["nets"]["offset"] = json!(["V.p", "S.n", "VM.p", "I.p"]);
+    tapped["nets"]["gnd"] = json!(["G.ref", "V.n", "R.n", "C.n", "VM.n", "I.n"]);
+    for method in [BackwardEuler, Trapezoidal] {
+        let bits = |circuit| {
+            let wave = checked_sources_wave(method, circuit, &["S", "V"]);
+            assert!(diode_edges(&wave, "D", 3.).is_empty());
+            let columns =
+                ["C_V", "C_A", "D_V", "D_A", "R_A", "VM_V"].map(|name| channel(&wave, name));
+            wave.rows()
+                .map(|r| (r[0].to_bits(), columns.map(|i| r[i].to_bits())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&input), bits(&tapped));
+    }
 }
 
 #[test]

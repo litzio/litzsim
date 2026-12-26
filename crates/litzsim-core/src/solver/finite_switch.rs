@@ -1,4 +1,5 @@
 //! Finite-resistance transient switching with binary64 MNA.
+mod bridge;
 mod chatter;
 mod control_update;
 mod events;
@@ -1228,6 +1229,7 @@ fn bracket_root(
 }
 
 struct JunctionSearch {
+    bridge: Option<bridge::Bridge>,
     start_probe: bool,
     junctions: Vec<usize>,
     candidates: Vec<(usize, f64, f64)>,
@@ -1336,13 +1338,26 @@ fn crossing(
                 } else {
                     None
                 };
-            at = forward_root::refine(device.id, lower, upper, limit, probe, estimate, |t| {
-                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
-                if candidates.len() > 0 {
-                    probes.push((t.to_bits(), rows.x.clone()));
-                }
-                Ok(margin_residual(device, &rows.x).expect("passive junction"))
-            })?;
+            let blocking_bridge = search
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| !bridge.has_conducting_pair(devices));
+            at = forward_root::refine(
+                device.id,
+                lower,
+                upper,
+                limit,
+                probe,
+                estimate,
+                blocking_bridge,
+                |t| {
+                    rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                    if candidates.len() > 0 {
+                        probes.push((t.to_bits(), rows.x.clone()));
+                    }
+                    Ok(margin_residual(device, &rows.x).expect("passive junction"))
+                },
+            )?;
         }
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
@@ -1367,6 +1382,19 @@ fn crossing(
                     return Err(forward_root::failure(device.id, at, m, limit));
                 }
             }
+        } else if device.conducting
+            && residual < MARGIN_FLOOR
+            && search
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.overshot(devices, &rows.x))
+        {
+            at = bridge::refine(lower.0, at, |t| {
+                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                let m = margin_residual(device, &rows.x).expect("passive junction");
+                let rejected = (MARGIN_FLOOR..0.).contains(&m) && right_margin(rows, t, i)? < 0.;
+                Ok((m, rejected))
+            })?;
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
@@ -2011,6 +2039,7 @@ mod tests {
         ];
         let mut search = JunctionSearch {
             start_probe: false,
+            bridge: None,
             junctions: if pair { vec![1, 2] } else { vec![1] },
             candidates: vec![],
         };
@@ -2095,6 +2124,7 @@ mod tests {
                 1e-6,
                 probe,
                 None,
+                false,
                 |_| unreachable!(),
             )
         };
@@ -2107,12 +2137,20 @@ mod tests {
     fn forward_voltage_search_reports_an_unresolved_crossing() {
         for end in [1_f64.next_up(), 2.] {
             let mut trials = 0;
-            let error =
-                forward_root::refine("X/D", (1., 1.), (end, -1.), 0.25, false, None, |_| {
+            let error = forward_root::refine(
+                "X/D",
+                (1., 1.),
+                (end, -1.),
+                0.25,
+                false,
+                None,
+                false,
+                |_| {
                     trials += 1;
                     Ok(1.)
-                })
-                .unwrap_err();
+                },
+            )
+            .unwrap_err();
             assert_eq!(trials, if end == 2. { 32 } else { 0 });
             assert_eq!(error.reason, Some("forwardRootResidual"));
             assert_eq!(error.target_id.as_deref(), Some("X/D"));

@@ -1,7 +1,7 @@
 import { button, start, submit } from "../ui-actions.mjs";
 
 export const feature = "소자 잘라내기·복사·붙여넣기";
-export const expected = "Ctrl+X로 자른 소자는 되돌리기 한 번에 돌아오고, 우클릭 붙여넣기는 누른 자리와 서브회로 밖·다른 회로 탭에 놓인다";
+export const expected = "Ctrl+X로 자른 소자는 되돌리기 한 번에 돌아오고, 우클릭한 자리와 서브회로 밖에 붙여넣을 수 있으며 숫자 저항값을 쓰는 소자는 다른 회로 탭에도 붙는다";
 export const files = ["plugin/editor.jsx", "plugin/rules.js", "plugin/schematic.jsx"];
 
 export async function run(page, work, log, expect) {
@@ -63,7 +63,11 @@ export async function run(page, work, log, expect) {
   await page.keyboard.press("Control+v");
   await expect(part("R1"), "바깥에 붙인 R1").toHaveCount(1);
 
-  // Cut from one circuit tab and paste into another.
+  // The new circuit has no Rload variable.
+  const resistance = circuit.getByRole("complementary", { name: "속성" }).locator('[data-parameter="resistance_ohm"]');
+  await submit(resistance, "2");
+  await expect(resistance).toHaveValue("2");
+  await canvas.focus();
   await page.keyboard.press("Control+x");
   await expect(part("R1"), "바깥에서 다시 자른 R1").toHaveCount(0);
   await button(page, "LitzSim").click();
