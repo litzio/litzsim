@@ -23,6 +23,10 @@ pub(super) enum Failure {
 #[derive(Debug)]
 pub(super) struct Solution {
     pub x: Vec<f64>,
+    // A tangent in this mode. Free loop-current and cut-voltage
+    // derivatives use the homogeneous completion, not a second derivative.
+    pub slope: Vec<f64>,
+    pub equations: System,
     pub modes: Vec<(bool, bool)>,
     pub kcl: f64,
     pub kvl: f64,
@@ -109,7 +113,10 @@ pub(super) fn solve(
         }
         seen.push(mode.clone());
         let system = System::new(&copy, size, gauges, commands)?;
-        let (solution, slope) = system.solve(mode)?;
+        let solution = system.solve(mode)?;
+        solution
+            .equations
+            .check_slope(&solution.x, &solution.slope)?;
         let mut changed = false;
         for d in &mut copy {
             let Some((sign, _)) = passive_junction(d) else {
@@ -118,9 +125,9 @@ pub(super) fn solve(
             let m = margin(d, &solution.x).unwrap();
             // At the threshold use the outgoing derivative in this mode.
             let rate = if d.conducting {
-                sign * slope[d.branch()]
+                sign * solution.slope[d.branch()]
             } else {
-                -sign * d.voltage(&slope)
+                -sign * d.voltage(&solution.slope)
             };
             // Even a positive 31 fA is still conduction. Applying the
             // derivative before zero can make the off mode immediately
