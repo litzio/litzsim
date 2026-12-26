@@ -1,70 +1,94 @@
 //! Avoid stepping through the blocking interval of a current-fed bridge.
 use super::*;
 
-// The two conducting diodes must be on opposite arms. Find the positive
-// rail by its two cathodes and check both return paths to the negative rail.
-pub(super) fn overshot(devices: &[Device], junctions: &[usize], x: &[f64]) -> bool {
-    if junctions.len() != 4
-        || !junctions
-            .iter()
-            .all(|&i| matches!(devices[i].kind, Kind::Diode(_)))
-    {
-        return false;
-    }
-    let diodes = || junctions.iter().map(|&i| &devices[i]);
-    let Some(top) =
-        diodes().find(|a| a.conducting && diodes().any(|b| !b.conducting && b.n == a.n))
-    else {
-        return false;
-    };
-    let Some(bottom) = diodes().find(|d| d.conducting && d.n != top.n) else {
-        return false;
-    };
-    let (a, b, pos, neg) = (top.p, bottom.n, top.n, bottom.p);
-    if a == b || pos == neg || [pos, neg].iter().any(|&rail| rail == a || rail == b) {
-        return false;
-    }
-    let drop = |p, n| {
-        diodes().find_map(|d| match d.kind {
-            Kind::Diode(vf) if !d.conducting && d.p == p && d.n == n => Some(vf),
-            _ => None,
-        })
-    };
-    let (Some(upper), Some(lower)) = (drop(b, pos), drop(neg, a)) else {
-        return false;
-    };
+// Each diagonal lists the upper diode followed by the return diode.
+pub(super) struct Bridge([[usize; 2]; 2]);
 
-    // Each AC node has just one external current path. At least one
-    // must impose a stored current. Ignore non-loading voltage probes.
-    let mut paths = [0, 0];
-    let mut series = false;
-    for d in devices {
-        if matches!(d.kind, Kind::Diode(_) | Kind::Voltmeter) {
-            continue;
+impl Bridge {
+    pub(super) fn identify(devices: &[Device], junctions: &[usize]) -> Option<Self> {
+        if junctions.len() != 4
+            || !junctions
+                .iter()
+                .all(|&i| matches!(devices[i].kind, Kind::Diode(_)))
+        {
+            return None;
         }
-        for (i, ac) in [a, b].into_iter().enumerate() {
-            if d.transformer().is_some_and(|(p, n, _)| p == ac || n == ac) {
-                return false;
+        let diodes = || junctions.iter().copied();
+        // The upper diodes share a cathode. The lower two must share
+        // an anode and lead back to the two distinct AC terminals.
+        let u = diodes().find(|&i| diodes().any(|j| i != j && devices[i].n == devices[j].n))?;
+        let pos = devices[u].n;
+        let v = diodes().find(|&i| i != u && devices[i].n == pos)?;
+        let (a, b) = (devices[u].p, devices[v].p);
+        let lower = |ac| diodes().find(|&i| devices[i].n == ac);
+        let (l, m) = (lower(a)?, lower(b)?);
+        let neg = devices[l].p;
+        if devices[m].p != neg
+            || a == b
+            || pos == neg
+            || [pos, neg].iter().any(|&rail| rail == a || rail == b)
+        {
+            return None;
+        }
+        let left = input_path(devices, a, [pos, neg])?;
+        let right = input_path(devices, b, [pos, neg])?;
+        (left || right).then_some(Self([[u, m], [v, l]]))
+    }
+
+    pub(super) fn overshot(&self, devices: &[Device], x: &[f64]) -> bool {
+        let [[u, m], [v, l]] = self.0;
+        let on = |i: usize| devices[i].conducting;
+        let (upper, lower, other, back) = match (on(u), on(m), on(v), on(l)) {
+            (true, true, false, false) => (u, m, v, l),
+            (false, false, true, true) => (v, l, u, m),
+            _ => return false,
+        };
+        let top = &devices[upper];
+        let neg = devices[lower].p;
+        let vf = |i: usize| passive_junction(&devices[i]).expect("bridge diode").1;
+        // With all four off, the differential input resistance is Roff.
+        // At held input current, each opposite diode sees (-I Roff - Vdc)/2.
+        let current = x[top.branch()] - (node(x, neg) - node(x, top.p)) / SWITCH_OFF_OHMS;
+        let dc = node(x, top.n) - node(x, neg);
+        -current * SWITCH_OFF_OHMS > dc + 2. * vf(other).max(vf(back))
+    }
+}
+
+// None means a missing or ambiguous path. Follow ideal series ammeters
+// only while there is exactly one way out, including at their far ends.
+fn input_path(devices: &[Device], ac: Node, rails: [Node; 2]) -> Option<bool> {
+    let mut at = ac;
+    let mut previous = None;
+    for _ in 0..devices.len() {
+        let mut path = None;
+        for (i, d) in devices.iter().enumerate() {
+            if Some(i) == previous
+                || matches!(d.kind, Kind::Voltmeter)
+                || (previous.is_none() && matches!(d.kind, Kind::Diode(_)))
+            {
+                continue;
             }
-            if d.p == ac || d.n == ac {
-                paths[i] += 1;
-                if d.storage().is_some_and(|s| s.variable == Variable::Current)
-                    && ![pos, neg].contains(&if d.p == ac { d.n } else { d.p })
-                {
-                    series = true;
+            if d.transformer().is_some_and(|(p, n, _)| p == at || n == at) {
+                return None;
+            }
+            if d.p == at || d.n == at {
+                if path.is_some() {
+                    return None;
                 }
+                path = Some((i, d));
             }
         }
+        let (i, d) = path?;
+        at = if d.p == at { d.n } else { d.p };
+        if !matches!(d.kind, Kind::Ammeter) {
+            return Some(
+                d.storage().is_some_and(|s| s.variable == Variable::Current)
+                    && !rails.contains(&at),
+            );
+        }
+        previous = Some(i);
     }
-    if !series || paths != [1, 1] {
-        return false;
-    }
-
-    // With all four off, the differential input resistance is Roff.
-    // At held input current, each opposite diode sees (-I Roff - Vdc)/2.
-    let current = x[top.branch()] - (node(x, neg) - node(x, a)) / SWITCH_OFF_OHMS;
-    let dc = node(x, pos) - node(x, neg);
-    -current * SWITCH_OFF_OHMS > dc + 2. * upper.max(lower)
+    None
 }
 
 // The original proposal already failed the instantaneous check. Keep it

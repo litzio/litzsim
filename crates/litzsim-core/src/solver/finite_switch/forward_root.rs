@@ -65,16 +65,26 @@ pub(super) fn refine(
     limit: f64,
     mut probe: bool,
     mut estimate: Option<f64>,
+    blocking_bridge: bool,
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<f64, Error> {
-    for iteration in 1..=32 {
+    // An all-off bridge can reverse in a few L/Roff time constants.
+    // Keep the ordinary search unchanged. If still unresolved, bisect
+    // for at most one binary64 significand, stopping at adjacent times.
+    const NORMAL: u32 = 32;
+    let extra = if blocking_bridge {
+        f64::MANTISSA_DIGITS
+    } else {
+        0
+    };
+    for iteration in 1..=NORMAL + extra {
         if hi.1 >= -limit {
             return Ok(hi.0);
         }
         let mid = lo.0.midpoint(hi.0);
         let mut t = if let Some(t) = estimate.take() {
             t
-        } else if probe || iteration % 4 == 0 {
+        } else if iteration > NORMAL || probe || iteration % 4 == 0 {
             mid
         } else {
             let fraction = lo.1 / (lo.1 - hi.1);
