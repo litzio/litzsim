@@ -1563,7 +1563,8 @@ fn interleaved_dcm_progress_and_waveform_survive_full_renaming() {
 #[test]
 fn trapezoidal_parallel_lc_departs_blocked() {
     for h in [0.1, 0.05, 0.025] {
-        let wave = default_wave(Trapezoidal, &parallel_lc(h));
+        // The source period is pi seconds. Only 0.1 s reaches T/50.
+        let wave = checked_wave(Trapezoidal, &parallel_lc(h), (h == 0.1).then_some("S"));
         let [i, v] = ["D_A", "D_V"].map(|c| channel(&wave, c));
         let first = wave.rows().find(|r| r[0] == h).unwrap();
         // t = 0 restarts the circuit with two backward Euler halves of
@@ -2345,11 +2346,7 @@ fn sine_extrema_find_shifted_crest_and_negative_trough() {
     for method in [Trapezoidal, BackwardEuler] {
         for step in [1e-3, 0.5e-3] {
             shifted["simulation"] = json!({"timeStep_s":step,"stopTime_s":0.02});
-            let edges = diode_edges(
-                &checked_wave(method, &shifted, (step == 1e-3).then_some("S")),
-                "D",
-                0.9995,
-            );
+            let edges = diode_edges(&checked_wave(method, &shifted, Some("S")), "D", 0.9995);
             assert!(
                 matches!(edges.as_slice(),[(a,true),(b,false)] if *a<0.005125 && *b>0.005125),
                 "{edges:?}"

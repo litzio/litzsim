@@ -1574,7 +1574,7 @@ fn source_period_warning_matches_inspection_and_background_run() {
     assert_eq!(w["code"], "coarseTimeStep");
     assert_eq!(w["basis"], "source");
     assert_eq!(w["partIds"], json!(["S"]));
-    assert_eq!(w["recommendedStep_s"], 0.0005);
+    assert_eq!(w["recommendedStep_s"], 200e-6);
     let inspect = folder.run(&["inspect", file, "--json", "--only", "stepGuidance"], true);
     let g = &inspect["stepGuidance"];
     for key in [

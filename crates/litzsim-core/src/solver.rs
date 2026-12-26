@@ -231,8 +231,11 @@ fn guidance_for_step(
 // shared ground, voltage measurement or control signal. An off NMOS can
 // conduct through its body diode just like a discrete junction.
 fn source_warning_step(devices: &[Device<'_>], step: f64) -> Option<StepGuidance> {
+    const WARN_STEPS_PER_PERIOD: f64 = 50.0;
+    const RECOMMENDED_STEPS_PER_PERIOD: f64 = 100.0;
+
     let coarse_frequency = |d: &Device<'_>| match d.kind {
-        Kind::Sine(_, f, _) if step >= 1.0 / (20.0 * f.abs()) => Some(f.abs()),
+        Kind::Sine(_, f, _) if step >= 1.0 / (WARN_STEPS_PER_PERIOD * f.abs()) => Some(f.abs()),
         _ => None,
     };
     if !devices.iter().any(|d| coarse_frequency(d).is_some()) {
@@ -275,7 +278,7 @@ fn source_warning_step(devices: &[Device<'_>], step: f64) -> Option<StepGuidance
             part_ids.push(d.id.to_owned());
         }
     }
-    let recommended_step_s = 1.0 / (40.0 * frequency_hz);
+    let recommended_step_s = 1.0 / (RECOMMENDED_STEPS_PER_PERIOD * frequency_hz);
     (recommended_step_s.is_finite() && recommended_step_s > 0.0).then_some(StepGuidance {
         basis: StepBasis::Source,
         part_ids,

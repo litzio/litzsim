@@ -106,23 +106,23 @@ fn source_period_uses_resolved_values_and_only_connected_junctions() {
     use litzsim_core::solver::{StepBasis, step_guidance, warnings};
     let mut c: Value =
         serde_json::from_str(include_str!("../../../examples/half-wave.litzsim")).unwrap();
-    c["variables"] = json!({"f": 25, "dt": 0.001});
+    c["variables"] = json!({"f": 25, "dt": 400e-6});
     c["parts"]["S"]["parameters"]["frequency_Hz"] = json!("2*f");
     c["simulation"]["timeStep_s"] = json!("dt");
-    for (h, expected) in [(0.000999999, false), (0.001, true), (0.001000001, true)] {
+    for (h, expected) in [(399.999e-6, false), (400e-6, true), (400.001e-6, true)] {
         c["variables"]["dt"] = json!(h);
         assert_eq!(!warnings(&document(&c)).is_empty(), expected);
     }
     let g = step_guidance(&document(&c)).unwrap();
     assert_eq!(g.basis, StepBasis::Source);
-    assert_eq!(g.apply_step_s, Some(0.0005));
-    c["variables"]["dt"] = json!(0.0005);
+    assert_eq!(g.apply_step_s, Some(200e-6));
+    c["variables"]["dt"] = json!(200e-6);
     assert!(warnings(&document(&c)).is_empty());
     c["variables"]["f"] = json!(50000);
-    c["variables"]["dt"] = json!(500e-9);
+    c["variables"]["dt"] = json!(200e-9);
     assert_eq!(
         step_guidance(&document(&c)).unwrap().recommended_step_s,
-        250e-9
+        100e-9
     );
     c["variables"]["dt"] = json!(0.001);
     for hz in [0.0, 1e-12] {
@@ -165,7 +165,11 @@ fn source_period_shares_one_limit_with_switching() {
     }
     c["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(20000);
     c["simulation"]["timeStep_s"] = json!(8e-6);
-    for (hz, basis) in [(7000, StepBasis::Switching), (20000, StepBasis::Source)] {
+    for (hz, basis) in [
+        (3000, StepBasis::Switching),
+        (4000, StepBasis::Switching),
+        (7000, StepBasis::Source),
+    ] {
         c["parts"]["V1"] = json!({"type":"sine","parameters":{"frequency_Hz":hz,"amplitude_V":5}});
         let w = warnings(&document(&c));
         assert_eq!(w.len(), 1);
