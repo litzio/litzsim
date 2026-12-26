@@ -160,13 +160,21 @@ pub fn recording_for(
     }
     doc.refresh_projection()?;
     if selection.is_some() {
-        crate::solver::validate_sweep_channels(
-            doc.flatten()?.numeric(),
-            &nets,
-            [Channel::part_name(id, "in")].into(),
-        )?;
+        validate_recorded_channels(&doc, id)?;
     }
     Ok((doc, limits))
+}
+
+// Check the union of recorded outputs after enabling a definition shared by
+// several instances. INJ.in is virtual and is not listed as a recorded output.
+fn validate_recorded_channels(doc: &Document, id: &str) -> Result<(), Error> {
+    let flat = doc.flatten()?;
+    let numeric = flat.numeric();
+    crate::solver::validate_sweep_channels(
+        numeric,
+        &numeric.circuit().connections(),
+        [Channel::part_name(id, "in")].into(),
+    )
 }
 
 /// Keep every solver step and switching edge, independent of the file's

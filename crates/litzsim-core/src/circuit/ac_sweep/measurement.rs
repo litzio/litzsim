@@ -1,5 +1,6 @@
 //! One set of simultaneous measurements supports both the acquisition decision
 //! and later, read-only response changes. No waveform is needed for projection.
+use super::tuning::{self, feedback};
 use super::{Limit, Point, response};
 use crate::circuit::{
     Document, phase_shift,
@@ -48,6 +49,7 @@ pub struct Analysis<'a> {
     limits: &'a [Limit],
     selection: Option<&'a Selection>,
     pair: Response,
+    feedback: Option<feedback::Site>,
     cycles: usize,
 }
 
@@ -81,8 +83,33 @@ impl<'a> Analysis<'a> {
             limits,
             selection,
             pair,
+            feedback: None,
             cycles,
         }
+    }
+
+    /// Optional observation only. Do not change the selected pair, retries or
+    /// published spectrum, even when the extra channel cannot be recorded.
+    pub fn observe_feedback(&mut self, doc: &mut Document, injection: &str) -> Option<()> {
+        if !self.pair.loop_gain && !self.selection?.responses.iter().any(|p| p.loop_gain) {
+            return None;
+        }
+        let site = tuning::candidates(doc, injection).ok()?.feedback?;
+        let channel = site.channel();
+        if !self.channels.contains(&channel) {
+            let view = crate::circuit::facts::AnalysisView::new(doc).ok()?;
+            let mut copy = doc.clone();
+            view.origins
+                .part_mut(&mut copy.0, &site.sampler)
+                .record
+                .output = true;
+            copy.refresh_projection().ok()?;
+            super::validate_recorded_channels(&copy, injection).ok()?;
+            *doc = copy;
+            self.channels.push(channel);
+        }
+        self.feedback = Some(site);
+        Some(())
     }
 
     pub fn command_trace(&self, start: f64) -> Option<CommandTrace<'_>> {
@@ -144,6 +171,17 @@ impl<'a> Analysis<'a> {
             row["sampleAt"] = json!(trace.pin);
             Some(trace.pin)
         });
+        if let Some(site) = &self.feedback {
+            let channel = site.channel();
+            row["sampledFeedback"] =
+                spectrum.feedback(site, &channel, tone.frequency_hz, tone.peak);
+            if !self
+                .selection
+                .is_some_and(|s| s.signals.contains_key(&channel))
+            {
+                spectrum.signals.remove(&channel);
+            }
+        }
         let result = spectrum.project(pair, self.selection, sampled, tone.peak, row);
         let Some(selection) = self.selection else {
             return (matches!(result, Ok(true)), result.map(|_| ()));
@@ -249,6 +287,53 @@ impl Spectrum {
             clipped,
             sparse,
         })
+    }
+
+    fn feedback(&self, site: &feedback::Site, channel: &str, hz: f64, peak: f64) -> Value {
+        let mut saved = json!(site);
+        let mut loop_row = json!({"warnings":[]});
+        let mut held = json!({"warnings":[]});
+        let mut pair = Response {
+            kind: "loopGain",
+            output: site.output.clone(),
+            reference: site.reference.clone(),
+            loop_gain: true,
+            sign: -1,
+        };
+        let valid = self.project(&pair, None, None, peak, &mut loop_row).is_ok();
+        pair.output = channel.to_owned();
+        pair.sign = 1;
+        pair.loop_gain = false;
+        let measured = self.project(&pair, None, None, peak, &mut held).is_ok();
+        let mut reason = feedback::invalid(&loop_row, hz, site.period)
+            .or_else(|| feedback::invalid(&held, hz, site.period));
+        if !valid || !measured {
+            reason = Some("missingMeasurement")
+        }
+        // Undo the zero-order hold H=exp(-jh) sin(h)/h at the injection tone.
+        if let (Some(db), Some(deg)) = (held["gain_dB"].as_f64(), held["phase_deg"].as_f64()) {
+            let h = std::f64::consts::PI * hz * site.period;
+            let mag = 10f64.powf(db / 20.) * h / h.sin();
+            let (sin, cos) = (deg.to_radians() + h).sin_cos();
+            saved["q"] = json!(Fundamental {
+                re: mag * cos,
+                im: mag * sin
+            });
+            if let Some(d) = self.difference(&pair) {
+                let scale = 10f64.powf(d.gain / 20.);
+                let (s, c) = d.phase.to_radians().sin_cos();
+                let delta = mag * (scale * c - 1.).hypot(scale * s);
+                saved["halfWindowDelta"] = json!(delta);
+                if !delta.is_finite() || !mag.is_finite() {
+                    reason = Some("nonFinite")
+                }
+            } else if reason.is_none() {
+                reason = Some("missingHalfWindow")
+            }
+        }
+        saved["valid"] = json!(reason.is_none());
+        saved["reason"] = json!(reason);
+        saved
     }
 
     fn difference(&self, pair: &Response) -> Option<Difference> {

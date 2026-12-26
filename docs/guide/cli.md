@@ -543,7 +543,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 `runDirectory`의 `case.json`에 원본 `baseRevision`, `injection`(블록, 주파수, 실제 피크, 시작 시각, 모드와 채널, 정착·측정 설정), `window`(측정 시작과 끝)가 남습니다. 한 점을 재현하려면 같은 폴더의 `circuit.litzsim`에 `ac-sweep`을 실행하고 두 끝에 같은 주파수, `--peak`에 실제 피크, `--warmup-s`에 `start_s`, `--min-settle-s`에 해당 행의 `settle_s`를 넣고 나머지 설정을 맞춥니다. 같은 점을 다시 잴 때는 실행 폴더 하나를 사용하며 최종 시도의 파형과 설정만 남습니다. [자동 정리](runs.md#실행-보관과-정리)된 점은 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시하고 `runId`와 측정값은 유지합니다. `sizeBytes`는 정리 전에 측정한 실행 폴더 크기입니다. 표와 교차는 [스윕 요약](runs.md#ac-스윕-요약)에서 다시 읽습니다.
 
-대상 선택 실행은 선택 가능한 신호를 함께 기록하므로 파형 용량이 커집니다. `--inject`로 한 쌍을 측정하면 점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
+대상 선택 실행은 선택 가능한 신호를 함께 기록하므로 파형 용량이 커집니다. `--inject`로 한 쌍을 측정하면 점별 파형에는 시간, 측정 채널과 한계 판정 채널이 남고 고정 위치 리플 보정을 지원하면 샘플러 출력도 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
 
 ### PI 응답 지도
 
@@ -611,6 +611,12 @@ $plan
 - 여유까지 주면 PI 두 값을 한 배치로 구합니다. 두 값을 같은 범위에서 독립적으로 편집할 수 있어야 합니다. 이득과 전체 배율이 따로 있는 전달함수에는 주파수만 줍니다. `K*Gc*Gf`의 독립적인 숫자 변수 K처럼 전체에 곱하는 값만 바꿉니다. `Gc*Gf`에 배율이 없으면 직접 값을 정하세요.
 - 직접 입력은 목표 옵션 대신 `--ops ops.json`으로 보냅니다. 예를 들어 `[{"op":"setParameter","id":"PI","key":"kp","value":0.05}]` 또는 s-수식 벅의 `[{"op":"setVariable","name":"wc","value":"2*pi*5k"}]`입니다. 정의 안의 대상이면 `--in 정의명`을 붙입니다. 다른 소자의 실행값도 바뀌면 `error.relatedIds`를 확인하고 변경 후 다시 측정하세요.
 - `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. 목표 위상 여유에서 최소 위상 여유를 뺀 값이 0.1°를 넘을 때만 `belowTargetPhaseMargin` 경고를 표시합니다. `lowGainMargin`은 최소 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
+
+고정 위치를 매 PWM 주기에 한 번 읽는 단일 PI 루프의 [표본 리플 기록](runs.md#고정-위치의-표본-리플-기록)이 있으면 직접 입력(`--ops`)에만 보정을 적용합니다. `predictionMethod`가 `sampledFeedback`이면 측정 이득 M, 새 PI와 기존 PI의 응답 비 r에 대해 D = r + (1−r)Q를 계산하고 M r / D를 예상합니다. `responseRatio`는 기존 M r 방식입니다. 목표 계산, 옛 결과, PWM 켜짐·꺼짐 가운데 표본과 지원하지 않는 경로는 기존 방식을 사용합니다. `advisoryMessage`에서 두 방식의 차이를 확인하세요.
+
+- D 크기가 0.20 미만이면 분모로 나눌 때 오차가 5배 넘게 커질 수 있어 보류합니다. 1−r의 크기에 `halfWindowDelta`를 곱하고 D 크기로 나눈 값이 0.03을 넘으면 보류합니다. 분모의 상대 오차에 약 0.26 dB·1.75°를 배정한 추정 기준입니다.
+- 포화, 미정착, 약한 신호, 성긴 기록, 표본 주파수의 절반 이상, 측정 실패, 유효하지 않은 수치나 반창 자료 누락도 보류합니다. 보류된 점은 `rows[].error.code`에 사유가 표시되며 그 점을 건너 교차를 잇지 않습니다.
+- `incompleteFeedback` 경고와 `summary.incomplete: true`가 있으면 표시한 여유는 계산된 구간에서만 고른 값입니다. 전체 최소 여유는 확정할 수 없습니다. 기동·정착 시간과 측정 주기 수를 조정하고 다시 측정하세요.
 
 후보 응답의 `measuredWarning`은 측정한 최소 이득 여유가 6 dB 미만일 때의 안내입니다. 전체 예상 응답의 `draftTargets`는 입력 후의 원식과 계산값, `draftRevision`은 해당 편집을 반영한 문서 리비전입니다. `warningMessages`는 `warnings` 순서에 맞춘 안내 문장입니다.
 

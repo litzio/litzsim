@@ -1,15 +1,16 @@
 //! Stateless estimates for one series compensator in a measured loop.
 //! The caller matches the sweep's simulationRevision to the original Document
 //! and supplies that same document and its measured rows for every preview.
+pub(super) mod feedback;
 mod goal;
 mod grid;
 pub use grid::map_grid;
 mod request;
 pub use goal::Goal;
 pub(in crate::circuit) use goal::pi_targets;
-pub use request::{Preview, SavedTarget, request, request_with_target};
+pub use request::{Preview, SavedTarget, request, request_from_rows, request_with_target};
 
-use super::{Point, Response, response};
+use super::{Channel, Point, Response, response};
 use crate::circuit::PartKind;
 pub use crate::circuit::facts::Target;
 use crate::circuit::facts::{
@@ -110,6 +111,7 @@ pub struct Candidate {
 
 #[derive(Debug, Default)]
 pub struct Candidates {
+    pub(super) feedback: Option<feedback::Site>,
     pub eligible: Vec<Candidate>,
     pub excluded: BTreeMap<String, &'static str>,
     /// Loop-wide advice. With `sampledRipple`, ripple can shift the predicted
@@ -130,6 +132,10 @@ struct Paths<'a> {
     periods: BTreeMap<&'a str, f64>,
     sampling: LoopSampling,
     advisory: Option<&'static str>,
+}
+
+fn clock_matches(a: f64, b: f64) -> bool {
+    crate::solver::same_clock_time(a, b)
 }
 
 pub(in crate::circuit) fn is_compensator(kind: PartKind) -> bool {
@@ -300,7 +306,7 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
             }
             (PartKind::Pi, Some(&h)) => {
                 let clocked = |node: &str| paths.periods.contains_key(node);
-                let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
+                let slower = |period| period > h && !clock_matches(period, h);
                 if first_signals(&paths.links.upstream, id, clocked)
                     .into_iter()
                     .any(|node| {
@@ -386,6 +392,7 @@ pub(in crate::circuit) fn candidates_for(
     let paths = dependencies(network, &sweep, injection)?;
     let mut result = Candidates {
         advisory: paths.advisory,
+        feedback: feedback::Site::find(&paths, injection),
         ..Candidates::default()
     };
     for (id, part) in &numeric.0.parts {
@@ -436,12 +443,20 @@ pub struct Prediction {
     pub advisory: Option<&'static str>,
 }
 
-fn estimate(old: &Compensator, new: &Compensator, mut p: Point) -> Result<Point, &'static str> {
+fn estimate(
+    old: &Compensator,
+    new: &Compensator,
+    mut p: Point,
+    feedback: Option<(&feedback::Site, &serde_json::Value)>,
+) -> Result<Point, &'static str> {
     let before = old.at(p.hz).ok_or("nonFinite")?;
     let after = new.at(p.hz).ok_or("nonFinite")?;
     let ratio = FrequencyRatio::new(before, after);
     p.gain_db += ratio.gain_db.ok_or(ratio.status)?;
     p.phase_deg += ratio.phase_deg.ok_or(ratio.status)?;
+    if let Some((site, row)) = feedback {
+        site.correct(row, &mut p, &ratio)?;
+    }
     p.phase_deg -= 360. * ((p.phase_deg - 180.) / 360.).ceil();
     if p.gain_db.is_finite() && p.phase_deg.is_finite() {
         Ok(p)
@@ -481,7 +496,7 @@ pub fn predict(
         new.numeric(),
         Some(injection),
         id,
-        points,
+        (points, None),
     )
 }
 
@@ -492,7 +507,10 @@ fn predict_change(
     draft: &Document,
     injection: Option<&str>,
     id: &str,
-    points: impl IntoIterator<Item = Option<Point>>,
+    (points, feedback): (
+        impl IntoIterator<Item = Option<Point>>,
+        Option<(&feedback::Site, &[serde_json::Value])>,
+    ),
 ) -> Result<Prediction, Error> {
     let b = draft.simulation_inputs();
     let part = check_change(a, &b, id)?;
@@ -512,7 +530,15 @@ fn predict_change(
     let after = Compensator::read(id, part, period)?;
     let points: Vec<_> = points
         .into_iter()
-        .map(|p| estimate(before, &after, p.ok_or("missingMeasurement")?))
+        .enumerate()
+        .map(|(i, p)| {
+            estimate(
+                before,
+                &after,
+                p.ok_or("missingMeasurement")?,
+                feedback.map(|(site, rows)| (site, &rows[i])),
+            )
+        })
         .collect();
     let response = response(points.iter().map(|p| p.as_ref().ok().copied()), true);
     Ok(Prediction {
