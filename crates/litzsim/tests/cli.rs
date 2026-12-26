@@ -3533,6 +3533,38 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 }
 
 #[test]
+fn wrap_with_equal_limits_names_the_failed_operation() {
+    let folder = TestDirectory::new("wrap-limits");
+    let source = json!({
+        "version":34, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04},
+        "layout":{}, "nets":{}, "parts":{"I":{"type":"integrator",
+            "parameters":{"initialValue":0,"min":0,"max":0}}}
+    });
+    std::fs::write(folder.0.join("case.litzsim"), source.to_string()).unwrap();
+    let revision = folder.run(
+        &["inspect", "case.litzsim", "--json", "--only", "revision"],
+        true,
+    );
+    let ops = json!([{"op":"setParameter","id":"I","key":"limitMode","value":"wrap"}]);
+    std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+    let response = folder.run(
+        &[
+            "apply",
+            "case.litzsim",
+            "--expect",
+            revision["revision"].as_str().unwrap(),
+            "--ops",
+            "ops.json",
+        ],
+        false,
+    );
+    let error = &response["error"];
+    assert_eq!(error["reason"], "domain");
+    assert_eq!(error["path"], "/parts/I/parameters/min");
+    assert_eq!(error["operation"], 1);
+}
+
+#[test]
 fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
