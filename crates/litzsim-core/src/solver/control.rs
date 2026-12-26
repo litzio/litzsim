@@ -1,5 +1,6 @@
 pub(super) mod injection;
 pub(super) mod sides;
+mod startup;
 use super::digital_pwm;
 use super::limits::{self, LimitedQuantity, Side};
 use super::phase_shift_pwm;
@@ -897,7 +898,6 @@ fn verify_advance(id: &str, clock: &LocalClock, time: f64) -> Result<(), Error> 
 
 #[derive(Clone, Copy, PartialEq)]
 enum Evaluation {
-    Prepare,
     Finish,
     Accept,
     Observe,
@@ -2610,23 +2610,20 @@ impl<'a> Control<'a> {
         grid_end: f64,
         clocks: &[super::Clock<'_>],
     ) -> Result<(), Error> {
-        let mut probe = |control: &Self, output, start| {
-            control.right_comparator_level(output, start, grid_end, clocks, |time| {
-                control.probe_comparator(output, start, time, true, &mut |_, _| {
-                    unreachable!("sensor-independent block")
-                })
-            })
-        };
-        self.evaluate(
-            0.0,
-            0.0,
-            Evaluation::Prepare,
-            clocks,
-            &[],
-            Some(&mut probe),
-            None,
-            |_, _| unreachable!("sensor-independent block"),
-        )
+        // The compiler orders each feedback component with its state
+        // inputs cut. No prediction, correction or clock advance at t=0.
+        for position in 0..self.order.len() {
+            let entry = self.order[position];
+            if entry < self.blocks.len() {
+                self.prepare_output(entry, grid_end, clocks)?;
+            } else {
+                let group = entry - self.blocks.len();
+                for j in 0..self.feedback[group].len() {
+                    self.prepare_output(self.feedback[group][j].index, grid_end, clocks)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn finish_initial(
@@ -2778,8 +2775,6 @@ impl<'a> Control<'a> {
                 let first = component[0].index;
                 let deferred = self.blocks[first].deferred;
                 if evaluation == Evaluation::Late
-                    || evaluation == Evaluation::Prepare && deferred
-                    || evaluation == Evaluation::Finish && !deferred
                     || trial
                         && !(if sample {
                             self.blocks[first].sample_input
@@ -2824,8 +2819,7 @@ impl<'a> Control<'a> {
                     Evaluation::RightProbe { preparing, .. } => {
                         !block.trial_input || preparing && block.deferred
                     }
-                    Evaluation::Prepare => block.deferred,
-                    Evaluation::Finish => !block.deferred,
+                    Evaluation::Finish => false,
                     Evaluation::Observe => {
                         self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                     }

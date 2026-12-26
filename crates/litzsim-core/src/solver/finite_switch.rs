@@ -1406,6 +1406,7 @@ struct Electrical<'a> {
     x: Vec<f64>,
     restart_until: Vec<f64>,
     source_warning: Option<Warning>,
+    startup_warnings: Vec<Warning>,
 }
 
 impl<'a> Electrical<'a> {
@@ -1478,6 +1479,7 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
         ..
     } = state;
     let mut warnings = source_paths(&electrical.devices, integration.applied_s);
+    warnings.extend(electrical.startup_warnings);
     warnings.extend(electrical.source_warning);
     warnings.extend(coarse_step);
     warnings.extend(controls.division_warnings);
@@ -1571,6 +1573,7 @@ fn initial<'a>(
             x: vec![0.; size],
             restart_until: vec![],
             source_warning: None,
+            startup_warnings: Vec::new(),
         },
         controls: ControlState {
             graph: control,

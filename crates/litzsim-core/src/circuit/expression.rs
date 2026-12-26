@@ -838,6 +838,42 @@ pub(crate) struct ScalarEvaluator {
 }
 
 impl ScalarEvaluator {
+    /// Propagate unknown sensor operands at t=0. Only exact multiplication
+    /// by zero removes a dependency. Domain failures wait for actual capture.
+    pub(crate) fn initial_value(&self, input: impl Fn(usize) -> Option<f64>) -> Option<f64> {
+        let mut values = vec![0.; self.program.scratch_len];
+        let mut known = vec![false; values.len()];
+        for &(dst, ref op) in &self.program.instructions {
+            let count = match *op {
+                Instruction::Read(ScalarSlot::Input(pin)) => {
+                    let value = input(pin);
+                    known[dst] = value.is_some();
+                    values[dst] = value.unwrap_or_default();
+                    continue;
+                }
+                Instruction::Call(_, n) => n,
+                Instruction::Binary(_) => 2,
+                Instruction::Negate => 1,
+                _ => 0,
+            };
+            let args = dst..dst + count;
+            if matches!(op, Instruction::Binary(b'/')) && known[dst + 1] && values[dst + 1] == 0. {
+                return None;
+            }
+            if known[args.clone()].iter().all(|v| *v) {
+                values[dst] = op
+                    .evaluate(&values[dst..], 0., &|_| unreachable!())
+                    .ok()??;
+                known[dst] = true;
+            } else {
+                known[dst] = matches!(op, Instruction::Binary(b'*'))
+                    && args.into_iter().any(|i| known[i] && values[i] == 0.);
+                values[dst] = 0.;
+            }
+        }
+        known[0].then_some(values[0])
+    }
+
     pub(crate) fn new(program: std::sync::Arc<ScalarProgram>) -> Self {
         let scratch = if program.scratch_len <= INLINE_SCALAR_SLOTS {
             Vec::new()
