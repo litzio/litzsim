@@ -29,6 +29,7 @@ struct SharedStream {
     write_cycles: AtomicU64,
     written_time: Mutex<Option<f64>>,
     notices: Mutex<Vec<serde_json::Value>>,
+    kept: Mutex<Vec<String>>,
     error: Mutex<Option<io::Error>>,
 }
 
@@ -55,6 +56,12 @@ impl StreamHandle {
         std::mem::take(&mut *self.shared.notices.lock().expect("stream lock"))
     }
 
+    /// The names of [`Waveform::kept_channels`] so far, in the order in which each
+    /// kept its first value.
+    pub fn kept_channels(&self) -> Vec<String> {
+        self.shared.kept.lock().expect("stream lock").clone()
+    }
+
     /// True if an I/O error occurred while streaming rows to disk.
     pub fn has_error(&self) -> bool {
         self.shared.has_error.load(Ordering::Acquire)
@@ -77,8 +84,8 @@ thread_local! {
     static PENDING_STREAM: RefCell<Option<PendingStream>> = const { RefCell::new(None) };
 }
 
-/// Restrict the next waveform on this thread, including always-on meters,
-/// injection probes and individual outputs of multi-output blocks.
+/// Restrict the next simulation on this thread to the named channels, including
+/// always-on meters, injection probes and individual outputs of multi-output blocks.
 pub fn record_only<T>(names: &[String], body: impl FnOnce() -> T) -> T {
     struct Reset(Option<Vec<String>>);
     impl Drop for Reset {
@@ -88,6 +95,11 @@ pub fn record_only<T>(names: &[String], body: impl FnOnce() -> T) -> T {
     }
     let _reset = Reset(SELECTED.with(|slot| slot.borrow_mut().replace(names.to_vec())));
     body()
+}
+
+/// The names of an enclosing [`record_only`], for the one run that reads them.
+pub(crate) fn take_selection() -> Option<Vec<String>> {
+    SELECTED.with(|slot| slot.borrow_mut().take())
 }
 
 /// Scope a streaming waveform target for the simulation created inside `body`.
@@ -126,6 +138,7 @@ fn stream_to<T>(
         write_cycles: AtomicU64::new(0),
         written_time: Mutex::new(None),
         notices: Mutex::new(Vec::new()),
+        kept: Mutex::new(Vec::new()),
         error: Mutex::new(None),
     });
     let previous = PENDING_STREAM.with(|slot| {
@@ -219,14 +232,16 @@ impl std::error::Error for UnknownChannel {}
 
 #[derive(Debug)]
 pub struct Waveform {
-    selected: Option<Vec<bool>>,
     channels: Vec<Channel>,
     samples: Vec<f64>,
     flushed_rows: usize,
     stream: Option<Box<WaveStream>>,
     // Only file readers cache summaries. The solver's in-memory writer can
-    // replace its last row as successive events arrive at the same time.
+    // replace its last rows as successive events arrive at the same time.
     summaries: Option<Mutex<Vec<Option<ChannelSummary>>>>,
+    /// Columns that keep former values. `None` if read from a file, which does
+    /// not say so.
+    kept: Option<Vec<bool>>,
 }
 
 impl Waveform {
@@ -249,21 +264,10 @@ impl Waveform {
                 })
             });
         let mut channels = vec![time];
-        let names = SELECTED.with(|slot| slot.borrow_mut().take());
-        let mut selected = names.as_ref().map(|_| Vec::new());
-        for channel in signals {
-            if let (Some(names), Some(mask)) = (&names, &mut selected) {
-                let keep = names.contains(&channel.name);
-                mask.push(keep);
-                if !keep {
-                    continue;
-                }
-            }
-            channels.push(channel);
-        }
+        channels.extend(signals);
         Self {
+            kept: Some(vec![false; channels.len()]),
             channels,
-            selected,
             samples: Vec::new(),
             flushed_rows: 0,
             stream,
@@ -307,6 +311,9 @@ impl Waveform {
             wave.flushed_rows = self.flushed_rows;
         }
         wave.samples.clone_from(&self.samples);
+        for (column, _) in self.kept.iter().flatten().enumerate().filter(|(_, k)| **k) {
+            wave.keep_former(column);
+        }
         Ok(wave)
     }
 
@@ -344,30 +351,74 @@ impl Waveform {
             .reserve(rows.saturating_mul(self.channels.len()).min(max_values));
     }
 
-    pub(crate) fn push(&mut self, time: f64, signals: impl Iterator<Item = f64>) -> bool {
-        let width = self.channels.len();
+    pub(crate) fn push(&mut self, time: f64, row: impl Iterator<Item = f64>) -> bool {
+        self.append(time, row) && self.flush_when_due()
+    }
+
+    /// Store the left and right rows of one time, or neither of them.
+    pub(crate) fn push_pair(
+        &mut self,
+        time: f64,
+        left: impl Iterator<Item = f64>,
+        right: impl Iterator<Item = f64>,
+    ) -> bool {
         let start = self.samples.len();
-        self.samples.reserve(width);
-        self.samples.push(time);
-        for (index, value) in signals.enumerate() {
-            if !value.is_finite() {
-                self.samples.truncate(start);
-                return false;
-            }
-            if self.selected.as_ref().is_none_or(|mask| mask[index]) {
-                self.samples.push(value);
-            }
+        if !self.append(time, left) {
+            return false;
         }
-        debug_assert_eq!(self.samples.len() - start, width);
-        // A grid sample and successive events can share one displayed time.
-        // Keep the first left limit and replace the right limit as events arrive.
-        if let Some(pair_start) = start.checked_sub(2 * width)
-            && self.samples[pair_start + width] == time
-            && self.samples[pair_start] == time
-        {
-            self.samples.copy_within(start.., pair_start + width);
+        if !self.append(time, right) {
+            self.samples.truncate(start);
+            return false;
+        }
+        self.flush_when_due()
+    }
+
+    fn append(&mut self, time: f64, row: impl Iterator<Item = f64>) -> bool {
+        let start = self.samples.len();
+        self.samples.reserve(self.channels.len());
+        self.samples.push(time);
+        self.samples.extend(row);
+        debug_assert_eq!(self.samples.len() - start, self.channels.len());
+        let finite = self.samples[start..].iter().all(|value| value.is_finite());
+        if !finite {
             self.samples.truncate(start);
         }
+        finite
+    }
+
+    /// Take back the rows of the last time, which are never written to a file.
+    pub(crate) fn withdraw(&mut self, time: f64) {
+        while self.last_time() == Some(time) {
+            let rows = self.samples.len() / self.channels.len();
+            self.samples.truncate((rows - 1) * self.channels.len());
+        }
+    }
+
+    /// Note that `column` keeps a former value at some stored time.
+    pub(crate) fn keep_former(&mut self, column: usize) {
+        let kept = self.kept.as_mut().expect("a waveform of the solver");
+        if !std::mem::replace(&mut kept[column], true)
+            && let Some(stream) = &self.stream
+        {
+            let mut names = stream.shared.kept.lock().expect("stream lock");
+            names.push(self.channels[column].name.clone());
+        }
+    }
+
+    /// The channels that follow the former recording rule at some stored time,
+    /// because the solver does not locate every jump behind them. `None` if this
+    /// is unknown, as for a waveform read from a file.
+    pub fn kept_channels(&self) -> Option<Vec<&str>> {
+        let kept = self.kept.as_ref()?;
+        let channels = std::iter::zip(&self.channels, kept);
+        Some(
+            channels
+                .filter_map(|(channel, &kept)| kept.then_some(&channel.name[..]))
+                .collect(),
+        )
+    }
+
+    fn flush_when_due(&mut self) -> bool {
         if let Some(stream) = &mut self.stream
             && (self.samples.len() >= FILE_BATCH_BYTES / size_of::<f64>()
                 || stream.shared.flush_requested.load(Ordering::Relaxed))
@@ -383,7 +434,8 @@ impl Waveform {
         let width = self.channels.len();
         let total_rows = self.samples.len() / width;
         // Only flush timestamps strictly earlier than the current last row so that
-        // neither a replaced right-limit row nor a half discontinuity pair is ever exposed.
+        // neither a row that a later event of its time replaces nor a half
+        // discontinuity pair is ever exposed.
         let safe_rows = if total_rows == 0 {
             0
         } else {
@@ -687,9 +739,13 @@ mod tests {
         ];
         for (t, v) in samples {
             if t == 2.0 && v == 1.0 {
+                // A later event of the same time replaces both rows.
                 step.push(t, [3.0].into_iter());
+                step.withdraw(t);
+                assert!(step.push_pair(t, [0.0].into_iter(), [v].into_iter()));
+            } else {
+                step.push(t, [v].into_iter());
             }
-            step.push(t, [v].into_iter());
         }
         assert_eq!(
             step.rows().map(|row| (row[0], row[1])).collect::<Vec<_>>(),
@@ -767,7 +823,7 @@ mod tests {
         let triple = Waveform {
             channels: step.channels().to_vec(),
             samples: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0],
-            selected: None,
+            kept: None,
             stream: None,
             flushed_rows: 0,
             summaries: None,
@@ -969,7 +1025,9 @@ mod tests {
             let (mut branch, error) = stream_staged(&path, |handle| {
                 let mut w = common.branch().unwrap();
                 assert_eq!(w.rows().len(), 2);
-                assert!(w.push((end - 1) as f64, [value].into_iter()));
+                let last = (end - 1) as f64;
+                w.withdraw(last);
+                assert!(w.push_pair(last, [last].into_iter(), [value].into_iter()));
                 handle.request_flush();
                 assert!(w.push(end as f64, [0.].into_iter()));
                 assert_eq!(handle.written_time(), Some((end - 1) as f64));
@@ -1119,7 +1177,11 @@ mod tests {
             assert!(!wave.push(2.0, [f64::NAN].into_iter()));
             assert_eq!(wave.rows().last().unwrap(), &[2.0, 99.0]);
             handle.request_flush();
-            wave.push(2.0, [5.0].into_iter());
+            wave.withdraw(2.0);
+            // A pair is stored as a whole or not at all.
+            assert!(!wave.push_pair(2.0, [2.0].into_iter(), [f64::NAN].into_iter()));
+            assert_ne!(wave.last_time(), Some(2.0));
+            assert!(wave.push_pair(2.0, [2.0].into_iter(), [5.0].into_iter()));
             assert_eq!(handle.written_time(), Some(1.0));
 
             // Advance to t=3 so both rows of t=2 become immutable and flush together.
@@ -1678,7 +1740,7 @@ pub fn read(path: &Path) -> io::Result<Waveform> {
     Ok(Waveform {
         channels,
         samples,
-        selected: None,
+        kept: None,
         stream: None,
         flushed_rows: 0,
         summaries: Some(Mutex::default()),

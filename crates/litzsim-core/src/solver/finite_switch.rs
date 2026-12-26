@@ -4,15 +4,13 @@ mod control_update;
 mod events;
 mod integration;
 mod recording;
-pub(super) mod sides;
 use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
 use integration::Integration;
 use limits::Limits;
-use recording::Recorder;
-use sides::{Observer, Reading};
+use recording::{Changes, Channels, Reading, Recorder};
 use std::collections::BTreeSet;
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
@@ -1382,6 +1380,8 @@ struct State<'a> {
     divisions: u64,
     events: Events,
     coarse_step: Option<Warning>,
+    /// `None` until the run starts to record.
+    channels: Option<Channels<'a>>,
 }
 
 #[derive(Clone)]
@@ -1391,6 +1391,17 @@ struct Electrical<'a> {
     x: Vec<f64>,
     restart_until: Vec<f64>,
     source_warning: Option<Warning>,
+}
+
+impl<'a> Electrical<'a> {
+    fn reading<'r>(&'r self, control: Option<&'r Control<'a>>, time: f64) -> Reading<'r, 'a> {
+        Reading {
+            devices: &self.devices,
+            x: &self.x,
+            control,
+            time,
+        }
+    }
 }
 
 pub struct BranchPoint<'a> {
@@ -1410,7 +1421,7 @@ impl<'a> BranchPoint<'a> {
     ) -> Result<Self, Error> {
         let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
-        let (state, wave) = advance(state, None, Some(tick), None, &mut None, &mut (), stop)?;
+        let (state, wave) = advance(state, None, Some(tick), None, &mut None, stop)?;
         let before = source_paths(&state.electrical.devices, state.integration.applied_s);
         Ok(Self {
             state: std::sync::Mutex::new(state),
@@ -1432,7 +1443,6 @@ impl<'a> BranchPoint<'a> {
             None,
             None,
             limits,
-            &mut (),
             stop,
         )?);
         for warning in self.before.iter().rev() {
@@ -1481,7 +1491,6 @@ pub(super) fn simulate<'a>(
     injection: Option<AcInjection<'_>>,
     command: Option<&mut CommandTrace<'_>>,
     limits: &mut Option<LimitReport>,
-    observer: &mut impl Observer<'a>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
     let mut state = initial(document, injection)?;
@@ -1490,7 +1499,7 @@ pub(super) fn simulate<'a>(
     {
         c.watch_command(reader, tone.block_id);
     }
-    advance(state, None, None, command, limits, observer, should_stop).map(finish)
+    advance(state, None, None, command, limits, should_stop).map(finish)
 }
 
 fn initial<'a>(
@@ -1562,20 +1571,20 @@ fn initial<'a>(
         divisions,
         events: Events::initial(),
         coarse_step,
+        channels: None,
     })
 }
 
 fn advance<'a>(
-    state: State<'a>,
+    mut state: State<'a>,
     resume: Option<(&Waveform, &BTreeMap<String, f64>)>,
     until: Option<u64>,
     command: Option<&mut CommandTrace<'_>>,
     report: &mut Option<LimitReport>,
-    observer: &mut impl Observer<'a>,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(State<'a>, Waveform), Error> {
     let (prefix, mut changes) = resume.unzip();
-    let mut recorder = Recorder::new(&state, prefix)?;
+    let mut recorder = Recorder::new(&mut state, prefix)?;
 
     let State {
         document,
@@ -1586,6 +1595,7 @@ fn advance<'a>(
         divisions,
         mut events,
         coarse_step,
+        channels: _,
     } = state;
     let step = integration.applied_s;
     let settings = &document.circuit().simulation;
@@ -1608,34 +1618,20 @@ fn advance<'a>(
         }
         let boundary = events.boundary;
         let grid = events.next_grid(&integration, divisions);
-        let limits =
-            recorder.boundary(time, events.tick, events.on_grid, boundary.updates_drives());
+        let closes = boundary.closes();
         // A restart expiry changes no output and has no row.
-        if boundary.updates_drives() {
-            let at = Reading {
-                devices: &electrical.devices,
-                x: &electrical.x,
-                control: updates.state.graph.as_ref(),
-                time,
-            };
-            observer.before(at, updates.state.control_time, boundary.closes());
+        let recorded = boundary.updates_drives();
+        let stored = recorded && recorder.stores(time, events.tick, events.on_grid);
+        if recorded {
+            let at = electrical.reading(updates.state.graph.as_ref(), time);
+            recorder.before(at, updates.state.control_time, closes, stored);
         }
-        if limits.left() {
-            recorder.push_row(
-                &electrical.devices,
-                updates.state.graph.as_ref(),
-                time,
-                &electrical.x,
-            )?;
-        }
-
-        let control_changed =
-            solver.update_control(&mut electrical, &events, grid, &mut updates)?;
+        solver.update_control(&mut electrical, &events, grid, &mut updates)?;
         let controls = &mut updates.state;
         if let Some(control) = &controls.graph {
             controls.chatter.update(control, time, step, &recorder.wave);
         }
-        let (interval, switching) = solver.right_limit(
+        let (interval, switched) = solver.right_limit(
             &mut electrical,
             &events,
             grid,
@@ -1643,22 +1639,13 @@ fn advance<'a>(
             &updates,
             changes.take(),
         )?;
-        if limits.right(switching || control_changed) {
-            recorder.push_row(
-                &electrical.devices,
-                updates.state.graph.as_ref(),
-                time,
-                &electrical.x,
-            )?;
-        }
-        if boundary.updates_drives() {
-            let at = Reading {
-                devices: &electrical.devices,
-                x: &electrical.x,
-                control: updates.state.graph.as_ref(),
-                time,
+        if recorded {
+            let at = electrical.reading(updates.state.graph.as_ref(), time);
+            let changes = Changes {
+                held: closes.then_some(&updates.held),
+                switched,
             };
-            observer.after(at, limits, switching);
+            recorder.after(at, changes, stored)?;
         }
         if events.finish_boundary(settings.stop_time_s) {
             break;
@@ -1667,20 +1654,14 @@ fn advance<'a>(
         let target = solver.prepare_interval(&mut electrical, time, &interval)?;
         let endpoint = solver.trial(&electrical, &updates, time, &interval, target)?;
         if updates.observing {
-            solver.observe_interval(
-                &electrical,
-                &mut updates,
-                time,
-                &endpoint,
-                &mut recorder,
-                observer,
-            )?;
+            solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }
         solver.accept(&mut electrical, &mut events, grid, endpoint);
     }
     if until.is_none() {
         *report = Some(updates.state.limits.report(settings.stop_time_s));
     }
+    let (wave, channels) = recorder.finish();
     Ok((
         State {
             document,
@@ -1691,8 +1672,9 @@ fn advance<'a>(
             divisions,
             events,
             coarse_step,
+            channels: Some(channels),
         },
-        recorder.wave,
+        wave,
     ))
 }
 
@@ -1887,8 +1869,7 @@ mod tests {
             },
             "layout": {}
         }"#).unwrap();
-        let (wave, warnings, _) =
-            simulate(&circuit, None, None, &mut None, &mut (), |_| false).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, None, None, &mut None, |_| false).unwrap();
         let pulses = wave
             .rows()
             .filter(|row| row[2].abs() > 1e-10)

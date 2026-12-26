@@ -111,7 +111,7 @@ impl<'a> Integration<'a> {
         events: &Events,
         grid: f64,
         updates: &mut ControlRun<'a, '_, '_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         self.dirty.fill(events.time == 0.);
         if events.boundary.closes()
             && let Some(output) = updates.update(
@@ -124,9 +124,8 @@ impl<'a> Integration<'a> {
             )?
         {
             output.mark_dirty(&self.blocks, &mut self.dirty);
-            return Ok(output.control_changed);
         }
-        Ok(false)
+        Ok(())
     }
 
     pub(super) fn right_limit(
@@ -441,8 +440,7 @@ impl<'a> Integration<'a> {
         updates: &mut ControlRun<'a, '_, '_>,
         time: f64,
         endpoint: &Endpoint,
-        recorder: &mut Recorder,
-        observer: &mut impl Observer<'a>,
+        recorder: &mut Recorder<'a>,
     ) -> Result<(), Error> {
         let controls = &mut updates.state;
         let Some(control) = &mut controls.graph else {
@@ -549,7 +547,7 @@ impl<'a> Integration<'a> {
                 endpoint_edges.append(&mut edges);
                 return Ok(());
             }
-            let limits = recorder.observer(next);
+            let stored = recorder.stores_between(next);
             let read = read_for_devices(devices, &rows.x);
             let at = Reading {
                 devices,
@@ -557,10 +555,7 @@ impl<'a> Integration<'a> {
                 control: Some(&*control),
                 time: next,
             };
-            observer.before(at, control_time, false);
-            if limits.left() {
-                recorder.push_row(devices, Some(control), next, &rows.x)?;
-            }
+            recorder.before(at, control_time, false, stored);
             let mut trial = control.clone();
             trial.take_scratch(control);
             for (clock, &physical) in clocks.iter().zip(physical) {
@@ -568,7 +563,7 @@ impl<'a> Integration<'a> {
                     trial.preserve_pwm_inputs(clock.id, next, next - control_time, &read)?;
                 }
             }
-            trial.capture(next, next - control_time, false, &read)?;
+            trial.capture(next, next - control_time, &read)?;
             let mut probe = |c: &Control<'_>, output, at| {
                 c.right_comparator_level(output, at, end, clocks, |t| {
                     probe_rows.solve(devices, Sample::step(t, time), method, Some(c))?;
@@ -597,31 +592,25 @@ impl<'a> Integration<'a> {
                 }
             }
             if latched {
-                trial.capture_after_latch(next, false, &read)?;
+                trial.capture_after_latch(next, &read)?;
             }
-            trial.settle_scheduled_logic(false);
+            trial.settle_scheduled_logic();
             // Only the event's own observer outputs carry forward, and the row
             // shows those. Other controls stay at their accepted values, so a
             // continuous signal does not step back at the next boundary.
             control.take_scratch(&mut trial);
-            let held = limits
-                .left()
-                .then(|| control.recorded_values(next).collect::<Vec<_>>());
             control.retain_observation_event(&trial, cursor, next);
             controls
                 .chatter
                 .update(control, next, rows.step, &recorder.wave);
             limits_reached.commit(control, next);
-            if limits.right(held.is_some_and(|held| control.recorded_values(next).ne(held))) {
-                recorder.push_row(devices, Some(control), next, &rows.x)?;
-            }
             let at = Reading {
                 devices,
                 x: &rows.x,
                 control: Some(&*control),
                 time: next,
             };
-            observer.after(at, limits, false);
+            recorder.after(at, Changes::default(), stored)?;
             if last {
                 return Ok(());
             }
