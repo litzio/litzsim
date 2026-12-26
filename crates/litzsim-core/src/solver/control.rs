@@ -1,3 +1,4 @@
+mod extrema;
 pub(super) mod injection;
 pub(super) mod sides;
 use super::digital_pwm;
@@ -936,6 +937,7 @@ struct Sampler {
 /// start without one.
 #[derive(Default)]
 struct Scratch<'a> {
+    lines: Vec<Option<extrema::Line>>,
     control: Option<Box<Control<'a>>>,
     time: Option<(f64, f64)>,
 }
@@ -1125,6 +1127,7 @@ pub(super) struct Control<'a> {
     source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     comparators: Vec<usize>,
+    extrema_paths: Vec<Vec<usize>>,
     physical_sources: Vec<usize>,
     observation_sources: Vec<usize>,
     clocked_blocks: [Vec<usize>; 2],
@@ -2001,6 +2004,10 @@ impl<'a> Control<'a> {
             })
             .collect();
         let mut control = Self {
+            extrema_paths: comparators
+                .iter()
+                .map(|output| extrema::path(&blocks, &order, &comparator_paths[output]))
+                .collect(),
             blocks,
             between_ticks,
             next_ticks: [f64::INFINITY; 2],
@@ -3137,6 +3144,11 @@ impl<'a> Control<'a> {
 
     pub(super) fn has_electrical_sensors(&self) -> bool {
         self.electrical_sensors
+    }
+
+    pub(super) fn raw_difference(&self, output: usize) -> f64 {
+        let inputs = &self.blocks[output].inputs;
+        self.values[inputs[0]] - self.values[inputs[1]]
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {
