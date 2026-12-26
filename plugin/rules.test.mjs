@@ -2825,6 +2825,29 @@ test("the sheet draws with the font the core measured", async () => {
   assert.equal(SCHEMATIC_FONT, "data:font/woff2;base64," + font.toString("base64"));
 });
 
+test("time step limits omit missing or nonnumeric details in Korean", () => {
+  const error = { code: "invalidCircuit", reason: "timeStepLimitExceeded", message: "English detail" };
+  const grid = { applied_s: 1e-30, stopTime_s: 0.005, steps: 5e27 };
+  for (const fields of [{}, { actual: null }, { actual: "bad" }, { actual: { ...grid, steps: "bad" } },
+    { actual: { ...grid, applied_s: null } }, { actual: { ...grid, stopTime_s: "bad" } }]) {
+    const text = runFailureText({ ...error, ...fields });
+    assert.equal(text, "필요한 스텝 수가 정확히 표현할 수 있는 범위를 넘습니다. 해석 간격을 늘리거나 종료 시각을 줄이세요.");
+    assert.equal(failureText({ ...error, ...fields }), text);
+    assert.equal(acMessage({ ...error, ...fields }), text);
+  }
+});
+
+test("periodic event limits keep Korean advice without numeric details", () => {
+  const error = { code: "invalidCircuit", reason: "periodicEventLimitExceeded", targetId: "PWM", message: "English detail" };
+  for (const fields of [{}, { actual: null }, { actual: { frequency_Hz: "bad", stopTime_s: 1 } }]) {
+    assert.equal(runFailureText({ ...error, ...fields }),
+      "PWM의 예상 사건 수가 10억 회를 넘습니다. 주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.");
+  }
+  assert.match(acMessage({ ...error, targetId: undefined }), /^예상 사건 수가 10억 회를 넘습니다/);
+  assert.equal(acMessage({ ...error, actual: { acSweep: true } }),
+    "PWM의 예상 사건 수가 10억 회를 넘습니다. 블록 주파수를 낮추거나 스윕 시작 주파수를 높이세요.");
+});
+
 test("run and sweep show the applied time grid in Korean", () => {
   const error = {
     code: "invalidCircuit", reason: "timeStepLimitExceeded", targetId: "timeStep_s",
