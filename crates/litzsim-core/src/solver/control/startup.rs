@@ -18,7 +18,14 @@ impl Control<'_> {
             Equation::Sampler => Some(0.),
             // A clocked command is held at zero until its first real tick.
             // Its time function is not the pre-tick output.
-            Equation::Step { .. } | Equation::Ramp { .. } if block.clock.is_some() => Some(0.),
+            Equation::Step { .. } | Equation::Ramp { .. }
+                if block
+                    .clock
+                    .as_ref()
+                    .is_some_and(|clock| !same_clock_time(clock.next(), 0.)) =>
+            {
+                Some(0.)
+            }
             Equation::Integrator {
                 state,
                 min,

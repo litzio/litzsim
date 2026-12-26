@@ -650,3 +650,45 @@ fn duty_and_comparator_can_drive_a_source_before_capture() {
     c["nets"]["k"] = json!(["K.out", "Y.in", "PWM.duty"]);
     check_buck(c, 0.3, 3., 0);
 }
+
+#[test]
+fn step_and_ramp_hold_zero_until_their_first_scheduled_tick() {
+    for phase in [0., 180.] {
+        let clock = sampler(phase)["parameters"]["soc"].clone();
+        for (kind, mut parameters) in [
+            (
+                "step",
+                json!({"stepTime_s":0.00002,"before":0.3,"after":0.7}),
+            ),
+            (
+                "ramp",
+                json!({"startTime_s":0,"slope_per_s":100000,"finalValue":1}),
+            ),
+        ] {
+            let mut c = bucks().remove(0);
+            parameters["sampleClock"] = clock.clone();
+            c["parts"]["K"] = json!({"type":kind,"parameters":parameters,"record":{"output":true}});
+            c["nets"]["s"] = json!(["S.out"]);
+            let w = run(&c);
+            let initial = if phase == 0. && kind == "step" {
+                0.3
+            } else {
+                0.
+            };
+            assert_eq!(values(&w, "SM_out", 1e-13)[0], initial, "{kind} {phase}");
+            let held = values(&w, "K_out", 4.99e-6);
+            assert!(!held.is_empty() && held.iter().all(|&x| x == initial));
+            // A ramp starts at zero for either phase. Only the delayed
+            // clock reads the ramp at 5 us, halfway through the rise.
+            let at_five = if phase == 0. {
+                initial
+            } else if kind == "step" {
+                0.3
+            } else {
+                0.5
+            };
+            let actual = *values(&w, "K_out", 5.01e-6).last().unwrap();
+            assert!((actual - at_five).abs() < 1e-12, "{kind} {phase}: {actual}");
+        }
+    }
+}
