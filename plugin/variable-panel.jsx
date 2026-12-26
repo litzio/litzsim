@@ -6,7 +6,7 @@ import { Icon } from "./properties.jsx";
 import { PARAMETER_LABELS } from "./parts.js";
 import { expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
-import { ownEntry, scopedRequest } from "./subcircuits.js";
+import { locatedPart, ownEntry, scopedRequest } from "./subcircuits.js";
 import { addVariableKeys, checkPastedEdits, fieldKeys, isComposing, pastedVariableEdits, pastedVariableRows, variableRowKeys } from "./field-edits.js";
 import { FormulaEditor } from "./formula-editor.jsx";
 import { formulaCandidates, formulaProblem, isFormula, problemText, refusedName, relatedVariables, variableGroups, variableNameProblem, variableResult } from "./formula.js";
@@ -107,6 +107,12 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   const needsRoom = !(adding || isPlainNumber(variable)) || draft.includes("\n") || (attempted && !!refusedValue);
   const inline = !needsRoom && !opened;
   const valueProblem = inline ? null : refusedValue;
+  const blocks = new Set();
+  for (const path of valueProblem?.instances ?? []) {
+    const trail = locatedPart(context.document, path)?.trail;
+    const block = context.in ? trail?.find((step, i) => trail[i - 1]?.definition === context.in) : trail?.[0];
+    if (block) blocks.add(block.id);
+  }
   const candidates = React.useMemo(() => formulaCandidates(variables, name ?? newName.trim(), catalog),
     [variables, name, newName, catalog]);
   const previewed = ownEntry(preview?.response?.variables, intent.op?.name);
@@ -217,7 +223,9 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
       if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) leave(commitValue);
     }}
     onKeyDown={valueKeys}>
-    {adding && inline ? null : shown?.kind === "transfer" ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
+    {blocks.size ? Array.from(blocks, id => <ui.Button key={id} type="button" size="sm" variant="ghost"
+      style={{ ...small, justifySelf: "start", paddingInline: 0 }} onClick={() => jumpToPart(id)}>{id} 보기</ui.Button>)
+      : adding && inline ? null : shown?.kind === "transfer" ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
       names={panels.showVariableNames} updatePanels={updatePanels} />
       : changed && !valueProblem && (!inline || isFormula({ kind: "number", source: draft })) && <div style={line}>
         <span style={muted}>미리보기</span>
