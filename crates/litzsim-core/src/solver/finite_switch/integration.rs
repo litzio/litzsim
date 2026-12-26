@@ -14,6 +14,7 @@ pub(super) struct Integration<'a> {
     probe_rows: Rows,
     probe_devices: Vec<Device<'a>>,
     junction_search: JunctionSearch,
+    extrema: sine::Extrema,
     trial_control: Option<Control<'a>>,
     reuse_trial: bool,
     differences: Vec<f64>,
@@ -56,9 +57,10 @@ impl<'a> Integration<'a> {
         // Each block integrates with backward Euler until its restart time.
         electrical.restart_until.resize(blocks.count, 0.);
         let dirty = vec![false; blocks.count];
+        let mut start_probe = false;
         if time == 0. {
             updates.prepare_initial(&mut electrical.devices)?;
-            resolve_modes(
+            start_probe = resolve_modes(
                 &mut rows,
                 &mut electrical.devices,
                 Sample::step(0., 0.),
@@ -70,6 +72,7 @@ impl<'a> Integration<'a> {
         // Only diodes and MOSFET body diodes can produce a passive margin.
         // Their order is fixed; margin_residual still checks the current drive.
         let junction_search = JunctionSearch {
+            start_probe,
             junctions: electrical
                 .devices
                 .iter()
@@ -95,6 +98,11 @@ impl<'a> Integration<'a> {
             rows,
             probe_rows,
             probe_devices,
+            extrema: sine::Extrema::new(
+                &electrical.devices,
+                step,
+                !junction_search.junctions.is_empty(),
+            ),
             junction_search,
             trial_control: trial,
             reuse_trial: false,
@@ -237,6 +245,7 @@ impl<'a> Integration<'a> {
                     break fallback;
                 }
             };
+            self.junction_search.start_probe = fallback;
             if fallback && !rows.sources.is_empty() {
                 probe_rows.pinned.clone_from(&rows.pinned);
                 probe_rows.pin_values.clone_from(&rows.pin_values);
@@ -321,14 +330,7 @@ impl<'a> Integration<'a> {
         } = self;
         let method = self.method;
         let step = rows.step;
-        rows.solve(
-            devices,
-            Sample::step(target, time),
-            method,
-            controls.graph.as_ref(),
-        )?;
-        let mut solved_at = Some(target.to_bits());
-        let right_margin = |rows: &mut Rows, at, i: usize| {
+        let mut right_margin = |rows: &mut Rows, at, i: usize| {
             let sample = normalized_sample(Sample::step(at, time), step);
             probe_devices.clone_from_slice(devices);
             rows.commit(probe_devices);
@@ -345,18 +347,36 @@ impl<'a> Integration<'a> {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
             }))
         };
-        let crossing = crossing(
-            junction_search,
-            rows,
-            devices,
-            left,
-            time,
-            target,
-            method,
-            controls.graph.as_ref(),
-            &mut solved_at,
-            right_margin,
-        )?;
+        // Probe in time order from the same accepted history. A crest is
+        // never itself a control, storage, restart or recording boundary.
+        let mut cursor = time;
+        let mut solved_at;
+        let crossing = loop {
+            let end = self.extrema.next(cursor, target);
+            rows.solve(
+                devices,
+                Sample::step(end, time),
+                method,
+                controls.graph.as_ref(),
+            )?;
+            solved_at = Some(end.to_bits());
+            let found = crossing(
+                junction_search,
+                rows,
+                devices,
+                left,
+                time,
+                end,
+                method,
+                controls.graph.as_ref(),
+                &mut solved_at,
+                &mut right_margin,
+            )?;
+            if found.is_some() || end == target {
+                break found;
+            }
+            cursor = end;
+        };
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
             rows.solve_trial(
@@ -413,6 +433,8 @@ impl<'a> Integration<'a> {
             && at == prior_endpoint
             && crossing.is_none()
             && crossings.is_empty()
+            // A candidate overwrites the endpoint trial even if its extremum never crosses.
+            && candidates.is_empty()
             && interval.before_reservation(at)
             && !restart_until
                 .iter()
@@ -626,6 +648,7 @@ impl<'a> Integration<'a> {
         grid: f64,
         endpoint: Endpoint,
     ) {
+        self.junction_search.start_probe = false;
         self.rows.commit(&mut electrical.devices);
         std::mem::swap(&mut electrical.x, &mut self.rows.x);
         std::mem::swap(&mut events.crossings, &mut self.crossings);

@@ -161,7 +161,7 @@ The destination keeps its simulation settings.",
     (
         "preview",
         "FILE --expect REV --ops OPS.json",
-        "Evaluate draft setVariable or setParameter operations without writing the circuit. Returns the input revision and the candidate's variables, resolved parameters and transfer functions.",
+        "Evaluate draft setVariable, setParameter or setSimulation (timeStep_s and outputStep_s) operations without writing the circuit. Returns the input revision and the candidate's variables, resolved parameters, resolvedSimulation and transfer functions.",
     ),
     (
         "step-response",

@@ -134,12 +134,15 @@ pub(super) enum Equation {
     },
     Integrator {
         wrap: bool,
+        candidate: f64,
         state: f64,
         min: f64,
         max: f64,
         limited: Side,
     },
     Pi {
+        candidate: f64,
+        rejected: bool,
         state: f64,
         kp: f64,
         ki: f64,
@@ -295,6 +298,7 @@ impl Equation {
                     Integrator => {
                         let wrap = part.parameters["limitMode"] == "wrap";
                         Self::Integrator {
+                            candidate: param("initialValue"),
                             state: integral_limit(param("initialValue"), min, max, wrap),
                             min,
                             max,
@@ -303,6 +307,8 @@ impl Equation {
                         }
                     }
                     Pi => Self::Pi {
+                        candidate: param("initialIntegral"),
+                        rejected: false,
                         state: param("initialIntegral"),
                         kp: param("kp"),
                         ki: param("ki"),
@@ -906,6 +912,11 @@ enum Evaluation {
     Trial,
     /// The left limit of inputs captured at an event, from the accepted state.
     Sample,
+    /// Complete the left endpoint, skipping paths already evaluated for SOCs.
+    Interval {
+        sampled: bool,
+        after: Option<usize>,
+    },
     RightProbe {
         preparing: bool,
         output: usize,
@@ -932,14 +943,18 @@ struct Sampler {
     evaluated: bool,
 }
 
-/// A reusable copy for sampler input evaluation, with the time and the
-/// interval from the accepted state its values were evaluated for. Clones
-/// start without one.
+/// One pre-event graph shared by phase commands, SOCs and continuous states.
+/// Its values hold the inputs and outputs, its equations the proposals and
+/// saved states. Cut inputs live in FeedbackBlock because correction replaces
+/// their drivers. Clones start without a cached endpoint.
 #[derive(Default)]
 struct Scratch<'a> {
     lines: Vec<Option<extrema::Line>>,
     control: Option<Box<Control<'a>>>,
     time: Option<(f64, f64)>,
+    /// None when both sides share the ordinary update. An error belongs to
+    /// the speculative left endpoint, never to an unrelated sample.
+    interval: Option<Result<(), Box<Error>>>,
 }
 
 impl Clone for Scratch<'_> {
@@ -977,6 +992,9 @@ struct Block<'a> {
     reusable: bool,
     /// Evaluated for the left limit of a captured input.
     sample_input: bool,
+    interval_input: bool,
+    /// A held level on the path to an unclocked state.
+    interval_switching: bool,
 }
 
 impl Block<'_> {
@@ -1041,23 +1059,43 @@ impl Block<'_> {
     fn take_evaluated_state(&mut self, evaluated: &Self) {
         match (&mut self.equation, &evaluated.equation) {
             (
-                Equation::Pi { state, limited, .. },
+                Equation::Pi {
+                    state,
+                    limited,
+                    candidate,
+                    rejected,
+                    ..
+                },
                 Equation::Pi {
                     state: value,
                     limited: side,
-                    ..
-                },
-            )
-            | (
-                Equation::Integrator { state, limited, .. },
-                Equation::Integrator {
-                    state: value,
-                    limited: side,
+                    candidate: raw,
+                    rejected: refused,
                     ..
                 },
             ) => {
                 *state = *value;
                 *limited = *side;
+                *candidate = *raw;
+                *rejected = *refused;
+            }
+            (
+                Equation::Integrator {
+                    state,
+                    limited,
+                    candidate,
+                    ..
+                },
+                Equation::Integrator {
+                    state: value,
+                    limited: side,
+                    candidate: raw,
+                    ..
+                },
+            ) => {
+                *state = *value;
+                *limited = *side;
+                *candidate = *raw;
             }
             (Equation::TransferFunction(space), Equation::TransferFunction(value)) => {
                 space.take_evaluated_state(value);
@@ -1071,6 +1109,9 @@ impl Block<'_> {
 struct FeedbackBlock {
     index: usize,
     previous_input: f64,
+    /// A cut state's correction uses the provisional endpoint, which
+    /// differs from the input at the corrected state in previous_input.
+    correction_input: f64,
     corrected: f64,
 }
 
@@ -1079,6 +1120,7 @@ impl FeedbackBlock {
         Self {
             index,
             previous_input: 0.0,
+            correction_input: 0.0,
             corrected: 0.0,
         }
     }
@@ -1132,6 +1174,10 @@ pub(super) struct Control<'a> {
     observation_sources: Vec<usize>,
     clocked_blocks: [Vec<usize>; 2],
     discontinuous_sources: Vec<usize>,
+    /// Inputs that can give a continuous state different left and right
+    /// endpoints. Otherwise the ordinary update also computes the left state.
+    interval_corners: Vec<usize>,
+    interval_ticks: bool,
     electrical_sensors: bool,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
     comparator_event_paths: BTreeMap<usize, Vec<usize>>,
@@ -1499,6 +1545,8 @@ impl<'a> Control<'a> {
                 trial_input: false,
                 reusable: false,
                 sample_input: false,
+                interval_input: false,
+                interval_switching: false,
             });
         }
         for &(owner, name) in &extras {
@@ -1526,6 +1574,8 @@ impl<'a> Control<'a> {
                 trial_input: false,
                 reusable: false,
                 sample_input: false,
+                interval_input: false,
+                interval_switching: false,
             });
         }
         let mut probes = Vec::new();
@@ -1815,6 +1865,20 @@ impl<'a> Control<'a> {
             }
         }
         include_inputs(&mut sample_inputs, false);
+        let mut interval_inputs: Vec<_> = blocks
+            .iter()
+            .map(|block| {
+                block.clock.is_none()
+                    && matches!(
+                        block.equation,
+                        Equation::Pi { .. }
+                            | Equation::Integrator { .. }
+                            | Equation::TransferFunction(_)
+                    )
+            })
+            .collect();
+        include_inputs(&mut interval_inputs, false);
+        let mut interval_ticks = false;
         let mut ancestors = gate_inputs.clone();
         for &index in &comparators {
             ancestors[index] = true;
@@ -1964,6 +2028,15 @@ impl<'a> Control<'a> {
             let continuous =
                 block.clock.is_none() && !matches!(block.equation, Equation::Comparator);
             block.sample_input = sample_inputs[i] && continuous;
+            if interval_inputs[i] {
+                interval_ticks |=
+                    block.clock.is_some() || matches!(block.equation, Equation::Sampler);
+                block.interval_switching = matches!(
+                    block.equation,
+                    Equation::Comparator | Equation::Pwm | Equation::DutyPwm { .. }
+                );
+                block.interval_input = continuous;
+            }
             block.trial_input = ancestors[i] && continuous;
             block.reusable = block.trial_input
                 && (block.equation.is_combinational()
@@ -2017,6 +2090,12 @@ impl<'a> Control<'a> {
             })
             .collect();
         let mut control = Self {
+            interval_corners: discontinuous_sources
+                .iter()
+                .copied()
+                .filter(|&i| interval_inputs[i])
+                .collect(),
+            interval_ticks,
             extrema_paths: comparators
                 .iter()
                 .map(|output| extrema::path(&blocks, &order, &comparator_paths[output]))
@@ -2566,6 +2645,10 @@ impl<'a> Control<'a> {
     /// Move `other`'s sampler input scratch here, so a trial copy reuses it.
     pub(super) fn take_scratch(&mut self, other: &mut Self) {
         self.scratch = std::mem::take(&mut other.scratch);
+        // Observation and accepted graphs may have different starting
+        // histories even at identical times. Transfer only the allocation.
+        self.scratch.time = None;
+        self.scratch.interval = None;
     }
 
     /// Evaluate the signal inputs of samplers and phase-shift PWM cycles at
@@ -2585,26 +2668,30 @@ impl<'a> Control<'a> {
             return Ok(());
         }
         self.scratch.time = None;
+        self.left_endpoint(time, interval, Evaluation::Sample, sense)?;
+        self.scratch.time = Some((time, interval));
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn left_endpoint(
+        &mut self,
+        time: f64,
+        interval: f64,
+        evaluation: Evaluation,
+        sense: &mut dyn FnMut(usize, RecordQuantity) -> f64,
+    ) -> Result<(), Error> {
         let mut scratch = self
             .scratch
             .control
             .take()
             .unwrap_or_else(|| Box::new(self.clone()));
-        scratch.reset_trial(self);
-        let evaluated = scratch.evaluate(
-            time,
-            interval,
-            Evaluation::Sample,
-            &[],
-            &[],
-            None,
-            None,
-            sense,
-        );
+        if !matches!(evaluation, Evaluation::Interval { sampled: true, .. }) {
+            scratch.reset_trial(self);
+        }
+        let evaluated = scratch.evaluate(time, interval, evaluation, &[], &[], None, None, sense);
         self.scratch.control = Some(scratch);
-        evaluated?;
-        self.scratch.time = Some((time, interval));
-        Ok(())
+        evaluated
     }
 
     pub(super) fn latch_pwm(&mut self, id: &str, cycle: u64, frequency: f64, duty: f64) {
@@ -2631,15 +2718,46 @@ impl<'a> Control<'a> {
         interval: f64,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
-        if self.samplers.is_empty() || self.before_ticks(time) {
-            return Ok(());
-        }
-        if self
-            .samplers
-            .iter()
-            .any(|s| s.evaluated && same_clock_time(s.clock.next(), time))
+        let ticks = !self.before_ticks(time);
+        if ticks
+            && self
+                .samplers
+                .iter()
+                .any(|s| s.evaluated && same_clock_time(s.clock.next(), time))
         {
             self.sample_inputs(time, interval, &mut sense)?;
+        }
+        // Phase commands and centered SOCs may already have started this
+        // endpoint. Complete it before publishing any new held values.
+        let sampled = self.scratch.time == Some((time, interval));
+        self.scratch.interval = if interval > 0.0
+            && (sampled
+                || self.interval_ticks && ticks
+                || self
+                    .interval_corners
+                    .iter()
+                    .any(|&i| self.blocks[i].equation.left_override(time).is_some()))
+        {
+            // Stage 2 does not publish the proposal. Keep a left-only
+            // domain error with it. Capture and acceptance still propagate
+            // every error on their own paths.
+            Some(
+                self.left_endpoint(
+                    time,
+                    interval,
+                    Evaluation::Interval {
+                        sampled,
+                        after: None,
+                    },
+                    &mut sense,
+                )
+                .map_err(Box::new),
+            )
+        } else {
+            None
+        };
+        if self.samplers.is_empty() || !ticks {
+            return Ok(());
         }
         self.capture_due(time, false, sense)
     }
@@ -2872,13 +2990,33 @@ impl<'a> Control<'a> {
     ) -> Result<(), Error> {
         let trial = matches!(
             evaluation,
-            Evaluation::Trial | Evaluation::Sample | Evaluation::RightProbe { .. }
+            Evaluation::Trial
+                | Evaluation::Sample
+                | Evaluation::Interval { .. }
+                | Evaluation::RightProbe { .. }
         );
-        let sample = evaluation == Evaluation::Sample;
-        let order = if evaluation == Evaluation::Accept && self.before_ticks(time) {
-            &self.between_ticks
+        let sample = matches!(evaluation, Evaluation::Sample | Evaluation::Interval { .. });
+        let needed = |block: &Block<'_>| match evaluation {
+            Evaluation::Interval { sampled, .. } => {
+                block.interval_input && !(sampled && block.sample_input)
+            }
+            _ => block.sample_input,
+        };
+        let order = if let Evaluation::Interval {
+            after: Some(output),
+            ..
+        } = evaluation
+        {
+            let pos = self
+                .order
+                .iter()
+                .position(|&i| i == output)
+                .expect("switching block in control order");
+            &self.order[pos + 1..]
+        } else if evaluation == Evaluation::Accept && self.before_ticks(time) {
+            &self.between_ticks[..]
         } else {
-            &self.order
+            &self.order[..]
         };
         let mut advanced = false;
         for &index in order {
@@ -2891,7 +3029,7 @@ impl<'a> Control<'a> {
                     || evaluation == Evaluation::Finish && !deferred
                     || trial
                         && !(if sample {
-                            self.blocks[first].sample_input
+                            needed(&self.blocks[first])
                         } else {
                             self.blocks[first].trial_input
                         })
@@ -2929,7 +3067,7 @@ impl<'a> Control<'a> {
                 || match evaluation {
                     Evaluation::Accept => false,
                     Evaluation::Trial => !block.trial_input,
-                    Evaluation::Sample => !block.sample_input,
+                    Evaluation::Sample | Evaluation::Interval { .. } => !needed(block),
                     Evaluation::RightProbe { preparing, .. } => {
                         !block.trial_input || preparing && block.deferred
                     }
@@ -3046,15 +3184,14 @@ impl<'a> Control<'a> {
                     | Equation::Ramp { .. }
                     | Equation::SineTheta { .. }
                     | Equation::Carrier { .. } => {
-                        if evaluation == Evaluation::Trial
-                            || evaluation == Evaluation::Sample && eval_time > 0.0
-                        {
+                        if evaluation == Evaluation::Trial || sample && eval_time > 0.0 {
                             block.equation.left_value(eval_time)
                         } else {
                             block.equation.source_value(eval_time)
                         }
                     }
                     Equation::Integrator {
+                        candidate,
                         state,
                         min,
                         max,
@@ -3063,12 +3200,15 @@ impl<'a> Control<'a> {
                     } => {
                         if interval > 0.0 {
                             let value = *state + input(0) * interval;
+                            *candidate = value;
                             *limited = integral_side(value, *min, *max, *wrap);
                             *state = integral_limit(value, *min, *max, *wrap);
                         }
                         *state
                     }
                     Equation::Pi {
+                        candidate,
+                        rejected,
                         state,
                         kp,
                         ki,
@@ -3082,7 +3222,13 @@ impl<'a> Control<'a> {
                         } else {
                             (*ki * error) * interval
                         };
-                        let (value, side) = pi_output(state, *kp * error, increment, *min, *max);
+                        *candidate = *state + increment;
+                        let (value, side, refuse) =
+                            pi_output(*candidate, *kp * error, increment, *min, *max);
+                        *rejected = refuse;
+                        if !refuse {
+                            *state = *candidate;
+                        }
                         *limited = side;
                         value
                     }
@@ -3126,11 +3272,43 @@ impl<'a> Control<'a> {
                     format!("Non-finite control output at {time} s"),
                 ));
             }
-            self.values[index] = value;
             #[cfg(test)]
             if evaluation == Evaluation::Accept {
                 block.trace_commit(interval, value);
             }
+            if block.interval_switching
+                && value != self.values[index]
+                && matches!(evaluation, Evaluation::Accept | Evaluation::Observe)
+                && interval > 0.0
+                && self.scratch.interval.is_none()
+            {
+                // No tick, corner or earlier level change split the two paths.
+                // The prefix already holds the left state. Keep this output
+                // held and advance only the remaining blocks on the copy.
+                let mut left = self
+                    .scratch
+                    .control
+                    .take()
+                    .unwrap_or_else(|| Box::new(self.clone()));
+                left.reset_trial(self);
+                let read: &mut dyn FnMut(usize, RecordQuantity) -> f64 = &mut sense;
+                let result = left.evaluate(
+                    time,
+                    interval,
+                    Evaluation::Interval {
+                        sampled: false,
+                        after: Some(index),
+                    },
+                    &[],
+                    &[],
+                    None,
+                    None,
+                    read,
+                );
+                self.scratch.control = Some(left);
+                self.scratch.interval = Some(result.map_err(Box::new));
+            }
+            self.values[index] = value;
         }
         if advanced {
             self.refresh_ticks();
@@ -3229,6 +3407,8 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
+        self.scratch.time = None;
+        self.scratch.interval = None;
         self.values.copy_from_slice(&accepted.values);
         self.feedback.clone_from(&accepted.feedback);
         for &index in &self.trial_states {
@@ -3517,20 +3697,22 @@ fn integral_side(value: f64, min: f64, max: f64, wrap: bool) -> Side {
     }
 }
 
-/// The output and the side on which it was cut.
+/// The clipped output, limit side and anti-windup decision. A clipped
+/// output alone does not tell whether the integral was rejected.
 fn pi_output(
-    state: &mut f64,
+    integral: f64,
     proportional: f64,
     increment: f64,
     min: f64,
     max: f64,
-) -> (f64, Side) {
-    let integral = *state + increment;
+) -> (f64, Side, bool) {
     let output = proportional + integral;
-    if !((output > max && increment > 0.0) || (output < min && increment < 0.0)) {
-        *state = integral;
-    }
-    (output.clamp(min, max), limits::side(output, min, max))
+    let rejected = (output > max && increment > 0.0) || (output < min && increment < 0.0);
+    (
+        output.clamp(min, max),
+        limits::side(output, min, max),
+        rejected,
+    )
 }
 
 fn feedback_value(
@@ -3545,6 +3727,7 @@ fn feedback_value(
     let u = input(0);
     let value = match &mut block.equation {
         Equation::Integrator {
+            candidate,
             state,
             min,
             max,
@@ -3560,6 +3743,7 @@ fn feedback_value(
                 };
                 let value = next + increment;
                 if !predict {
+                    *candidate = value;
                     *limited = integral_side(value, *min, *max, *wrap);
                 }
                 next = integral_limit(value, *min, *max, *wrap);
@@ -3571,6 +3755,8 @@ fn feedback_value(
         }
         Equation::TransferFunction(space) => space.feedback(previous, u, interval, predict),
         Equation::Pi {
+            candidate,
+            rejected,
             state,
             kp,
             ki,
@@ -3578,15 +3764,19 @@ fn feedback_value(
             max,
             limited,
         } => {
-            let mut next = *state;
             let increment = if interval > 0.0 {
                 (interval / 2.0) * (*ki * previous + *ki * u)
             } else {
                 0.0
             };
-            let (value, side) = pi_output(&mut next, *kp * u, increment, *min, *max);
+            let next = *state + increment;
+            let (value, side, refuse) = pi_output(next, *kp * u, increment, *min, *max);
             if !predict {
-                *state = next;
+                *candidate = next;
+                *rejected = refuse;
+                if !refuse {
+                    *state = next;
+                }
                 *limited = side;
             }
             value
@@ -3626,6 +3816,7 @@ fn evaluate_feedback(
     for member in &mut *members {
         let block = &mut blocks[member.index];
         if block.equation.breaks_feedback() {
+            member.correction_input = values[block.inputs[0]];
             member.corrected =
                 feedback_value(block, values, member.previous_input, time, interval, false)?;
         }
@@ -3833,6 +4024,9 @@ fn feedback_order(
         component_of,
     })
 }
+
+#[cfg(test)]
+mod interval_tests;
 
 #[cfg(test)]
 mod transfer_tests {
