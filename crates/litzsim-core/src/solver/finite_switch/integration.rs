@@ -56,9 +56,10 @@ impl<'a> Integration<'a> {
         // Each block integrates with backward Euler until its restart time.
         electrical.restart_until.resize(blocks.count, 0.);
         let dirty = vec![false; blocks.count];
+        let mut start_probe = false;
         if time == 0. {
             updates.prepare_initial(&mut electrical.devices)?;
-            resolve_modes(
+            start_probe = resolve_modes(
                 &mut rows,
                 &mut electrical.devices,
                 Sample::step(0., 0.),
@@ -70,6 +71,7 @@ impl<'a> Integration<'a> {
         // Only diodes and MOSFET body diodes can produce a passive margin.
         // Their order is fixed; margin_residual still checks the current drive.
         let junction_search = JunctionSearch {
+            start_probe,
             junctions: electrical
                 .devices
                 .iter()
@@ -237,6 +239,7 @@ impl<'a> Integration<'a> {
                     break fallback;
                 }
             };
+            self.junction_search.start_probe = fallback;
             if fallback && !rows.sources.is_empty() {
                 probe_rows.pinned.clone_from(&rows.pinned);
                 probe_rows.pin_values.clone_from(&rows.pin_values);
@@ -626,6 +629,7 @@ impl<'a> Integration<'a> {
         grid: f64,
         endpoint: Endpoint,
     ) {
+        self.junction_search.start_probe = false;
         self.rows.commit(&mut electrical.devices);
         std::mem::swap(&mut electrical.x, &mut self.rows.x);
         std::mem::swap(&mut events.crossings, &mut self.crossings);
