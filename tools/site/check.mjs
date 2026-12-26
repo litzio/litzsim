@@ -146,7 +146,10 @@ if (process.argv.includes("--online")) {
       const response = await fetch(href, { method: "GET", redirect: "follow", headers: { "user-agent": "litzsim-site-check" } });
       if (!response.ok) fail("online", `${href} answered ${response.status}`);
       else console.log(`${response.status} ${href}`);
-    } catch (error) { fail("online", `${href}: ${error.message}`); }
+    } catch (error) {
+      const reason = error.cause?.code ?? error.cause?.message ?? error.message;
+      fail("online", `${href}: ${reason}`);
+    }
   }
 } else console.log(`${external.size} external links not requested (use --online): ${[...external].sort().join(", ")}`);
 
