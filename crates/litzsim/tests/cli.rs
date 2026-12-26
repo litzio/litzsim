@@ -7801,6 +7801,219 @@ fn shared_transfer_edits_are_atomic_and_project_the_same_sources_after_reopening
     }
 }
 
+// Keep the two original grid points bracketing the worst crossing (#811).
+fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bool) {
+    let folder = TestDirectory::new("sampled-feedback");
+    let mut doc: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    doc.as_object_mut().unwrap().remove("routes");
+    let current = position.is_some();
+    if let Some(soc) = position {
+        doc["nets"]["output"] = json!(["VS.n", "C1.p", "R1.p", "VC.p"]);
+        doc["nets"]["ground"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "VS.n");
+        doc["nets"]["sense"] = json!(["L1.n", "VS.p"]);
+        let parts = &mut doc["parts"];
+        parts["VS"]["type"] = json!("currentSensor");
+        parts["R1"]["parameters"]["resistance_ohm"] = json!(5);
+        parts["REF"]["parameters"]["value"] = json!(0.5);
+        parts["PI"]["parameters"]["kp"] = json!(0.2);
+        parts["PI"]["parameters"]["ki"] = json!(900);
+        parts["ZOH_V"]["parameters"]["soc"] = if center {
+            json!({"mode":"onCenter","pwm":"PWM"})
+        } else {
+            json!({"mode":"pwm","pwm":"PWM","position":soc})
+        };
+    } else if analog {
+        for key in ["parts", "layout"] {
+            doc[key].as_object_mut().unwrap().remove("ZOH_V");
+        }
+        doc["nets"].as_object_mut().unwrap().remove("feedback");
+        doc["nets"]["injected"] = json!(["INJ.out", "ERR.in2"]);
+    }
+    let sweep = |file: &str, d: &Value| {
+        std::fs::write(folder.0.join(file), d.to_string()).unwrap();
+        let (low, high) = if current {
+            ("923.9248987111454", "1000")
+        } else {
+            ("500", "582.9572005899158")
+        };
+        let mut args = vec![
+            "ac-sweep",
+            file,
+            "--from-hz",
+            low,
+            "--to-hz",
+            high,
+            "--points",
+            "2",
+            "--peak",
+            "0.01",
+            "--warmup-s",
+            "0.06",
+            "--min-settle-s",
+            "0.06",
+            "--cycles",
+            "12",
+            "--jobs",
+            "1",
+        ];
+        if target {
+            args.extend(["--block", "PI"])
+        } else {
+            args.extend(["--inject", "INJ", "--loop"])
+        }
+        folder.run(&args, true)
+    };
+    let table = sweep("base.litzsim", &doc);
+    let id = table["sweepId"].as_str().unwrap();
+    let rev = table["baseRevision"].as_str().unwrap();
+    let kp = if current { 0.78 } else { 0.05 };
+    std::fs::write(
+        folder.0.join("ops.json"),
+        json!([{"op":"setParameter","id":"PI","key":"kp","value":kp}]).to_string(),
+    )
+    .unwrap();
+    let preview = || {
+        folder.run(
+            &[
+                "tuning-preview",
+                "base.litzsim",
+                "--sweep",
+                id,
+                "--expect",
+                rev,
+                "--block",
+                "PI",
+                "--ops",
+                "ops.json",
+            ],
+            true,
+        )
+    };
+    let predicted = preview();
+    assert_ne!(predicted["summary"]["incomplete"], true);
+    let corrected = current && !center;
+    assert_eq!(table["rows"][0].get("sampledFeedback").is_some(), corrected);
+    assert_eq!(
+        predicted["predictionMethod"] == "sampledFeedback",
+        corrected
+    );
+    if center {
+        assert_eq!(predicted["advisory"], "sampledRipple");
+        return;
+    }
+    doc["parts"]["PI"]["parameters"]["kp"] = json!(kp);
+    let measured = sweep("edited.litzsim", &doc);
+    let value = |d: &Value, key: &str| d["summary"][key].as_f64().unwrap();
+    let f = "gainCrossover_Hz";
+    let pm = "phaseMargin_deg";
+    assert!((value(&predicted, f) / value(&measured, f) - 1.).abs() <= 0.02);
+    assert!((value(&predicted, pm) - value(&measured, pm)).abs() <= 2.);
+    if !current {
+        let (hz, margin) = if analog {
+            (502.33914, 43.60327)
+        } else {
+            (513.38044, 41.01494)
+        };
+        assert!((value(&predicted, f) - hz).abs() < 0.01);
+        assert!((value(&predicted, pm) - margin).abs() < 0.01);
+        return;
+    }
+    let goal = folder.run(
+        &[
+            "tuning-preview",
+            "base.litzsim",
+            "--sweep",
+            id,
+            "--expect",
+            rev,
+            "--block",
+            "PI",
+            "--frequency-hz",
+            "923.9248987111454",
+            "--phase-margin-deg",
+            "45",
+        ],
+        true,
+    );
+    assert_eq!(goal["predictionMethod"], "responseRatio");
+    let path = folder
+        .0
+        .join("runs/sweeps/base.litzsim")
+        .join(format!("{id}.json"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let check = |copy: &Value| {
+        std::fs::write(&path, copy.to_string()).unwrap();
+        preview()
+    };
+    for warning in ["clipped", "weakResponse", "unsettled"] {
+        let mut copy = saved.clone();
+        copy["rows"][0]["warnings"] = json!([warning]);
+        let gap = check(&copy);
+        assert_eq!(gap["rows"][0]["error"]["code"], warning);
+        assert_eq!(gap["summary"]["incomplete"], true);
+        assert_eq!(gap["gainCrossings"], json!([]));
+        assert_eq!(gap["summary"]["phaseMarginStatus"], "none");
+        assert!(
+            gap["warningMessages"][0]
+                .as_str()
+                .unwrap()
+                .contains("16 이상 짝수")
+        );
+    }
+    let mut odd = saved.clone();
+    odd["rows"][0]["sampledFeedback"]["valid"] = json!(false);
+    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingHalfWindow");
+    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingHalfWindow");
+    let mut copy = saved.clone();
+    copy["rows"][0]["sampledFeedback"]["halfWindowDelta"] = json!(1.);
+    assert_eq!(
+        check(&copy)["rows"][0]["error"]["code"],
+        "uncertainFeedback"
+    );
+    // At 1 kHz Q = 1 + B0 / (Kp1 - Kp0) makes D zero.
+    copy["rows"][1]["sampledFeedback"]["q"] =
+        json!({"re":1.+0.245/0.58,"im":-0.045/(std::f64::consts::PI/10.).tan()/0.58});
+    assert_eq!(
+        check(&copy)["rows"][1]["error"]["code"],
+        "smallFeedbackDenominator"
+    );
+    for row in copy["rows"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("sampledFeedback");
+    }
+    let legacy = check(&copy);
+    assert_eq!(legacy["predictionMethod"], "responseRatio");
+    assert_eq!(legacy["advisory"], "sampledRipple");
+    assert_ne!(
+        legacy["rows"][1]["phase_deg"],
+        predicted["rows"][1]["phase_deg"]
+    );
+}
+
+#[test]
+fn tuning_fixed_current_feedback() {
+    sampled_preview(Some(0.4), false, false, false)
+}
+#[test]
+fn tuning_fixed_current_target() {
+    sampled_preview(Some(0.25), false, false, true)
+}
+#[test]
+fn tuning_center_keeps_existing_advice() {
+    sampled_preview(Some(0.4), false, true, false)
+}
+#[test]
+fn tuning_voltage_retains_response_ratio() {
+    sampled_preview(None, false, false, false)
+}
+#[test]
+fn tuning_analog_retains_response_ratio() {
+    sampled_preview(None, true, false, false)
+}
+
 #[test]
 fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     let folder = TestDirectory::new("tuning");

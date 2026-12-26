@@ -214,6 +214,49 @@ pub fn request_with_target(
     points: &[Option<Point>],
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
+    request_inner(
+        measured,
+        current,
+        expected,
+        injection,
+        target,
+        (points, &[]),
+        preview,
+    )
+}
+
+/// Use the saved loop rows for direct edits. Point-only callers and goals
+/// retain their original response-ratio calculation.
+pub fn request_from_rows(
+    measured: &Document,
+    current: &Document,
+    expected: &str,
+    injection: &str,
+    target: Option<&SavedTarget>,
+    rows: &[Value],
+    preview: Option<(&str, Preview)>,
+) -> Result<Value, Value> {
+    let points: Vec<_> = rows.iter().map(measurement::measured_point).collect();
+    request_inner(
+        measured,
+        current,
+        expected,
+        injection,
+        target,
+        (&points, rows),
+        preview,
+    )
+}
+
+fn request_inner(
+    measured: &Document,
+    current: &Document,
+    expected: &str,
+    injection: &str,
+    target: Option<&SavedTarget>,
+    (points, rows): (&[Option<Point>], &[Value]),
+    preview: Option<(&str, Preview)>,
+) -> Result<Value, Value> {
     let analyze = |source| match target {
         Some(target) => target.analyze(source, injection),
         None => Analysis::new(source, injection).map_err(|e| json!(e)),
@@ -221,7 +264,14 @@ pub fn request_with_target(
     let revision = edit::check_revision(current, expected).map_err(|e| json!(e))?;
     let original = analyze(measured)?;
     if std::ptr::eq(measured, current) {
-        return reply(&original, &original, &revision, points, preview, &[]);
+        return reply(
+            &original,
+            &original,
+            &revision,
+            (points, rows),
+            preview,
+            &[],
+        );
     }
     let baseline = json!(measured.simulation_inputs());
     let mut changes = vec![];
@@ -261,7 +311,14 @@ pub fn request_with_target(
             })?;
         }
     }
-    reply(&original, &analysis, &revision, points, preview, &changes)
+    reply(
+        &original,
+        &analysis,
+        &revision,
+        (points, rows),
+        preview,
+        &changes,
+    )
 }
 
 impl Analysis<'_> {
@@ -275,7 +332,7 @@ impl Analysis<'_> {
             self,
             self,
             &self.view.origins.source.revision(),
-            points,
+            (points, &[]),
             Some((id, Preview::Goal(goal))),
             &[],
         )
@@ -286,7 +343,7 @@ fn reply(
     measured: &Analysis<'_>,
     working: &Analysis<'_>,
     revision: &str,
-    points: &[Option<Point>],
+    (points, rows): (&[Option<Point>], &[Value]),
     preview: Option<(&str, Preview)>,
     changes: &[String],
 ) -> Result<Value, Value> {
@@ -296,6 +353,15 @@ fn reply(
     let mut reply = json!({"ok":true,"revision":revision,"advisory":list.advisory});
     if let Some(advice) = list.advisory {
         reply["advisoryMessage"] = json!(instruction(advice));
+    }
+    let feedback = original
+        .feedback
+        .as_ref()
+        .filter(|_| rows.iter().any(|r| r.get("sampledFeedback").is_some()));
+    if feedback.is_some() {
+        reply["advisoryMessage"] = json!(
+            "직접 입력은 표본 리플을 보정하고, 목표로 구하기는 보정하지 않습니다. 적용 후 다시 측정하세요."
+        );
     }
     let Some((id, mode)) = preview else {
         let measurement = super::response(points.iter().copied(), true);
@@ -332,6 +398,12 @@ fn reply(
         });
     };
     let base = original.eligible.iter().find(|a| a.id == id).unwrap();
+    let correction = feedback.filter(|site| site.pi == id && matches!(&mode, Preview::Edit { .. }));
+    reply["predictionMethod"] = json!(if correction.is_some() {
+        "sampledFeedback"
+    } else {
+        "responseRatio"
+    });
     let (ops, scope, goal) = match mode {
         Preview::Edit { ops, scope } => (ops, scope, None),
         Preview::Goal(g) => {
@@ -363,7 +435,7 @@ fn reply(
         view.numeric(),
         measured.injection,
         id,
-        points.iter().copied(),
+        (points.iter().copied(), correction.map(|site| (site, rows))),
     )
     .map_err(|e| {
         let mut error = json!(e);
@@ -384,6 +456,11 @@ fn reply(
     reply["draftTargets"] = json!(values);
     let mut warnings = Vec::new();
     let mut messages = Vec::new();
+    let incomplete = correction.is_some() && prediction.points.iter().any(Result::is_err);
+    if incomplete {
+        warnings.push("incompleteFeedback");
+        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 주기 수를 늘려(예: 16 이상 짝수) 다시 측정하세요.");
+    }
     if let Some(message) = gain_warning(response.summary.gain_margin) {
         warnings.push("lowGainMargin");
         messages.push(message);
@@ -407,6 +484,10 @@ fn reply(
     reply["ops"] = json!(ops);
     reply["in"] = json!(scope);
     reply["summary"] = json!(response.summary);
+    if incomplete {
+        reply["summary"]["incomplete"] = json!(true);
+        reply["summary"]["warned"] = json!(true);
+    }
     reply["gainCrossings"] = json!(response.gain_crossings);
     reply["phaseCrossings"] = json!(response.phase_crossings);
     reply["rows"] = prediction

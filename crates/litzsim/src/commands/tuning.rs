@@ -130,18 +130,14 @@ fn execute(
         );
     }
     let rows = required(table["rows"].as_array(), "rows")?;
-    let points: Vec<_> = rows
-        .iter()
-        .map(runs::batch::sweep::measured_point)
-        .collect();
     let block = mode.as_ref().map(|(id, _)| *id);
-    let mut reply = tuning::request_with_target(
+    let mut reply = tuning::request_from_rows(
         measured,
         current,
         expected,
         injection,
         target.as_ref(),
-        &points,
+        rows,
         mode,
     )?;
     reply["sweepId"] = json!(id);

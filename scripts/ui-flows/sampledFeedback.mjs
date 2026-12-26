@@ -1,0 +1,54 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { button, start } from "../ui-actions.mjs";
+
+export const feature = "고정 시점의 전류 표본과 보상기 조정";
+export const expected = "직접 입력과 목표 계산의 리플 보정 차이가 기존 안내 줄에 표시된다";
+export const files = ["plugin/compensator.jsx", "plugin/bode-screen.jsx"];
+
+export async function run(page, work, log, expect) {
+  const drawing = await start(page, work, "새 회로…");
+  const doc = JSON.parse(readFileSync(new URL("../../examples/buck-ac-sweep.litzsim", import.meta.url)));
+  delete doc.routes;
+  const { parts, nets } = doc;
+  parts.VS.type = "currentSensor";
+  for (const id of ["C1", "R1", "VC"]) doc.layout[id].x += 5;
+  doc.layout.VS = { x: 21, y: 2, mirror: "vertical" };
+  doc.layout.Tag_vout_1 = { x: 22, y: 4 };
+  for (const id of ["Tag_vout_1", "Tag_vout_2"]) parts[id].parameters.text = "iL";
+  nets.sense = ["L1.n", "VS.p"];
+  nets.output = ["VS.n", "C1.p", "R1.p", "VC.p"];
+  nets.ground = nets.ground.filter(pin => pin !== "VS.n");
+  parts.R1.parameters.resistance_ohm = 5;
+  parts.REF.parameters.value = 0.5;
+  parts.ZOH_V.parameters.soc.position = 0.4;
+  Object.assign(parts.PI.parameters, { kp: 0.2, ki: 900 });
+  writeFileSync(join(work, "circuit.litzsim"), JSON.stringify(doc));
+  await drawing.locator('[data-part="PI"]').waitFor();
+  await button(page, "전체 보기").click();
+  await drawing.locator('[data-part="PI"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
+  const panel = page.getByRole("region", { name: "AC 스윕" });
+  const field = name => panel.getByRole("textbox", { name });
+  await field("시작 주파수").fill("630");
+  await field("끝 주파수").fill("1000");
+  await field("측정점 수").fill("6");
+  await panel.getByRole("button", { name: /고급 설정/ }).click();
+  await field("기동 대기").fill("60");
+  await field("측정 주기 수").fill("12");
+  await expect(page.getByText(/배선 실패/)).toHaveCount(0);
+  await button(panel, "AC 스윕 실행 · 6점").click();
+  await button(panel, "보드선도 보기 · 완료").waitFor();
+  const bode = page.getByRole("tabpanel", { name: /^보드선도/ });
+  await button(bode, "보상기 조정").click();
+  await bode.getByRole("textbox", { name: "Kp" }).fill("0.78");
+  await expect(button(bode, "회로에 적용")).toBeEnabled();
+  const notice = bode.locator("summary").filter({ hasText: "직접 입력은 표본 리플을 보정" });
+  await expect(notice).toContainText("목표로 구하기는 보정하지 않습니다");
+  await expect(notice).toContainText("16 이상 짝수");
+  await expect(bode.getByText(/이득 여유.*교차 없음 →/).locator("b")).toHaveText("확정 불가");
+  await expect(bode.locator("svg text").filter({ hasText: /[0-9]°$/ })).toBeVisible();
+  await expect(bode.locator("svg text").filter({ hasText: /^-1[0-9]{2}$/ }).first()).toBeVisible();
+  await notice.click();
+  log(await notice.innerText());
+}
