@@ -134,6 +134,9 @@ pub struct Error {
     candidates: Option<Box<Candidates>>,
     #[serde(skip)]
     related_paths: Vec<String>,
+    /// Additional operands used only to refine the operation, never the error code.
+    #[serde(skip)]
+    operation_paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +181,7 @@ impl Error {
             expression: None,
             candidates: None,
             related_paths: Vec::new(),
+            operation_paths: Vec::new(),
         }
     }
 
