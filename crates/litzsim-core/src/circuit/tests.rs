@@ -5031,3 +5031,28 @@ fn run_changes_name_values_and_structure_but_not_the_drawing() {
         ])
     );
 }
+
+#[test]
+fn draft_intervals_belong_only_to_the_root() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"fsw":1000});
+    source["simulation"]["timeStep_s"] = json!("1/(100*fsw)");
+    source["simulation"]["outputStep_s"] = json!("1/(20*fsw)");
+    source["subcircuits"] =
+        json!({"Stage":{"parts":{},"nets":{},"layout":{},"variables":{"fsw":0}}});
+    let doc = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap();
+    // The raw body is used for dependency tracking before a scoped view exists.
+    let body = doc.0.body("Stage").unwrap();
+    assert_eq!(body.references().uses("fsw").count(), 0);
+    assert_eq!(doc.0.references().uses("fsw").count(), 2);
+    assert_eq!(
+        doc.0.simulation.time_step().unwrap_err().path.as_deref(),
+        Some("/simulation/timeStep_s")
+    );
+    assert_eq!(
+        doc.0.simulation.output_step().unwrap_err().path.as_deref(),
+        Some("/simulation/outputStep_s")
+    );
+    doc.0.validate_batch_state(true).unwrap();
+    doc.numeric().0.validate().unwrap();
+}

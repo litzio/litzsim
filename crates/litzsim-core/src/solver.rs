@@ -129,11 +129,10 @@ pub(crate) fn integration_step_for<'a>(
 ) -> Result<IntegrationStep, Error> {
     let probes = connections.signal_probes();
     let control = Control::compile(document, connections, &probes)?;
-    Ok(IntegrationStep::from_control(
-        document.circuit().simulation.time_step_s.seconds(),
-        control.as_ref(),
+    Ok(
+        IntegrationStep::from_control(document.circuit().simulation.time_step()?, control.as_ref())
+            .0,
     )
-    .0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +165,7 @@ pub fn step_guidance(document: &Document) -> Option<StepGuidance> {
     let connections = document.circuit().connections();
     let probes = connections.signal_probes();
     let control = Control::compile(document, &connections, &probes).ok()?;
-    let requested = document.circuit().simulation.time_step_s.seconds();
+    let requested = document.circuit().simulation.time_step().ok()?;
     let (step, _) = IntegrationStep::from_control(requested, control.as_ref());
     let assembly = assemble(document, &connections, &probes, control.as_ref()).ok();
     let devices = assembly.as_ref().map_or(&[][..], |a| a.devices.as_slice());
@@ -287,7 +286,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
     let probes = connections.signal_probes();
     let result = Control::compile(document, &connections, &probes).and_then(|control| {
         let step = IntegrationStep::from_control(
-            document.circuit().simulation.time_step_s.seconds(),
+            document.circuit().simulation.time_step()?,
             control.as_ref(),
         )
         .0;

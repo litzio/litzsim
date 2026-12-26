@@ -182,7 +182,7 @@ fn validate_recorded_channels(doc: &Document, id: &str) -> Result<(), Error> {
 pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> {
     let mut candidate = source.clone();
     let simulation = &mut candidate.0.simulation;
-    let step = source.numeric().0.simulation.time_step_s.seconds();
+    let step = source.numeric().0.simulation.time_step()?;
     simulation.output_step_s = None;
     simulation.output_start_s = Some((from - 2. * step).max(0.));
     simulation.stop_time_s = ((to / step).ceil() + 1.) * step;

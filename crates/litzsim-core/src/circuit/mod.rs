@@ -777,8 +777,7 @@ pub(crate) struct Simulation {
     #[serde(
         rename = "outputStep_s",
         default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
+        skip_serializing_if = "Option::is_none"
     )]
     pub(crate) output_step_s: Option<Interval>,
     #[serde(
@@ -1153,8 +1152,23 @@ impl Document {
 
     fn read(bytes: &[u8]) -> Result<(Self, bool, Option<i32>), Error> {
         let (bytes, upgraded_from) = migration::upgrade(bytes)?;
-        let mut circuit: Circuit = serde_json::from_slice(&bytes)
-            .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
+        let mut circuit: Circuit = serde_json::from_slice(&bytes).map_err(|error| {
+            // Recover a field path on type errors without decoding valid documents twice.
+            if let Ok(raw) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(settings) = raw.get("simulation")
+            {
+                for key in ["timeStep_s", "outputStep_s"] {
+                    if let Some(value) = settings.get(key)
+                        && !(key == "outputStep_s" && value.is_null())
+                        && !value.is_number()
+                        && !value.is_string()
+                    {
+                        return Interval::type_error(key);
+                    }
+                }
+            }
+            Error::new("invalidCircuit", error.to_string())
+        })?;
         if upgraded_from.is_some_and(|version| version < 28) {
             circuit.merge_products()?;
         }
@@ -1539,7 +1553,9 @@ impl Circuit {
                 format!("unsupported circuit version: {}", self.version),
             ));
         }
-        if self.scope.is_none() {
+        // Draft operations validate topology before variables and both interval
+        // expressions have their final values. Only validate the resolved grid.
+        if !pending_expressions && self.scope.is_none() {
             self.simulation.validate()?;
         }
         for (id, part) in &self.parts {
@@ -1877,15 +1893,38 @@ pub(crate) enum Interval {
 }
 
 impl Interval {
-    pub(crate) fn seconds(&self) -> f64 {
+    fn type_error(key: &str) -> Error {
+        Error::invalid(
+            key,
+            "Expected a number of seconds or a numeric expression string",
+        )
+        .at("syntax", format!("/simulation/{key}"))
+    }
+
+    fn seconds(&self, key: &str) -> Result<f64, Error> {
         match self {
-            Self::Seconds(value) => *value,
-            Self::Formula(_) => unreachable!("expected numeric projection"),
+            Self::Seconds(value) => Ok(*value),
+            Self::Formula(_) => Err(Error::invalid(
+                key,
+                "Resolve the simulation interval before using it",
+            )
+            .at("unresolvedInterval", format!("/simulation/{key}"))),
         }
     }
 }
 
 impl Simulation {
+    pub(crate) fn time_step(&self) -> Result<f64, Error> {
+        self.time_step_s.seconds("timeStep_s")
+    }
+
+    pub(crate) fn output_step(&self) -> Result<Option<f64>, Error> {
+        self.output_step_s
+            .as_ref()
+            .map(|step| step.seconds("outputStep_s"))
+            .transpose()
+    }
+
     fn set_interval(&mut self, key: &str, value: Interval) {
         match key {
             "timeStep_s" => self.time_step_s = value,
@@ -1897,13 +1936,13 @@ impl Simulation {
     pub(crate) fn step_at_most(&self, limit: f64) -> Option<f64> {
         let mut candidate = self.clone();
         candidate.time_step_s = Interval::Seconds(limit);
-        if let Some(output) = self.output_step_s.as_ref().map(Interval::seconds)
+        if let Some(output) = self.output_step().ok()?
             && candidate.validate().is_err()
         {
             candidate.time_step_s = Interval::Seconds(output / (output / limit).ceil());
         }
         candidate.validate().ok()?;
-        Some(candidate.time_step_s.seconds())
+        candidate.time_step().ok()
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -1915,10 +1954,8 @@ impl Simulation {
                 format!("unsupported simulation model: {model}"),
             ));
         }
-        for (name, value) in [
-            ("timeStep_s", self.time_step_s.seconds()),
-            ("stopTime_s", self.stop_time_s),
-        ] {
+        let time_step = self.time_step()?;
+        for (name, value) in [("timeStep_s", time_step), ("stopTime_s", self.stop_time_s)] {
             if !value.is_finite() || value <= 0.0 {
                 return Err(
                     Error::invalid(name, "expected positive finite simulation time")
@@ -1941,8 +1978,8 @@ impl Simulation {
                 json!({"minimum":0,"exclusiveMaximum":self.stop_time_s}),
             ));
         }
-        if let Some(step) = self.output_step_s.as_ref().map(Interval::seconds) {
-            let ratio = step / self.time_step_s.seconds();
+        if let Some(step) = self.output_step()? {
+            let ratio = step / time_step;
             let rounded = ratio.round();
             if !(1.0..=1e12).contains(&rounded) || (ratio - rounded).abs() > 1e-8 {
                 return Err(Error::invalid(
@@ -1954,7 +1991,7 @@ impl Simulation {
                 .with_range(
                     step,
                     json!({
-                        "multipleOf": self.time_step_s.seconds(),
+                        "multipleOf": time_step,
                         "minMultiple": 1,
                         "maxMultiple": 1_000_000_000_000u64
                     }),

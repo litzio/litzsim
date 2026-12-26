@@ -3292,6 +3292,18 @@ fn serves_json_lines_until_stdin_closes() {
         assert_eq!(response["ok"], expected_ok, "{}: {response}", request["op"]);
         response
     };
+    // A draft with an unresolved interval must not take down the shared server.
+    let mut rc: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    rc["simulation"]["timeStep_s"] = json!("10u");
+    let inspected = request(json!({"op":"inspect","document":rc}), true);
+    let copy = request(json!({"op":"copy","document":rc,"partIds":["R1"]}), true);
+    let pasted = request(
+        json!({"op":"paste","document":rc,"expectedRevision":inspected["revision"],"text":copy["text"],"grid":[10,10]}),
+        true,
+    );
+    assert_eq!(pasted["document"]["simulation"]["timeStep_s"], "10u");
+    request(json!({"op":"ping"}), true);
     let bundled_catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let buck = bundled_catalog.join("synchronous-buck.litzsim");
     let mut broken: Value = serde_json::from_slice(&std::fs::read(&buck).unwrap()).unwrap();

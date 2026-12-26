@@ -64,7 +64,7 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
                 .map_or_else(
                     || {
                         Ok(TickClock::fixed(
-                            document.circuit().simulation.time_step_s.seconds(),
+                            document.circuit().simulation.time_step()?,
                             0.0,
                         ))
                     },

@@ -2102,7 +2102,10 @@ impl Circuit {
                 };
                 let interval = || match value {
                     Value::String(text) => Ok(super::Interval::Formula(text.clone())),
-                    _ => seconds().map(super::Interval::Seconds),
+                    _ => value
+                        .as_f64()
+                        .map(super::Interval::Seconds)
+                        .ok_or_else(|| super::Interval::type_error(key)),
                 };
                 match key.as_str() {
                     "outputStep_s" if value.is_null() => simulation.output_step_s = None,

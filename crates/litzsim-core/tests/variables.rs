@@ -1609,4 +1609,166 @@ fn sweep_resolves_intervals_per_case_and_checks_before_start() {
     let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
     assert!(error.message.contains("high"));
     assert_eq!(error.path.as_deref(), Some("/simulation/timeStep_s"));
+    list["cases"][1]["values"]["f"] = json!(0.);
+    let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
+    assert!(error.message.contains("high"));
+    assert_eq!(error.path.as_deref(), Some("/variables/period"));
+}
+
+#[test]
+fn interval_type_errors_have_paths_on_read_and_edit() {
+    let doc = Document::new();
+    for key in ["timeStep_s", "outputStep_s"] {
+        for value in [json!(true), json!([]), Value::Null] {
+            let mut raw = json!(doc);
+            raw["simulation"][key] = value.clone();
+            let edited = edit(
+                &doc,
+                json!([{"op":"setSimulation","key":key,"value":value}]),
+            );
+            if key == "outputStep_s" && value.is_null() {
+                assert_eq!(read(&raw).unwrap().to_bytes(), doc.to_bytes());
+                assert_eq!(edited.unwrap().document.to_bytes(), doc.to_bytes());
+                continue;
+            }
+            for error in [read(&raw).unwrap_err(), edited.unwrap_err()] {
+                assert_eq!(error.path, Some(format!("/simulation/{key}")));
+                assert!(error.message.contains("number of seconds"), "{error:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_operation_handles_interval_formulas_at_root_and_in_definitions() {
+    use std::collections::BTreeSet;
+    let mut raw: Value = serde_json::from_slice(RC).unwrap();
+    raw["variables"] = json!({"fsw":1000});
+    raw["simulation"]["timeStep_s"] = json!("1/(100*fsw)");
+    raw["simulation"]["outputStep_s"] = json!("1/(20*fsw)");
+    // Using the shadowing local fsw for either top-level expression would divide by zero.
+    raw["subcircuits"] = json!({"Stage":{"parts":raw["parts"],"nets":raw["nets"],"layout":raw["layout"],"variables":{"fsw":0}}});
+    let doc = read(&raw).unwrap();
+    let mut numeric = raw.clone();
+    numeric["simulation"]["timeStep_s"] = json!(1e-5);
+    numeric["simulation"]["outputStep_s"] = json!(5e-5);
+    let reference = read(&numeric).unwrap();
+    let fragment = circuit::copy(&doc, &["R1".into()]).unwrap();
+    let ops = json!([
+        {"op":"add","type":"resistor","grid":[12,2]},
+        {"op":"paste","fragment":fragment,"grid":[10,10]},
+        {"op":"setClockInput","id":"R1","input":"sync","pwm":null},
+        {"op":"assignClockInput","input":"sync","blocks":{"/parts/R1":"PWM"}},
+        {"op":"renameClockInput","name":"sync","newName":"adc"},
+        {"op":"createSubcircuit","ids":["R1","C1"],"name":"Filter"},
+        {"op":"detachSubcircuit","id":"R1","name":"Copy"},
+        {"op":"expandSubcircuit","id":"R1"},
+        {"op":"removeSubcircuit","name":"Stage"},
+        {"op":"importSubcircuit","bundle":{"Other":raw["subcircuits"]["Stage"]},"source":{"file":"source.litzsim","definition":"Other"}},
+        {"op":"move","id":"R1","grid":[10,10]},
+        {"op":"rotate","id":"R1"},
+        {"op":"rotateGroup","ids":["R1","C1"]},
+        {"op":"mirror","id":"R1","axis":"horizontal"},
+        {"op":"mirrorGroup","ids":["R1","C1"],"axis":"horizontal"},
+        {"op":"setParameter","id":"R1","key":"resistance_ohm","value":50},
+        {"op":"renameLabelGroup","id":"R1","text":"group"},
+        {"op":"setVariable","name":"fsw","value":500},
+        {"op":"renameVariable","name":"fsw","newName":"frequency"},
+        {"op":"removeVariable","name":"fsw"},
+        {"op":"setRecording","id":"R1","quantity":"current","enabled":true},
+        {"op":"setState","id":"R1","state":"disabled"},
+        {"op":"setShowName","id":"R1","show":false},
+        {"op":"setShowValue","id":"R1","show":false},
+        {"op":"setSimulation","key":"outputStep_s","value":null},
+        {"op":"setNetRoute","netId":"output","junctionGrid":[5,3]},
+        {"op":"clearNetRoute","netId":"output"},
+        {"op":"moveJunction","netId":"output","atGrid":[5,3],"toGrid":[6,3]},
+        {"op":"dragSegment","netId":"input","segment":{"from":[0,32],"to":[96,32],"terminals":["V1.p","R1.p"]},"deltaGrid":1},
+        {"op":"connect","a":"V1.p","b":"R1.p"},
+        {"op":"disconnect","pin":"R1.p"},
+        {"op":"delete","id":"R1"},
+        {"op":"rename","id":"R1","newId":"R2"},
+        {"op":"removeBranch","terminals":["V1.p","R1.p"],"from":[0,32],"to":[96,32]},
+        {"op":"insertInBranch","type":"ammeter","terminals":["V1.p","R1.p"],"from":[0,32],"to":[96,32]}
+    ]);
+    let schema = circuit::operation_schema();
+    let variants = schema["$defs"]["Operation"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["properties"]["op"]["const"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    let mut covered = BTreeSet::new();
+    for item in ops.as_array().unwrap() {
+        let name = item["op"].as_str().unwrap();
+        covered.insert(name);
+        let op: circuit::Operation = serde_json::from_value(item.clone()).unwrap();
+        for scope in [None, Some("Stage")] {
+            let apply = |d: &Document| {
+                circuit::apply_in(d, &d.revision(), std::slice::from_ref(&op), scope)
+            };
+            let result = apply(&doc);
+            if scope.is_none() && name == "removeVariable" {
+                assert_eq!(result.unwrap_err().reason, Some("inUse"));
+                continue;
+            }
+            // Some operations are deliberately illegal in one scope or on this part.
+            let status = |r: &Result<circuit::EditResult, Error>| {
+                r.as_ref().err().map(|e| (e.code, e.reason))
+            };
+            assert_eq!(
+                status(&result),
+                status(&apply(&reference)),
+                "{scope:?} {name}"
+            );
+            if name == "paste" || (scope.is_none() && name == "createSubcircuit") {
+                result.as_ref().unwrap();
+            }
+            if scope.is_some()
+                && matches!(name, "renameVariable" | "removeVariable" | "setVariable")
+            {
+                let edited = result.unwrap().document;
+                assert_eq!(json!(edited)["simulation"], json!(doc)["simulation"]);
+                assert_eq!(
+                    json!(edited.inspect())["resolvedSimulation"],
+                    json!(reference)["simulation"]
+                );
+            }
+        }
+    }
+    assert_eq!(covered, variants);
+    let error = edit(
+        &doc,
+        json!([
+            {"op":"add","type":"voltageProbe","grid":[12,2]},
+            {"op":"setRecording","id":"VP1","quantity":"current","enabled":true}
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("part does not support waveform recording"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn replace_routed_definition_keeps_constant_interval_formulas() {
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/pfc-stage.litzsim")).unwrap();
+    source["simulation"]["timeStep_s"] = json!("500n");
+    source["simulation"]["outputStep_s"] = json!("1u");
+    let origin = json!({"file":"controls.litzsim","definition":"PfcControl"});
+    let mut replacement = source["subcircuits"]["PfcControl"].clone();
+    assert!(!replacement["routes"].as_object().unwrap().is_empty());
+    replacement["variables"]["extra"] = json!(1);
+    source["subcircuits"]["PfcControl"]["source"] = origin.clone();
+    let doc = read(&source).unwrap();
+    let updated=edit(&doc,json!([{"op":"importSubcircuit","bundle":{"PfcControl":replacement},"source":origin,"replace":true}])).unwrap().document;
+    assert_eq!(json!(updated)["simulation"], json!(doc)["simulation"]);
+    assert_eq!(
+        json!(updated)["subcircuits"]["PfcControl"]["variables"]["extra"].as_f64(),
+        Some(1.)
+    );
 }

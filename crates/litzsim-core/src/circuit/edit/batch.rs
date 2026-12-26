@@ -225,10 +225,18 @@ impl Batch {
         // A variable can invalidate the recording grid at a later point.
         // Report that point before any run starts. Other errors remain per-row.
         if source.0.interval_formulas().next().is_some() {
+            let (base, _) = self.settings(source)?;
+            let paths = base
+                .0
+                .interval_formulas()
+                .map(|(key, _)| format!("/simulation/{key}"));
+            let variables = base.0.references().dependencies(paths);
             for case in &self.cases {
                 if let Err(mut error) = self.candidate(source, case)
                     && error.path.as_deref().is_some_and(|p| {
                         matches!(p, "/simulation/timeStep_s" | "/simulation/outputStep_s")
+                            || p.strip_prefix("/variables/")
+                                .is_some_and(|name| variables.contains(name))
                     })
                 {
                     error.message = format!("{}: {}", case.case_id, error.message);

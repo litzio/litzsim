@@ -2037,8 +2037,7 @@ impl<'a> Control<'a> {
             right_probe_outputs,
             initial_probe_scale: circuit
                 .simulation
-                .time_step_s
-                .seconds()
+                .time_step()?
                 .min(circuit.simulation.stop_time_s),
             step_limit,
             late_affected,
