@@ -657,7 +657,8 @@ mod tests {
             // The sampler and the PWM of the same boundary both keep the value
             // before the crossing, whose interval still integrates the negative
             // error.
-            let before = state - KI * ERROR * boundary.committed[0].interval - KP * ERROR;
+            // The commit already includes the negative left increment.
+            let before = state - KP * ERROR;
             let [(sampler, held)] = &boundary.captured[..] else {
                 panic!("{boundary:?}");
             };
@@ -666,7 +667,7 @@ mod tests {
                 panic!("{boundary:?}");
             };
             assert!(latch.pwm == pwm && latch.start == 0.02);
-            assert!(latch.phase == *held && close(output - latch.phase, 0.404_106_288_6));
+            assert!(latch.phase == *held && close(output - latch.phase, 0.4));
 
             // The gates follow it: the first leg rises with the cycle and the
             // second leg after the held phase.
@@ -955,9 +956,9 @@ mod tests {
         assert!(wave.rows().any(|row| row[0] == 0.625));
         let at = boundaries.iter().find(|b| b.time == 1.0).unwrap();
         assert!(matches!(&at.captured[..], [(id, value)] if id == "Z" && *value == 8.625));
-        // P9 is cut on both sides and keeps the integral before the step.
+        // P9 accepts 3/8 + 1/4 on the left and clips only the right output.
         let cut = at.committed.iter().find(|c| c.block == "P9").unwrap();
-        assert_eq!((&cut.state[..], cut.output), (&[0.375][..], 9.0));
+        assert_eq!((&cut.state[..], cut.output), (&[0.625][..], 9.0));
         // Y and TF as a cut or an open state: only Y hides its update input.
         assert_eq!(sides.mismatched, 0);
         assert_eq!((sides.reproduced, sides.unverified), (4 * 6, 6));

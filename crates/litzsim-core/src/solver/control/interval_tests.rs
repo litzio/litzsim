@@ -3,12 +3,17 @@ use serde_json::json;
 
 #[test]
 fn only_the_tick_or_changed_level_splits_a_filter_input() {
-    for kind in ["step", "comparator", "pwm"] {
+    for kind in ["step", "comparator", "pwm", "integrated"] {
+        let gate_kind = if kind == "integrated" {
+            "comparator"
+        } else {
+            kind
+        };
         let mut circuit = json!({
             "version":33,"layout":{},"simulation":{"timeStep_s":0.25,"stopTime_s":1},
             "parts":{
                 "F":{"type":"transferFunction","parameters":{"numerator":[1],"denominator":[1,0]}},
-                "G":{"type":kind,"parameters":{}}
+                "G":{"type":gate_kind,"parameters":{}}
             },
             "nets":{"gate":["G.out","F.in"]}
         });
@@ -26,6 +31,12 @@ fn only_the_tick_or_changed_level_splits_a_filter_input() {
             circuit["parts"]["R"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1,"finalValue":1}});
             circuit["nets"]["k"] = json!(["K.out", "G.minus"]);
             circuit["nets"]["r"] = json!(["R.out", "G.plus"]);
+            if kind == "integrated" {
+                circuit["parts"]["R"] =
+                    json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}});
+                circuit["parts"]["ONE"] = json!({"type":"constant","parameters":{"value":1}});
+                circuit["nets"]["one"] = json!(["ONE.out", "R.in"]);
+            }
         }
         let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
         let doc = doc.numeric();
@@ -58,8 +69,15 @@ fn only_the_tick_or_changed_level_splits_a_filter_input() {
         assert_ne!(c.values[gate], held, "{kind}");
         assert!(matches!(c.scratch.interval, Some(Ok(()))), "{kind}");
         let left = c.scratch.control.as_ref().unwrap();
+        if kind == "integrated" {
+            // The changed level forks after R. Replaying the prefix on
+            // the copy would advance it twice and give 3/4 instead of 1/2.
+            let ramp = c.output_index("R");
+            assert_eq!((left.values[ramp], c.values[ramp]), (0.5, 0.5));
+        }
         assert_eq!(left.values[gate], held);
         assert_eq!(left.values[filter], 0.5 * held);
+        assert_eq!(c.values[filter], left.values[filter]);
     }
 }
 
@@ -109,9 +127,18 @@ fn sample_shares_the_left_proposal_before_the_step_is_published() {
         panic!()
     };
     assert_eq!((candidate, state, rejected), (0.625, 0.625, false));
-    // Stage 2 keeps the existing published result separate.
+    // The right direct terms see 3, with the same left integral.
     c.run_step(&[], 1., 0.25, &[], None, None, sense).unwrap();
-    assert_eq!((c.values[pi], c.values[tf]), (9., 12.75));
+    assert_eq!((c.values[pi], c.values[tf]), (9., 12.5));
+    assert!(matches!(
+        c.blocks[pi].equation,
+        Equation::Pi {
+            rejected: false,
+            limited: 1,
+            state: 0.625,
+            ..
+        }
+    ));
     assert_eq!(c.scratch.control.as_ref().unwrap().values[pi], 8.625);
 
     // Observation copies can use the allocation at the same time but
@@ -174,18 +201,33 @@ fn unsampled_edge_keeps_rejected_integral_and_provisional_feedback_input() {
     assert_eq!(cut.previous_input, 0.78125);
     assert_eq!(c.values[x], 0.);
 
-    // The current published update used (1 - 1/4)/8 = 3/32.
-    // Predict 9/128 next, then correct to 3/32 - (3/32 + 9/128)/8.
+    // The corrected 7/32 sees zero on the right, so its next slope is -7/32.
     c.run_step(&[], 0.25, 0.25, &[], None, None, |_, _| unreachable!())
         .unwrap();
-    assert_eq!(c.values[x], 3. / 32.);
+    assert!(matches!(
+        c.blocks[pi].equation,
+        Equation::Pi {
+            rejected: true,
+            limited: 0,
+            state: 0.9,
+            ..
+        }
+    ));
+    assert_eq!(c.values[pi], 0.9);
+    assert_eq!(c.values[x], 7. / 32.);
+    let cut = c.feedback[0].iter().find(|m| m.index == x).unwrap();
+    assert_eq!(
+        (cut.correction_input, cut.previous_input),
+        (0.75, -7. / 32.)
+    );
     c.capture(0.5, 0.25, |_, _| unreachable!()).unwrap();
     let left = c.scratch.control.as_ref().unwrap();
-    assert_eq!(left.values[x], 75. / 1024.);
+    // Predict 21/128, correct to 7/32 - (7/32 + 21/128)/8.
+    assert_eq!(left.values[x], 175. / 1024.);
 }
 
 #[test]
-fn a_domain_error_only_on_the_unpublished_path_stays_with_the_proposal() {
+fn a_left_only_domain_error_is_reported_when_publishing() {
     let circuit = json!({
         "version":33, "layout":{},
         "simulation":{"timeStep_s":0.25,"stopTime_s":0.5},
@@ -207,6 +249,13 @@ fn a_domain_error_only_on_the_unpublished_path_stays_with_the_proposal() {
     c.capture(0.25, 0.25, sense).unwrap();
     assert!(matches!(c.scratch.interval, Some(Err(_))));
     assert_eq!(c.values[c.output_index("Z")], 0.);
-    c.run_step(&[], 0.25, 0.25, &[], None, None, sense).unwrap();
-    assert_eq!(c.values[c.output_index("I")], 0.25 * 0.75_f64.sqrt());
+    let error = c
+        .run_step(&[], 0.25, 0.25, &[], None, None, sense)
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("Math function F at 0.25 s: sqrt is undefined"),
+        "{error:?}"
+    );
 }
