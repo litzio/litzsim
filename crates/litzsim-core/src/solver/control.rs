@@ -2034,8 +2034,76 @@ impl<'a> Control<'a> {
             digital_nots,
             scheduled_logic,
         };
+        control.validate_periodic_events(document)?;
         control.refresh_ticks();
         Ok(Some(control))
+    }
+
+    fn validate_periodic_events(&self, document: &Document) -> Result<(), Error> {
+        let stop = document.stop_time_s();
+        let check = |id: &str, key: &str, frequency: f64| {
+            let count = frequency * stop;
+            if count <= 1_000_000_000.0 {
+                return Ok(());
+            }
+            let message = format!(
+                "{id}의 주파수 {frequency:e} Hz와 종료 시각 {stop:e} s로 계산한 예상 사건 수는 {count:e}회로 10억 회를 넘습니다. 주파수를 낮추거나 종료 시각을 줄이세요."
+            );
+            Err(match key {
+                "soc" | "sampleClock" => Error::field_domain(id, key, "frequency_Hz", message),
+                _ => Error::parameter_domain(id, key, message),
+            })
+        };
+        // Count cycles per origin. Inherited clocks and PWM followers share
+        // their source's frequency. Several edges can fall in one cycle.
+        for (id, part) in document.control_parts() {
+            let kind = part.kind();
+            match kind {
+                PartKind::Pwm
+                | PartKind::DutyPwm
+                | PartKind::DigitalPwm
+                | PartKind::PhaseShiftPwm => {
+                    // The command can change every cycle.
+                    let key = if kind == PartKind::PhaseShiftPwm {
+                        "maxFrequency_Hz"
+                    } else {
+                        "frequency_Hz"
+                    };
+                    check(
+                        id,
+                        key,
+                        slot_number(&part.parameters[key]).expect("validated frequency"),
+                    )?;
+                }
+                _ => {
+                    if let Some(SampleTiming::Fixed { frequency_hz, .. }) =
+                        part.sample_timing(id)?
+                    {
+                        let key = if kind == PartKind::Sampler {
+                            "soc"
+                        } else {
+                            "sampleClock"
+                        };
+                        check(id, key, frequency_hz)?;
+                    }
+                }
+            }
+        }
+        // A sine voltage alone schedules no events. Only check corners
+        // actually used by next_event, including observation-only paths.
+        for &i in self
+            .physical_sources
+            .iter()
+            .chain(&self.observation_sources)
+        {
+            let block = &self.blocks[i];
+            if let Equation::SineTheta { frequency, .. } | Equation::Carrier { frequency, .. } =
+                block.equation
+            {
+                check(block.id, "frequency_Hz", frequency)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn drives_power(&self, index: usize) -> bool {

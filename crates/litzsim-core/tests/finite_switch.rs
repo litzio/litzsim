@@ -8,6 +8,112 @@ fn default_kernel_finishes_every_example() {
 }
 
 #[test]
+fn periodic_event_limit_checks_resolved_grid_before_the_first_step() {
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/obc-fast.litzsim")).unwrap();
+    input["simulation"]["stopTime_s"] = json!(4e-6);
+    input["parts"]["X1"]["parameters"]["f_grid"] = json!(1e30);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let error = simulate(&doc, || panic!("entered time loop"))
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "invalidCircuit");
+    assert_eq!(error.target_id.as_deref(), Some("X1/Grid"));
+    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/X1~1Grid/parameters/frequency_Hz")
+    );
+    for detail in [
+        "1e30",
+        "4e-6",
+        "4e24",
+        "주파수를 낮추거나 종료 시각을 줄이세요",
+    ] {
+        assert!(error.message.contains(detail), "{}", error.message);
+    }
+    input["parts"]["X1"]["parameters"]["f_grid"] = json!(2e10);
+    assert_eq!(run_value(&input).rows().last().unwrap()[0], 4e-6);
+}
+
+#[test]
+fn periodic_event_limit_is_inclusive_and_per_clock() {
+    use litzsim_core::solver::integration_step;
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/control-signals.litzsim")).unwrap();
+    input["simulation"]["stopTime_s"] = json!(1);
+    for frequency in [999_999_999, 1_000_000_000, 1_000_000_001] {
+        for id in ["RAMP1", "STEP1"] {
+            input["parts"][id]["parameters"]["sampleClock"]["frequency_Hz"] = json!(frequency);
+        }
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let result = integration_step(&doc);
+        if frequency <= 1_000_000_000 {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().path.as_deref(),
+                Some("/parts/RAMP1/parameters/sampleClock/frequency_Hz")
+            );
+        }
+    }
+}
+
+#[test]
+fn periodic_event_limit_covers_pwm_carrier_and_sampler_origins() {
+    use litzsim_core::solver::integration_step;
+    use serde_json::{Value, json};
+    for (source, id, key) in [
+        (
+            include_str!("../../../tests/fixtures/solver/buck.litzsim"),
+            "PWM",
+            "frequency_Hz",
+        ),
+        (
+            include_str!("../../../examples/buck-analog-open-loop.litzsim"),
+            "CAR1",
+            "frequency_Hz",
+        ),
+        (
+            include_str!("../../../examples/digital-pwm-buck.litzsim"),
+            "DPWM1",
+            "frequency_Hz",
+        ),
+        (
+            include_str!("../../../examples/clllc-current-loop.litzsim"),
+            "PWM",
+            "maxFrequency_Hz",
+        ),
+        (
+            include_str!("../../../examples/buck-voltage-loop.litzsim"),
+            "PWM",
+            "frequency_Hz",
+        ),
+        (
+            include_str!("../../../examples/buck-voltage-loop.litzsim"),
+            "ZOH_V",
+            "soc/frequency_Hz",
+        ),
+    ] {
+        let mut input: Value = serde_json::from_str(source).unwrap();
+        if id == "ZOH_V" {
+            input["parts"][id]["parameters"]["soc"]["frequency_Hz"] = json!(1e15);
+        } else {
+            input["simulation"]["stopTime_s"] = json!(1e6);
+        }
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let error = integration_step(&doc).unwrap_err();
+        assert_eq!(
+            error.path,
+            Some(format!("/parts/{id}/parameters/{key}")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};
 
