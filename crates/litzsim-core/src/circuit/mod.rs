@@ -1335,6 +1335,16 @@ impl Document {
         circuit
     }
 
+    /// Original expressions and their requested values for run and sweep reports.
+    pub fn interval_formulas(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.0.interval_formulas()
+    }
+
+    pub fn requested_intervals(&self) -> Result<(f64, Option<f64>), Error> {
+        let simulation = &self.numeric().0.simulation;
+        Ok((simulation.time_step()?, simulation.output_step()?))
+    }
+
     pub fn stop_time_s(&self) -> f64 {
         self.0.simulation.stop_time_s
     }

@@ -1,5 +1,12 @@
 // Library entries for the editor. Part types, terminals and defaults belong to
 // the core; this file only names, groups and assigns default shortcuts.
+export const INTERVAL_LABELS = { timeStep_s: "해석 간격", outputStep_s: "저장 간격" };
+
+export function intervalUse(path) {
+  const [, section, name] = path.split("/");
+  return section === "simulation" && Object.hasOwn(INTERVAL_LABELS, name) ? "해석 설정 · " + INTERVAL_LABELS[name] : null;
+}
+
 export const CATEGORIES = [
   {
     id: "sources", label: "전원", parts: [

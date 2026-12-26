@@ -1,4 +1,4 @@
-import { CHOICES, PARAMETER_LABELS, formatSI, parseSI } from "./parts.js";
+import { CHOICES, INTERVAL_LABELS, PARAMETER_LABELS, formatSI, parseSI } from "./parts.js";
 import { PART_STATE_LABELS, clockOptions, samplingPositions } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 import { clockTargetName } from "./clock-inputs.js";
@@ -12,10 +12,9 @@ const LABELS = {
   inputs: "입력",
   soc: "샘플링 시점",
   sampleClock: "갱신 시점",
-  timeStep_s: "해석 간격",
+  ...INTERVAL_LABELS,
   stopTime_s: "종료 시각",
   outputStart_s: "기록 시작",
-  outputStep_s: "저장 간격",
   integrationMethod: "적분법",
 };
 const OPTIONS = {

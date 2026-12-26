@@ -1,4 +1,4 @@
-import { formatSI, parseSI, scalarInput } from "./parts.js";
+import { INTERVAL_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun, RUN_POLL_MS } from "./run-progress.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
@@ -736,9 +736,9 @@ export function stepLimitText(seconds) {
   return formatSI(Number(`${mantissa.slice(0, digits + 1)}e${exponent}`), { unit: "s", digits });
 }
 
-export function integrationStepText(step) {
-  if (!step || !(step.applied_s < step.requested_s)) return null;
-  const requested = unitValue(step.requested_s, "s");
+export function integrationStepText(step, formula) {
+  if (!step || (!formula && !(step.applied_s < step.requested_s))) return null;
+  const requested = unitValue(step.requested_s, "s") + (formula ? " (" + formula + ")" : "");
   const applied = unitValue(step.applied_s, "s");
   const frequency = step.limitingFrequency_Hz && unitValue(step.limitingFrequency_Hz, "Hz");
   const limit = [step.limitingPartId, frequency].filter(Boolean).join(" ");
@@ -891,6 +891,40 @@ export function subcircuitFailureText(failure) {
 }
 
 // Older cores and nonnumeric edits can omit the reason.
+export function settingInput(name, text) {
+  const seconds = parseSI(text);
+  return Object.hasOwn(INTERVAL_LABELS, name) && Number.isNaN(seconds) ? text : seconds;
+}
+
+export function intervalResult(name, value, simulation) {
+  if (typeof value !== "string" || !Number.isFinite(simulation?.[name])) return null;
+  const every = name === "outputStep_s" ? " · 해석 " + Math.round(simulation[name] / simulation.timeStep_s) + "회마다" : "";
+  return "계산 결과 " + formatSI(simulation[name]) + " s" + every;
+}
+
+export function stepAction(value) {
+  return typeof value === "string" ? "숫자로 바꿔 적용" : "권장값 적용";
+}
+
+export function sweepIntervals(simulation) {
+  if (!simulation) return null;
+  const output = simulation.outputStep_s ? " · 저장 " + formatSI(simulation.outputStep_s) + " s" : "";
+  return "해석 " + formatSI(simulation.timeStep_s) + " s" + output;
+}
+
+export function sweepProblem(error, values) {
+  if (error.message?.includes("drives a simulation interval; commonUntil_s cannot be used")) {
+    return "간격을 정하는 변수를 바꿀 때는 공통 구간을 재사용할 수 없습니다.";
+  }
+  const point = /^c(\d+): /.exec(error.message);
+  const [, section, key] = error.path?.split("/") ?? [];
+  if (!point || !["variables", "simulation"].includes(section)) return null;
+  const field = section === "variables" ? "변수 " + key : ownEntry(INTERVAL_LABELS, key) ?? key;
+  const detail = settingProblem(error);
+  const reason = detail.startsWith(field) ? detail : field + " · " + detail;
+  return "조건 " + point[1] + " (" + values[Number(point[1]) - 1] + ") · " + reason;
+}
+
 const SETTING_PROBLEMS = {
   timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
   stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
