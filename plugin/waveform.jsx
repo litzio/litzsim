@@ -930,6 +930,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const [editing, setEditing] = useState(null);
   const [timeStep, setTimeStep] = useState(null);
   const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
+  const toolbarRef = useRef(null);
+  const [capacity, setCapacity] = useState(3);
   const [headerWidth, setHeaderWidth] = useState(0);
   const [framePending, setFramePending] = useState(false);
   // Disabling the focused menu item during a write would dismiss its popover.
@@ -1760,14 +1762,27 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return undefined;
+    const bar = toolbarRef.current;
+    const more = bar?.querySelector("[data-wave-more]");
+    const status = bar?.querySelector("[data-result-status]");
+    const picker = bar?.firstElementChild;
+    const circuit = status?.nextElementSibling;
     const resizeHeader = () => {
       if (root.clientWidth) setHeaderWidth(root.clientWidth);
+      if (!more || !root.clientWidth || root.clientWidth >= WIDE_HEADER) return;
+      // Optional icons have the same width as ⋯. Count slots without measuring
+      // the currently folded set, so a resize cannot alternate between layouts.
+      const gap = parseFloat(getComputedStyle(bar).columnGap);
+      const minimum = parseFloat(getComputedStyle(picker).minWidth) || picker.offsetWidth;
+      const available = root.clientWidth - HEADER_TITLE_ROOM - minimum - status.offsetWidth - circuit.offsetWidth - 3 * gap - more.offsetWidth;
+      setCapacity(Math.max(0, Math.min(3, Math.floor(available / (more.offsetWidth + gap)))));
     };
     const observer = new ResizeObserver(resizeHeader);
     observer.observe(root);
+    if (more) for (const item of [bar, picker, status, circuit, more]) observer.observe(item);
     resizeHeader();
     return () => observer.disconnect();
-  }, []);
+  }, [runKey]);
 
   function addGraph(signals = []) {
     const id = nextId.current++;
@@ -1900,7 +1915,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const status = resultStatus({ run, circuitRevision, simulationRevision, progress: failure, now: Date.now() });
   const pickerWidth = headerWidth < 700 ? 224 : 274;
   const wideHeader = headerWidth >= WIDE_HEADER;
-  const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
+  const compactHeader = !wideHeader && Boolean(selected);
+  const slots = compactHeader ? capacity : 3;
   const shownRun = choices.find(item => item.runId === runId);
   const described = shownRun && !shownRun.waveFile ? describeRun(shownRun) : null;
   const runText = described ? `${described.time} · ${runSummary(shownRun)}` : "";
@@ -1953,10 +1969,24 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     icon: all.done ? WAVE_ICONS.Check : WAVE_ICONS.Copy, disabled: !!all.reason,
     title: all.reason || copyAllLabel, style: { pointerEvents: "auto" }, onClick: all.onClick,
   };
+  // A focused action can leave either the header or the open popover.
+  const followTool = React.useCallback(node => () => {
+    if (node.contains(document.activeElement)) toolbarRef.current?.querySelector("[data-wave-more]")?.focus();
+  }, []);
+  const movingTool = { ref: followTool, style: { display: "contents" } };
+  const tools = [
+    { priority: 2, icon: WAVE_ICONS.Ruler, label: "커서", hint: cursorsOn ? "커서 끄기" : "커서 켜기",
+      variant: cursorsOn ? "outline" : "ghost", "aria-pressed": cursorsOn, onClick: toggleCursors },
+    { priority: 3, icon: WAVE_ICONS.Maximize, label: "전체 보기", hint: "전체 보기 (그래프에서 Home)", onClick: fullView },
+    { priority: 1, icon: WAVE_ICONS.Plus, label: "그래프 추가", variant: "default",
+      disabled: graphs.length >= MAX_GRAPHS, onClick: () => addGraph() },
+  ];
+  const headerTool = ({ priority, ...props }) => slots >= priority &&
+    <span {...movingTool}><IconButton ui={ui} {...props} /></span>;
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
-  const toolbar = <div style={hasSelection && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
-    <div style={{ ...styles.toolbar, flex: "none", width: hasSelection && compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
+  const toolbar = <div style={compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
+    <div ref={toolbarRef} style={{ ...styles.toolbar, flex: "none", width: compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
       {hasSelection && (selected.waveFile
         ? <HeaderDetail text={shownName}>{hintId =>
@@ -1968,7 +1998,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             onName={nameRun} onChoose={value => {
               requestedRun.current = null;
               setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
-            }} style={{ width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem" }} />
+            }} style={{ width: wideHeader ? "15rem" : "100%" }} />
         }</HeaderDetail>)}
       <div style={{ ...styles.toolbar, flex: "none" }} data-result-status="">
         <RunStatus ui={ui} run={progress} display={completion ? { ...display, finish: null } : display} waveform />
@@ -1989,16 +2019,20 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
           title={circuitTarget ? `‘${fileName(circuitTarget)}’ 회로를 엽니다.` : "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
       {run && <>
-        {wideHeader && <IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
+        {wideHeader && <span {...movingTool}><IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
           hint={showEachTimeAxis ? "각 그래프의 X축 숨기기" : "각 그래프에 X축 표시"}
-          variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} />}
-        <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
-          hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
-        <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={fullView} />
-        {wideHeader && <IconButton ui={ui} {...copyAll} label={copyAllLabel} />}
-        <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" disabled={graphs.length >= MAX_GRAPHS} onClick={() => addGraph()} />
-        <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
-          {!wideHeader && <MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton>}
+          variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} /></span>}
+        {headerTool(tools[0])}
+        {headerTool(tools[1])}
+        {wideHeader && <span {...movingTool}><IconButton ui={ui} {...copyAll} label={copyAllLabel} /></span>}
+        {headerTool(tools[2])}
+        <WavePopover key={runKey} ui={ui} data-wave-more="" icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
+          {!wideHeader && <span {...movingTool}><MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton></span>}
+          {tools.filter(tool => tool.priority > slots).map(({ label, icon, hint, disabled, onClick, "aria-pressed": pressed }) =>
+            <span key={label} {...movingTool}>
+              <MenuButton ui={ui} icon={icon} title={hint} disabled={disabled} aria-pressed={pressed}
+                onClick={() => { close(); onClick(); }}>{label}</MenuButton>
+            </span>)}
           {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지도 이름을 붙이지도 않은 실행은 회로마다 최근 10개만 남습니다."
@@ -2006,7 +2040,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
           </>}
-          {!wideHeader && <MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
+          {!wideHeader && <span {...movingTool}><MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton></span>}
           <MenuButton ui={ui} icon={pointerOnAllGraphs ? WAVE_ICONS.Check : WAVE_ICONS.Square}
             aria-pressed={pointerOnAllGraphs} onClick={() => setPointerOnAllGraphs(on => !on)}>모든 그래프에 포인터 값 표시</MenuButton>
           <MenuButton ui={ui} icon={showCursorValues ? WAVE_ICONS.Check : WAVE_ICONS.Square}
@@ -2019,6 +2053,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
+      header:has([data-wave-toolbar]) { flex-wrap: nowrap; }
       .litzsim-values {
         position: absolute; box-sizing: border-box; width: 202px; overflow: hidden; white-space: nowrap;
         padding: var(--space-1) var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
