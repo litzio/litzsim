@@ -1121,12 +1121,17 @@ fn bracket_root(
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<(f64, f64), Error> {
     let mut iteration = 0;
-    while hi - lo > width && !same_clock_time(lo, hi) {
+    while hi - lo > width && !same_clock_time(lo, hi) && lo.next_up() < hi {
         iteration += 1;
         let fraction = before / (before - after);
         let offset = width * 0.25;
         let mid = if iteration % 3 != 0 && before >= 0. && fraction.is_finite() {
-            (lo + (hi - lo) * fraction).clamp(lo + offset, hi - offset)
+            // The offset can round away at large clock times. Keep the
+            // probe inside the bracket even then. Every third probe bisects.
+            (lo + (hi - lo) * fraction).clamp(
+                (lo + offset).max(lo.next_up()),
+                (hi - offset).min(hi.next_down()),
+            )
         } else {
             lo.midpoint(hi)
         };
@@ -1729,6 +1734,24 @@ fn advance<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn electrical_root_advances_one_tick_from_a_zero_margin() {
+        let start = 4096_f64;
+        let step = 1024. * (start.next_up() - start);
+        let width = step * ROOT_STEP_FRACTION;
+        // Sensor crossings and passive junctions share the step-based width.
+        // A first-stage junction margin also needs a checked switched side.
+        for foreign_end in [false, true] {
+            let (at, margin) =
+                bracket_root(start, start + step, 0., -step, width, foreign_end, |t| {
+                    Ok(start - t)
+                })
+                .unwrap();
+            assert_eq!(at, start.next_up());
+            assert!(margin < 0.);
+        }
+    }
 
     #[test]
     fn foreign_end_margin_does_not_move_the_accepted_root() {
