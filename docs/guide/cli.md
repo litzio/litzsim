@@ -219,6 +219,24 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `floatingReference` | 기준 접지가 없는 접지 기준 전압계 | 분리된 섬의 네트 ID |
 | `disabledReferenceGround` | 기준 접지를 모두 비활성화했을 때 ID 순서의 첫 접지 | 접지가 여러 개면 `targetId`를 포함한 비활성 접지 ID 전체, 한 개면 생략 |
 
+다음 거절도 `error.reason`으로 구분합니다. 별도 표시가 없으면 `code`는 `invalidCircuit`입니다.
+
+| `reason` | 원인과 관련 정보 |
+| --- | --- |
+| `multipleSignalOutputs` | 한 네트에서 충돌한 두 출력 단자가 `relatedIds`에 옵니다. |
+| `mixedTerminalDomains` | 전기 단자와 신호 단자를 섞었습니다. `relatedIds`는 발견 순서의 두 단자입니다. |
+| `injectionRequiresSignal` | AC 주입에 전기선을 연결했습니다. `code`는 `invalidInjection`이며 `relatedIds`는 충돌한 두 단자입니다. |
+| `invalidGateDriver` | 게이트가 직접 받을 수 없는 출력입니다. `relatedIds`는 [게이트 단자, 출력 단자]입니다. |
+| `invalidGateInverterInput`, `invalidGateLogicInput` | 게이트를 구동하는 NOT 열 또는 논리 회로에 허용되지 않는 신호입니다. `relatedIds`는 [게이트 단자, 거절된 출력 단자], `chain`은 해당 출력에서 게이트까지 거친 블록 ID 순서입니다. |
+| `idealVoltageLoop` | 이상 전압 제약이 폐회로를 이룹니다. `code`는 `singularCircuit`이며 `relatedIds`는 루프에 속한 소자입니다. |
+| `invalidSimulationTime` | `targetId`가 가리키는 해석 간격 또는 종료 시각은 양수여야 합니다. |
+| `invalidOutputStep` | 저장 간격은 `expected.multipleOf`(해석 간격)의 정수배여야 합니다. 배수는 `minMultiple`부터 `maxMultiple`까지입니다. |
+| `invalidOutputStart` | 기록 시작은 0 이상, 종료 시각 미만이어야 합니다. |
+| `clockPositionOutOfRange` | PWM 시계 위치가 0~1을 벗어났습니다. `path`가 위치 필드를 가리킵니다. |
+| `invalidResistance` | 가변 저항의 입력은 양의 유한한 저항값(Ω)이어야 합니다. `relatedIds`에 입력 단자가 옵니다. |
+
+위 표의 수치 오류는 받은 값이 `actual`, 허용 조건이 `expected`입니다. 시간 단위는 초입니다. `minimum`·`maximum`은 경계를 포함하고 `exclusiveMinimum`·`exclusiveMaximum`은 경계를 제외합니다.
+
 ### 서브회로 조회와 편집
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
