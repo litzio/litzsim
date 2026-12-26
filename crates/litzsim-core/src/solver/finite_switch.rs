@@ -1779,7 +1779,13 @@ fn advance<'a>(
             changes.take(),
         )?;
         #[cfg(test)]
-        observation::after(&events, before, &electrical, switched);
+        observation::after(
+            &events,
+            before,
+            &electrical,
+            switched,
+            updates.state.graph.as_ref(),
+        );
         if recorded {
             let at = electrical.reading(updates.state.graph.as_ref(), time);
             let changes = Changes {
