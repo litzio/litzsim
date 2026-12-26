@@ -1612,6 +1612,54 @@ fn completed_run_reports_solver_warning_and_step() {
 }
 
 #[test]
+fn inactive_block_reports_each_output_consumer() {
+    let folder = TestDirectory::new("inactive-outputs");
+    let pi =
+        json!({"type":"pi","parameters":{"initialIntegral":0,"ki":1,"kp":1,"max":10,"min":-10}});
+    let mut source = json!({
+        "version":34,
+        "subcircuits":{"Box":{
+            "parts":{
+                "U":{"type":"constant","parameters":{"value":1}},
+                "V":{"type":"constant","parameters":{"value":2}},
+                "a":{"type":"outputPort","parameters":{"side":"right"}},
+                "b":{"type":"outputPort","parameters":{"side":"right"}}
+            },
+            "nets":{"a":["U.out","a.p"],"b":["V.out","b.p"]},
+            "layout":{"U":{"x":0,"y":0},"V":{"x":0,"y":10},"a":{"x":4,"y":0},"b":{"x":4,"y":10}}
+        }},
+        "parts":{"PI":pi,"PJ":pi,"X1":{"type":"subcircuit","definition":"Box","parameters":{}}},
+        "nets":{"a":["PI.in","X1.a"],"b":["PJ.in","X1.b"]},
+        "layout":{"PI":{"x":15,"y":0},"PJ":{"x":15,"y":10},"X1":{"x":0,"y":5}},
+        "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04,"integrationMethod":"trapezoidal"}
+    });
+    let clocks = |source: &Value| {
+        std::fs::write(folder.0.join("case.litzsim"), source.to_string()).unwrap();
+        folder.run(
+            &[
+                "layout",
+                "case.litzsim",
+                "--json",
+                "--only",
+                "inheritedClocks",
+            ],
+            true,
+        )["inheritedClocks"]
+            .clone()
+    };
+    let active = clocks(&source);
+    source["parts"]["X1"]["state"] = json!("disabled");
+    let inactive = clocks(&source);
+    for id in ["PI", "PJ"] {
+        assert_eq!(active[id]["state"], "continuous");
+        assert_eq!(
+            inactive[id],
+            json!({"state":"inactiveDriver","driver":"X1","pin":format!("{id}.in")})
+        );
+    }
+}
+
+#[test]
 fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
     let folder = TestDirectory::new("fold-clock-driver");
     let fold = |file: &str, source: &Value, name: &str, ids: &[&str]| {
