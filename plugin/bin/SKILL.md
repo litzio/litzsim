@@ -94,7 +94,7 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 - 센서에서 교란을 거쳐 매 PWM 주기의 고정 위치에서 한 번 읽고 상수 지령과 비교해 같은 주기의 PI와 듀티 PWM으로 이어지는 단일 경로에서, `sampledFeedback`이 있는 리플 측정은 PI 직접 입력 예상을 보정한다.
 - 목표로 구하기와 켜짐·꺼짐 가운데 표본은 보정하지 않는다.
 - `summary.incomplete`이면 빈 값은 교차가 없다는 뜻이 아니다. 측정 주기 수를 16 이상 짝수로 늘려 다시 측정한다.
-- 목표 설계에서 경고 없는 측정점과 목표가 일치하면 양 끝점도 설계식의 반올림 범위 안에서 0 dB 교차로 한 번 센다. 대역 밖·측정 공백(`unmeasuredGoal`)과 계산한 대역에 교차가 없는 경우(`phaseMarginStatus: "none"`)를 구분한다.
+- 실측·목표 설계·계수 직접 입력 모두 0 dB에서 약 ±3.09 × 10⁻¹⁴ dB 이내인 점은 교차로 센다. 양 끝과 단일 측정점에도 적용하며, 연속으로 닿으면 첫 점만 센다. 목표를 측정할 수 없는 경우(`unmeasuredGoal`)와 계산한 루프 응답에 교차가 없는 경우(`phaseMarginStatus: "none"`)를 구분한다.
 
 1. `ac-sweep FILE --block PI --points 21`로 루프 이득을 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
 2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.
