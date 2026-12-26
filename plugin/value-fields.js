@@ -115,7 +115,7 @@ export function clockFields(property, info, newInput = false) {
   const scalar = key === "soc" && mode === "fixed";
   const number = (name, label, unit) => item(name, label, clock[name], values => values[key]?.[name],
     (value, values, id) => clockParameterOps(id, key, { ...current(values, now => now === mode), [name]: value }),
-    { unit, scalar, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
+    { unit, scalar, parent: key, ...clearing(ownEntry(ownEntry(info?.parameters, key)?.fields, name)) });
   const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
     values => clockTiming(values[key]?.mode ?? "default"), switchTiming, {
       options: [...clockOptions(property), ...missing.map(mode => ({ value: mode, label: `${timingLabel(mode)} (새 시계 입력)` }))],
@@ -135,6 +135,19 @@ export function clockFields(property, info, newInput = false) {
     }, { options: positions }));
   if (mode === "pwm") fields.push(number("position", "주기 내 위치 (0–1)"));
   return fields;
+}
+
+// Variable extraction and sweeps use the same scalar keys as setParameter.
+export function numericTargets(part, symbol, common) {
+  const clock = part && clockProperty(part, symbol);
+  const fields = common ?? [...parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
+  return fields.filter(field => field.scalar && !field.textExpression && !field.options)
+    .map(({ name, parent, label, unit, value }) => ({
+      name: parent ? parent + "." + name : name, value,
+      // The clock input embeds degrees in its caption. Targets display units with the number.
+      ...(parent === "soc" && name === "phase_deg" ? { label: "위상", unit: "°" } : { label, unit }),
+      read: parameters => ownEntry(parent ? ownEntry(parameters, parent) : parameters, name),
+    }));
 }
 
 /** Both a block's own values and the definition variables it leaves at their defaults. */

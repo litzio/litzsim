@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+pub mod average_buck;
 pub mod circuit;
 pub mod layout;
 pub mod solver;
