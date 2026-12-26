@@ -1056,20 +1056,7 @@ fn apply_batch(
             }
             Operation::ExpandSubcircuit { id } => next
                 .0
-                .expand_subcircuit(id, |trial, pieces| {
-                    // Probe without automatic release: a blocked restored leg
-                    // should first get the ordinary branch repair at the block.
-                    let mut view = routing_view(trial, document, &origins);
-                    routes::rebuild(
-                        &mut view,
-                        pieces.to_vec(),
-                        &mut BTreeSet::new(),
-                        &BTreeSet::new(),
-                    )
-                    .is_ok()
-                        && crate::layout::layout(&view)
-                            .is_ok_and(|drawing| drawing.issues.is_empty())
-                })
+                .expand_subcircuit(id, |trial| routing_view(trial, document, &origins))
                 .map(|pieces| {
                     expanded = pieces;
                     origins.remove(id.as_str());

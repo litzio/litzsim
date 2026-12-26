@@ -630,6 +630,18 @@ impl Document {
 }
 
 impl Document {
+    // Probe without automatic release: a blocked restored leg should
+    // first get the ordinary branch repair at the block.
+    fn can_restore_paths(mut self, pieces: &[Wires]) -> bool {
+        let result = routes::rebuild(
+            &mut self,
+            pieces.to_vec(),
+            &mut BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        result.is_ok() && layout::layout(&self).is_ok_and(|drawing| drawing.issues.is_empty())
+    }
+
     // Use the former outside terminal as the definition port. This leaves
     // the cut path (including its turns) in an ordinary, complete tree.
     // Keep the already routed placement if the tag would obstruct the sheet.
@@ -1634,7 +1646,7 @@ impl Circuit {
     pub(super) fn expand_subcircuit(
         &mut self,
         id: &str,
-        accepts: impl FnOnce(&Document, &[Wires]) -> bool,
+        routing_view: impl FnOnce(&Document) -> Document,
     ) -> Result<Vec<Wires>, Error> {
         if self.scope.is_some() {
             return Err(Error::invalid(
@@ -1742,7 +1754,7 @@ impl Circuit {
             let mut trial = Document(self.clone(), None);
             if let Ok(mut pieces) = place(&mut trial.0, body.clone(), layout)
                 && trial.0.splice_cuts(&mut pieces, cuts)
-                && accepts(&trial, &pieces)
+                && routing_view(&trial).can_restore_paths(&pieces)
             {
                 *self = trial.0;
                 return Ok(pieces);
