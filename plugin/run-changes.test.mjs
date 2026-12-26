@@ -56,6 +56,18 @@ test("a sweep run names what the sweep set once and keeps the other changes", ()
     sweep: "스윕 Imax = 6, L1 인덕턴스 = 100 µH", changes: ["Leg 정의의 Imax 1 → 2"], note: undefined, base: undefined,
   });
   assert.equal(runSummary(run), "스윕 Imax = 6, L1 인덕턴스 = 100 µH");
+  const clock = {
+    case: { operations: [{ op: "setParameter", id: "Z", key: "soc.frequency_Hz", value: 20000 }] },
+    previous: { relation: "immediate", changes: [{
+      kind: "parameter", id: "Z", key: "soc",
+      from: { mode: "fixed", frequency_Hz: 10000, phase_deg: 0 },
+      to: { mode: "fixed", frequency_Hz: 20000, phase_deg: 90 },
+    }] },
+  };
+  assert.deepEqual(changesFromPrevious(clock).changes, ["Z 위상 0 ° → 90 °"]);
+  clock.case.operations.push({ op: "setParameter", id: "Z", key: "soc.phase_deg", value: 90 });
+  assert.equal(runSummary(clock), "스윕 Z 주파수 = 20 kHz, Z 위상 = 90 °");
+  assert.deepEqual(changesFromPrevious(clock).changes, []);
   const sweep = value => runSummary({ case: { kind: "batch", operations: [{ op: "setParameter", id: "R1", key: "resistance_ohm", value }] } });
   assert.deepEqual([500, 500.0001, 500.0002, 4 / 3].map(sweep), [
     "스윕 R1 저항 = 500 Ω", "스윕 R1 저항 = 500.0001 Ω", "스윕 R1 저항 = 500.0002 Ω", "스윕 R1 저항 = 1.33333333333 Ω",
