@@ -1503,3 +1503,94 @@ fn sampler_clock_rejects_values_at_their_field() {
             .contains("Invalid sampleClock")
     );
 }
+
+#[test]
+fn simulation_intervals_keep_sources_and_validate_the_final_grid() {
+    let mut raw = blank();
+    raw["simulation"]["timeStep_s"] = json!("160n");
+    let constant = read(&raw).unwrap();
+    assert_eq!(
+        json!(constant.inspect())["resolvedSimulation"]["timeStep_s"],
+        1.6e-7
+    );
+    let doc = edit(
+        &constant,
+        json!([
+            {"op":"setSimulation","key":"timeStep_s","value":" 1/(100*fsw) "},
+            {"op":"setSimulation","key":"outputStep_s","value":"1/(20*fsw)"},
+            {"op":"setVariable","name":"fsw","value":"62.5kHz"}
+        ]),
+    )
+    .unwrap()
+    .document;
+    let reopened = Document::from_bytes(&doc.to_bytes()).unwrap();
+    assert_eq!(json!(reopened)["simulation"]["timeStep_s"], " 1/(100*fsw) ");
+    assert_eq!(json!(reopened)["simulation"]["outputStep_s"], "1/(20*fsw)");
+    assert_eq!(
+        json!(reopened.inspect())["resolvedSimulation"]["outputStep_s"],
+        8e-7
+    );
+    let removed = edit(&reopened, json!([{"op":"removeVariable","name":"fsw"}])).unwrap_err();
+    for key in ["timeStep_s", "outputStep_s"] {
+        assert!(removed.uses.contains(&format!("/simulation/{key}")));
+    }
+    let renamed = edit(
+        &reopened,
+        json!([{"op":"renameVariable","name":"fsw","newName":"freq"}]),
+    )
+    .unwrap()
+    .document;
+    assert_eq!(json!(renamed)["simulation"]["timeStep_s"], " 1/(100*freq) ");
+    assert_eq!(json!(renamed)["simulation"]["outputStep_s"], "1/(20*freq)");
+    for expr in [
+        "unknown",
+        "0*fsw",
+        "-1/fsw",
+        "1e308*10",
+        "s+1",
+        "160ns",
+        "1kHz",
+        "1/(2*1kHz)",
+    ] {
+        let mut invalid = json!(doc);
+        invalid["simulation"]["timeStep_s"] = json!(expr);
+        assert_eq!(
+            read(&invalid).unwrap_err().path.as_deref(),
+            Some("/simulation/timeStep_s"),
+            "{expr}"
+        );
+    }
+    let mut invalid = json!(doc);
+    invalid["simulation"]["outputStep_s"] = json!("1/(21*fsw)");
+    rejection(&invalid, "invalidOutputStep", "/simulation/outputStep_s");
+}
+
+#[test]
+fn sweep_resolves_intervals_per_case_and_checks_before_start() {
+    let mut raw: Value = serde_json::from_slice(RC).unwrap();
+    raw["variables"] = json!({"fsw":62500,"period":"1/fsw"});
+    raw["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("fsw");
+    raw["simulation"]["timeStep_s"] = json!("period/100");
+    raw["simulation"]["outputStep_s"] = json!("period/20");
+    let doc = read(&raw).unwrap();
+    let mut list = json!({"version":1,"targets":{"f":{"op":"setVariable","name":"fsw"}},
+    "cases":[{"caseId":"low","values":{"f":55000}},{"caseId":"high","values":{"f":80000}}],
+    "measures":[{"id":"v","channel":"C1_v","stat":"average","from_s":0,"to_s":0.001}]});
+    let batch = |v: &Value| serde_json::from_value::<circuit::batch::Batch>(v.clone()).unwrap();
+    let sweep = batch(&list);
+    sweep.validate(&doc, &doc.revision()).unwrap();
+    for (case, f) in sweep.cases.iter().zip([55000., 80000.]) {
+        let (candidate, _) = sweep.candidate(&doc, case).unwrap();
+        let sim = &json!(candidate.inspect())["resolvedSimulation"];
+        assert_eq!(sim["timeStep_s"], (1. / f) / 100.);
+        assert_eq!(sim["outputStep_s"], (1. / f) / 20.);
+    }
+    list["commonUntil_s"] = json!(0.000016);
+    let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
+    assert!(error.message.contains("commonUntil_s"), "{error:?}");
+    list.as_object_mut().unwrap().remove("commonUntil_s");
+    list["cases"][1]["values"]["f"] = json!(-1.);
+    let error = batch(&list).validate(&doc, &doc.revision()).err().unwrap();
+    assert!(error.message.contains("high"));
+    assert_eq!(error.path.as_deref(), Some("/simulation/timeStep_s"));
+}

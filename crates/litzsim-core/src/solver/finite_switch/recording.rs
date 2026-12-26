@@ -117,8 +117,10 @@ impl<'a> Recorder<'a> {
         let settings = &state.document.circuit().simulation;
         let start = state.document.output_start_s();
         let stop = settings.stop_time_s;
-        let stride = settings.output_step_s.map(|output| {
-            ((output / settings.time_step_s).round() as u64).saturating_mul(state.divisions)
+        let stride = settings.output_step_s.as_ref().map(|output| {
+            let output = output.seconds();
+            ((output / settings.time_step_s.seconds()).round() as u64)
+                .saturating_mul(state.divisions)
         });
         let (channels, wave) = if let Some(prefix) = prefix {
             let wave = prefix

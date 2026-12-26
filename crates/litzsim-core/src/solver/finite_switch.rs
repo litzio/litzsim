@@ -1535,7 +1535,7 @@ fn initial<'a>(
         c.bind_sensor_devices(&devices[..sensor_device_count(&devices)]);
     }
     let (integration, divisions) =
-        IntegrationStep::from_control(settings.time_step_s, control.as_ref());
+        IntegrationStep::from_control(settings.time_step_s.seconds(), control.as_ref());
     let step = integration.applied_s;
     let coarse_step = coarse_step_warning(document, control.as_ref(), &devices, step);
     let phase_shift = document

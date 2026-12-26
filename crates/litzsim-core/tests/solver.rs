@@ -2785,7 +2785,7 @@ fn rejects_a_loop_of_ideal_voltage_sources() {
 #[test]
 fn singular_circuit_messages_name_each_part_once() {
     let value = json!({
-        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 34, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "Q": {"type": "nmos", "parameters": {"bodyDiodeForwardVoltage_V": 0.7}},
@@ -3188,7 +3188,7 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
 /// resistance, fed by `source` through 1 Ohm. Positive volts drive the drain.
 fn body_diode_circuit(source: Value, gate: f64) -> Value {
     json!({
-        "version": 33, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 34, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "V": source,

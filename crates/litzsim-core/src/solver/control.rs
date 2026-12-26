@@ -2026,6 +2026,7 @@ impl<'a> Control<'a> {
             initial_probe_scale: circuit
                 .simulation
                 .time_step_s
+                .seconds()
                 .min(circuit.simulation.stop_time_s),
             step_limit,
             late_affected,

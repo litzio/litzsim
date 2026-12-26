@@ -94,7 +94,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 33;
+const FILE_VERSION: i32 = 34;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -764,7 +764,7 @@ pub(crate) struct Point {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Simulation {
     #[serde(rename = "timeStep_s")]
-    pub(crate) time_step_s: f64,
+    pub(crate) time_step_s: Interval,
     #[serde(rename = "stopTime_s")]
     pub(crate) stop_time_s: f64,
     #[serde(
@@ -773,7 +773,7 @@ pub(crate) struct Simulation {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    pub(crate) output_step_s: Option<f64>,
+    pub(crate) output_step_s: Option<Interval>,
     #[serde(
         rename = "outputStart_s",
         default,
@@ -1122,7 +1122,7 @@ impl Document {
                 bends: None,
                 routes: BTreeMap::new(),
                 simulation: Simulation {
-                    time_step_s: 1e-6,
+                    time_step_s: Interval::Seconds(1e-6),
                     stop_time_s: 0.001,
                     output_step_s: None,
                     output_start_s: None,
@@ -1532,7 +1532,9 @@ impl Circuit {
                 format!("unsupported circuit version: {}", self.version),
             ));
         }
-        self.simulation.validate()?;
+        if self.scope.is_none() {
+            self.simulation.validate()?;
+        }
         for (id, part) in &self.parts {
             if !identifier(id) {
                 return Err(Error::invalid(id, "invalid part ID"));
@@ -1860,18 +1862,41 @@ impl Circuit {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Interval {
+    Seconds(f64),
+    Formula(String),
+}
+
+impl Interval {
+    pub(crate) fn seconds(&self) -> f64 {
+        match self {
+            Self::Seconds(value) => *value,
+            Self::Formula(_) => unreachable!("expected numeric projection"),
+        }
+    }
+}
+
 impl Simulation {
+    fn set_interval(&mut self, key: &str, value: Interval) {
+        match key {
+            "timeStep_s" => self.time_step_s = value,
+            "outputStep_s" => self.output_step_s = Some(value),
+            _ => unreachable!("interval key"),
+        }
+    }
     /// Keep an explicit recording grid intact when applying a smaller step.
     pub(crate) fn step_at_most(&self, limit: f64) -> Option<f64> {
         let mut candidate = self.clone();
-        candidate.time_step_s = limit;
-        if let Some(output) = self.output_step_s
+        candidate.time_step_s = Interval::Seconds(limit);
+        if let Some(output) = self.output_step_s.as_ref().map(Interval::seconds)
             && candidate.validate().is_err()
         {
-            candidate.time_step_s = output / (output / limit).ceil();
+            candidate.time_step_s = Interval::Seconds(output / (output / limit).ceil());
         }
         candidate.validate().ok()?;
-        Some(candidate.time_step_s)
+        Some(candidate.time_step_s.seconds())
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -1884,13 +1909,13 @@ impl Simulation {
             ));
         }
         for (name, value) in [
-            ("timeStep_s", self.time_step_s),
+            ("timeStep_s", self.time_step_s.seconds()),
             ("stopTime_s", self.stop_time_s),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 return Err(
                     Error::invalid(name, "expected positive finite simulation time")
-                        .with_reason("invalidSimulationTime")
+                        .at("invalidSimulationTime", format!("/simulation/{name}"))
                         .with_range(value, json!({"exclusiveMinimum":0})),
                 );
             }
@@ -1902,25 +1927,27 @@ impl Simulation {
                 "outputStart_s",
                 "recording start time must be at least 0 and less than stopTime_s",
             )
-            .with_reason("invalidOutputStart")
+            .at("invalidOutputStart", "/simulation/outputStart_s".into())
+            .related_path("/simulation/stopTime_s".into())
             .with_range(
                 start,
                 json!({"minimum":0,"exclusiveMaximum":self.stop_time_s}),
             ));
         }
-        if let Some(step) = self.output_step_s {
-            let ratio = step / self.time_step_s;
+        if let Some(step) = self.output_step_s.as_ref().map(Interval::seconds) {
+            let ratio = step / self.time_step_s.seconds();
             let rounded = ratio.round();
             if !(1.0..=1e12).contains(&rounded) || (ratio - rounded).abs() > 1e-8 {
                 return Err(Error::invalid(
                     "outputStep_s",
                     "must be a positive integer multiple of timeStep_s",
                 )
-                .with_reason("invalidOutputStep")
+                .at("invalidOutputStep", "/simulation/outputStep_s".into())
+                .related_path("/simulation/timeStep_s".into())
                 .with_range(
                     step,
                     json!({
-                        "multipleOf": self.time_step_s,
+                        "multipleOf": self.time_step_s.seconds(),
                         "minMultiple": 1,
                         "maxMultiple": 1_000_000_000_000u64
                     }),

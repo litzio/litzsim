@@ -124,6 +124,17 @@ const OHMS: &str = "resistance_ohm";
 // must not hide a second use in a clock, controller or storage element.
 fn resistor_variable(body: &Circuit, name: &str) -> Result<bool, Error> {
     let refs = body.references();
+    if refs
+        .dependencies([
+            "/simulation/timeStep_s".into(),
+            "/simulation/outputStep_s".into(),
+        ])
+        .contains(name)
+    {
+        return Err(invalid(format!(
+            "{name} drives a simulation interval; commonUntil_s cannot be used"
+        )));
+    }
     let mut used = false;
     let changed = [name.to_owned()];
     for (id, part) in &body.parts {
@@ -209,6 +220,20 @@ impl Batch {
             }
             if case.values.keys().ne(self.targets.keys()) {
                 return Err(invalid(format!("{id}: expected one value per target")));
+            }
+        }
+        // A variable can invalidate the recording grid at a later point.
+        // Report that point before any run starts. Other errors remain per-row.
+        if source.0.interval_formulas().next().is_some() {
+            for case in &self.cases {
+                if let Err(mut error) = self.candidate(source, case)
+                    && error.path.as_deref().is_some_and(|p| {
+                        matches!(p, "/simulation/timeStep_s" | "/simulation/outputStep_s")
+                    })
+                {
+                    error.message = format!("{}: {}", case.case_id, error.message);
+                    return Err(error);
+                }
             }
         }
         let mut measures = BTreeSet::new();
