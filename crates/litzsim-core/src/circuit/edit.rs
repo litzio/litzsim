@@ -1054,13 +1054,29 @@ fn apply_batch(
                 }
                 continue;
             }
-            Operation::ExpandSubcircuit { id } => next.0.expand_subcircuit(id).map(|pieces| {
-                expanded = pieces;
-                origins.remove(id.as_str());
-                edits.parts.remove(id);
-                edits.pasted.remove(id);
-                edits.enabled.remove(id);
-            }),
+            Operation::ExpandSubcircuit { id } => next
+                .0
+                .expand_subcircuit(id, |trial, pieces| {
+                    // Probe without automatic release: a blocked restored leg
+                    // should first get the ordinary branch repair at the block.
+                    let mut view = routing_view(trial, document, &origins);
+                    routes::rebuild(
+                        &mut view,
+                        pieces.to_vec(),
+                        &mut BTreeSet::new(),
+                        &BTreeSet::new(),
+                    )
+                    .is_ok()
+                        && crate::layout::layout(&view)
+                            .is_ok_and(|drawing| drawing.issues.is_empty())
+                })
+                .map(|pieces| {
+                    expanded = pieces;
+                    origins.remove(id.as_str());
+                    edits.parts.remove(id);
+                    edits.pasted.remove(id);
+                    edits.enabled.remove(id);
+                }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 for place in edits.moved.values_mut() {
                     if clock_ref::head(place) == Some(id) {

@@ -4,8 +4,8 @@ use crate::circuit::PartKind;
 use crate::circuit::clock_ref;
 use crate::circuit::connections::label_name;
 use crate::circuit::subcircuit::{
-    InlineNames, Subcircuit, definition_path, in_definition, inline_for_edit, instance_variables,
-    is_port,
+    Block, InlineNames, Subcircuit, definition_path, in_definition, inline_for_edit,
+    instance_variables, is_port,
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
 use crate::circuit::{PORT_SIDES, Part, identifier, variables};
@@ -692,11 +692,9 @@ impl Document {
                 let def = self.0.definitions_mut().get_mut(name).unwrap();
                 let mut next = def.clone();
                 next.layout = trial.0.layout.clone();
-                if !fold_ports(&next)
-                    .iter()
-                    .map(|p| &p.2)
-                    .eq(fold_ports(def).iter().map(|p| &p.2))
-                {
+                // Block::new also uses the other coordinate to break ties
+                // on a side. The outside routes already reference these pins.
+                if Block::new(name, &next) != Block::new(name, def) {
                     continue;
                 }
                 next.routes = trial.0.routes.clone();
@@ -752,7 +750,25 @@ fn cut_path(
     None
 }
 
-/// A definition's ports as (side, place along that side, ID), in block order.
+#[test]
+fn fixed_cut_path_rejects_a_valid_tree_with_a_changed_outer_leg() {
+    // A.p was selected. B.p is still a possible splice, but the outside
+    // path from B.p to C.p no longer matches the original straight rail.
+    let partial = layout::RouteTree {
+        points: vec![[0, 0], [3, 0], [6, 0]],
+        edges: vec![[0, 1], [1, 2]],
+        pins: BTreeMap::from([("A.p".into(), 0)]),
+    };
+    let outside = layout::RouteTree {
+        points: vec![[2, 0], [3, 0], [3, 2], [6, 2], [6, 0]],
+        edges: vec![[0, 1], [1, 2], [2, 3], [3, 4]],
+        pins: BTreeMap::from([("X1.rail".into(), 0), ("B.p".into(), 1), ("C.p".into(), 4)]),
+    };
+    assert!(cut_path("rail", &partial, &outside, "X1.", "rail.p").is_none());
+}
+
+/// A definition's ports as (side, place along that side, ID) for trying
+/// neighboring swaps. Only Block::new determines actual terminal order.
 fn fold_ports(body: &Subcircuit) -> Vec<(usize, i32, String)> {
     let mut ports: Vec<_> = body
         .parts
@@ -1386,15 +1402,47 @@ fn fold_placement(
         let mut trial = probe.clone();
         trial.0.layout.insert(id.into(), *spot);
         if routes::rebuild(&mut trial, vec![], &mut BTreeSet::new(), &BTreeSet::new()).is_ok()
-            && layout::layout(&trial).is_ok_and(|l| l.issues.is_empty())
+            && let Ok(drawing) = layout::layout(&trial)
+            && drawing.issues.is_empty()
         {
-            if *spot == at && trial.0.routes == outer.routes {
+            if *spot == at
+                && trial.0.routes == outer.routes
+                && !wire_at_original_site(&drawing, outer, id, body, parts)
+            {
                 return (center, cuts);
             }
             break;
         }
     }
     (at, vec![])
+}
+
+// Expansion can silently push an automatic wire aside. Check unrelated
+// wires before rerouting. Temporary legs to the block will disappear.
+fn wire_at_original_site(
+    drawing: &layout::Layout<'_>,
+    outer: &Circuit,
+    id: &str,
+    body: &Circuit,
+    parts: &BTreeMap<String, String>,
+) -> bool {
+    let prefix = format!("{id}.");
+    let boxes: Vec<_> = parts
+        .keys()
+        .map(|part| {
+            let at = body.layout.get(part).copied().unwrap_or_default();
+            layout::symbol_box(part, &body.parts[part], at)
+        })
+        .collect();
+    drawing.segments.iter().any(|s| {
+        let line = Rect::between(s.from, s.to);
+        !outer.nets[s.net_id]
+            .iter()
+            .any(|pin| pin.starts_with(&prefix))
+            && boxes
+                .iter()
+                .any(|bounds| bounds.intersection(line).is_some())
+    })
 }
 
 fn expansion_center(
@@ -1583,7 +1631,11 @@ impl Circuit {
         Ok(())
     }
 
-    pub(super) fn expand_subcircuit(&mut self, id: &str) -> Result<Vec<Wires>, Error> {
+    pub(super) fn expand_subcircuit(
+        &mut self,
+        id: &str,
+        accepts: impl FnOnce(&Document, &[Wires]) -> bool,
+    ) -> Result<Vec<Wires>, Error> {
         if self.scope.is_some() {
             return Err(Error::invalid(
                 id,
@@ -1660,34 +1712,53 @@ impl Circuit {
                 .routes
                 .values()
                 .any(|t| t.pins.keys().any(|p| p.split_once('.').unwrap().0 == id));
-        let (position, cuts) = fold_placement(self, id, position, &body, &part_names);
-        let (layout, bends, mut pieces) =
-            expanded_layout(id, position, &body, &part_names, &names, fixed)?;
+        let (restored, cuts) = fold_placement(self, id, position, &body, &part_names);
         // The solver stores transient compiled math programs; the edited file
         // now carries its own expression source with the constants written in.
         body.math_programs.clear();
-        self.parts.remove(id);
-        self.layout.remove(id);
-        self.layout.extend(layout);
-        for part in self.parts.values_mut() {
-            part.change_clock_references(released);
+        let place = |sheet: &mut Circuit,
+                     body: Circuit,
+                     (layout, bends, pieces): ExpandedLayout| {
+            sheet.parts.remove(id);
+            sheet.layout.remove(id);
+            sheet.layout.extend(layout);
+            for part in sheet.parts.values_mut() {
+                part.change_clock_references(released);
+            }
+            if let Some(existing) = &mut sheet.bends {
+                existing.retain(|pin, _| !pin.split_once('.').is_some_and(|(part, _)| part == id));
+            }
+            if !bends.is_empty() {
+                sheet.bends.get_or_insert_default().extend(bends);
+            }
+            inline_for_edit(sheet, id, body, &names)?;
+            Ok::<_, Error>(pieces)
+        };
+        // Replaying a fold can also match a user move. Try the complete
+        // expanded drawing before committing either the position or the splice.
+        if !cuts.is_empty()
+            && let Ok(layout) = expanded_layout(id, restored, &body, &part_names, &names, fixed)
+        {
+            let mut trial = Document(self.clone(), None);
+            if let Ok(mut pieces) = place(&mut trial.0, body.clone(), layout)
+                && trial.0.splice_cuts(&mut pieces, cuts)
+                && accepts(&trial, &pieces)
+            {
+                *self = trial.0;
+                return Ok(pieces);
+            }
         }
-        if let Some(existing) = &mut self.bends {
-            existing.retain(|pin, _| !pin.split_once('.').is_some_and(|(part, _)| part == id));
-        }
-        if !bends.is_empty() {
-            self.bends.get_or_insert_default().extend(bends);
-        }
-        inline_for_edit(self, id, body, &names)?;
-        if cuts.is_empty() {
-            return Ok(pieces);
-        }
+        let layout = expanded_layout(id, position, &body, &part_names, &names, fixed)?;
+        place(self, body, layout)
+    }
+
+    fn splice_cuts(&mut self, pieces: &mut [Wires], cuts: Vec<CutPath>) -> bool {
         // Drop only the temporary outer leg. The definition already reaches
         // the original terminal, so no search or change of junction is needed.
         let positions = crate::circuit::pin_positions(&self.parts, &self.layout);
         for (index, out, terminal) in cuts {
             let Some(tree) = self.routes.get(&out) else {
-                continue;
+                return false;
             };
             let mut outer = Wires::from(tree);
             outer.pins.remove(&terminal);
@@ -1701,9 +1772,11 @@ impl Circuit {
             {
                 *piece = Wires::from(&tree);
                 self.routes.remove(&out);
+            } else {
+                return false;
             }
         }
-        Ok(pieces)
+        true
     }
 
     pub(super) fn import_subcircuit(

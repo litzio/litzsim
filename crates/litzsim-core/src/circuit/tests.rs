@@ -4230,6 +4230,125 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
     }
 }
 
+#[test]
+fn fixed_fold_keeps_block_terminals_when_two_ports_land_on_one_row() {
+    let resistor = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+    let capacitor =
+        json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}});
+    let file = json!({
+        "version":FILE_VERSION,"simulation":{"timeStep_s":1e-5,"stopTime_s":0.005},
+        "parts":{"RX":resistor,"RY":resistor,"CA":capacitor,"CB":capacitor},
+        "nets":{"aa":["CA.p","RX.p"],"bb":["CB.p","RY.p"]},
+        "layout":{"RX":{"x":4,"y":0},"RY":{"x":4,"y":4},"CA":{"x":-4,"y":3},"CB":{"x":-8,"y":3}},
+        "routes":{
+            "aa":{"points":[[-4,2],[-4,0],[3,0]],"edges":[[0,1],[1,2]],"pins":{"CA.p":0,"RX.p":2}},
+            "bb":{"points":[[-8,2],[-10,2],[-10,6],[1,6],[1,4],[3,4]],
+                  "edges":[[0,1],[1,2],[2,3],[3,4],[4,5]],"pins":{"CB.p":0,"RY.p":5}}
+        }
+    });
+    let doc = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let folded = route_batch(
+        &doc,
+        json!([{"op":"createSubcircuit","name":"P","ids":["RX","RY"]}]),
+    )
+    .document;
+    let body = folded.scoped("P").unwrap();
+    assert!(crate::layout::layout(&body).unwrap().issues.is_empty());
+    let pins = pin_positions(&folded.0.parts, &folded.0.layout);
+    assert!(pins["X1.aa"][1] < pins["X1.bb"][1]);
+    route_batch(&folded, json!([{"op":"expandSubcircuit","id":"X1"}]));
+}
+
+fn expand_fixed_rc(points: Value, ids: &[&str], edits: Value) -> Document {
+    let last = points.as_array().unwrap().len() - 1;
+    let edges: Vec<_> = (0..last).map(|i| [i, i + 1]).collect();
+    let mut ops = json!([
+        {"op":"setNetRoute","netId":"input","route":{"points":points,"edges":edges,"pins":{"V1.p":0,"R1.p":last}}},
+        {"op":"createSubcircuit","ids":ids,"name":"Power"}
+    ]);
+    ops.as_array_mut()
+        .unwrap()
+        .extend(edits.as_array().unwrap().iter().cloned());
+    ops.as_array_mut()
+        .unwrap()
+        .push(json!({"op":"expandSubcircuit","id":"X1"}));
+    route_batch(&Document::from_bytes(RC).unwrap(), ops).document
+}
+
+#[test]
+fn fixed_expand_respects_moved_block_when_old_site_is_occupied() {
+    let doc = expand_fixed_rc(
+        json!([[0, 1], [3, 1]]),
+        &["R1"],
+        json!([
+            {"op":"move","id":"X1","grid":[4,-2]},
+            {"op":"add","type":"resistor","grid":[4,1]}
+        ]),
+    );
+    let at = doc.0.layout["X1_R1"];
+    assert_eq!([at.x, at.y], [4, -2]);
+    assert!(doc.0.routes.contains_key("input"));
+}
+
+#[test]
+fn fixed_expand_checks_the_vacated_site_and_cut_path() {
+    let points = json!([[0, 1], [0, -2], [3, -2], [3, 1]]);
+    let doc = expand_fixed_rc(
+        points.clone(),
+        &["V1", "VC"],
+        json!([{"op":"add","type":"resistor","grid":[0,2]}]),
+    );
+    let at = doc.0.layout["X1_V1"];
+    assert_eq!([at.x, at.y], [2, 6]);
+    for id in ["V1", "R1"] {
+        let doc = expand_fixed_rc(
+            points.clone(),
+            &[id],
+            json!([{"op":"add","type":"capacitor","grid":[1,-2]}]),
+        );
+        assert_eq!(doc.0.routes["input"].points, [[0, 1], [3, 1]]);
+    }
+}
+
+#[test]
+fn fixed_expand_does_not_displace_an_unrelated_wire_at_the_old_site() {
+    let doc = expand_fixed_rc(
+        json!([[0, 1], [0, -2], [3, -2], [3, 1]]),
+        &["V1", "VC"],
+        json!([
+            {"op":"add","type":"capacitor","grid":[-4,3]},
+            {"op":"add","type":"capacitor","grid":[1,3]},
+            {"op":"connect","a":"C2.p","b":"C3.p"}
+        ]),
+    );
+    let at = doc.0.layout["X1_V1"];
+    assert_eq!([at.x, at.y], [2, 6]);
+    let drawing = crate::layout::layout(&doc).unwrap();
+    assert!(
+        drawing
+            .segments
+            .iter()
+            .any(|s| s.terminals.contains(&"C2.p") && s.from == [-128, 64] && s.to == [32, 64])
+    );
+}
+
+#[test]
+fn fixed_expand_keeps_the_automatic_step_net_connected() {
+    let doc = Document::from_bytes(include_bytes!(
+        "../../../../examples/control-signals-labels.litzsim"
+    ))
+    .unwrap();
+    let ops = json!([
+        {"op":"setNetRoute","netId":"constant","route":{"points":[[1,4],[2,4]],"edges":[[0,1]],"pins":{"CONST1.out":0,"SUM1.in1":1}}},
+        {"op":"setNetRoute","netId":"difference1","route":{"points":[[7,2],[7,4],[4,4]],"edges":[[0,1],[1,2]],"pins":{"SUM2.in2":0,"SUM1.out":2}}},
+        {"op":"setNetRoute","netId":"scaled","route":{"points":[[11,1],[12,1]],"edges":[[0,1]],"pins":{"GAIN1.out":0,"LIM1.in":1}}},
+        {"op":"createSubcircuit","name":"Power","ids":["CONST1","RAMP1","SUM1","STEP1","STEP_TO"]},
+        {"op":"expandSubcircuit","id":"X1"}
+    ]);
+    let expanded = route_batch(&doc, ops).document;
+    assert!(expanded.0.routes.contains_key("difference1"));
+}
+
 fn check_fixed_roundtrip(doc: &Document, net: &str, ids: &[&str]) -> Document {
     let folded = route_batch(
         doc,
