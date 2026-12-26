@@ -47,7 +47,6 @@ struct Event {
     /// The former recorded left values of the control outputs.
     former: Vec<f64>,
     kept: Vec<Kept>,
-    switched: bool,
 }
 
 pub(super) struct Recorder<'a> {
@@ -103,7 +102,6 @@ impl<'a> Channels<'a> {
             values: Default::default(),
             former: Vec::new(),
             kept: Vec::new(),
-            switched: false,
         };
         let channels = Self {
             probes,
@@ -271,7 +269,6 @@ impl<'a> Recorder<'a> {
         // Time zero has only a right side.
         let started = at.time == 0.0;
         event.time = at.time;
-        event.switched = switched && !started || again && event.switched;
         let [left, right] = &mut event.values;
         right.clear();
         right.extend(
@@ -313,7 +310,10 @@ impl<'a> Recorder<'a> {
         if again {
             self.wave.withdraw(at.time);
         }
-        if event.switched || left != right {
+        // A boundary ends an interval, whose times all come after its start. So
+        // another event of this time can only be an earlier observation, and
+        // that switches nothing.
+        if switched && !started || left != right {
             let sides = [&*left, right].map(|side| side.iter().copied());
             let [left, right] = sides;
             self.wave.push_pair(at.time, left, right)

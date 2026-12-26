@@ -2131,7 +2131,9 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     assert!((right[vm] - 12.0).abs() <= edge_limit, "{right:?}");
     assert_eq!([left[gate], right[gate]], [0.0, 1.0]);
     // The integral is 1000·5·15 µs = 0.075 on both sides. The output adds the
-    // sensor of each side, while the update has read 5 V alone.
+    // sensor of each side, while the update has read 5 V alone. A sensor error e
+    // adds e directly and at most 1000·e·15 µs through the integral. The former
+    // left row showed the update at 10 µs, whose integral covered 10 µs only.
     let pi_limit = edge_limit * (1.0 + 1000.0 * edge);
     for (row, sensed) in [(left, 5.0), (right, 12.0)] {
         assert_eq!(row[vs], row[vm]);

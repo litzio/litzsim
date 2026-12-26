@@ -1488,13 +1488,20 @@ fn sensors_match_the_meters_on_both_sides_of_pwm_edges() {
     let wave = simulate(&document(&value), || false).unwrap();
     let [vg, am, vs, cs] = ["VG_V", "AM1_A", "VS1_out", "CS1_out"].map(|name| channel(&wave, name));
     // Every row, also at a natural diode event between grid times, holds the
-    // sensors of its own solution.
+    // sensors of its own solution, and no time has a third row.
     let mut times = 0;
+    let mut rows_of_time = 0;
     let mut previous = f64::NAN;
     for row in wave.rows() {
         assert_eq!(row[vs].to_bits(), (3.0 * row[vg]).to_bits());
         assert!((row[cs] + 2.0 * row[am]).abs() <= 1e-12);
-        times += usize::from(row[0] != previous);
+        rows_of_time = if row[0] == previous {
+            rows_of_time + 1
+        } else {
+            times += 1;
+            1
+        };
+        assert!(rows_of_time <= 2, "{} s", row[0]);
         previous = row[0];
     }
     assert!(times > 1600);
