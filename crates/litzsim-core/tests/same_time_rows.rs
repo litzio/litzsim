@@ -378,6 +378,9 @@ fn a_later_step_changes_the_accepted_left_state_but_no_sample() {
     // rectangle rule and 1/2 for the trapezoidal rule.
     let before = [8.625, 8.625, 4.5, 0.625];
     let accepted = [[9.125, 25.125], [9.0, 9.0], [4.75, 12.75], [1.125, 1.125]];
+    // #1120, current rule: add 3.25/4 to 9/8, or (3 + 3.25)/8 to
+    // 3/4 for TF. The direct terms use 3.25 and NINE stays limited.
+    let following = [27.9375, 9.0, 14.53125, 1.9375];
     for (i, id) in ["PI", "NINE", "TF", "I"].into_iter().enumerate() {
         let sampled = |wave: &Waveform| sides(wave, 1.0, &format!("Z{id}_out"))[1];
         assert_eq!([sampled(&flat), sampled(&stepped)], [before[i]; 2], "{id}");
@@ -395,7 +398,87 @@ fn a_later_step_changes_the_accepted_left_state_but_no_sample() {
         // The next update starts again from the accepted state.
         let next = sides(&stepped, 1.25, &name);
         assert_eq!(next[0], next[1], "{id}");
+        assert_eq!(next[1], following[i], "{id}");
     }
+}
+
+#[test]
+fn releasing_the_pi_limit_reveals_the_integral_saved_before_the_step() {
+    let mut value = ramp_with_step(json!({"PI": pi(json!(9))}));
+    value["parts"]["RAMP"]["parameters"]["finalValue"] = json!(1);
+    value["parts"]["DROP"] = block(
+        "step",
+        json!({"stepTime_s": 1.25, "before": 0, "after": -3}),
+    );
+    value["parts"]["U"] = sum("+++");
+    value["nets"]["drop"] = json!(["DROP.out", "U.in3"]);
+    value["parts"]["Z"] = sampler(0.5, 180.0);
+    value["nets"]["pi"] = json!(["PI.out", "Z.in"]);
+    let wave = run(&value);
+    // #1120: the sample sees 8 + 5/8. The current update rejects
+    // 3/8 + 3/4 because the new proportional term is already 24.
+    assert_eq!(sides(&wave, 1.0, "Z_out"), [0.0, 8.625]);
+    assert_eq!(sides(&wave, 1.0, "PI_out"), [9.0; 2]);
+    assert_eq!(sides(&wave, 1.25, "PI_out"), [9.0, 0.375]);
+    assert_eq!(sides(&wave, 1.5, "PI_out"), [0.375; 2]);
+}
+
+#[test]
+fn feedback_correction_and_next_prediction_use_the_step_after_sampling() {
+    let wave = run(&circuit(
+        json!({
+            "STEP": block("step", json!({"stepTime_s": 1, "before": 0, "after": 2})),
+            "ERR": sum("+-"),
+            "I": block("integrator", json!({"initialValue": 0, "min": "-inf", "max": "inf"})),
+            "Z": sampler(0.5, 180.0)
+        }),
+        json!({"step": ["STEP.out", "ERR.in1"], "error": ["ERR.out", "I.in"],
+               "state": ["I.out", "ERR.in2", "Z.in"]}),
+    ));
+    // #1120: x' = step - x. The sample sees zero but the current
+    // correction adds (0 + 2)/8. Next, predict 1/4 + 1.75/4 = 11/16
+    // and correct to 1/4 + (1.75 + 2 - 11/16)/8 = 81/128.
+    assert_eq!(sides(&wave, 1.0, "Z_out"), [0.0; 2]);
+    assert_eq!(sides(&wave, 1.0, "I_out"), [0.25; 2]);
+    assert_eq!(sides(&wave, 1.25, "I_out"), [0.6328125; 2]);
+}
+
+#[test]
+fn rejected_pi_candidate_is_visible_until_the_input_returns_to_zero() {
+    for jump in [0.0, 1e-8] {
+        let wave = run(&circuit(
+            json!({
+                "U": block("step", json!({"stepTime_s": 1, "before": 1, "after": 1.0 + jump})),
+                "END": block("step", json!({"stepTime_s": 1.25, "before": 0, "after": -1.0 - jump})),
+                "SUM": sum("++"),
+                "PI": block("pi", json!({"kp": 1, "ki": 1, "initialIntegral": 0.9, "min": "-inf", "max": 2}))
+            }),
+            json!({"u": ["U.out", "SUM.in1"], "end": ["END.out", "SUM.in2"],
+                   "error": ["SUM.out", "PI.in"]}),
+        ));
+        // At every positive step up to 1 s the candidate is at least
+        // 1 + 0.9 + 0.25. Even a small jump currently leaves it clipped.
+        assert_eq!(sides(&wave, 1.0, "PI_out"), [2.0; 2]);
+        assert_eq!(sides(&wave, 1.25, "PI_out")[1], 0.9);
+    }
+}
+
+#[test]
+fn sensor_history_starts_the_next_trapezoid_with_the_pre_switch_voltage() {
+    let mut value = switched_ramp();
+    value["parts"]["TF"] = block(
+        "transferFunction",
+        json!({"numerator": [1], "denominator": [1, 0]}),
+    );
+    value["nets"]["sense"] = json!(["VS.out", "Z.in", "TF.in"]);
+    let wave = run(&value);
+    let [on, off] = load_at_the_edge().map(|v| 3.0 * v);
+    // The ramp reaches 1.5 times its edge voltage at the next grid point.
+    // #1120: the stored input is still on, even though VS now reads off.
+    let area = 0.5 * on / 2.0;
+    let next = area + GRID * (on + 1.5 * off) / 2.0;
+    assert_near(sides(&wave, 0.5, "TF_out"), [area; 2], DIVIDER_ROUNDING_V);
+    assert_near(sides(&wave, 0.75, "TF_out"), [next; 2], DIVIDER_ROUNDING_V);
 }
 
 /// `E` is 16·t volts. `Q` connects it to 1 kΩ until its PWM falls at 1/2 s.
