@@ -1617,7 +1617,7 @@ fn inactive_block_reports_each_output_consumer() {
     let pi =
         json!({"type":"pi","parameters":{"initialIntegral":0,"ki":1,"kp":1,"max":10,"min":-10}});
     let mut source = json!({
-        "version":34,
+        "version":35,
         "subcircuits":{"Box":{
             "parts":{
                 "U":{"type":"constant","parameters":{"value":1}},
@@ -3589,7 +3589,7 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 fn wrap_with_equal_limits_names_the_failed_operation() {
     let folder = TestDirectory::new("wrap-limits");
     let source = json!({
-        "version":34, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04},
+        "version":35, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04},
         "layout":{}, "nets":{}, "parts":{"I":{"type":"integrator",
             "parameters":{"initialValue":0,"min":0,"max":0}}}
     });
