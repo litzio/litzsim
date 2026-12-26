@@ -43,7 +43,7 @@
       "type": "capacitor",
       "parameters": {
         "capacitance_F": 0.00204,
-        "initialVoltage_V": 400.0
+        "initialVoltage_V": "Vref"
       },
       "record": {
         "voltage": true
@@ -122,7 +122,7 @@
     "G": {
       "type": "pi",
       "parameters": {
-        "initialIntegral": 0.05,
+        "initialIntegral": "Pout/(4*VinRms^2)",
         "ki": 0.04,
         "kp": 0.00055,
         "max": 0.2,
@@ -265,8 +265,8 @@
     "Rstep": {
       "type": "step",
       "parameters": {
-        "after": 13.88888888888889,
-        "before": 27.77777777777778,
+        "after": "Rload",
+        "before": "2*Rload",
         "stepTime_s": 0.04
       }
     },
@@ -453,7 +453,7 @@
     "Vac": {
       "type": "sine",
       "parameters": {
-        "amplitude_V": 339.4112549695428,
+        "amplitude_V": "VinRms*sqrt(2)",
         "frequency_Hz": 50.0
       }
     },
@@ -1428,6 +1428,9 @@
     "integrationMethod": "trapezoidal"
   },
   "variables": {
+    "VinRms": "240V",
+    "Pout": "11520W",
+    "Rload": "Vref^2/Pout",
     "Lphase": "400uH",
     "fsw": "62.5kHz",
     "Kpi": 0.008,
