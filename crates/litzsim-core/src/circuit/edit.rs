@@ -1497,6 +1497,19 @@ impl EditPaths {
     }
 
     fn attribute_in(&self, error: Error, references: &References, prefix: &str) -> Error {
+        let mut error = self.attribute_paths(error, references, prefix);
+        if !error.operation_paths.is_empty() {
+            // Keep the existing invalidCircuit/operationFailed distinction even
+            // when the other operand supplies a previously missing number.
+            let code = error.code;
+            error.related_paths.append(&mut error.operation_paths);
+            error = self.attribute_paths(error, references, prefix);
+            error.code = code;
+        }
+        error
+    }
+
+    fn attribute_paths(&self, error: Error, references: &References, prefix: &str) -> Error {
         if let Some(index) = self.clock_operation(&error) {
             return operation_failed(error, index);
         }
