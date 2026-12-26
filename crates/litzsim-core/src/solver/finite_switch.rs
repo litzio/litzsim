@@ -1134,12 +1134,17 @@ fn bracket_root(
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<(f64, f64), Error> {
     let mut iteration = 0;
-    while hi - lo > width && !same_clock_time(lo, hi) {
+    while hi - lo > width && !same_clock_time(lo, hi) && lo.next_up() < hi {
         iteration += 1;
         let fraction = before / (before - after);
         let offset = width * 0.25;
         let mid = if iteration % 3 != 0 && before >= 0. && fraction.is_finite() {
-            (lo + (hi - lo) * fraction).clamp(lo + offset, hi - offset)
+            // The offset can round away at large clock times. Keep the
+            // probe inside the bracket even then. Every third probe bisects.
+            (lo + (hi - lo) * fraction).clamp(
+                (lo + offset).max(lo.next_up()),
+                (hi - offset).min(hi.next_down()),
+            )
         } else {
             lo.midpoint(hi)
         };
@@ -1742,6 +1747,47 @@ fn advance<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn electrical_root_advances_one_tick_from_a_zero_margin() {
+        let start = 4096_f64;
+        let step = 1024. * (start.next_up() - start);
+        let width = step * ROOT_STEP_FRACTION;
+        // Sensor crossings and passive junctions share the step-based width.
+        // A first-stage junction margin also needs a checked switched side.
+        for foreign_end in [false, true] {
+            let (at, margin) =
+                bracket_root(start, start + step, 0., -step, width, foreign_end, |t| {
+                    Ok(start - t)
+                })
+                .unwrap();
+            assert_eq!(at, start.next_up());
+            assert!(margin < 0.);
+        }
+    }
+
+    #[test]
+    fn root_near_upper_end_keeps_shrinking_after_secant_rounds_up() {
+        let lo = 4096_f64;
+        let tick = lo.next_up() - lo;
+        let step = 1024. * tick;
+        let hi = lo + step;
+        // The zero is 16 ticks below hi, but the first secant estimate
+        // is only 16² / 1024 = 0.25 ticks below it and rounds to hi.
+        let margin = |at: f64| ((hi - at) / tick).powi(2) - 16. * 16.;
+        let (at, _) = bracket_root(
+            lo,
+            hi,
+            margin(lo),
+            margin(hi),
+            step * ROOT_STEP_FRACTION,
+            false,
+            |t| Ok(margin(t)),
+        )
+        .unwrap();
+        let root = hi - 16. * tick;
+        assert!(at > root && at - root <= 8. * tick, "{at} vs {root}");
+    }
 
     #[test]
     fn foreign_end_margin_does_not_move_the_accepted_root() {
