@@ -324,7 +324,7 @@ fn sum_slots_place_inputs_in_order_on_the_grid() {
 #[test]
 fn product_slots_and_operator_marks_follow_the_inputs() {
     let mut circuit = json!({
-        "version": 34, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 35, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"MUL": {"type": "multiply", "parameters": {}}},
         "nets": {}, "layout": {"MUL": {"x": 0, "y": 0}}
     });
@@ -544,6 +544,7 @@ fn every_library_symbol_keeps_the_design_rules() {
     }));
     let (control, switches) = symbols::library_kinds();
     let electrical = [
+        "dcCurrent",
         "dc",
         "sine",
         "ground",
@@ -695,7 +696,7 @@ fn logic_blocks_have_the_size_of_a_comparator() {
 #[test]
 fn wires_never_run_over_transformer_leads() {
     let mut circuit = json!({
-        "version": 34, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 35, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"T": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}}},
         "nets": {}, "layout": {}
     });
@@ -1002,7 +1003,7 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
 fn a_power_rail_keeps_one_row_beside_the_parts_that_hang_from_it() {
     let wires = |parts: Value, places: Value, terminals: Value| {
         let fixture = json!({
-            "version": 34, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 35, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         });
         let document = document(&fixture);
@@ -1090,7 +1091,7 @@ fn a_rail_never_costs_a_net_that_the_narrower_passes_connect() {
             })
             .collect();
         let document = document(&json!({
-            "version": 34, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 35, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": nets, "layout": places
         }));
         let result = layout(&document);
@@ -1142,7 +1143,7 @@ fn a_long_power_net_grows_no_extra_rail_candidate() {
             terminals.push(json!(format!("C{i}.n")));
         }
         let document = document(&json!({
-            "version": 34, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 35, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts, "nets": {"return": terminals}, "layout": places
         }));
         routing::RAIL_CANDIDATES.set(0);
@@ -1173,7 +1174,7 @@ fn a_terminal_boxed_in_by_parts_fails_without_searching() {
             "RR": {"x":2,"y":2}, "CF": {"x":6,"y":3}
         });
         let document = document(&json!({
-            "version": 34, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
+            "version": 35, "simulation": {"timeStep_s": 0.001, "stopTime_s": 1},
             "parts": parts.iter().map(part).collect::<serde_json::Map<_, _>>(),
             "nets": {"Z": ["CZ.p", "CF.p"]},
             "layout": parts.iter().map(|id| (id.to_string(), places[id].clone()))
@@ -1462,7 +1463,7 @@ fn automatic_tees_keep_the_pfc_stems_straight() {
     }
     // Pairs of comparators that share both inputs, as in the control of a PFC stage.
     let mut control = json!({
-        "version":34, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "version":35, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
         "parts":{
             "Vac":{"type":"label","parameters":{"text":"vac"}},
             "Zero":{"type":"constant","parameters":{"value":0}}
@@ -3139,12 +3140,14 @@ fn upright_marks(part: &crate::circuit::LayoutPart<'_>) -> Vec<Vec<[i32; 2]>> {
         Integrator => vec![],
         // The picture of a device or of a waveform turns with the part it draws, and the
         // letters of the other blocks are text, which the next test checks.
-        Dc | Sine | SignalCurrent | Resistor | VariableResistor | Inductor | Capacitor
-        | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier | Voltmeter
-        | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step
-        | Ramp | Sampler | Limiter | Not | And | Or | Xor | Port | InputPort | OutputPort
-        | Subcircuit | Gain | Pi | TransferFunction | AcInjection | MathFunction | Sin | Cos
-        | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => vec![],
+        DcCurrent | Dc | Sine | SignalCurrent | Resistor | VariableResistor | Inductor
+        | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier
+        | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
+        | Step | Ramp | Sampler | Limiter | Not | And | Or | Xor | Port | InputPort
+        | OutputPort | Subcircuit | Gain | Pi | TransferFunction | AcInjection | MathFunction
+        | Sin | Cos | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
+            vec![]
+        }
     }
 }
 

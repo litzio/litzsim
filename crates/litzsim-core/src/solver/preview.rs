@@ -126,10 +126,16 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
             }
             preview.points = points;
         }
-        Dc | Sine | TimedSwitch => {
+        DcCurrent | Dc | Sine | TimedSwitch => {
             checked_series_resistance(id, part)?;
             preview.points = match device_kind(id, part)? {
-                Kind::Dc(voltage) => vec![[0.0, voltage], [stop, voltage]],
+                Kind::DcCurrent(i) => {
+                    preview.unit = "A";
+                    vec![[0., i], [stop, i]]
+                }
+                Kind::Dc(voltage) => {
+                    vec![[0.0, voltage], [stop, voltage]]
+                }
                 Kind::Sine(a, frequency, b) => {
                     let end = stop.min(3.0 / frequency.abs());
                     (0..MAX_POINTS)

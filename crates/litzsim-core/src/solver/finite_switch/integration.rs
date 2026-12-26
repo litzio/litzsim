@@ -73,7 +73,7 @@ impl<'a> Integration<'a> {
                 let ids = c.pending_drives();
                 let mut conflict = None;
                 if start_probe
-                    && !rows.sources.is_empty()
+                    && rows.has_conflict_sources()
                     && probe_rows
                         .solve_instant(
                             &electrical.devices,
@@ -280,7 +280,7 @@ impl<'a> Integration<'a> {
                 }
             };
             self.junction_search.start_probe = fallback;
-            if fallback && !rows.sources.is_empty() {
+            if fallback && rows.has_conflict_sources() {
                 probe_rows.pinned.clone_from(&rows.pinned);
                 probe_rows.pin_values.clone_from(&rows.pin_values);
                 if probe_rows

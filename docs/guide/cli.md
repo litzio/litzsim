@@ -341,7 +341,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v34 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v35 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `undo`, `redo`, `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
@@ -857,6 +857,8 @@ Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤,
 
 벅 변환기에서 스위치와 다이오드가 모두 꺼져 있어도 각 소자에는 10 MΩ의 누설 저항이 있습니다. 입력이 5 V이고 인덕터 초기 전류가 0 A이면 두 저항이 전압을 반씩 나눠 스위칭 마디는 2.5 V로 시작합니다. 출력 초기 전압이 0 V라면 아주 짧은 과도 뒤에 이 마디도 0 V에 가까워집니다. 인덕터가 100 µH일 때 시정수는 `L / (R ∥ R) = 20 ps`입니다. 해석 간격이 1 µs이면 첫 행과 다음 행 사이의 이 빠른 변화를 구분할 수 없습니다.
 
+`litzsim parts dcCurrent`로 [직류 전류원](file-format.md#직류-전류원)의 단자와 단위를 조회합니다. `{"op":"setParameter","id":"I1","key":"current_A","value":2}`로 전류를 바꿉니다. I1.n을 10 Ω 저항의 p에, I1.p를 저항의 n에 연결하면 저항 전압은 20 V, I1_V는 −20 V입니다.
+
 5 V 직류 전압원에 초기 전압 0 V인 커패시터를 바로 연결하면 두 전압 조건을 동시에 만족할 수 없습니다. 해석은 시작하지만 첫 전류는 해석 간격에 따라 달라지므로 실제 돌입 전류의 피크를 예측하는 데 쓰지 마세요.
 
 전원과 커패시터 사이에 직렬 저항이나 닫힌 스위치가 있으면 양쪽 초기 전압이 같을 때 그 저항을 지나는 첫 전류는 0 A입니다.
@@ -883,7 +885,7 @@ litzsim plot demo.litzwave report.svg --panel VC_V --panel PWM_out --from 0 --to
 ```
 
 - `run` 또는 `runs`의 `channels`에서 신호 이름을 확인합니다. 같은 패널에는 `--panel a,b`처럼 쉼표로 구분하고, 패널을 위에서 아래로 추가할 때마다 `--panel`을 반복합니다. 한 패널만 그리면 `--channels a,b`도 쓸 수 있습니다. 두 옵션을 섞을 수 없습니다.
-- `--from`과 `--to`는 초 단위입니다. 생략한 쪽은 첫 기록 또는 마지막 기록 시각을 씁니다. 기록 범위 안에서 시작보다 늦은 끝을 고르고, 구간에 원본 행이 하나 이상 있어야 합니다. 양 끝에서 `wave`와 같은 기준으로 십진수 반올림 차이를 허용합니다.
+- `--from`과 `--to`는 초 단위입니다. 생략한 쪽은 첫 기록 또는 마지막 기록 시각을 씁니다. 기록 범위 안에서 원본 행이 하나 이상 들어가는 구간을 고릅니다. 끝 시각은 시작 시각보다 늦어야 합니다. 파형 전체에 기록 시각이 하나뿐이면 양 끝을 그 시각으로 둘 수 있습니다. 양 끝에서 `wave`와 같은 기준으로 십진수 반올림 차이를 허용합니다.
 - `wave`처럼 파형 파일이나 [실행 폴더](runs.md)를 받습니다. 진행 중이거나 중지된 실행은 공개된 기록까지만 그리고 `complete: false`와 `writtenTime`을 반환합니다. 실패한 실행과 아직 기록이 없는 실행은 그릴 수 없습니다. 파일을 직접 지정하면 실행 상태를 알 수 없어 `complete: true`로 표시합니다.
 - [파형 화면](waveform.md)은 시간축을 확대해도 전체 기록 기준의 자동 세로축을 유지합니다. 보고서 그림은 **선택 구간의 최소·최대**에서 위아래로 폭의 5%씩 여백을 둡니다. 상수는 절댓값의 10%씩, 0은 ±1입니다. 시간축 눈금은 맨 아래에만 표시합니다.
 - 출력 이름은 소문자 `.svg`로 끝나야 합니다. 같은 이름의 파일은 새 그림을 다 쓴 뒤 원자적으로 교체합니다. 응답에는 패널별 신호(`panels`), 중복을 뺀 `channels`, `timeRange`, `writtenTime`, `complete`, `width`, `height`, `bytes`, `warnings`가 들어 있습니다.

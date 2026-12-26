@@ -26,7 +26,7 @@ export function partStateActions(parts, ids, catalog, busy, edit) {
   const cannotBypass = unsupported?.length > 0;
   const disabledReason = !catalog ? "통과 지원 여부를 불러오는 중입니다." : cannotBypass
     ? prefix ? `통과 미지원 소자 · ${unsupported.join(", ")}`
-      : ["capacitor", "dc", "sine", "signalVoltage", "signalCurrent"].includes(parts[unsupported[0]].type)
+      : ["capacitor", "dc", "dcCurrent", "sine", "signalVoltage", "signalCurrent"].includes(parts[unsupported[0]].type)
         ? "커패시터와 전원은 비활성을 쓰세요." : "이 소자는 통과를 지원하지 않습니다."
     : undefined;
   const action = (id, label, state, reason) => ({ id, label: prefix + label, icon: null, group: "state",
@@ -749,7 +749,7 @@ export function integrationStepText(step, formula) {
   return [`요청 ${requested} / 적용 ${applied}`, limit, step.reason].filter(Boolean).join(" — ");
 }
 
-const PREVIEW_SOURCES = new Set(["constant", "step", "ramp", "dc", "sine", "pwm", "timedSwitch"]);
+const PREVIEW_SOURCES = new Set(["constant", "step", "ramp", "dc", "dcCurrent", "sine", "pwm", "timedSwitch"]);
 
 export function sourcePreviewRequest(document, partId) {
   return PREVIEW_SOURCES.has(document.parts[partId]?.type) ? { document, partId } : null;

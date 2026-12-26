@@ -840,6 +840,7 @@ enum Kind {
         input: Option<usize>,
     },
     Storage(Storage),
+    DcCurrent(f64),
     Dc(f64),
     SignalSource {
         input: usize,
@@ -971,6 +972,7 @@ impl Device<'_> {
     fn signal(&self, quantity: RecordQuantity, x: &[f64]) -> f64 {
         match (quantity, &self.kind) {
             (RecordQuantity::Voltage, _) => self.voltage(x),
+            (RecordQuantity::Current, Kind::DcCurrent(i)) => *i,
             (RecordQuantity::Current, Kind::Resistance { ohms, .. }) => self.voltage(x) / ohms,
             (RecordQuantity::Current, _) => {
                 let current = x[self.branch()];
@@ -1228,6 +1230,7 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
             positive("inductance_H")?,
             param("initialCurrent_A"),
         )),
+        DcCurrent => Kind::DcCurrent(param("current_A")),
         Dc => Kind::Dc(param("voltage_V")),
         Sine => {
             let amplitude = param("amplitude_V");
@@ -1358,6 +1361,7 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
             device.branch != Some(column) && device.ideal_voltage(sample).is_some()
         } else {
             !device.is_open_switch()
+                && !matches!(device.kind, Kind::DcCurrent(_))
                 && !initial_inductor_current(device)
                 && !matches!(
                     device.kind,
@@ -1412,11 +1416,23 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
             .iter()
             .enumerate()
             .filter(|(_, device)| {
-                (device.is_open_switch() || initial_inductor_current(device))
+                (matches!(device.kind, Kind::DcCurrent(_))
+                    || device.is_open_switch()
+                    || initial_inductor_current(device))
                     && paths.contains_key(&device.p) != paths.contains_key(&device.n)
             })
             .collect();
         let ids: Vec<_> = boundary.iter().map(|(_, device)| device.id).collect();
+        if let Some((_, source)) = boundary
+            .iter()
+            .find(|(_, d)| matches!(d.kind, Kind::DcCurrent(_)))
+        {
+            return report(
+                "DC current source cutset with no voltage-defined return path",
+                source.id,
+                &ids,
+            );
+        }
         let mut inductors = boundary
             .iter()
             .map(|(_, device)| *device)

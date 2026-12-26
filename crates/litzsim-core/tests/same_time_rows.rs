@@ -467,7 +467,7 @@ fn rejected_pi_candidate_is_visible_until_the_input_returns_to_zero() {
 }
 
 #[test]
-fn sensor_history_starts_the_next_trapezoid_with_the_pre_switch_voltage() {
+fn sensor_history_starts_the_next_trapezoid_with_the_post_switch_voltage() {
     let mut value = switched_ramp();
     value["parts"]["TF"] = block(
         "transferFunction",
@@ -477,9 +477,9 @@ fn sensor_history_starts_the_next_trapezoid_with_the_pre_switch_voltage() {
     let wave = run(&value);
     let [on, off] = load_at_the_edge().map(|v| 3.0 * v);
     // The ramp reaches 1.5 times its edge voltage at the next grid point.
-    // #1120: the stored input is still on, even though VS now reads off.
+    // Both ends of the next trapezoid are off: the sensor rises from off to 1.5 * off.
     let area = 0.5 * on / 2.0;
-    let next = area + GRID * (on + 1.5 * off) / 2.0;
+    let next = area + GRID * (off + 1.5 * off) / 2.0;
     assert_near(sides(&wave, 0.5, "TF_out"), [area; 2], DIVIDER_ROUNDING_V);
     assert_near(sides(&wave, 0.75, "TF_out"), [next; 2], DIVIDER_ROUNDING_V);
 }
@@ -615,6 +615,117 @@ fn controls_read_the_sensor_of_each_side() {
     let inner = read(0.5, "LOOP_out");
     assert_near([inner[1] - inner[0]; 2], [2.0 * (right - left); 2], 1e-8);
     assert_eq!(wave.kept_channels(), Some(vec![]));
+}
+
+fn switched_sensor() -> Value {
+    circuit(
+        json!({
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":1}},
+            "Q":{"type":"timedSwitch","parameters":{"initiallyClosed":1,"switchTime_s":1}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":1000}},
+            "S":block("voltageSensor",json!({"gain":1})),
+            "I":block("integrator",json!({"initialValue":0,"min":"-inf","max":"inf"})),
+            "F":block("transferFunction",json!({"numerator":[1],"denominator":[1,0]}))
+        }),
+        json!({
+            "g":["G.ref","V.n","R.n","S.n"], "v":["V.p","Q.p"],
+            "r":["Q.n","S.p","R.p"], "s":["S.out","I.in","F.in"]
+        }),
+    )
+}
+
+#[test]
+fn sensor_opens_the_next_interval_after_switching() {
+    let wave = run(&switched_sensor());
+    let a = 1000. / (1000. + SWITCH_ON_OHMS);
+    let b = 1000. / (1000. + SWITCH_OFF_OHMS);
+    assert_near(sides(&wave, 1., "S_out"), [a, b], 1e-12);
+    for name in ["I_out", "F_out"] {
+        assert_near(sides(&wave, 1., name), [a; 2], 1e-12);
+        assert_near(sides(&wave, 1.25, name), [a + GRID * b; 2], 1e-12);
+    }
+    assert_near(
+        sides(&wave, 1.25, "F_out"),
+        sides(&wave, 1.25, "I_out"),
+        1e-12,
+    );
+}
+
+#[test]
+fn unrelated_switch_keeps_the_refused_pi_candidate_in_filter_history() {
+    let mut value = switched_sensor();
+    value["parts"]["ONE"] = block("constant", json!({"value": 1}));
+    value["parts"]["PI"] = block(
+        "pi",
+        json!({"kp": 1, "ki": 1, "initialIntegral": 0.9, "min": "-inf", "max": 2}),
+    );
+    value["parts"]["H"] = block(
+        "transferFunction",
+        json!({"numerator": [1], "denominator": [1, 1]}),
+    );
+    value["nets"]["constant"] = json!(["ONE.out", "PI.in"]);
+    value["nets"]["command"] = json!(["PI.out", "H.in"]);
+    let wave = run(&value);
+    // Each 0.25 increment is refused. Q opens at 1 s without changing PI.in,
+    // so the filter still starts from the limited output 2, not 1 + 0.9.
+    assert_eq!(sides(&wave, 1.0, "PI_out"), [2.0; 2]);
+    // 9 y[k+1] = 7 y[k] + u[k] + u[k+1]. Only u[0] is 1.9.
+    let first = (1.9 + 2.0) / 9.0;
+    let fifth = 2.0 + (first - 2.0) * (7.0_f64 / 9.0).powi(4);
+    assert_near(sides(&wave, 1.25, "H_out"), [fifth; 2], 1e-12);
+}
+
+#[test]
+fn feedback_starts_from_the_new_voltage_and_the_corrected_state() {
+    let mut value = switched_sensor();
+    value["parts"]["ERR"] = sum("+-");
+    value["nets"]["s"] = json!(["S.out", "ERR.in1", "F.in"]);
+    value["nets"]["e"] = json!(["ERR.out", "I.in"]);
+    value["nets"]["x"] = json!(["I.out", "ERR.in2"]);
+    let wave = run(&value);
+    let a = 1000. / (1000. + SWITCH_ON_OHMS);
+    let b = 1000. / (1000. + SWITCH_OFF_OHMS);
+    // x' = v - x. Predictor x+h(v-x), correction x+(h-h²/2)(v-x).
+    let x = a * (1. - (25_f64 / 32.).powi(4));
+    assert_near(sides(&wave, 1., "I_out"), [x; 2], 1e-12);
+    assert_near(
+        sides(&wave, 1.25, "I_out"),
+        [x + 7. / 32. * (b - x); 2],
+        1e-12,
+    );
+}
+
+#[test]
+fn sensor_history_does_not_relatch_the_sample_or_pwm() {
+    let mut value = switched_sensor();
+    value["parts"]["Z"] = sampler(0.5, 180.);
+    value["parts"]["PWM"] = block("dutyPwm", json!({"frequency_Hz":1}));
+    value["nets"]["s"] = json!(["S.out", "I.in", "F.in", "Z.in", "PWM.duty"]);
+    let wave = run(&value);
+    let a = 1000. / (1000. + SWITCH_ON_OHMS);
+    // The 1 s command saw a. Relatching b would drop the gate before 1.25 s.
+    assert_near(sides(&wave, 1.25, "Z_out"), [a; 2], 1e-12);
+    assert_eq!(sides(&wave, 1.25, "PWM_out"), [1.; 2]);
+    assert_near(
+        sides(&wave, 1.25, "F_out"),
+        [a + GRID * 1000. / (1000. + SWITCH_OFF_OHMS); 2],
+        1e-12,
+    );
+}
+
+#[test]
+fn a_natural_edge_does_not_replace_the_starting_sensor_value() {
+    let mut value = turn_on_circuit();
+    value["parts"]["H"] = block(
+        "transferFunction",
+        json!({"numerator":[1],"denominator":[1,0]}),
+    );
+    value["nets"]["sensor"] = json!(["VS.out", "H.in"]);
+    let wave = run(&value);
+    let _ = turn_on_time(&wave);
+    // VS = 3t. The diode edge at 0.6 must not replace the 0.5 s endpoint.
+    assert_near(sides(&wave, 0.75, "H_out"), [1.5 * 0.75 * 0.75; 2], 1e-12);
 }
 
 /// `E` is t - 0.6 volts and drives a diode into 1 kΩ, so the diode turns on at
