@@ -4387,6 +4387,33 @@ fn check_fixed_roundtrip(doc: &Document, net: &str, ids: &[&str]) -> Document {
 }
 
 #[test]
+fn fixed_expand_replays_placement_with_an_external_transfer_expression() {
+    let buck = Document::from_bytes(include_bytes!(
+        "../../../../examples/buck-s-variables.litzsim"
+    ))
+    .unwrap();
+    let folded = route_batch(
+        &buck,
+        json!([
+            {"op":"setNetRoute","netId":"carrier","route":{
+                "points":[[13,15],[14,15]],"edges":[[0,1]],"pins":{"CAR1.out":0,"CMP1.minus":1}
+            }},
+            {"op":"createSubcircuit","name":"P","ids":["CAR1"]}
+        ]),
+    )
+    .document;
+    // Placement replay is only needed when folding displaced the block.
+    assert_ne!(folded.0.layout["X1"], buck.0.layout["CAR1"]);
+    let expanded = route_batch(&folded, json!([{"op":"expandSubcircuit","id":"X1"}])).document;
+    assert_eq!(expanded.0.layout["X1_CAR1"], buck.0.layout["CAR1"]);
+    assert_eq!(expanded.0.routes["carrier"].points, [[13, 15], [14, 15]]);
+    assert_eq!(
+        expanded.0.parts["TF1"].parameters,
+        buck.0.parts["TF1"].parameters
+    );
+}
+
+#[test]
 fn fixed_roundtrip_rc() {
     let rc = Document::from_bytes(RC).unwrap();
     let doc = route_batch(

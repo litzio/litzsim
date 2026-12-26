@@ -1353,7 +1353,7 @@ type ExpandedLayout = (
 type CutPath = (usize, String, String);
 
 fn fold_placement(
-    outer: &Circuit,
+    before: &Document,
     id: &str,
     at: Placement,
     body: &Circuit,
@@ -1362,6 +1362,7 @@ fn fold_placement(
     if body.routes.is_empty() || at.rotation.is_some() || at.mirror.is_some() {
         return (at, vec![]);
     }
+    let outer = &before.0;
     let mut cuts = Vec::new();
     for (index, tree) in body.routes.values().enumerate() {
         for (pin, &k) in &tree.pins {
@@ -1396,7 +1397,9 @@ fn fold_placement(
     // A crowded fold can move the block. Replay placement with the original
     // path as an obstacle. Respect a later move unless the first clean
     // placement and the generated outside wiring both reproduce this sheet.
-    let mut probe = Document(outer.clone(), None);
+    // Replay from the pre-edit routing view. The editable circuit can
+    // still contain symbolic transfer functions and other expressions.
+    let mut probe = before.clone();
     probe.0.layout.insert(id.into(), center);
     for (index, net, _) in &cuts {
         probe.0.routes.insert(
@@ -1646,6 +1649,7 @@ impl Circuit {
     pub(super) fn expand_subcircuit(
         &mut self,
         id: &str,
+        before: &Document,
         routing_view: impl FnOnce(&Document) -> Document,
     ) -> Result<Vec<Wires>, Error> {
         if self.scope.is_some() {
@@ -1724,7 +1728,7 @@ impl Circuit {
                 .routes
                 .values()
                 .any(|t| t.pins.keys().any(|p| p.split_once('.').unwrap().0 == id));
-        let (restored, cuts) = fold_placement(self, id, position, &body, &part_names);
+        let (restored, cuts) = fold_placement(before, id, position, &body, &part_names);
         // The solver stores transient compiled math programs; the edited file
         // now carries its own expression source with the constants written in.
         body.math_programs.clear();

@@ -1056,7 +1056,11 @@ fn apply_batch(
             }
             Operation::ExpandSubcircuit { id } => next
                 .0
-                .expand_subcircuit(id, |trial| routing_view(trial, document, &origins))
+                .expand_subcircuit(
+                    id,
+                    previous.as_ref().expect("expansion has a routing view"),
+                    |trial| routing_view(trial, document, &origins),
+                )
                 .map(|pieces| {
                     expanded = pieces;
                     origins.remove(id.as_str());
