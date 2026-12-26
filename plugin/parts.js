@@ -142,13 +142,13 @@ function hangulJamo(text) {
     .replace(/[ㅘㅙㅚㅝㅞㅟㅢㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ]/g, char => COMPOUND_JAMO[char]);
 }
 
-export function libraryCategories({ controlKinds, powerSwitchKinds, definitions, scope }, query = "") {
+export function libraryCategories({ controlKinds, powerSwitchKinds, definitions, scope, shortcuts }, query = "") {
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
   const trimmed = query.trim();
   const search = trimmed.toLowerCase();
   const categories = CATEGORIES.map(group => {
     const parts = [...group.parts, ...(coreKinds[group.id] ?? []).flatMap(type => TILES[type] ?? { type, label: partLabel(type) })];
-    return group.id === "control" ? { ...group, parts, subgroups: controlSubgroups(parts) } : { ...group, parts };
+    return { ...group, parts };
   });
   if (scope) categories.unshift({ id: "ports", label: "포트",
     parts: ["port", "inputPort", "outputPort"].map(type => ({ type, label: partLabel(type), compact: true })) });
@@ -156,6 +156,10 @@ export function libraryCategories({ controlKinds, powerSwitchKinds, definitions,
     parts: Object.entries(definitions).filter(([name]) => name !== scope).map(([name, definition]) => ({
       type: "subcircuit", definition: name, label: name, source: definition.source,
     })) });
+  for (const group of categories) {
+    if (shortcuts) group.parts = group.parts.map(part => shortcuts.byId.get(tileId(part)) ?? part);
+    if (group.id === "control") group.subgroups = controlSubgroups(group.parts);
+  }
   const filter = matches => categories.map(group => {
     const subgroupLabels = new Map(group.subgroups?.flatMap(subgroup =>
       subgroup.parts.map(part => [part, subgroup.label])));
@@ -340,4 +344,81 @@ export function scalarInput(text) {
 export function shortcutOf(event) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return "";
   return (event.shiftKey ? "Shift+" : "") + event.key.toUpperCase();
+}
+
+const reserved = new Map([
+  [ROTATE_SHORTCUT, "회전"], ["F", "좌우 반전"], ["Shift+F", "상하 반전"],
+  ["Delete", "삭제"], ["Backspace", "삭제"], ["Home", "전체 보기"],
+  [" ", "화면 이동"], ["Enter", "편집 확인"], ["+", "확대"], ["=", "확대"], ["-", "축소"],
+]);
+
+const placementKey = /^(Shift\+)?[A-Z]$/;
+
+export function shortcutProblem(event, table, id) {
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    const action = !event.altKey && (event.ctrlKey || event.metaKey) && new Map([
+      ["c", "복사"], ["v", "붙여넣기"], ["x", "잘라내기"], ["s", "저장"],
+      ["z", event.shiftKey ? "다시 실행" : "되돌리기"], ["y", "다시 실행"],
+    ]).get(event.key.toLowerCase());
+    return action ? `‘${action}’ 단축키와 겹칩니다.` : "편집기나 브라우저에서 쓰도록 비워 둔 조합입니다.";
+  }
+  const key = shortcutOf(event);
+  const action = reserved.get(key) ?? reserved.get(event.key);
+  if (action) return `‘${action}’ 단축키와 겹칩니다.`;
+  if (!placementKey.test(key)) return "영문자 하나를 누르거나 Shift와 함께 누르세요.";
+  return shortcutOwnerProblem(table, id, key);
+}
+
+function shortcutOwnerProblem(table, id, key) {
+  const owner = table?.byKey.get(key);
+  return owner && tileId(owner) !== id ? `‘${owner.label}’ 단축키와 겹칩니다.` : "";
+}
+
+// Resolve explicit assignments first, including a deliberate empty key. Library order
+// breaks ties between duplicate stored assignments, independent of JSON key order.
+export function partShortcuts(parts, saved) {
+  const overrides = {};
+  const claimed = new Set();
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const part of parts) {
+      const id = tileId(part);
+      const key = Object.hasOwn(saved, id) && saved[id];
+      if (key === (part.key ?? "") || typeof key !== "string") continue;
+      if (key && (!placementKey.test(key) || reserved.has(key) || claimed.has(key))) continue;
+      overrides[id] = key;
+      if (key) claimed.add(key);
+    }
+  }
+  const byKey = new Map();
+  const byId = new Map();
+  for (const part of parts) {
+    const id = tileId(part);
+    const key = overrides[id] ?? (claimed.has(part.key) ? "" : part.key ?? "");
+    const entry = { ...part, key, changed: key !== (part.key ?? ""), defaultKey: part.key ?? "" };
+    byId.set(id, entry);
+    if (key) byKey.set(key, entry);
+  }
+  return { overrides, byId, byKey };
+}
+
+const shortcutKey = "part-shortcuts";
+export const readShortcuts = storage => storage.get(shortcutKey);
+
+// Tabs share storage, but not their snapshots. Only the edited tile belongs to
+// this write. Recheck ownership even when the requested key is the default.
+export async function writeShortcuts(storage, change, parts) {
+  if (!change) {
+    await storage.delete(shortcutKey);
+    return { overrides: {} };
+  }
+  const { id, key } = change;
+  const latest = partShortcuts(parts, await readShortcuts(storage));
+  const problem = shortcutOwnerProblem(latest, id, key);
+  const { overrides } = latest;
+  if (problem) return { overrides, problem };
+  if (key === latest.byId.get(id).defaultKey) delete overrides[id];
+  else overrides[id] = key;
+  if (Object.keys(overrides).length) await storage.set(shortcutKey, overrides);
+  else await storage.delete(shortcutKey);
+  return { overrides };
 }
