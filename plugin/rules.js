@@ -825,7 +825,7 @@ export function subcircuitFailureText(failure) {
   }
 }
 
-// The core refuses a circuit setting with its key as target and no reason.
+// Older cores and nonnumeric edits can omit the reason.
 const SETTING_PROBLEMS = {
   timeStep_s: "해석 간격은 0보다 큰 유한한 값이어야 합니다.",
   stopTime_s: "종료 시각은 0보다 큰 유한한 값이어야 합니다.",
@@ -835,7 +835,8 @@ const SETTING_PROBLEMS = {
 
 /** Why the core refused a value of the circuit settings. A part can have the same name as a setting. */
 export function settingProblem(failure) {
-  return !failure.reason && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
+  const setting = !failure.reason || ["invalidSimulationTime", "invalidOutputStart", "invalidOutputStep"].includes(failure.reason);
+  return setting && Object.hasOwn(SETTING_PROBLEMS, failure.targetId)
     ? SETTING_PROBLEMS[failure.targetId] : expressionProblem(failure);
 }
 
@@ -906,12 +907,29 @@ export function chatteringParts(run) {
   return (run?.warnings ?? []).filter(warning => warning.code === "comparatorChatter").flatMap(warning => warning.partIds);
 }
 
+function warningTargets(parts) {
+  return parts.length ? `: ${parts.join(", ")}` : "";
+}
+
+function chatterText(parts) {
+  return `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다${warningTargets(parts)}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.`;
+}
+
 /** One card per run. A comparator found later replaces the card under a new ID, so it shows again. */
 function chatterNotice(run) {
   const parts = chatteringParts(run);
   if (!parts.length) return null;
-  return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning",
-    message: `비교기가 해석 간격 하나에서 5,000번 이상 전환해 실행이 매우 느려집니다: ${parts.join(", ")}. 변조 신호의 크기와 샘플링, 히스테리시스를 확인하세요.` };
+  return { id: `chatter:${run.runId}:${parts.length}`, severity: "warning", message: chatterText(parts) };
+}
+
+export function sweepWarningText({ code, partIds = [], basis, recommendedStep_s, message }) {
+  if (code === "comparatorChatter") return chatterText(partIds);
+  if (code === "coarseTimeStep") {
+    const period = basis === "resonance" ? "공진 주기" : "스위칭 주기";
+    const action = recommendedStep_s == null ? "해석 간격을 줄이세요." : `${stepLimitText(recommendedStep_s)} 이하로 줄이세요.`;
+    return `해석 간격이 ${period}에 비해 깁니다${warningTargets(partIds)}. ${action}`;
+  }
+  return [...partIds, message].join(" · ");
 }
 
 /** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */
