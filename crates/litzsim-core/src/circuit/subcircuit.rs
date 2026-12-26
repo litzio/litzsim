@@ -726,6 +726,8 @@ impl Document {
     /// not the file revision.
     pub fn scoped(&self, name: &str) -> Result<Self, Error> {
         let mut document = Self(self.0.body(name)?, None);
+        // A definition preview uses the root grid even if a local variable shadows its name.
+        document.0.simulation = self.numeric().0.simulation.clone();
         document.refresh_projection()?;
         Ok(document)
     }

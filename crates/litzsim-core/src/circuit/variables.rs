@@ -272,10 +272,26 @@ fn has_formulas(kind: &super::library::PartType, parameters: &BTreeMap<String, V
 }
 
 impl Circuit {
+    pub(super) fn interval_formulas(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("timeStep_s", Some(&self.simulation.time_step_s)),
+            ("outputStep_s", self.simulation.output_step_s.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Some(super::Interval::Formula(text)) if self.scope.is_none() => {
+                Some((key, text.as_str()))
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn contains_formulas(&self) -> bool {
-        self.parts
-            .values()
-            .any(|part| has_formulas(&part.kind, &part.parameters))
+        self.interval_formulas().next().is_some()
+            || self
+                .parts
+                .values()
+                .any(|part| has_formulas(&part.kind, &part.parameters))
     }
 
     /// Routing reads scalar captions from the current draft. Incomplete
@@ -343,6 +359,21 @@ impl Circuit {
     fn resolve_parts(&self, values: &BTreeMap<&str, Term<'_>>) -> Result<Self, Error> {
         let mut numeric = self.clone();
         numeric.variables.clear();
+        for (key, text) in self.interval_formulas() {
+            let seconds = Expression::parse(text, false)
+                .and_then(|expression| {
+                    if expression.has_unit() {
+                        return Err(Problem::syntax(
+                            "Use SI prefixes without units for simulation intervals",
+                        ));
+                    }
+                    Formula::Expression(expression).number(values, "Simulation interval")
+                })
+                .map_err(|problem| parameter_error(key, format!("/simulation/{key}"), problem))?;
+            numeric
+                .simulation
+                .set_interval(key, super::Interval::Seconds(seconds));
+        }
         for (id, part) in &mut numeric.parts {
             if part.kind.known() == Some(PartKind::MathFunction) {
                 let program = math_block::compile(id, &part.parameters, values)?;
@@ -571,6 +602,7 @@ impl References {
 /// The source slots shared by dependency reporting and edits in one scope.
 /// A block's values belong here, but its keys belong to its definition.
 enum Source<T> {
+    Interval(&'static str),
     Variable(T),
     Parameter(T, T),
     Numeric(T, NumericSlot),
@@ -580,6 +612,7 @@ enum Source<T> {
 impl Source<&str> {
     fn path(&self) -> String {
         match *self {
+            Self::Interval(key) => format!("/simulation/{key}"),
             Self::Variable(name) => variable_path(name),
             Self::Parameter(id, key) => parameter_path(id, key),
             Self::Numeric(id, slot) => slot.path(id),
@@ -589,6 +622,7 @@ impl Source<&str> {
 
     fn owned(self) -> Source<String> {
         match self {
+            Self::Interval(key) => Source::Interval(key),
             Self::Variable(name) => Source::Variable(name.into()),
             Self::Parameter(id, key) => Source::Parameter(id.into(), key.into()),
             Self::Numeric(id, slot) => Source::Numeric(id.into(), slot),
@@ -600,6 +634,9 @@ impl Source<&str> {
 impl Source<String> {
     fn replace(self, circuit: &mut Circuit, text: String) {
         match self {
+            Self::Interval(key) => circuit
+                .simulation
+                .set_interval(key, super::Interval::Formula(text)),
             Self::Variable(name) => {
                 circuit.variables.insert(name, text.into());
             }
@@ -634,6 +671,11 @@ impl Circuit {
         &'a self,
         mut visit: impl FnMut(Source<&'a str>, &'a str, Expression<'a>, bool),
     ) {
+        for (key, text) in self.interval_formulas() {
+            if let Ok(expression) = Expression::parse(text, false) {
+                visit(Source::Interval(key), text, expression, false);
+            }
+        }
         // Incomplete drafts are diagnosed by final batch validation.
         let mut read = |slot, value: &'a Value, allow_s, math| {
             if let Some(text) = value.as_str()
@@ -776,6 +818,8 @@ impl Circuit {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluatedParameters<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_simulation: Option<&'a super::Simulation>,
     pub variables: BTreeMap<&'a str, Variable<'a>>,
     pub resolved_parameters: BTreeMap<&'a str, BTreeMap<&'a str, &'a Value>>,
     pub transfer_functions: BTreeMap<&'a str, TransferDisplay<'a>>,
@@ -889,6 +933,11 @@ impl Document {
             }
         }
         EvaluatedParameters {
+            resolved_simulation: self
+                .0
+                .scope
+                .is_none()
+                .then_some(&self.numeric().0.simulation),
             variables,
             resolved_parameters,
             transfer_functions,

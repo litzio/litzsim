@@ -457,7 +457,7 @@ fn initial_wave(input: &Value) -> Waveform {
 }
 
 fn phase_capacitor(phase: f64, voltage: f64, meter: bool) -> Value {
-    let mut input = json!({"version":33,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
+    let mut input = json!({"version":34,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10,"phase_deg":phase}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":voltage,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -571,7 +571,7 @@ fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
 
 #[test]
 fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() {
-    let mut input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let mut input = json!({"version":34,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10},"record":{"current":true}},
         "C1":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}},
@@ -605,7 +605,7 @@ fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() 
 
 #[test]
 fn conflicting_dc_start_keeps_the_probe_and_restart_currents() {
-    let input = json!({"version":33,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let input = json!({"version":34,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":5}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
