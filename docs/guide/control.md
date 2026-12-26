@@ -91,7 +91,7 @@ A/B 주기 시작에 주파수와 모든 위상을 함께 읽어 해당 주기�
 
 네 레그로 이중 능동 브리지의 직류 전류를 식과 대조한 결과는 [검증 기록](../reviews/phase-shift-legs-validation.md)에 있습니다.
 
-[CLLLC 충전 전류 예제](../../examples/clllc-current-loop.litzsim)는 다이오드 정류기와 400 V 배터리를 사용합니다. 저역통과 필터를 거친 충전 전류와 6 A 지령의 차로 PI가 주파수를 조정합니다. `CS_out`, `AVG_out`, `PI_out`에서 순간 전류, 필터 전류, 주파수 지령을 확인합니다.
+[CLLLC 충전 전류 예제](../../examples/clllc-current-loop.litzsim)는 다이오드 정류기와 400 V 배터리를 사용합니다. PI는 저역통과 필터를 거친 충전 전류와 `Pout/Vbat` 지령(기본 6 A)의 차로 주파수를 조정합니다. `fmin`과 `fmax`는 PI와 PWM에 함께 적용됩니다. `CS_out`, `AVG_out`, `PI_out`에서 순간 전류, 필터 전류, 주파수 지령을 확인합니다.
 
 ## NOT 게이트
 

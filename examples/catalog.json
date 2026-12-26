@@ -9,7 +9,7 @@
     "file": "buck.litzsim",
     "title": "개루프 벅 컨버터",
     "category": "DC-DC",
-    "description": "12 V를 5 V로 낮추는 100 kHz 벅입니다. PWM 듀티를 바꿔 출력 전압과 인덕터 전류를 비교해 보세요."
+    "description": "12 V를 5 V로 낮추는 100 kHz 벅입니다. Vin과 Vout으로 듀티를, Vout과 Pout으로 부하 저항을 정합니다."
   },
   {
     "file": "buck-dual-loop.litzsim",
@@ -57,7 +57,7 @@
     "file": "boost-dcm.litzsim",
     "title": "불연속 전도 부스트 컨버터",
     "category": "DC-DC",
-    "description": "각 주기에서 인덕터 전류가 0 A에 머무는 구간과 출력 전압을 관찰합니다."
+    "description": "Vout과 Pout을 바꾸면 부하와 듀티가 바뀝니다. 인덕터 전류가 매 주기 0 A에 머무는지 확인하세요."
   },
   {
     "file": "synchronous-buck.litzsim",
@@ -141,7 +141,7 @@
     "file": "clllc-current-loop.litzsim",
     "title": "CLLLC 배터리 충전 전류 제어",
     "category": "절연·공진",
-    "description": "400 V 배터리의 평균 충전 전류를 6 A로 제어합니다. fmin과 fmax로 PI와 PWM의 주파수 범위를 함께 조정해 보세요."
+    "description": "400 V 배터리의 평균 충전 전류를 6 A로 제어합니다. Pout과 Vbat으로 전류 지령을, fmin과 fmax로 주파수 범위를 정합니다."
   },
   {
     "file": "obc-single-stage.litzsim",
@@ -171,7 +171,7 @@
     "file": "pfc.litzsim",
     "title": "2상 인터리브드 토템폴 PFC",
     "category": "정류·PFC",
-    "description": "40 ms에 부하를 50%에서 100%로 올립니다. Lphase를 바꿔 두 상의 전류 리플과 링크 전압을 비교해 보세요."
+    "description": "40 ms에 부하를 50%에서 100%로 올립니다. Vref와 Pout으로 두 부하 저항을, fsw로 두 상의 주파수를 정합니다."
   },
   {
     "file": "pfc-dq-switch.litzsim",

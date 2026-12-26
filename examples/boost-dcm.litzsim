@@ -1,12 +1,23 @@
 {
   "version": 33,
+  "variables": {
+    "Vin": "48V",
+    "Vout": "109.4076343191872V",
+    "Pout": "99.75025372767489W",
+    "fsw": "100kHz",
+    "L": 1.5e-05,
+    "Cout": 1e-05,
+    "Vinit": "72V",
+    "Rload": "Vout^2/Pout",
+    "D": "sqrt(2*L*fsw*(Vout/Vin)*(Vout/Vin-1)/Rload)"
+  },
   "parts": {
     "C1": {
       "type": "capacitor",
       "parameters": {
-        "capacitance_F": 0.00001,
+        "capacitance_F": "Cout",
         "esr_ohm": 0.0,
-        "initialVoltage_V": 72.0
+        "initialVoltage_V": "Vinit"
       }
     },
     "D1": {
@@ -20,7 +31,7 @@
     "L1": {
       "type": "inductor",
       "parameters": {
-        "inductance_H": 0.000015,
+        "inductance_H": "L",
         "initialCurrent_A": 0.0
       },
       "record": {
@@ -30,8 +41,8 @@
     "PWM": {
       "type": "pwm",
       "parameters": {
-        "duty": 0.27,
-        "frequency_Hz": 100000.0
+        "duty": "D",
+        "frequency_Hz": "fsw"
       },
       "record": {
         "output": true
@@ -44,13 +55,13 @@
     "R1": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 120.0
+        "resistance_ohm": "Rload"
       }
     },
     "V1": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 48.0
+        "voltage_V": "Vin"
       }
     },
     "VC": {
