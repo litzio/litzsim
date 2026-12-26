@@ -2,14 +2,12 @@
   "version": 33,
   "variables": {
     "Vin": "48V",
-    "Vout": "109.4076343191872V",
-    "Pout": "99.75025372767489W",
     "fsw": "100kHz",
+    "D": 0.27,
+    "Rload": 120,
     "L": 1.5e-05,
     "Cout": 1e-05,
-    "Vinit": "72V",
-    "Rload": "Vout^2/Pout",
-    "D": "sqrt(2*L*fsw*(Vout/Vin)*(Vout/Vin-1)/Rload)"
+    "Vinit": "72V"
   },
   "parts": {
     "C1": {

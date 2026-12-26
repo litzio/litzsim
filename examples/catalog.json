@@ -57,7 +57,7 @@
     "file": "boost-dcm.litzsim",
     "title": "불연속 전도 부스트 컨버터",
     "category": "DC-DC",
-    "description": "Vout과 Pout을 바꾸면 부하와 듀티가 바뀝니다. 인덕터 전류가 매 주기 0 A에 머무는지 확인하세요."
+    "description": "듀티 D와 부하 저항 Rload를 바꿔 보세요. 인덕터 전류가 매 주기 0 A에 머무는 구간과 출력 전압을 확인하세요."
   },
   {
     "file": "synchronous-buck.litzsim",
