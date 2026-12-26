@@ -119,7 +119,7 @@ impl TransferState {
         }
     }
 
-    fn output_for(&self, u: f64) -> f64 {
+    pub(super) fn output_for(&self, u: f64) -> f64 {
         match self {
             Self::Low(space) => space.output(&space.state, u),
             Self::High(space) => space.output(&space.state, u),

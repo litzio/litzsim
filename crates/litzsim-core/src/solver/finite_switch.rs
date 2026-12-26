@@ -1881,6 +1881,9 @@ fn advance<'a>(
             break;
         }
 
+        if closes {
+            updates.start_interval(&electrical, switched)?;
+        }
         let target = solver.prepare_interval(&mut electrical, time, &interval)?;
         let endpoint = solver.trial(&electrical, &updates, time, &interval, target)?;
         if updates.observing {
