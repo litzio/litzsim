@@ -1,5 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
+import { acMessage } from "./ac-sweep.js";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -2272,6 +2273,24 @@ test("the waveform window opens the newest completed run of the circuit folder a
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("periodic event failures name the block and clock field and distinguish AC sweep settings", async () => {
+  const error = {
+    code: "invalidCircuit", reason: "periodicEventLimitExceeded", targetId: "X1/Grid",
+    path: "/parts/X1~1Grid/parameters/frequency_Hz", message: "English detail",
+    actual: { frequency_Hz: 1.5000000000000002e30, stopTime_s: 1, events: 1.5000000000000002e30, acSweep: false },
+  };
+  const refused = await coreCall(async () => ({ ok: false, error }))("start").catch(e => e);
+  assert.equal(failureText(refused),
+    "X1/Grid의 주파수 1.5e30 Hz와 종료 시각 1 s에서 예상 사건 수(1.5e30회)가 10억 회를 넘습니다. 주파수를 낮추세요. 종료 시각을 직접 설정했다면 그 값을 줄여도 됩니다.");
+  for (const [key, label] of [["soc", "샘플링 주파수"], ["sampleClock", "계산 시계 주파수"]]) {
+    const clock = { ...error, targetId: "X1/S", path: `/parts/X1~1S/parameters/${key}/frequency_Hz` };
+    assert.ok(runFailureText(clock).startsWith(`X1/S의 ${label} `));
+  }
+  const sweep = acMessage({ ...error, actual: { ...error.actual, acSweep: true } });
+  assert.match(sweep, /스윕 시작 주파수를 높이세요/);
+  assert.doesNotMatch(sweep, /종료 시각을 줄이세요/);
 });
 
 test("circuit errors use terminal IDs and signal order, including through coreCall", async () => {
