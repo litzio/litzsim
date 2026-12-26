@@ -653,6 +653,30 @@ fn sensor_opens_the_next_interval_after_switching() {
 }
 
 #[test]
+fn unrelated_switch_keeps_the_refused_pi_candidate_in_filter_history() {
+    let mut value = switched_sensor();
+    value["parts"]["ONE"] = block("constant", json!({"value": 1}));
+    value["parts"]["PI"] = block(
+        "pi",
+        json!({"kp": 1, "ki": 1, "initialIntegral": 0.9, "min": "-inf", "max": 2}),
+    );
+    value["parts"]["H"] = block(
+        "transferFunction",
+        json!({"numerator": [1], "denominator": [1, 1]}),
+    );
+    value["nets"]["constant"] = json!(["ONE.out", "PI.in"]);
+    value["nets"]["command"] = json!(["PI.out", "H.in"]);
+    let wave = run(&value);
+    // Each 0.25 increment is refused. Q opens at 1 s without changing PI.in,
+    // so the filter still starts from the limited output 2, not 1 + 0.9.
+    assert_eq!(sides(&wave, 1.0, "PI_out"), [2.0; 2]);
+    // 9 y[k+1] = 7 y[k] + u[k] + u[k+1]. Only u[0] is 1.9.
+    let first = (1.9 + 2.0) / 9.0;
+    let fifth = 2.0 + (first - 2.0) * (7.0_f64 / 9.0).powi(4);
+    assert_near(sides(&wave, 1.25, "H_out"), [fifth; 2], 1e-12);
+}
+
+#[test]
 fn feedback_starts_from_the_new_voltage_and_the_corrected_state() {
     let mut value = switched_sensor();
     value["parts"]["ERR"] = sum("+-");
