@@ -3,7 +3,7 @@ import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
 import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
 import { Icon } from "./properties.jsx";
-import { PARAMETER_LABELS } from "./parts.js";
+import { intervalUse, PARAMETER_LABELS } from "./parts.js";
 import { expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { locatedPart, ownEntry, scopedRequest } from "./subcircuits.js";
@@ -60,9 +60,9 @@ function VariableUses({ ui, paths, jumpToPart, select }) {
       const key = parameter === "soc" && (field === "frequency_Hz" || field === "phase_deg") ? `soc.${field}` : parameter;
       const label = key ? [target, PARAMETER_LABELS[key] ?? key].join(" · ") : target;
       const open = section === "parts" ? () => jumpToPart(target) : section === "variables" ? () => select(target) : null;
-      return <li key={path} style={{ minWidth: 0 }} title={open ? undefined : path}>{open ? <ui.Button type="button" size="sm" variant="ghost"
+      return <li key={path} style={{ minWidth: 0 }} title={open ? undefined : intervalUse(path) ?? path}>{open ? <ui.Button type="button" size="sm" variant="ghost"
         title={section === "parts" ? `${label} · 회로도에서 고르기` : `${label} 변수 고르기`} style={{ ...small, paddingInline: 0, maxWidth: "100%" }}
-        onClick={open}><span style={oneLine}>{label}</span></ui.Button> : <span style={muted}>{path}</span>}</li>;
+        onClick={open}><span style={oneLine}>{label}</span></ui.Button> : <span style={muted}>{intervalUse(path) ?? path}</span>}</li>;
     })}
   </ul>;
 }
