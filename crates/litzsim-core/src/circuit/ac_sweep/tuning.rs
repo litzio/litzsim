@@ -448,11 +448,28 @@ fn estimate(
     new: &Compensator,
     mut p: Point,
     feedback: Option<(&feedback::Site, &serde_json::Value)>,
+    goal: Option<Goal>,
 ) -> Result<Point, &'static str> {
     let before = old.at(p.hz).ok_or("nonFinite")?;
     let after = new.at(p.hz).ok_or("nonFinite")?;
     let ratio = FrequencyRatio::new(before, after);
+    let measured = p.gain_db;
     p.gain_db += ratio.gain_db.ok_or(ratio.status)?;
+    // solve imposes |C_new| = |C_old| * 10^(-measured/20) at a clean
+    // sample. Preserve that identity through the magnitude -> dB round trip.
+    // Never infer it from proximity to zero in a measurement or manual edit.
+    if goal.is_some_and(|g| g.hz == p.hz) && !p.warned {
+        let scale = measured.abs()
+            + 20.
+                * (1.
+                    + before.re.hypot(before.im).log10().abs()
+                    + after.re.hypot(after.im).log10().abs());
+        // Budget 16 rounding steps for scaling, PI projection/reconstruction
+        // and log conversion. Keep larger residuals (e.g. underflow) visible.
+        if p.gain_db.abs() <= 16. * f64::EPSILON * scale {
+            p.gain_db = 0.;
+        }
+    }
     p.phase_deg += ratio.phase_deg.ok_or(ratio.status)?;
     if let Some((site, row)) = feedback {
         site.correct(row, &mut p, &ratio)?;
@@ -496,7 +513,7 @@ pub fn predict(
         new.numeric(),
         Some(injection),
         id,
-        (points, None),
+        (points, None, None),
     )
 }
 
@@ -507,9 +524,10 @@ fn predict_change(
     draft: &Document,
     injection: Option<&str>,
     id: &str,
-    (points, feedback): (
+    (points, feedback, goal): (
         impl IntoIterator<Item = Option<Point>>,
         Option<(&feedback::Site, &[serde_json::Value])>,
+        Option<Goal>,
     ),
 ) -> Result<Prediction, Error> {
     let b = draft.simulation_inputs();
@@ -537,6 +555,7 @@ fn predict_change(
                 &after,
                 p.ok_or("missingMeasurement")?,
                 feedback.map(|(site, rows)| (site, &rows[i])),
+                goal,
             )
         })
         .collect();

@@ -435,7 +435,11 @@ fn reply(
         view.numeric(),
         measured.injection,
         id,
-        (points.iter().copied(), correction.map(|site| (site, rows))),
+        (
+            points.iter().copied(),
+            correction.map(|site| (site, rows)),
+            goal,
+        ),
     )
     .map_err(|e| {
         let mut error = json!(e);

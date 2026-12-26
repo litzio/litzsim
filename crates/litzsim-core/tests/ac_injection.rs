@@ -1203,6 +1203,50 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
     use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
     let doc =
         Document::from_bytes(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    // 11 ohm buck, with and without neighbors on either side of the design sample.
+    let samples = [
+        sample(50., 6., -90.),
+        sample(100., 0.38600851950276294, -86.04818587485069),
+        sample(200., -6., -90.),
+    ];
+    for points in [&samples[1..], &samples[..2], &samples[..]] {
+        for margin in [
+            90_f64.next_down(),
+            90.,
+            90_f64.next_up(),
+            90.000000001,
+            90.000001,
+            99.,
+        ] {
+            let goal = Goal {
+                hz: 100.,
+                margin: Some(margin),
+            };
+            let r = request(
+                &doc,
+                &doc,
+                &doc.revision(),
+                "INJ",
+                points,
+                Some(("PI", Preview::Goal(goal))),
+            )
+            .unwrap();
+            assert_eq!(r["goalCrossing"], 1);
+            assert_eq!(r["gainCrossings"].as_array().unwrap().len(), 1);
+            assert_eq!(r["summary"]["gainCrossover_Hz"], 100.);
+            assert!((r["summary"]["phaseMargin_deg"].as_f64().unwrap() - margin).abs() < 1e-10);
+        }
+    }
+    // A measured near miss has no unit-gain constraint, even at a band edge.
+    for sign in [-1., 1.] {
+        let miss = [
+            sample(100., sign * f64::EPSILON, -90.),
+            sample(200., sign, -95.),
+        ];
+        assert!(response(miss, true).gain_crossings.is_empty());
+        let direct = predict(&doc, &doc, "INJ", "PI", miss).unwrap();
+        assert!(direct.response.gain_crossings.is_empty());
+    }
     let run = |rows: &[Option<Point>], margin| {
         request(
             &doc,
