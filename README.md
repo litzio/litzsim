@@ -150,14 +150,20 @@ function Invoke-LitzSim {
 
 첫 표본을 해석하거나 돌입 전류를 측정할 때는 [시작 시각의 전압과 전류](docs/guide/cli.md#시작-시각의-전압과-전류)를 참고하세요.
 
+위의 `$cli`와 두 함수를 준비하고 저장소 루트에서 다음 블록을 한 번에 실행하세요. `rc-work`가 이미 있으면 복사 전에 멈춥니다. 다시 실습할 때는 새 폴더 이름을 쓰세요.
+
 ```powershell
-$result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
-& $cli measure $result.waveFile --channel VC_V --from 0 --to 0.005
+& {
+    $file = New-LitzSimCopy examples/rc.litzsim rc-work rc.litzsim
+    $work = $file.DirectoryName
+    $result = Invoke-LitzSim run $file.FullName "$work/rc.litzwave"
+    Invoke-LitzSim measure $result.waveFile --channel VC_V --from 0 --to 0.005
+}
 ```
 
 위 `measure` 명령에 `--frequency-hz 1000`을 붙이면 5 ms 동안의 1 kHz 복소 성분을 읽습니다. [주파수 성분과 두 신호의 비](docs/guide/runs.md#주파수-성분과-두-신호의-비)에서 측정 구간과 채널 순서를 확인합니다.
 
-[파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 `& $cli plot $result.waveFile rc-wave.svg --panel VC_V`를 실행합니다. 기존 `rc-wave.svg`는 덮어씁니다.
+[파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 블록 안의 `measure` 다음 줄에 `Invoke-LitzSim plot $result.waveFile "$work/rc-wave.svg" --panel VC_V`를 추가하고 새 폴더 이름으로 실행하세요.
 
 회로 위 [계단 응답](docs/guide/editor.md#계단-응답)에서 상수·계단 지령이나 저항 부하를 바꿔 보세요. AC 스윕 없이도 보상기 조정 전후의 출력 파형과 오버슈트·정착 시간을 비교하고 선택한 값을 회로에 적용할 수 있습니다.
 

@@ -81,20 +81,34 @@
 }
 ```
 
-```powershell
-$fast = & $cli batch obc-fast.litzsim --cases demand.json --jobs 1 | ConvertFrom-Json
-$fast.rows | Format-Table caseId,status,measures
-```
+고속 모델의 7–8 ms 평균은 각각 약 6.52 A와 7.01 A입니다. 목표 7 A에 가까운 두 번째 행(`a70`)만 `final.json`에 저장하고 스위칭 모델로 다시 풉니다. 두 모델에서 이 행이 모두 완료되고 실행 폴더가 있을 때만 측정합니다.
 
-7–8 ms 평균이 각각 약 6.52 A와 7.01 A이므로 목표 7 A에 가까운 두 번째 행을 고릅니다. 다음 명령으로 목록에서 이 행만 남겨 `final.json`으로 저장하고 스위칭 모델로 다시 풉니다.
+다음 블록을 한 번에 실행하세요. `obc-work`가 이미 있으면 복사 전에 멈춥니다. 다시 실습할 때는 새 폴더 이름을 쓰세요.
 
 ```powershell
-$list = Get-Content -Raw demand.json | ConvertFrom-Json
-$list.cases = @($list.cases[1])
-$list | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 final.json
-$sw = & $cli batch obc-switch.litzsim --cases final.json --jobs 1 | ConvertFrom-Json
-foreach ($row in @($fast.rows[1], $sw.rows[0])) {
-    & $cli measure $row.runDirectory --channel Bat_A --from 0.007 --to 0.008
+& {
+    $ErrorActionPreference = 'Stop'
+    $file = New-LitzSimCopy obc-fast.litzsim obc-work obc-fast.litzsim
+    $work = $file.DirectoryName
+    $switch = (Get-Item -LiteralPath obc-switch.litzsim).CopyTo("$work/obc-switch.litzsim")
+    $fast = Invoke-LitzSim batch $file.FullName --cases demand.json --jobs 1
+    $fast.rows | Format-Table caseId,status,measures
+    $candidate = $fast.rows[1]
+    if ($candidate.caseId -ne 'a70' -or $candidate.status -ne 'completed' -or !$candidate.runDirectory) {
+        throw '고속 모델의 a70 조건을 조회할 수 없습니다.'
+    }
+
+    $list = Get-Content -Raw demand.json | ConvertFrom-Json
+    $list.cases = @($list.cases[1])
+    $final = New-Item -ItemType File -Path "$work/final.json" -Value ($list | ConvertTo-Json -Depth 8)
+    $sw = Invoke-LitzSim batch $switch.FullName --cases $final.FullName --jobs 1
+    $selected = $sw.rows[0]
+    if ($selected.caseId -ne $candidate.caseId -or $selected.status -ne 'completed' -or !$selected.runDirectory) {
+        throw '스위칭 모델의 a70 조건을 조회할 수 없습니다.'
+    }
+    foreach ($row in @($candidate, $selected)) {
+        Invoke-LitzSim measure $row.runDirectory --channel Bat_A --from 0.007 --to 0.008
+    }
 }
 ```
 
