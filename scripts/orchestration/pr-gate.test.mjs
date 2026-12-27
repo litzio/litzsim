@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
 import { PART_HELP } from '../../plugin/part-help.js';
-import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary, verifyChanges, verifyRust } from './pr-verify.mjs';
+import { cargoSummary, checksFor, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary, parseDiffPaths, verifyChanges, verifyRust } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -178,6 +180,95 @@ function stepsFor(paths) {
   const commands = [];
   verifyChanges(process.cwd(), paths, (_, command, args) => commands.push([command, ...args]));
   return commands;
+}
+
+const manifest = 'plugin/litzio-plugin.json';
+const help = 'plugin/part-help.js';
+const page = 'site/index.html';
+const english = 'site/en/index.html';
+const skillMove = ['plugin/bin/SKILL.md', 'plugin/bin/guide.md'];
+const guide = 'docs/guide/control.md#heading';
+const heading = '<a href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md#heading">Purpose</a>';
+const html = `<html>${heading}</html>`;
+
+function inputTree(t, overrides) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'litzsim-checks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const files = {
+    'Cargo.toml': '',
+    [manifest]: '{"skills":[{"id":"cli","directory":"bin"}]}',
+    [help]: `exports.PART_HELP = {sin:{summary:"Sine",pins:{},guide:"${guide}"},dc:{summary:"DC",pins:{}}}`,
+    [page]: html, [english]: html, ...overrides,
+  };
+  for (const [file, text] of Object.entries(files)) {
+    if (text === null) continue;
+    const target = path.join(dir, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, text);
+  }
+  return dir;
+}
+
+test('valid decision inputs distinguish optional guides and unrelated documents', t => {
+  const dir = inputTree(t, {});
+  assert.deepEqual(checksFor(['docs/guide/compare-runs.md'], dir), { workspace: false, plugin: false, site: false });
+  assert.deepEqual(checksFor(['docs/guide/control.md'], dir), { workspace: false, plugin: true, site: false });
+  assert.deepEqual(checksFor(['docs/purpose.md'], dir), { workspace: false, plugin: false, site: true });
+  assert.deepEqual(checksFor(skillMove, dir), { workspace: true, plugin: true, site: false });
+});
+
+test('only an empty git diff has no paths', () => {
+  assert.deepEqual(parseDiffPaths(''), []);
+  assert.deepEqual(parseDiffPaths(skillMove.join('\0') + '\0'), skillMove);
+  for (const output of [null, 42, '\0', 'docs/file.md', 'README.md\0\0']) {
+    assert.throws(() => parseDiffPaths(output));
+  }
+});
+
+test('invalid decision input cannot masquerade as an empty or documentation-only diff', () => {
+  for (const paths of [null, 'docs/guide/cli.md', [42], [''], ['docs/../CHANGELOG.md']]) {
+    assert.throws(() => checksFor(paths));
+  }
+});
+
+for (const [reason, file, text] of [
+  ['unreadable manifest', manifest, null],
+  ['invalid JSON', manifest, '{'],
+  ['missing skills', manifest, '{}'],
+  ['non-array skills', manifest, '{"skills":{}}'],
+  ['empty skills', manifest, '{"skills":[]}'],
+  ['non-object skill', manifest, '{"skills":[false]}'],
+  ['missing directory', manifest, '{"skills":[{"id":"cli"}]}'],
+  ['non-string directory', manifest, '{"skills":[{"id":"cli","directory":42}]}'],
+  ['blank directory', manifest, '{"skills":[{"id":"cli","directory":" "}]}'],
+  ['non-canonical directory', manifest, '{"skills":[{"id":"cli","directory":"../bin"}]}'],
+  ['unreadable help', help, null],
+  ['missing help export', help, 'exports.other = {}'],
+  ['array instead of part map', help, 'exports.PART_HELP = []'],
+  ['empty part map', help, 'exports.PART_HELP = {}'],
+  ['no guide links', help, 'exports.PART_HELP = {dc:{summary:"DC",pins:{}}}'],
+  ['missing required help fields', help, `exports.PART_HELP = {sin:{guide:"${guide}"}}`],
+  ['non-object entry', help, `exports.PART_HELP = {sin:{summary:"Sine",pins:{},guide:"${guide}"},dc:42}`],
+  ['non-string guide', help, 'exports.PART_HELP = {sin:{summary:"Sine",pins:{},guide:false}}'],
+  ['missing guide heading', help, 'exports.PART_HELP = {sin:{summary:"Sine",pins:{},guide:"docs/example.md"}}'],
+  ['unreadable page', page, null],
+  ['truncated page', english, `<html>${heading}`],
+  ['no links', page, '<html></html>'],
+  ['no repository documents', english, '<html><a href="#local">Local</a></html>'],
+  ['missing href', page, `<html>${heading}<a>Missing</a></html>`],
+  ['blank href', english, `<html>${heading}<a href="">Empty</a></html>`],
+  ['invalid URI', page, html.replace('purpose', '%ZZ')],
+]) {
+  test(`invalid decision input runs all checks: ${reason}`, t => {
+    const dir = inputTree(t, { [file]: text });
+    const paths = file === manifest ? skillMove : [file === help ? 'docs/guide/control.md' : 'docs/purpose.md'];
+    assert.throws(() => checksFor(paths, dir));
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const calls = [];
+    verifyChanges(dir, paths, label => calls.push(label));
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.deepEqual(calls, ['landing page', 'cargo build', 'lint', 'cargo test']);
+  });
 }
 
 test('lint runs on the merged tree after build and a failure stops verification', () => {

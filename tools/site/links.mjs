@@ -5,7 +5,10 @@ const REPO = "https://github.com/litzio/litzsim";
 export const attributes = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))].map(match =>
   Object.fromEntries([...match[1].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)].map(([, name, value = ""]) => [name, value])));
 
-export const links = html => attributes(html, "a").map(tag => tag.href).filter(Boolean);
+export const links = html => attributes(html, "a").map(({ href }) => {
+  if (!href?.trim() || href !== href.trim()) throw new Error("Invalid landing page href");
+  return href;
+});
 
 export function repositoryLink(href) {
   if (!href.startsWith(REPO)) return null;
