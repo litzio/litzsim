@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread;
@@ -212,7 +212,6 @@ struct Reservation {
     supervisor_pid: u32,
 }
 
-#[derive(Default)]
 pub struct Runs {
     pub batches: batch::Jobs,
     pub ac_sweeps: batch::Jobs<String>,
@@ -220,10 +219,69 @@ pub struct Runs {
     pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     snapshots: history::Snapshots,
-    directories: HashMap<String, PathBuf>,
+    directories: RunIds,
     supervisors: Vec<thread::JoinHandle<()>>,
     closed: Arc<AtomicBool>,
     wave: Option<CachedWave>,
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        let directories = RunIds::default();
+        Self {
+            batches: batch::Jobs::new(&directories),
+            ac_sweeps: batch::Jobs::new(&directories),
+            steps: batch::Jobs::new(&directories),
+            maps: batch::Jobs::new(&directories),
+            step_cache: Default::default(),
+            snapshots: Default::default(),
+            directories,
+            supervisors: Vec::new(),
+            closed: Default::default(),
+            wave: None,
+        }
+    }
+}
+
+// Issuance history belongs to the connection, including its worker threads.
+// Deleting or pruning a directory must never erase a previous assignment.
+#[derive(Clone, Default)]
+struct RunIds(Arc<Mutex<HashMap<String, SessionDirectory>>>);
+
+impl RunIds {
+    fn remember(&self, id: &str, path: &Path) {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(id.into())
+            .and_modify(|entry| {
+                if matches!(entry, SessionDirectory::Unique(previous) if previous != path) {
+                    *entry = SessionDirectory::Ambiguous;
+                }
+            })
+            .or_insert_with(|| SessionDirectory::Unique(path.to_owned()));
+    }
+
+    fn lookup(&self, id: &str) -> Result<PathBuf, Value> {
+        match self.0.lock().unwrap().get(id) {
+            Some(SessionDirectory::Unique(path)) => Ok(path.clone()),
+            Some(SessionDirectory::Ambiguous) => Err(json!({
+                "code": "ambiguousRunId",
+                "targetId": id,
+                "message": format!("Run ID {id} was used in multiple circuit folders. Supply directory to select the run."),
+            })),
+            None => Err(error(
+                "unknownRun",
+                "Unknown run ID. Supply the circuit directory to reopen a run.",
+            )),
+        }
+    }
+}
+
+enum SessionDirectory {
+    Unique(PathBuf),
+    // Even after deletion, an ID-only request may still refer to the deleted run.
+    Ambiguous,
 }
 
 struct CachedWave {
@@ -279,12 +337,14 @@ impl Runs {
     ) -> Response {
         self.supervisors.retain(|child| !child.is_finished());
         let slot = compute::OWNER.try_single();
-        let (response, child) = admit(&file, &document, expected_revision, true, slot.is_none())?;
+        let (response, child) = admit(
+            &file,
+            &document,
+            expected_revision,
+            Some(&self.directories),
+            slot.is_none(),
+        )?;
         let path = PathBuf::from(response["runDirectory"].as_str().expect("run directory"));
-        self.directories.insert(
-            response["runId"].as_str().expect("run ID").into(),
-            path.clone(),
-        );
         let closed = self.closed.clone();
         let watcher = thread::Builder::new()
             .spawn(move || watch_supervisor(child, &path, &closed, slot))
@@ -297,20 +357,17 @@ impl Runs {
         if !valid_run_id(id) {
             return Err(error("invalidRequest", "Invalid run ID"));
         }
-        if let Some(parent) = parent {
-            return parent.join("runs").join(id).canonicalize().map_err(|err| {
-                if err.kind() == io::ErrorKind::NotFound {
-                    error("unknownRun", "Unknown run ID in the circuit directory")
-                } else {
-                    io_error(err)
-                }
-            });
-        }
-        self.directories.get(id).cloned().ok_or_else(|| {
-            error(
-                "unknownRun",
-                "Unknown run ID. Supply the circuit directory to reopen a run.",
-            )
+        let path = if let Some(parent) = parent {
+            parent.join("runs").join(id)
+        } else {
+            self.directories.lookup(id)?
+        };
+        path.canonicalize().map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                error("unknownRun", "Unknown run ID in the circuit directory")
+            } else {
+                io_error(err)
+            }
         })
     }
 
@@ -350,9 +407,7 @@ impl Runs {
         if self.wave.as_ref().is_some_and(|cached| cached.path == path) {
             self.wave = None;
         }
-        let response = delete(&path)?;
-        self.directories.retain(|_, directory| *directory != path);
-        Ok(response)
+        delete(&path)
     }
 
     pub fn wave(
@@ -580,7 +635,7 @@ fn watch_supervisor(
 pub fn start_file(path: &OsStr) -> Response {
     let path = Path::new(path).canonicalize().map_err(io_error)?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
-    let (response, _) = admit(&path, &opened.document, &opened.revision, false, false)?;
+    let (response, _) = admit(&path, &opened.document, &opened.revision, None, false)?;
     Ok(response)
 }
 
@@ -638,7 +693,7 @@ fn admit(
     file: &Path,
     document: &Document,
     expected_revision: &str,
-    owned: bool,
+    session: Option<&RunIds>,
     defer_prune: bool,
 ) -> Result<(Value, Child), Value> {
     let revision = circuit::check_revision(document, expected_revision).map_err(|e| json!(e))?;
@@ -648,9 +703,10 @@ fn admit(
     let circuit = group.circuit.as_str();
     let mut command = child_command("_supervise")?;
     let _admission = admission_lock(root)?;
-    let (path, mut status) = group.admit_with_case(document, flat.numeric(), revision, None)?;
+    let (path, mut status) =
+        group.admit_with_case(session, document, flat.numeric(), revision, None)?;
     command.arg(&path);
-    if owned {
+    if session.is_some() {
         command.arg("--owned").stdin(Stdio::piped());
     }
     let launch = (|| {
@@ -762,6 +818,7 @@ impl RunGroup {
     // Caller holds admission.lock through allocation and status publication.
     fn admit_with_case(
         &self,
+        session: Option<&RunIds>,
         document: &Document,
         numeric: &Document,
         revision: String,
@@ -770,7 +827,10 @@ impl RunGroup {
         let root = self.run_root();
         let circuit = self.circuit.as_str();
         let started = SystemTime::now();
-        let (path, run_id, previous) = create_run(root, started, circuit).map_err(io_error)?;
+        // Map scratch rows have private IDs and never expose a runDirectory.
+        let session = session.filter(|_| self.scratch.is_none());
+        let (path, run_id, previous) =
+            create_run(root, started, circuit, session).map_err(io_error)?;
         circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
         if let Some((mut record, base)) = case {
             if let Some(base) = base {
@@ -1515,6 +1575,7 @@ fn create_run(
     root: &Path,
     started: SystemTime,
     circuit: &str,
+    session: Option<&RunIds>,
 ) -> io::Result<(PathBuf, String, Option<Previous>)> {
     let stamp = local_stamp(started)?;
     let mut state = run_sequence(root, &stamp)?;
@@ -1538,6 +1599,9 @@ fn create_run(
                 state.max_suffix = state.max_suffix.max(sequence);
                 let last = state.last_runs.insert(circuit.into(), id.clone());
                 replace_json(root, RUN_SEQUENCE, &state)?;
+                if let Some(session) = session {
+                    session.remember(&id, &path);
+                }
                 let previous =
                     (last.is_some() || state.complete).then_some(Previous { run_id: last });
                 return Ok((path, id, previous));
@@ -2375,6 +2439,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn serve_requires_directory_for_a_shared_run_id_even_after_deletion() {
+        let root = std::env::temp_dir().join(format!("litzsim-shared-id-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let create = |session: &Runs, folder: &str| {
+            let runs = root.join(folder).join("runs");
+            fs::create_dir_all(&runs).unwrap();
+            let circuit = format!("{folder}.litzsim");
+            let (path, id, _) =
+                create_run(&runs, time, &circuit, Some(&session.directories)).unwrap();
+            File::create_new(path.join(CONTROL)).unwrap();
+            replace_json(
+                &path,
+                STATUS,
+                &json!({
+                    "runId": id, "circuit": circuit, "revision": "r", "state": "completed",
+                    "simulatedTime": 1, "stopTime": 1, "solverPid": null,
+                }),
+            )
+            .unwrap();
+            (path.canonicalize().unwrap(), id)
+        };
+        let mut session = Runs::default();
+        let (a, id) = create(&session, "A");
+        let request = |session: &mut Runs, op: &str, folder: Option<&str>| {
+            let mut input = json!({
+                "op": op, "runId": id,
+                "name": "sample", "channels": ["VC"], "from_s": 0, "to_s": 1, "pixels": 100
+            });
+            if let Some(name) = folder {
+                input["directory"] = json!(root.join(name));
+            }
+            json!(crate::commands::serve_request(session, &input.to_string()))
+        };
+        assert_eq!(
+            request(&mut session, "status", None)["circuit"],
+            "A.litzsim"
+        );
+        let (b, other) = create(&session, "B");
+        assert_eq!(id, other);
+        for folder in ["A", "B"] {
+            let reply = request(&mut session, "status", Some(folder));
+            assert_eq!(reply["circuit"], format!("{folder}.litzsim"));
+        }
+        let check_ambiguous = |session: &mut Runs| {
+            for op in [
+                "status", "stop", "nameRun", "pin", "unpin", "wave", "measure", "delete",
+            ] {
+                let reply = request(session, op, None);
+                assert_eq!(reply["ok"], false, "{op}: {reply}");
+                assert_eq!(reply["error"]["code"], "ambiguousRunId", "{op}: {reply}");
+                assert_eq!(reply["error"]["targetId"], id);
+            }
+        };
+        check_ambiguous(&mut session);
+        assert!(a.is_dir() && b.is_dir());
+        let deleted = request(&mut session, "delete", Some("A"));
+        assert_eq!(deleted["ok"], true, "{deleted}");
+        check_ambiguous(&mut session);
+        assert!(!a.exists() && b.is_dir());
+        let remaining = request(&mut session, "status", Some("B"));
+        assert_eq!(remaining["circuit"], "B.litzsim");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn deleting_checks_the_actual_directory_and_remaining_status_after_the_marker() {
         let root =
             std::env::temp_dir().join(format!("litzsim-delete-check-{}", std::process::id()));
@@ -2634,37 +2764,37 @@ mod tests {
         let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let stamp = local_stamp(time).unwrap();
         let ids: Vec<_> = (0..3)
-            .map(|_| create_run(&root, time, "buck.litzsim").unwrap().1)
+            .map(|_| create_run(&root, time, "buck.litzsim", None).unwrap().1)
             .collect();
         fs::remove_dir(root.join(&ids[0])).unwrap();
         assert_eq!(
-            create_run(&root, time, "buck.litzsim").unwrap().1,
+            create_run(&root, time, "buck.litzsim", None).unwrap().1,
             format!("{stamp}-3")
         );
         // Finish an eleven-case batch. A new request in this same second
         // has no access to the first batch's in-memory IDs.
         for index in 4..=10 {
             assert_eq!(
-                create_run(&root, time, "buck.litzsim").unwrap().1,
+                create_run(&root, time, "buck.litzsim", None).unwrap().1,
                 format!("{stamp}-{index}")
             );
         }
         assert_eq!(
-            create_run(&root, time, "buck.litzsim").unwrap().1,
+            create_run(&root, time, "buck.litzsim", None).unwrap().1,
             format!("{stamp}-11")
         );
         assert!(!root.join(&ids[0]).exists());
         let later = time + Duration::from_secs(1);
-        create_run(&root, later, "buck.litzsim").unwrap();
+        create_run(&root, later, "buck.litzsim", None).unwrap();
         assert_eq!(
-            create_run(&root, time, "buck.litzsim").unwrap().1,
+            create_run(&root, time, "buck.litzsim", None).unwrap().1,
             format!("{stamp}-12")
         );
         let legacy = root.join("legacy");
         fs::create_dir(&legacy).unwrap();
         fs::create_dir(legacy.join(format!("{stamp}-10"))).unwrap();
         assert_eq!(
-            create_run(&legacy, time, "buck.litzsim").unwrap().1,
+            create_run(&legacy, time, "buck.litzsim", None).unwrap().1,
             format!("{stamp}-11")
         );
         fs::remove_dir_all(&root).unwrap();
@@ -2829,7 +2959,7 @@ mod tests {
 
         // In a unit test current_exe is the test runner. The private supervisor
         // arguments make it exit without initializing a solver or replying.
-        let (first, mut child) = admit(&file, &document, &revision, false, false).unwrap();
+        let (first, mut child) = admit(&file, &document, &revision, None, false).unwrap();
         let path = Path::new(first["runDirectory"].as_str().unwrap());
         assert_eq!(first["state"], "running");
         assert_eq!(
@@ -2842,7 +2972,7 @@ mod tests {
         let failed = status(path).unwrap();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["error"]["code"], "supervisorExited");
-        let (next, mut child) = admit(&file, &document, &revision, false, false).unwrap();
+        let (next, mut child) = admit(&file, &document, &revision, None, false).unwrap();
         assert_ne!(first["runId"], next["runId"]);
         child.wait().unwrap();
         fs::remove_dir_all(directory).unwrap();

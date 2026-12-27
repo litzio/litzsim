@@ -626,6 +626,7 @@ fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
     });
     let (path, _) = group
         .admit_with_case(
+            None,
             &first,
             first.numeric(),
             first.revision(),

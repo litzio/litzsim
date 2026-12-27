@@ -3,7 +3,7 @@ use super::{
     Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except, solver,
 };
-use crate::runs::{Response, compute, display_status, stop_request};
+use crate::runs::{Response, RunIds, compute, display_status, stop_request};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,6 +144,7 @@ impl Progress {
 
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) session: Option<RunIds>,
     state: Mutex<State>,
     stopping: AtomicBool,
     pub report_rows: bool,
@@ -155,8 +156,9 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    fn resident() -> Self {
+    fn resident(session: &RunIds) -> Self {
         Self {
+            session: Some(session.clone()),
             budget: Some(&compute::OWNER),
             ..Self::reporting()
         }
@@ -289,8 +291,13 @@ struct Job {
     file: PathBuf,
 }
 
-#[derive(Default)]
-pub struct Jobs<K = u64>(HashMap<K, Job>);
+pub struct Jobs<K = u64>(HashMap<K, Job>, RunIds);
+
+impl<K> Jobs<K> {
+    pub(in crate::runs) fn new(session: &RunIds) -> Self {
+        Self(HashMap::new(), session.clone())
+    }
+}
 
 fn unknown() -> Value {
     error("unknownBatch", "스윕 실행을 찾을 수 없습니다.")
@@ -334,7 +341,7 @@ impl Jobs {
         while self.0.contains_key(&id) {
             id += 1;
         }
-        let progress = Arc::new(Progress::resident());
+        let progress = Arc::new(Progress::resident(&self.1));
         let observer = progress.clone();
         let source_file = file.clone();
         let worker = thread::Builder::new().spawn(move || {
@@ -510,7 +517,7 @@ impl Jobs<String> {
         table: Value,
         run: impl FnOnce(&Progress) -> Response + Send + 'static,
     ) -> Result<(), Value> {
-        let progress = Arc::new(Progress::resident());
+        let progress = Arc::new(Progress::resident(&self.1));
         progress.lock().sweep = table;
         let observer = progress.clone();
         let worker = thread::Builder::new()
@@ -821,7 +828,7 @@ fn resident_common_stop_checks_candidates_before_their_admission() {
                     stop_request(path).unwrap();
                 }
             })),
-            ..Progress::resident()
+            ..Progress::resident(&RunIds::default())
         };
         let revision = doc.revision();
         let table = execute_with_progress(&file, &doc, &revision, &batch, 3, &progress).unwrap();
@@ -842,11 +849,11 @@ fn owner_limits_sweeps_and_singles_and_stops_before_admission() {
         return;
     }
     let budget = &*compute::OWNER;
-    let busy = Progress::resident();
+    let busy = Progress::resident(&RunIds::default());
     let _rows: Vec<_> = (0..default_jobs()).map(|_| busy.slot().unwrap()).collect();
     let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
     let doc = Document::from_bytes(source).unwrap();
-    let mut sweeps = Jobs::<String>::default();
+    let mut sweeps = Jobs::<String>::new(&RunIds::default());
     let mut ids = vec![];
     // The first waits before row admission, the second before automatic peak.
     for (i, settings) in [r#"{"blockId":"INJ","peak":0.05}"#, r#"{"blockId":"INJ"}"#]

@@ -5836,6 +5836,141 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
 }
 
 #[test]
+fn serve_shared_id_from_single_and_batch() {
+    check_shared_run_id(false);
+}
+
+#[test]
+fn serve_shared_id_reissued_after_delete() {
+    check_shared_run_id(true);
+}
+
+fn check_shared_run_id(delete_first: bool) {
+    // A second boundary can separate admissions. Only compare actual matching IDs,
+    // with a fresh connection and folders so no earlier collision can mask a bug.
+    for _ in 0..8 {
+        let folder = TestDirectory::new("serve-shared-id");
+        let (mut serve, mut input, mut output) = folder.serve();
+        let mut request = |value: Value| -> Value {
+            writeln!(input, "{value}").unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let [red, blue] = ["Red", "Blue"].map(|name| {
+            let dir = folder.0.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let file = dir.join(format!("{name}.litzsim"));
+            let mut doc: Value =
+                serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+            doc["parts"]["V1"]["parameters"]["voltage_V"] =
+                json!(if name == "Red" { 3 } else { 9 });
+            if delete_first && name == "Red" {
+                doc["simulation"]["stopTime_s"] = json!(100_000.0);
+                doc["simulation"]["outputStep_s"] = json!(1.0);
+            }
+            std::fs::write(&file, doc.to_string()).unwrap();
+            let opened = request(json!({"op":"inspect","file":file}));
+            assert_eq!(opened["ok"], true, "{opened}");
+            json!({"op":"start","file":file,"document":opened["document"],
+                "expectedRevision":opened["revision"]})
+        });
+        let wait = |request: &mut dyn FnMut(Value) -> Value,
+                    query: Value,
+                    field: &str,
+                    expected: Value| {
+            let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
+            loop {
+                let reply = request(query.clone());
+                assert_eq!(reply["ok"], true, "{reply}");
+                if reply[field] == expected {
+                    break reply;
+                }
+                assert!(std::time::Instant::now() < deadline, "{reply}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let first = request(red);
+        let id = first["runId"].as_str().expect("Red run ID");
+        let red_dir = folder.0.join("Red");
+        let blue_dir = folder.0.join("Blue");
+        let red_request = |op: &str| json!({"op":op,"directory":red_dir,"runId":id});
+        let second = if delete_first {
+            assert_eq!(request(red_request("stop"))["ok"], true);
+            wait(
+                &mut request,
+                red_request("status"),
+                "state",
+                json!("canceled"),
+            );
+            assert_eq!(request(red_request("delete"))["ok"], true);
+            assert_eq!(
+                request(json!({"op":"status","runId":id}))["error"]["code"],
+                "unknownRun"
+            );
+            request(blue)
+        } else {
+            let mut batch = blue;
+            batch["op"] = json!("batchStart");
+            batch["batch"] = json!({"version":1,
+                "targets":{"v":{"op":"setParameter","id":"V1","key":"voltage_V"}},
+                "cases":[{"caseId":"one","values":{"v":9}}],
+                "measures":[{"id":"v","stat":"ripple","channel":"VC_V","from_s":0,"to_s":0.004}]});
+            let started = request(batch);
+            let poll = json!({"op":"batchStatus","batchId":started["batchId"]});
+            let done = wait(&mut request, poll, "done", json!(true));
+            let red = wait(
+                &mut request,
+                red_request("status"),
+                "state",
+                json!("completed"),
+            );
+            assert_eq!(red["circuit"], "Red.litzsim");
+            done["rows"][0].clone()
+        };
+        let other = second["runId"].as_str().expect("Blue run ID");
+        if id != other {
+            drop(input);
+            assert!(serve.wait().unwrap().success());
+            continue;
+        }
+        let query = json!({"op":"status","directory":blue_dir,"runId":id});
+        let blue = wait(&mut request, query, "state", json!("completed"));
+        assert_eq!(blue["circuit"], "Blue.litzsim");
+        let replies = [
+            "status", "stop", "nameRun", "pin", "unpin", "wave", "measure", "delete",
+        ]
+        .map(|op| {
+            request(
+                json!({"op":op,"runId":id,"name":"sample","channels":["VC_V"],
+                "from_s":0,"to_s":0.004,"pixels":100}),
+            )
+        });
+        drop(input);
+        assert!(serve.wait().unwrap().success());
+        assert_eq!(
+            red_dir.join("runs").join(id).is_dir(),
+            !delete_first,
+            "status: {}, delete: {}",
+            replies[0],
+            replies[7]
+        );
+        assert!(
+            blue_dir.join("runs").join(id).is_dir(),
+            "status: {}, delete: {}",
+            replies[0],
+            replies[7]
+        );
+        for reply in replies {
+            assert_eq!(reply["error"]["code"], "ambiguousRunId", "{reply}");
+            assert_eq!(reply["error"]["targetId"], id);
+        }
+        return;
+    }
+    panic!("could not obtain two matching run IDs");
+}
+
+#[test]
 fn serve_batch_validates_ranges_and_stops_before_next_admission() {
     let folder = TestDirectory::new("serve-batch");
     let (mut serve, mut input, mut output) = folder.serve();
@@ -6021,6 +6156,8 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
         let b = &result["rows"][1];
         match case {
             "single" => {
+                let status = request(json!({"op":"status","runId":a["runId"]}));
+                assert_eq!(status["circuit"], "buck.litzsim", "{status}");
                 assert_eq!(a["peak"], cli["rows"][0]["peak"]);
                 assert!(a["peak"].is_number() && a.get("averages").is_none());
                 before = a.clone();
@@ -6179,6 +6316,8 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
             let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
             let first = &saved["sweep"]["rows"][0];
             assert!(first["runDirectory"].is_string());
+            let status = request(json!({"op":"status","runId":first["runId"]}));
+            assert_eq!(status["circuit"], "buck.litzsim", "{status}");
             let deleted =
                 request(json!({"op":"delete","directory":folder.0,"runId":first["runId"]}));
             assert_eq!(deleted["ok"], true, "{deleted}");
