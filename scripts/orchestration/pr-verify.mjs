@@ -2,24 +2,106 @@
 // Build and test on this PC what main would become if a LitzSim PR were merged now.
 // The merge queue does this for every merge; run this by hand to check a risky PR or to reproduce a conflict.
 // Creates a temporary detached worktree at the PR head, merges the current origin/main into it
-// without committing, verifies the result, then removes the worktree. A docs-only diff skips builds
-// and tests. Other changes use cargo and any plugin tests, CMake/CTest, or record no build target.
+// without committing, verifies the result, then removes the worktree. Documentation can require
+// workspace tests, the plugin with its CLI, landing page checks, or no checks at all.
 // On success the last line summarizes the result:
 //   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 린트 통과, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PAGES, links, repositoryLink } from '../../tools/site/links.mjs';
 
 const REPO = 'litzio/litzsim';
 const BASE = 'main';
 const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
 
-export function isDocsOnly(paths) {
-  return paths.every(file => file.startsWith('docs/') || file.endsWith('.md'));
+const root = path.resolve(import.meta.dirname, '../..');
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = value => typeof value === 'string' && value.trim().length > 0;
+const relativePath = file => text(file) && !/[\\:\0]/.test(file)
+  && file.split('/').every(part => part && part === part.trim() && part !== '.' && part !== '..');
+
+// git diff --name-only -z terminates every path, including the last one.
+export function parseDiffPaths(output) {
+  if (output === '') return [];
+  if (typeof output !== 'string' || !output.endsWith('\0')) throw new Error('Incomplete git diff paths');
+  const paths = output.slice(0, -1).split('\0');
+  if (paths.includes('')) throw new Error('Empty path in git diff');
+  return paths;
+}
+
+// A documentation-only diff skips full workspace verification. Links can still require checks.
+export function isDocsOnly(paths, dir = root) {
+  if (!Array.isArray(paths) || !paths.every(relativePath)) throw new Error('Invalid changed paths');
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'plugin/litzio-plugin.json'), 'utf8'));
+  if (!Array.isArray(manifest?.skills) || !manifest.skills.length) {
+    throw new Error('plugin/litzio-plugin.json: expected a nonempty skills array');
+  }
+  const workspaceInputs = new Set([
+    'docs/design-rules.md', // layout --help
+    'CHANGELOG.md', // xtask release notes
+  ]);
+  for (const skill of manifest.skills) {
+    if (!record(skill) || !text(skill.id) || !relativePath(skill.directory)) {
+      throw new Error('plugin/litzio-plugin.json: each skill needs an id and a relative directory');
+    }
+    workspaceInputs.add(`plugin/${skill.directory}/SKILL.md`);
+  }
+  return paths.every(file => !workspaceInputs.has(file) && (file.startsWith('docs/') || file.endsWith('.md')));
+}
+
+function guideInputs(dir) {
+  const { PART_HELP } = createRequire(import.meta.url)(path.join(dir, 'plugin/part-help.js'));
+  if (!record(PART_HELP)) throw new Error('Expected a PART_HELP map');
+  const guides = new Set();
+  for (const [part, help] of Object.entries(PART_HELP)) {
+    if (!record(help) || !text(help.summary) || !record(help.pins)) throw new Error(`Invalid PART_HELP entry: ${part}`);
+    // The guide is optional, but a present link must name a document and a heading.
+    if (!Object.hasOwn(help, 'guide')) continue;
+    const [file, anchor, extra] = typeof help.guide === 'string' ? help.guide.split('#') : [];
+    if (!relativePath(file) || !file.endsWith('.md') || !text(anchor) || extra !== undefined) {
+      throw new Error(`Invalid PART_HELP guide: ${part}`);
+    }
+    guides.add(file);
+  }
+  if (!guides.size) throw new Error('No guide links found in PART_HELP');
+  return guides;
+}
+
+function landingInputs(dir) {
+  if (!Array.isArray(PAGES) || !PAGES.length || !PAGES.every(relativePath)) throw new Error('Invalid landing page list');
+  const inputs = new Set(['.github/workflows/ci.yml']);
+  for (const page of PAGES) {
+    const html = readFileSync(path.join(dir, 'site', page), 'utf8');
+    if (!/<html\b/i.test(html) || !/<\/html>\s*$/i.test(html)) throw new Error(`Incomplete site/${page}`);
+    let hasDocument = false;
+    for (const href of links(html)) {
+      const link = repositoryLink(href);
+      if (!link) continue;
+      if (!relativePath(link.file)) throw new Error(`Invalid repository link in site/${page}`);
+      inputs.add(link.file);
+      if (link.file.endsWith('.md')) hasDocument = true;
+    }
+    if (!hasDocument) throw new Error(`No repository document links found in site/${page}`);
+  }
+  return inputs;
+}
+
+// Resolve references in the tree being checked, not the checkout that launched pr-verify.
+export function checksFor(paths, dir = root) {
+  const workspace = !isDocsOnly(paths, dir);
+  const guides = guideInputs(dir);
+  const siteInputs = landingInputs(dir);
+  return {
+    workspace,
+    plugin: workspace || paths.some(file => guides.has(file)),
+    site: paths.some(file => siteInputs.has(file) || file.startsWith('site/') || file.startsWith('tools/site/')),
+  };
 }
 
 export function ctestSummary(output) {
@@ -86,6 +168,26 @@ export function verifyRust(dir, runStep = step) {
   return { compile, test };
 }
 
+export function verifyChanges(dir, changedPaths, runStep = step) {
+  let checks;
+  try {
+    checks = checksFor(changedPaths, dir);
+  } catch (error) {
+    console.warn(`Cannot determine checks. Running all checks. ${error.message}`);
+    checks = { workspace: true, plugin: true, site: true };
+  }
+  const { workspace, plugin, site } = checks;
+  if (site) runStep('landing page', process.execPath, ['tools/site/check.mjs'], { cwd: dir });
+  if (workspace) return existsSync(path.join(dir, 'Cargo.toml')) ? verifyRust(dir, runStep) : null;
+  if (plugin) {
+    runStep('cargo build', 'cargo', ['build', '--release', '-p', 'litzsim'],
+      { cwd: dir, env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') } });
+    runStep('part help', process.execPath, ['--test', path.join('plugin', 'part-help.test.mjs')], { cwd: dir });
+    return { summary: 'CLI 빌드, 부품 도움말 시험 통과' };
+  }
+  return { summary: site ? '랜딩 페이지 검사 통과, 빌드·시험 생략' : `문서만 변경(${changedPaths.length}개), 빌드·시험 생략` };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const i = argv.indexOf('--pr');
@@ -128,15 +230,15 @@ async function main() {
     const prefix = `로컬 검증: head ${head} on main ${main} —`;
     const mergedTree = ancestor ? head : run('git', ['write-tree'], { cwd: dir });
     // Disable rename detection so both the deleted and added paths are checked.
-    const changedPaths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
-      '--ignore-submodules=none', main, mergedTree, '--'], { cwd: dir, encoding: 'utf8' })
-      .split('\0').filter(Boolean);
-    if (isDocsOnly(changedPaths)) {
-      console.log(`${prefix} 문서만 변경(${changedPaths.length}개), 빌드·시험 생략`);
+    const changedPaths = parseDiffPaths(execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
+      '--ignore-submodules=none', main, mergedTree, '--'], { cwd: dir, encoding: 'utf8' }));
+    const result = verifyChanges(dir, changedPaths);
+    if (result?.summary) {
+      console.log(`${prefix} ${result.summary}`);
       return;
     }
-    if (existsSync(path.join(dir, 'Cargo.toml'))) {
-      const { compile, test } = verifyRust(dir);
+    if (result) {
+      const { compile, test } = result;
       const summary = cargoSummary(test.output);
       if (!summary || summary.passed !== summary.total || summary.total === 0) {
         console.error(test.output.split('\n').slice(-30).join('\n'));

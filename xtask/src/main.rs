@@ -104,6 +104,8 @@ fn build_cli(root: &Path, profile: &str, flags: &[String]) -> Result<String, Box
         .ok_or("Cargo did not report a LitzSim executable.")?)
 }
 
+const PLUGIN_SKILL: &str = "bin/SKILL.md";
+
 fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
         return Err("The Litzio plugin package currently targets Windows.".into());
@@ -146,7 +148,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let mut files = copy_examples(&root.join("examples"), &output.join("examples"))?;
     for file in [
         manifest,
-        "bin/SKILL.md",
+        PLUGIN_SKILL,
         "host.mjs",
         "circuit-state.js",
         "recent-circuits.mjs",
@@ -269,6 +271,12 @@ mod tests {
         let version = Version::parse(config["version"].as_str().unwrap()).unwrap();
         let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
         release_notes(&changelog, &version).unwrap();
+    }
+
+    #[test]
+    fn packaged_skill_is_readable() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin");
+        fs::read(source.join(PLUGIN_SKILL)).expect("read the skill copied into the plugin package");
     }
 
     #[test]

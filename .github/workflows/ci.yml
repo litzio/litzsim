@@ -45,20 +45,24 @@ jobs:
         # Release tags always run the full suite.
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main'
         uses: actions/github-script@v9
+        env:
+          PART: ${{ matrix.part }}
         with:
           script: |
             try {
               const { execFileSync } = require('node:child_process');
               const { pathToFileURL } = require('node:url');
-              const { isDocsOnly } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/orchestration/pr-verify.mjs').href);
+              const { checksFor, parseDiffPaths } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/orchestration/pr-verify.mjs').href);
               const base = context.payload.pull_request?.base.sha ?? context.payload.merge_group?.base_sha ?? context.payload.before;
-              const paths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
-                '--ignore-submodules=none', base, 'HEAD', '--'], { encoding: 'utf8' }).split('\0').filter(Boolean);
-              core.setOutput('site', paths.some(path =>
-                path.startsWith('site/') || path.startsWith('tools/site/') || path === '.github/workflows/ci.yml'));
-              return isDocsOnly(paths);
+              if (typeof base !== 'string' || !base.trim()) throw new Error('Missing diff base');
+              if (!['unit-lint', 'core-tests', 'cli-tests', 'plugin'].includes(process.env.PART)) throw new Error('Unknown matrix part');
+              const paths = parseDiffPaths(execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
+                '--ignore-submodules=none', base, 'HEAD', '--'], { encoding: 'utf8' }));
+              const { workspace, plugin, site } = checksFor(paths);
+              core.setOutput('site', site);
+              return !(process.env.PART === 'plugin' ? plugin : workspace);
             } catch (error) {
-              core.warning(`Cannot determine changed paths. Running all checks. ${error.message}`);
+              core.warning(`Cannot determine checks. Running all checks. ${error.message}`);
               core.setOutput('site', true);
               return false;
             }
