@@ -99,6 +99,14 @@ impl IntegrationStep {
         let Some((id, upper, frequency)) = limit else {
             return Ok(None);
         };
+        if !upper.is_finite() {
+            let mut error = Error::invalid(
+                "timeStep_s",
+                format!("Cannot represent the carrier step limit for {id} at {frequency:e} Hz."),
+            );
+            error.path = Some("/simulation/timeStep_s".into());
+            return Err(error);
+        }
         if requested_s <= upper || same_clock_time(requested_s, upper) {
             return Ok(None);
         }

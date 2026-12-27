@@ -1924,7 +1924,13 @@ impl<'a> Control<'a> {
             }
             match block.equation {
                 Equation::Carrier { frequency, .. } => {
-                    let bound = (1.0 / frequency) / 10.0;
+                    let period = 1.0 / frequency;
+                    let bound = if period.is_finite() {
+                        period / 10.0
+                    } else {
+                        // A tenth of a period can still fit when the full period overflows.
+                        0.1 / frequency
+                    };
                     if gate_inputs[index] && step_limit.is_none_or(|(_, limit, _)| bound < limit) {
                         step_limit = Some((block.id, bound, frequency));
                     }
