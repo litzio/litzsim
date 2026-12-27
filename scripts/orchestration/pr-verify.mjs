@@ -18,8 +18,14 @@ const REPO = 'litzio/litzsim';
 const BASE = 'main';
 const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
 
+// Local verification and CI both use this list, including for deleted paths.
+const buildInputs = new Set([
+  'docs/design-rules.md', // Embedded in layout --help.
+  'CHANGELOG.md', // xtask checks the current version's release notes.
+]);
+
 export function isDocsOnly(paths) {
-  return paths.every(file => file.startsWith('docs/') || file.endsWith('.md'));
+  return paths.every(file => !buildInputs.has(file) && (file.startsWith('docs/') || file.endsWith('.md')));
 }
 
 export function ctestSummary(output) {

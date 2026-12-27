@@ -46,7 +46,7 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 코어 통합 시험은 [`crates/litzsim-core/tests`](../crates/litzsim-core/tests/)에 두고 `litzsim-core-tests` 패키지가 [`suite.rs`](../crates/litzsim-core/tests/suite.rs)의 목록대로 실행 파일 하나로 빌드한다. 새 시험 파일은 이 목록에 추가한다. 빠뜨리면 `node scripts/lint.mjs`가 실패한다. 한 파일의 시험만 실행하려면 `cargo test --release -p litzsim-core-tests --test suite <파일 이름>::`을 쓴다.
 
-변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다.
+변경 경로가 모두 `docs/` 아래에 있거나 `.md`로 끝나면 검사 결과를 남기고 빌드와 시험을 생략한다. 단, CLI 도움말이나 릴리스 노트에 쓰는 [빌드 입력](../scripts/orchestration/pr-verify.mjs)이 하나라도 바뀌면 로컬과 CI 모두 빌드와 시험을 실행한다. 삭제와 이름 변경 전 경로도 포함하며 판정에 실패하면 전부 실행한다.
 
 병합은 GitHub 병합 대기열이 한다. 대기열은 최신 `main`과 앞선 PR까지 합친 결과를 검사하고 통과하면 병합한다. 위험한 PR을 미리 확인하거나 충돌을 재현할 때는 `node scripts/orchestration/pr-verify.mjs --pr <번호>`로 현재 `main`과 합친 결과를 로컬에서 검사한다.
 

@@ -129,6 +129,17 @@ test('requires full verification for mixed code and moves across the docs bounda
   assert.equal(isDocsOnly(['docs/images/waveform.png', 'assets/waveform.png']), false);
 });
 
+for (const file of ['docs/design-rules.md', 'CHANGELOG.md']) {
+  test(`runs workspace checks when only ${file} changes`, () => {
+    assert.equal(isDocsOnly([file]), false);
+    assert.equal(isDocsOnly(['README.md', file, 'docs/guide/compare-runs.md']), false);
+  });
+}
+
+test('skips workspace checks for changes to the README and comparison examples alone', () => {
+  assert.equal(isDocsOnly(['README.md', 'docs/guide/compare-runs.md']), true);
+});
+
 test('lint runs on the merged tree after build and a failure stops verification', () => {
   const commands = [];
   verifyRust('merged', (_, command, args, { cwd, env }) => {
