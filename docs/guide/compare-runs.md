@@ -2,7 +2,7 @@
 
 해석 간격을 고를 때는 같은 회로에서 간격만 바꿉니다. 운전점을 고를 때는 고속 모델로 후보를 좁힌 뒤 같은 조건을 스위칭 모델로 확인합니다. 두 경우 모두 행 번호 대신 **같은 채널과 시간 구간**을 맞춰 비교하세요.
 
-[빠른 시작](../../README.md#cli-빌드와-빠른-시작)처럼 PowerShell 7에서 `$cli`에 실행 파일의 절대 경로를 지정합니다. 새 폴더에 필요한 예제 파일을 복사하고 그 폴더에서 실행하세요. JSON은 UTF-8로 저장합니다.
+[빠른 시작](../../README.md#cli-빌드와-빠른-시작)처럼 PowerShell 7에서 `$cli`와 두 함수를 준비합니다. 새 폴더에 필요한 예제 파일을 복사하고 그 폴더에서 실행하세요. JSON은 UTF-8로 저장합니다.
 
 ## 해석 간격을 줄여 가며 비교하기
 
@@ -35,18 +35,23 @@
 ```
 
 ```powershell
-Copy-Item boost-dcm.litzsim axis.litzsim
-$rev = (& $cli inspect axis.litzsim --json --only revision | ConvertFrom-Json).revision
-& $cli apply axis.litzsim --expect $rev --ops setup.json --only receipt
-$steps = & $cli batch axis.litzsim --cases steps.json --jobs 1 | ConvertFrom-Json
-$steps.rows | Format-Table caseId,status,applied,resolvedSimulation,measures
-foreach ($row in $steps.rows) {
-    & $cli status $row.runDirectory
-    & $cli wave $row.runDirectory --channel D1_A --from 0 --to 0.00001 --pixels 500
+& {
+    $file = (New-LitzSimCopy boost-dcm.litzsim steps-work axis.litzsim).FullName
+    $rev = (Invoke-LitzSim inspect $file --json --only revision).revision
+    $edited = Invoke-LitzSim apply $file --expect $rev --ops setup.json --only receipt
+    $after = $edited.receipt.afterRevision
+    $steps = Invoke-LitzSim batch $file --cases steps.json --jobs 1
+    if ($steps.baseRevision -ne $after) { throw '실행한 회로가 편집 직후와 다릅니다.' }
+    $steps.rows | Format-Table caseId,status,applied,resolvedSimulation,measures
+    foreach ($row in $steps.rows) {
+        if ($row.status -ne 'completed' -or !$row.runDirectory) { throw "조회할 수 없는 조건 $($row.caseId)" }
+        Invoke-LitzSim status $row.runDirectory
+        Invoke-LitzSim wave $row.runDirectory --channel D1_A --from 0 --to 0.00001 --pixels 500
+    }
 }
 ```
 
-먼저 세 행의 `status`가 모두 `completed`인지 확인합니다. 실패한 행은 [일괄 실행](cli.md#운전점-일괄-실행)의 `stage`와 `error`를 확인하세요.
+같은 폴더에서 다시 실습할 때는 `steps-work`를 새 이름으로 바꾸세요. 실패한 행은 [일괄 실행](cli.md#운전점-일괄-실행)의 `stage`와 `error`를 확인하세요.
 
 1. `applied.h`는 변수에 넣은 값입니다. 수식을 계산한 요청 간격은 `resolvedSimulation.timeStep_s`입니다. 이 예에서는 식이 `dt`여서 두 값이 같습니다.
 2. 각 [실행 기록](runs.md#실행-기록)의 `status` 응답에서 `integrationStep.requested_s`와 `integrationStep.applied_s`를 대조합니다. 캐리어 주기에 따라 요청 간격을 더 나눌 수 있습니다. 여기서는 적용 간격도 100, 50, 25 ns입니다. `warnings`와 한계에 걸린 제어 블록(`limits.blocks`)도 함께 확인하세요.

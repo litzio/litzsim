@@ -99,18 +99,43 @@ rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --compon
 
 ## CLI 빌드와 빠른 시작
 
-Windows에서는 [툴체인을 선택](#windows-툴체인-선택)한 뒤 Rust 1.89 이상에서 `cargo build --release`로 CLI를 빌드합니다. 아래 명령으로 작업 전 파일을 복사하고, JSON 편집 배치를 적용하고, 복사본으로 되돌릴 수 있습니다.
+Windows에서는 [툴체인을 선택](#windows-툴체인-선택)한 뒤 Rust 1.89 이상에서 `cargo build --release`로 CLI를 빌드합니다. PowerShell 7에서 저장소 루트를 열고 아래 두 함수를 먼저 정의하세요. `New-LitzSimCopy`는 새 폴더에만 회로를 복사합니다. `Invoke-LitzSim`은 CLI 종료 코드가 0이고 JSON의 `ok`가 `true`일 때만 결과를 돌려줍니다. 오류가 나면 다음 블록을 실행하기 전에 원인을 확인하세요.
 
 ```powershell
-$cli = ".\target\release\litzsim.exe"
-Copy-Item examples/buck.litzsim buck.litzsim
-Copy-Item buck.litzsim previous.litzsim
-$before = & $cli inspect buck.litzsim --json | ConvertFrom-Json
-'[{"op":"mirror","id":"Q1","axis":"horizontal"},{"op":"setParameter","id":"R1","key":"resistance_ohm","value":47}]' |
-    Set-Content -Encoding utf8NoBOM ops.json
-$edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | ConvertFrom-Json
-& $cli undo buck.litzsim --expect $edited.receipt.afterRevision --before $edited.receipt.beforeRevision --previous previous.litzsim
-& $cli layout buck.litzsim --json
+$cli = (Resolve-Path .\target\release\litzsim.exe -ErrorAction Stop).Path
+function New-LitzSimCopy($source, $folder, $name) {
+    $ErrorActionPreference = 'Stop'
+    $original = Get-Item -LiteralPath $source
+    $work = (New-Item -ItemType Directory -Path $folder).FullName
+    $original.CopyTo("$work/$name")
+}
+
+function Invoke-LitzSim {
+    $ErrorActionPreference = 'Stop'
+    $raw = & $cli @args
+    if ($LASTEXITCODE -ne 0) { throw "litzsim $($args[0]) ($LASTEXITCODE) $raw" }
+    $result = $raw | ConvertFrom-Json
+    if ($result.ok -isnot [bool] -or !$result.ok) { throw "litzsim $($args[0]) $raw" }
+    $result
+}
+```
+
+다음 블록을 한 번에 실행하면 새 폴더에 벅 회로와 백업을 복사하고, 편집한 뒤 백업으로 되돌립니다. `buck-work`가 이미 있으면 복사 전에 멈춥니다. 다시 실습할 때는 폴더 이름을 바꾸세요.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $file = New-LitzSimCopy examples/buck.litzsim buck-work buck.litzsim
+    $work = $file.DirectoryName
+    $backup = $file.CopyTo("$work/previous.litzsim")
+    $ops = '[{"op":"mirror","id":"Q1","axis":"horizontal"},{"op":"setParameter","id":"R1","key":"resistance_ohm","value":47}]'
+    New-Item -ItemType File "$work/ops.json" -Value $ops | Out-Null
+    $before = Invoke-LitzSim inspect $file.FullName --json --only revision
+    $edited = Invoke-LitzSim apply $file.FullName --expect $before.revision --ops "$work/ops.json" --only receipt
+    $receipt = $edited.receipt
+    Invoke-LitzSim undo $file.FullName --expect $receipt.afterRevision --before $receipt.beforeRevision --previous $backup.FullName
+    Invoke-LitzSim layout $file.FullName --json
+}
 ```
 
 [벅 평균 사본](docs/guide/cli.md#벅-평균-사본)을 만들려면 `& $cli average-buck examples/buck.litzsim mean.litzsim`을 실행합니다. 과도 응답을 검토하기 전에 `comparison`과 `warnings`를 확인하세요.
