@@ -1,11 +1,8 @@
+use super::document;
 use litzsim_core::circuit::{Document, Operation, apply, preview};
 use litzsim_core::{solver, waves::Waveform};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
-
-fn document(source: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(source).unwrap()).unwrap()
-}
 
 fn run(source: &Value) -> Waveform {
     solver::simulate(&document(source), || false).unwrap()

@@ -1,3 +1,4 @@
+use super::document;
 use litzsim_core::{
     circuit::Document,
     solver::{simulate, source_preview},
@@ -8,10 +9,6 @@ use std::f64::consts::{PI, TAU};
 
 const METHODS: [&str; 2] = ["backwardEuler", "trapezoidal"];
 const OMEGA: f64 = TAU * 50.0;
-
-fn document(input: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap()
-}
 
 fn run(input: &Value, method: &str) -> Waveform {
     let mut input = input.clone();

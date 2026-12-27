@@ -2,15 +2,12 @@
 //! trapezoidal limits are fixed in docs/spikes/2026-12-06-transfer-function.md,
 //! about three times the leading error term `(ph)²/12`, before these results.
 
+use super::document;
 use litzsim_core::circuit::Document;
 use litzsim_core::solver::{simulate, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
-
-fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 mod wave;
 use wave::column;

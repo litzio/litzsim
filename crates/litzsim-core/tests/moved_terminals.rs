@@ -2,14 +2,11 @@
 //! open with the same connections, values and placements. Only a fixed route on
 //! a moved terminal becomes automatic.
 
+use super::document_via_string as open;
 use litzsim_core::circuit::{Document, Operation, apply};
 use serde_json::{Value, json};
 
 const MOVED_V28: &str = include_str!("../../../tests/fixtures/v28/moved-terminals.litzsim");
-
-fn open(value: &Value) -> Document {
-    Document::from_bytes(value.to_string().as_bytes()).unwrap()
-}
 
 fn stored(document: &Document) -> Value {
     serde_json::from_slice(&document.to_bytes()).unwrap()

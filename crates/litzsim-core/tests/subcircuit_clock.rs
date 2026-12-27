@@ -1,5 +1,6 @@
 //! PWM sample clocks that cross a subcircuit boundary: the runs of two
 //! examples split between blocks, and the edits that keep each reference.
+use super::document;
 use litzsim_core::circuit::{Document, EditResult, Error, Operation, apply_in, copy, undo};
 use litzsim_core::{solver, waves::Waveform};
 use serde_json::{Value, json};
@@ -11,10 +12,6 @@ const DUAL_CONTROL: [&str; 8] = [
     "REF", "ERR_V", "PI_V", "I_REF", "ERR_I", "PI_I", "ZOH_I", "ZOH_V",
 ];
 const DIGITAL_CONTROL: [&str; 4] = ["REF", "ERR", "PI_V", "ZOH_V"];
-
-fn document(source: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(source).unwrap()).unwrap()
-}
 
 fn apply(document: &Document, scope: Option<&str>, ops: Value) -> Result<EditResult, Error> {
     let ops: Vec<Operation> = serde_json::from_value(ops).unwrap();

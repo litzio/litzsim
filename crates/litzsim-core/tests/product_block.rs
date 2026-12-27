@@ -1,5 +1,6 @@
 //! The multiply block with one operator per input (#1024).
 
+use super::document_via_string as read;
 use litzsim_core::{
     circuit::{Document, Fragment, Operation, apply, copy, step::tuning_copy},
     layout::layout,
@@ -8,10 +9,6 @@ use litzsim_core::{
 use serde_json::{Value, json};
 
 const PRODUCTS_V27: &str = include_str!("../../../tests/fixtures/v27/products.litzsim");
-
-fn read(value: &Value) -> Document {
-    Document::from_bytes(value.to_string().as_bytes()).unwrap()
-}
 
 fn stored(document: &Document) -> Value {
     serde_json::from_slice(&document.to_bytes()).unwrap()

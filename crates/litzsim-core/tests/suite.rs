@@ -67,6 +67,16 @@ mod trig_blocks;
 #[path = "variables.rs"]
 mod variables;
 
+use litzsim_core::circuit::Document;
+
+fn document(value: &serde_json::Value) -> Document {
+    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
+}
+
+fn document_via_string(value: &serde_json::Value) -> Document {
+    Document::from_bytes(value.to_string().as_bytes()).unwrap()
+}
+
 fn pulse_edges(
     mut case: serde_json::Value,
     signal: &str,

@@ -1,3 +1,4 @@
+use super::document;
 use litzsim_core::circuit::Document;
 use litzsim_core::solver::{
     ROOT_TIME_TOLERANCE, simulate, simulate_with_details, simulate_with_warnings,
@@ -11,10 +12,6 @@ const CYCLES: usize = 200;
 const EDGE_TOLERANCE: f64 = 1e-12;
 const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
-
-fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 mod wave;
 use wave::column;

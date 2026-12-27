@@ -2,10 +2,11 @@
 //! input change, and which signals may drive a gate through logic. The criteria
 //! are fixed in issue #1074 before the results.
 use super::analog_control::assert_common_trace_bits;
+use super::document;
 use super::not_gate::{
     EDGE_TOLERANCE, MIDPOINT_LOAD_OHMS, PERIOD, SWITCH_OFF_OHMS, SWITCH_ON_OHMS, VDC,
     assert_stride_invariant, bridge, carrier, comparator_bridge, comparator_tie_cases, constant,
-    digital_pwm_soc_fixture, document, edges, initial_gate_cases, switching_chain_cases,
+    digital_pwm_soc_fixture, edges, initial_gate_cases, switching_chain_cases,
 };
 use litzsim_core::circuit::{Document, Operation, apply};
 use litzsim_core::solver::simulate;

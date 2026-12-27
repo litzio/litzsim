@@ -1,6 +1,6 @@
 //! NOT gates: complementary switch drive from one command and 0/1 signal
 //! inversion. The criteria are fixed in issue #344 before the results.
-use litzsim_core::circuit::Document;
+use super::document;
 use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
@@ -12,10 +12,6 @@ pub(super) const SWITCH_ON_OHMS: f64 = 10e-6;
 pub(super) const SWITCH_OFF_OHMS: f64 = 10e6;
 /// The comparator edge tolerance of tests/analog_control.rs.
 pub(super) const EDGE_TOLERANCE: f64 = 1e-12;
-
-pub(super) fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 mod wave;
 use wave::column;

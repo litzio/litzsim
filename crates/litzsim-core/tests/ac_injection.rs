@@ -1,3 +1,4 @@
+use super::document as read;
 use litzsim_core::circuit::ac_sweep::{
     Point, response,
     tuning::{Compensator, candidates, predict},
@@ -27,10 +28,6 @@ fn split(source: &str, net: &str) -> Value {
     doc["parts"]["AC1"] = json!({"type":"acInjection","parameters":{}});
     doc["layout"]["AC1"] = json!({"x":60,"y":60});
     doc
-}
-
-fn read(doc: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(doc).unwrap()).unwrap()
 }
 
 mod wave;

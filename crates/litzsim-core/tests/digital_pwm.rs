@@ -2,6 +2,7 @@
 //! hand schedule in docs/spikes/2026-12-06-digital-pwm.md: SOC, ISR
 //! completion, shadow load, gate request and turn-on dead time.
 
+use super::document;
 use litzsim_core::circuit::{Document, Fragment, Operation, apply, copy};
 use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
@@ -13,10 +14,6 @@ const T: f64 = 1.0 / F;
 const SWITCH_OFF_OHMS: f64 = 10e6;
 /// A power-of-two frequency makes every scheduled time exact in binary.
 const DYADIC_F: f64 = 262_144.0;
-
-fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 fn run(value: &Value) -> Waveform {
     simulate(&document(value), || false).unwrap()
