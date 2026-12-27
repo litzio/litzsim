@@ -27,4 +27,4 @@ node scripts/verify-ui.mjs --changed
 
 [scripts/ui-flows/quickInsert.mjs](../../scripts/ui-flows/quickInsert.mjs)처럼 `scripts/ui-flows/<이름>.mjs` 파일 하나를 만든다. 파일 이름이 실행 이름이다. 사용자 기능 `feature`, 성공 조건 `expected`, 관련 파일 경로 배열 `files`, 비동기 함수 `run(page, work, log, expect)`를 내보낸다.
 
-[공통 조작](../../scripts/ui-actions.mjs)의 `await start(page, work, "새 회로…")`는 빈 회로의 도면을 돌려준다. 역할과 이름으로 대상을 찾고 화면이 바뀔 때까지 기다린다. 결과는 Playwright의 `expect`로 확인하거나 오류를 던진다. `node --test "scripts/*.test.mjs"`로 선언과 파일 경로를 검사하고 `node scripts/verify-ui.mjs <이름>`으로 실행해 캡처를 확인한다.
+[공통 조작](../../scripts/ui-actions.mjs)의 `await start(page, work, "새 회로…")`는 빈 회로의 도면을 돌려준다. 역할과 이름으로 대상을 찾고 화면이 바뀔 때까지 기다린다. 비동기 시험은 관찰할 수 있는 준비·완료 조건에 대기 기한을 두고 실패하면 마지막 상태를 남긴다. 결과는 Playwright의 `expect`로 확인하거나 오류를 던진다. `node --test "scripts/*.test.mjs"`로 선언과 파일 경로를 검사하고 `node scripts/verify-ui.mjs <이름>`으로 실행해 캡처를 확인한다.
