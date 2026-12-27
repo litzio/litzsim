@@ -653,6 +653,27 @@ fn sensor_opens_the_next_interval_after_switching() {
 }
 
 #[test]
+fn switched_sensor_releases_the_pi_limit_in_the_right_row() {
+    let mut value = switched_sensor();
+    value["version"] = json!(35);
+    value["parts"].as_object_mut().unwrap().remove("I");
+    value["parts"]["PI"] = block(
+        "pi",
+        json!({"kp": 8, "ki": 2, "initialIntegral": 0, "min": "-inf", "max": 3}),
+    );
+    value["nets"]["s"] = json!(["S.out", "PI.in"]);
+    value["nets"]["u"] = json!(["PI.out", "F.in"]);
+    let wave = run(&value);
+    // Every increment up to 1 s was refused. Opening Q leaves only the
+    // proportional term, both in the record and at the start of F's interval.
+    let sensor = 1000. / (1000. + SWITCH_OFF_OHMS);
+    let right = 8. * sensor;
+    assert_near(sides(&wave, 1., "PI_out"), [3., right], right * 1e-9);
+    let area = 3. + right * GRID + sensor * GRID * GRID;
+    assert_near(sides(&wave, 1.25, "F_out"), [area; 2], 1e-12);
+}
+
+#[test]
 fn unrelated_switch_keeps_the_refused_pi_candidate_in_filter_history() {
     let mut value = switched_sensor();
     value["parts"]["ONE"] = block("constant", json!({"value": 1}));

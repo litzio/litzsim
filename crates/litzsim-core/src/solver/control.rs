@@ -3042,8 +3042,27 @@ impl<'a> Control<'a> {
         )
     }
 
-    /// Read the settled solution without publishing any outputs. In particular,
-    /// a PI whose input did not change keeps its possibly refused candidate.
+    /// Keep the published PI output, including a limited candidate whose
+    /// increment was refused, until a new input exposes the stored integral.
+    fn pi_after_switch(&self, index: usize, input: f64) -> f64 {
+        let block = &self.blocks[index];
+        if input == self.values[block.inputs[0]] {
+            return self.values[index];
+        }
+        let Equation::Pi {
+            kp,
+            state,
+            min,
+            max,
+            ..
+        } = block.equation
+        else {
+            unreachable!("PI")
+        };
+        (kp * input + state).clamp(min, max)
+    }
+
+    /// Read the settled solution without publishing any outputs.
     pub(super) fn start_interval(
         &mut self,
         time: f64,
@@ -3065,18 +3084,7 @@ impl<'a> Control<'a> {
             let input = |pin: usize| values[block.inputs[pin]];
             let value = match &block.equation {
                 Equation::Sensor(q, gain, device) => sense(*device, *q) * gain,
-                Equation::Pi {
-                    kp,
-                    state,
-                    min,
-                    max,
-                    ..
-                } => {
-                    if input(0) == self.values[block.inputs[0]] {
-                        continue;
-                    }
-                    (kp * input(0) + state).clamp(*min, *max)
-                }
+                Equation::Pi { .. } => self.pi_after_switch(i, input(0)),
                 Equation::TransferFunction(space) => space.output_for(input(0)),
                 equation => {
                     equation.combinational_value(block.id, time, input, block.inputs.len())?
