@@ -691,16 +691,20 @@ litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
 
 루프 이득을 한 번 측정한 뒤 `tuning-candidates`에서 보상기를 고르고 `tuning-preview`로 변경 결과를 **추정**합니다. 미리보기는 파일을 고치지 않습니다. [PI를 골라 실행한 스윕](#한-번-측정하고-응답-바꾸기)도 같은 명령을 씁니다. 처음에 전력단을 선택했거나 나중에 응답을 바꿔 봐도 조정에는 루프 이득을 씁니다. 개루프처럼 루프 이득 쌍이 없으면 `loopGainRequired`로 거절합니다.
 
-다음은 폐루프 벅 사본의 예입니다. `$file`에는 사본의 경로를 넣습니다. 센서와 샘플러를 바로 연결한 회로에서는 `--inject INJ --loop` 대신 `--block PI`를 씁니다.
+다음은 [폐루프 벅](../../examples/buck-ac-sweep.litzsim) 사본의 예입니다. [빠른 시작](../../README.md#cli-빌드와-빠른-시작)의 `$cli`와 두 함수를 준비하고 저장소 루트에서 블록별로 실행하세요. `tuning-work`가 이미 있으면 복사 전에 멈춥니다. 다시 실습할 때는 새 폴더 이름을 쓰세요. 센서와 샘플러를 바로 연결한 회로에서는 `--inject INJ --loop` 대신 `--block PI`를 씁니다.
 
 ```powershell
-$settings = '--inject INJ --loop --from-hz 50 --per-decade 20 --peak 0.05 --warmup-s 0.04 --min-settle-s 0.04 --jobs 2'.Split(' ')
-$sweep = litzsim ac-sweep $file @settings | ConvertFrom-Json
-$base = @($file, '--sweep', $sweep.sweepId, '--expect', $sweep.baseRevision)
-litzsim tuning-candidates @base
-litzsim tuning-preview @base --block PI --frequency-hz 120
-$plan = litzsim tuning-preview @base --block PI --frequency-hz 120 --phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in | ConvertFrom-Json
-$plan
+. {
+    $copy = New-LitzSimCopy examples/buck-ac-sweep.litzsim tuning-work buck-ac-sweep.litzsim
+    $file = $copy.FullName
+    $settings = '--inject INJ --loop --from-hz 50 --per-decade 20 --peak 0.05 --warmup-s 0.04 --min-settle-s 0.04 --jobs 2'.Split(' ')
+    $sweep = Invoke-LitzSim ac-sweep $file @settings
+    $base = @($file, '--sweep', $sweep.sweepId, '--expect', $sweep.baseRevision)
+    Invoke-LitzSim tuning-candidates @base
+    Invoke-LitzSim tuning-preview @base --block PI --frequency-hz 120
+    $plan = Invoke-LitzSim tuning-preview @base --block PI --frequency-hz 120 --phase-margin-deg 94 --only 'summary,warnings,advisory,advisoryMessage,ops,in'
+    $plan
+}
 ```
 
 - 후보의 `blockId`는 사용처를 포함한 경로이고 `instancePath`는 상위 블록 경로입니다. `before`와 `after`는 같은 루프의 바로 앞뒤 블록입니다. `source`는 원식, `block`은 평가한 값과 PI 주기, `targets`는 편집할 경로·정의·원식·값·사용처입니다. `measuredSource`, `measuredBlock`, `measuredTargets`는 측정 때 값입니다. 제외된 블록은 `excluded`의 `reason`과 `message`를 확인하세요.
@@ -723,9 +727,16 @@ $plan
 예상과 경고를 검토한 뒤 반환된 `ops`와 `revision`으로 한 번에 적용하고 **같은 조건에서 재측정**합니다. 응답의 `in`이 정의 이름이면 적용할 때도 `--in 정의명`을 붙입니다.
 
 ```powershell
-ConvertTo-Json -InputObject $plan.ops -Depth 10 | Set-Content ops.json -Encoding utf8NoBOM
-litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
-(litzsim ac-sweep $file @settings | ConvertFrom-Json).summary
+& {
+    $ErrorActionPreference = 'Stop'
+    $ops = ConvertTo-Json -InputObject $plan.ops -Depth 10
+    $inputFile = New-Item -ItemType File -Path "$($copy.DirectoryName)/ops.json" -Value $ops
+    $edited = Invoke-LitzSim apply $file --expect $plan.revision --ops $inputFile.FullName --only receipt
+    $after = $edited.receipt.afterRevision
+    $measured = Invoke-LitzSim ac-sweep $file @settings
+    if ($measured.baseRevision -ne $after) { throw '측정한 회로가 편집 직후와 다릅니다.' }
+    $measured.summary
+}
 ```
 
 위 예제의 120 Hz·94° 목표를 적용한 재측정은 119.99 Hz·94.02°, 이득 여유 3.95 dB였습니다. 적용 후 지난 측정에서 계속 조정하려면 `inspect`에서 새 `revision`을 읽어 `--expect`에 넣습니다. [저장한 측정과 상주 요청](runs.md#ac-스윕-요약)을 참고하세요.

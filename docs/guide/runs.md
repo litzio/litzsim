@@ -29,14 +29,25 @@ Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩
 
 Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교체가 일시적으로 거부될 수 있습니다. 이때 최대 4회 다시 시도하며, 그동안 해당 실행의 상태 조회나 중지 요청이 잠시 늦어질 수 있습니다.
 
+[빠른 시작](../../README.md#cli-빌드와-빠른-시작)의 `$cli`와 두 함수를 준비하고 저장소 루트에서 다음 블록을 한 번에 실행하세요. `probe-work`가 이미 있으면 복사 전에 멈춥니다. 다시 실행할 때는 새 폴더 이름을 쓰세요.
+
 ```powershell
-Copy-Item examples/buck-probe.litzsim buck-probe.litzsim
-$run = & $cli start buck-probe.litzsim | ConvertFrom-Json
-& $cli status $run.runDirectory
-# 실행 중에도 쓰인 구간까지 파형을 조회할 수 있습니다.
-& $cli wave $run.runDirectory --channel VP1_V --channel VC_V --from 0 --to 0.001 --pixels 800
-# 긴 실행을 중지하려면 다음 명령을 사용합니다.
-& $cli stop $run.runDirectory
+. {
+    $probe = New-LitzSimCopy examples/buck-probe.litzsim probe-work buck-probe.litzsim
+    $run = Invoke-LitzSim start $probe.FullName
+}
+```
+
+시작에 성공하면 다음 블록으로 상태를 확인합니다. 첫 기록 전이면 잠시 뒤 이 블록만 다시 실행하세요. 긴 실행을 중지하려면 `Invoke-LitzSim stop $run.runDirectory`를 실행합니다.
+
+```powershell
+& {
+    $status = Invoke-LitzSim status $run.runDirectory
+    $status
+    if ($null -ne $status.writtenTime) {
+        Invoke-LitzSim wave $run.runDirectory --channel VP1_V --channel VC_V --from 0 --to 0.001 --pixels 800
+    }
+}
 ```
 
 `runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행과 회로를 알 수 없는 이전 형식 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`(이전 형식은 `null`), 고정 여부 `pinned`를 가집니다. 완료된 실행과 파형이 있는 진행 중 또는 중지된 실행에는 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다. 중지된 실행의 목록에도 `writtenTime`이 남고 `timeRange`의 끝은 그 시각입니다.
@@ -50,8 +61,10 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 `runs`의 각 항목과 `status` 응답에는 조회 시점에 실행 폴더에 있는 파일 크기의 합계 `sizeBytes`(바이트)가 들어갑니다. 진행 중에는 파형이 기록되면서 값이 커질 수 있습니다.
 
 ```powershell
-& $cli runs .
-& $cli measure $run.runDirectory --channel VC_V --channel VP1_V --from 0.0002 --to 0.0008
+& {
+    Invoke-LitzSim runs $probe.DirectoryName
+    Invoke-LitzSim measure $run.runDirectory --channel VC_V --channel VP1_V --from 0.0002 --to 0.0008
+}
 ```
 
 `measure`는 파형 파일 또는 기록된 파형이 있는 백그라운드 실행 폴더를 받습니다. 두 커서 시각 `from`, `to`(초, 순서 무관)를 받아 신호별로 다음을 반환합니다.
