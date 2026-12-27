@@ -413,6 +413,7 @@ fn admit_record(
         return Ok(None);
     }
     let (path, status) = group.admit_with_case(
+        progress.session.as_ref(),
         candidate,
         numeric,
         candidate.revision(),

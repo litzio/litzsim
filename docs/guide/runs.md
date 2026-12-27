@@ -335,7 +335,9 @@ Windows에서는 폴더 안 파일을 다른 프로그램이 열고 있으면 �
 
 `wave`와 `measure`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
 
-실행 ID는 회로 폴더별로 발급합니다. 한 상주 CLI 연결에서 서로 다른 폴더의 실행에 같은 `runId`가 발급되면 이후 그 ID로 요청할 때는 회로 폴더 `directory`를 함께 지정하세요. 한쪽 실행을 삭제한 뒤에도 폴더를 생략하면 `ambiguousRunId` 오류가 나며, `error.targetId`에 겹친 ID가 담깁니다.
+실행 ID는 회로 폴더별로 발급합니다. 한 상주 CLI 연결에서 단일 실행, 일괄 실행, AC 스윕, 계단 응답을 통틀어 서로 다른 폴더에 같은 `runId`가 발급된 적이 있으면 회로 폴더 `directory`를 함께 지정하세요. 폴더를 생략하면 `ambiguousRunId` 오류가 나며, `error.targetId`에 겹친 ID가 담깁니다.
+
+한 폴더에서만 발급된 실행을 삭제하면 그 ID로 조회할 때 `unknownRun`이 반환됩니다. 이후 다른 폴더에 같은 ID가 발급되면 앞선 실행의 삭제 시점에 관계없이 폴더를 지정해야 합니다.
 
 플러그인에서 `runId`로 실행 상태나 파형을 조회할 때(`status`, `wave`, `measure`)는 같은 세션에서 시작한 실행도 회로 파일 `file` 또는 회로 폴더 `directory`를 함께 전달해야 합니다.
 
