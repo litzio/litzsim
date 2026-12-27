@@ -4,7 +4,7 @@ use super::{
 };
 use crate::circuit::PartKind;
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
-use crate::solver::{integration_step, validate_step_copy};
+use crate::solver::{integration_step, same_clock_time, validate_step_copy};
 use crate::waves::StepWindow;
 use serde_json::json;
 
@@ -254,7 +254,7 @@ fn check_comparison(
     }
     let before = integration_step(old.numeric())?.applied_s;
     let after = integration_step(new.numeric())?.applied_s;
-    if before != after {
+    if !same_clock_time(before, after) {
         return Err(refusal(
             "timeStep_s",
             "comparisonTimeStep",

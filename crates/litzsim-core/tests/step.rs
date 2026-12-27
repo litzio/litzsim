@@ -332,6 +332,67 @@ fn comparison_allows_different_requests_with_the_same_applied_step() {
 }
 
 #[test]
+fn comparison_accepts_roundoff_from_subdivision_and_expression_evaluation() {
+    let analog = include_str!("../../../examples/buck-analog-pi.litzsim");
+    for (source, kp, interval) in [
+        (analog, "k*0.01", "k/1200000"),
+        (BUCK, "k*0.0125", "k/1200000/k"),
+    ] {
+        let mut v: Value = serde_json::from_str(source).unwrap();
+        v["variables"]["k"] = json!(2);
+        v["parts"]["PI"]["parameters"]["kp"] = json!(kp);
+        v["simulation"]["timeStep_s"] = json!(interval);
+        let doc = read(&v);
+        let ops = [Operation::SetVariable {
+            name: "k".into(),
+            value: json!(3),
+        }];
+        let edit = || Comparison {
+            block: "PI",
+            definition: None,
+            ops: &ops,
+        };
+        let preview = draft(&doc, &candidates(&doc).unwrap().loops[0], edit()).unwrap();
+        let before = solver::integration_step(&doc).unwrap();
+        let after = solver::integration_step(&preview).unwrap();
+        assert_eq!(before.applied_s.next_up(), after.applied_s);
+        let plan = prepare(&doc, &request(Kind::Resistance), Some(edit())).unwrap();
+        assert!(plan.comparison.is_some());
+    }
+}
+
+#[test]
+fn comparison_rejects_the_first_step_outside_clock_roundoff() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let step = 1e-6_f64;
+    v["variables"]["k"] = json!(step);
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*25000");
+    v["simulation"]["timeStep_s"] = json!("k");
+    let doc = read(&v);
+    let choices = candidates(&doc).unwrap();
+    let compare = |value: f64| {
+        draft(
+            &doc,
+            &choices.loops[0],
+            Comparison {
+                block: "PI",
+                definition: None,
+                ops: &[Operation::SetVariable {
+                    name: "k".into(),
+                    value: json!(value),
+                }],
+            },
+        )
+    };
+    // At 1 µs the same_clock_time relative bound falls between 8 and 9 ULPs.
+    let inside = f64::from_bits(step.to_bits() + 8);
+    compare(inside).unwrap();
+    let error = compare(inside.next_up()).unwrap_err();
+    assert_eq!(error.reason, Some("comparisonTimeStep"));
+    assert_eq!(error.target_id.as_deref(), Some("timeStep_s"));
+}
+
+#[test]
 fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
     let source =
         Document::from_bytes(include_bytes!("subcircuits/digital-pwm-regulator.litzsim")).unwrap();
