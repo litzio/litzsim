@@ -471,9 +471,7 @@ impl Waveform {
             if stream.file.is_none() {
                 // Write the header and initial batch to a sibling temp file, then
                 // rename into place so concurrent readers never observe a partial header.
-                let init_path = init_staged_path(&stream.path);
-                let init_result = (|| -> io::Result<()> {
-                    let mut init_file = open_shared_write(&init_path, true)?;
+                write_initial_batch(&stream.path, |mut init_file| {
                     write_header(&mut init_file, 0, &self.channels)?;
                     write_rows(
                         &mut init_file,
@@ -482,12 +480,7 @@ impl Waveform {
                         &mut stream.buffer,
                     )?;
                     init_file.flush()
-                })()
-                .and_then(|()| fs::rename(&init_path, &stream.path));
-                if let Err(err) = init_result {
-                    let _ = fs::remove_file(&init_path);
-                    return Err(err);
-                }
+                })?;
                 let mut file = open_shared_write(&stream.path, false)?;
                 file.seek(SeekFrom::End(0))?;
                 stream.file = Some(file);
@@ -1107,6 +1100,41 @@ mod tests {
     }
 
     #[test]
+    fn streaming_init_preserves_an_existing_file() {
+        let path = std::env::temp_dir().join(format!("litzsim-collision-{}", std::process::id()));
+        let init = init_staged_path(&path);
+        File::create_new(&init).unwrap().write_all(b"keep").unwrap();
+
+        let (_, error) = stream_staged(&path, |handle| {
+            handle.request_flush();
+            wave(|i| i as f64, 2);
+            assert!(handle.has_error());
+            assert_eq!(handle.written_time(), None);
+        });
+        assert_eq!(error.unwrap().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&init).unwrap(), b"keep");
+        fs::remove_file(init).unwrap();
+    }
+
+    #[test]
+    fn streaming_init_removes_its_file_on_write_error() {
+        let path = std::env::temp_dir().join(format!("litzsim-init-failed-{}", std::process::id()));
+        let init = init_staged_path(&path);
+        let mut write_error = None;
+        let error = write_initial_batch(&path, |mut file| {
+            file.write_all(b"partial").unwrap();
+            drop(file);
+            let err = File::open(&init).unwrap().write_all(b"more").unwrap_err();
+            write_error = Some(err.kind());
+            Err(err)
+        })
+        .unwrap_err();
+        assert_eq!(Some(error.kind()), write_error);
+        assert!(!init.try_exists().unwrap());
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[test]
     fn streaming_write_error_keeps_the_published_prefix_and_rejects_finish() {
         let path = std::env::temp_dir().join(format!("litzsim-failed-{}", std::process::id()));
         let (mut w, error) = stream_staged(&path, |handle| {
@@ -1458,6 +1486,16 @@ pub fn finish_staged_until(path: &Path, written_time: f64) -> io::Result<()> {
     file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
     file.write_all(&rows.to_le_bytes())?;
     file.sync_all()
+}
+
+fn write_initial_batch(path: &Path, write: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    let init_path = init_staged_path(path);
+    let file = open_shared_write(&init_path, true)?;
+    write(file)
+        .and_then(|()| fs::rename(&init_path, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&init_path);
+        })
 }
 
 fn init_staged_path(path: &Path) -> PathBuf {
