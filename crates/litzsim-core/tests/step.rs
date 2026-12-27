@@ -265,6 +265,73 @@ fn conversion_follows_sum_signs_and_sensor_gain_and_preserves_unselected_uses() 
 }
 
 #[test]
+fn comparison_requires_the_same_applied_step_but_replaces_recording_settings() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["variables"]["k"] = json!(1);
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*0.025");
+    v["simulation"]["timeStep_s"] = json!("1u");
+    let ops = [Operation::SetVariable {
+        name: "k".into(),
+        value: json!(2),
+    }];
+    let edit = || Comparison {
+        block: "PI",
+        definition: None,
+        ops: &ops,
+    };
+    let req = request(Kind::Resistance);
+    let compare = |doc: &Document| prepare(doc, &req, Some(edit()));
+    let plan = compare(&read(&v)).unwrap();
+    let changed = plan.comparison.unwrap().flat_json().unwrap();
+    assert_eq!(changed["parts"]["PI"]["parameters"]["kp"], 0.05);
+
+    v["simulation"]["outputStep_s"] = json!("k*2u");
+    let plan = compare(&read(&v)).unwrap();
+    for copy in [plan.original, plan.comparison.unwrap()] {
+        let settings = &json!(copy)["simulation"];
+        assert_eq!(settings["stopTime_s"], plan.window.end_s);
+        assert!(settings.get("outputStep_s").is_none());
+    }
+
+    v["simulation"]["timeStep_s"] = json!("k*1u");
+    let doc = read(&v);
+    let err = compare(&doc).unwrap_err();
+    assert_eq!(err.code, "invalidCircuit");
+    assert_eq!(err.reason, Some("comparisonTimeStep"));
+    assert_eq!(err.target_id.as_deref(), Some("timeStep_s"));
+    let preview = draft(&doc, &candidates(&doc).unwrap().loops[0], edit()).unwrap_err();
+    assert_eq!(preview.reason, err.reason);
+    assert_eq!(preview.target_id, err.target_id);
+}
+
+#[test]
+fn comparison_allows_different_requests_with_the_same_applied_step() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-analog-pi.litzsim")).unwrap();
+    v["variables"] = json!({"k":1});
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*0.02");
+    v["simulation"]["timeStep_s"] = json!("k*1u");
+    let doc = read(&v);
+    let changed = draft(
+        &doc,
+        &candidates(&doc).unwrap().loops[0],
+        Comparison {
+            block: "PI",
+            definition: None,
+            ops: &[Operation::SetVariable {
+                name: "k".into(),
+                value: json!(2),
+            }],
+        },
+    )
+    .unwrap();
+    let before = solver::integration_step(&doc).unwrap();
+    let after = solver::integration_step(&changed).unwrap();
+    assert_ne!(before.requested_s, after.requested_s);
+    assert_eq!(before.applied_s, after.applied_s);
+}
+
+#[test]
 fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
     let source =
         Document::from_bytes(include_bytes!("subcircuits/digital-pwm-regulator.litzsim")).unwrap();
