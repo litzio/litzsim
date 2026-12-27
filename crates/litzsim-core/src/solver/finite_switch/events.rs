@@ -85,10 +85,10 @@ impl Events {
 }
 
 pub(super) struct Interval {
-    grid: f64,
-    reserved: f64,
+    pub(super) grid: f64,
+    pub(super) reserved: f64,
     // The control endpoint survives a shorter trial for local restart.
-    end: f64,
+    pub(super) end: f64,
 }
 
 impl Interval {
