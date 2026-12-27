@@ -32,6 +32,47 @@ pub(super) struct Endpoint {
     reuse_trial: bool,
 }
 
+/// Test the successor at the proposed storage, never on the live devices.
+/// Reversals alone can be a sustained commutation. Look for a competing
+/// change of mode that would turn the motion of a stored state back on
+/// itself. This only requests a tighter bracket, never a switch command.
+fn turn_off_risk(
+    devices: &[Device],
+    advancing: &Rows,
+    trial: &mut [Device],
+    scratch: &mut Rows,
+    sample: Sample,
+    control: Option<&Control>,
+) -> bool {
+    for d in trial.iter_mut() {
+        if d.conducting && invalid_margin(d, &advancing.x) {
+            d.conducting = false;
+        }
+    }
+    // resolve_modes first solves the trial interruption, then updates all
+    // violating junctions together. A positive-width probe or an unsolved
+    // combination cannot certify a reversal. Leave those to the ordinary
+    // right-limit resolver and the existing bridge protection.
+    if !matches!(
+        resolve_modes(scratch, trial, sample, advancing.step, control),
+        Ok(false)
+    ) {
+        return false;
+    }
+    let competing = devices.iter().zip(trial.iter()).any(|(old, next)| {
+        let blocked = old.conducting && invalid_margin(old, &advancing.x);
+        next.conducting != (old.conducting && !blocked)
+    });
+    competing
+        && advancing.storage_devices.iter().any(|&j| {
+            let d = &trial[j];
+            let stored = d.storage().expect("storage device");
+            let before = stored.slope.expect("advancing trial");
+            let after = storage_slope(d, stored, &scratch.x);
+            (before < 0. && after > 0.) || (before > 0. && after < 0.)
+        })
+}
+
 impl<'a> Integration<'a> {
     pub(super) fn new(
         electrical: &mut Electrical<'a>,
@@ -379,22 +420,23 @@ impl<'a> Integration<'a> {
         } = self;
         let method = self.method;
         let step = rows.step;
-        let mut right_margin = |rows: &mut Rows, at, i: usize| {
+        let mut right_margin = |rows: &Rows, at, i: usize, verify: bool| {
             let sample = normalized_sample(Sample::step(at, time), step);
             probe_devices.clone_from_slice(devices);
             rows.commit(probe_devices);
+            let control = controls.graph.as_ref();
             // An unsolvable old mode cannot veto a transition. The
             // resolver still checks the proposed mode after the edge.
-            Ok(instant(
-                probe_rows,
-                probe_devices,
-                sample,
-                step,
-                controls.graph.as_ref(),
-            )
-            .map_or(f64::NEG_INFINITY, |_| {
+            let held = instant(probe_rows, probe_devices, sample, step, control);
+            let margin = held.as_ref().map_or(f64::NEG_INFINITY, |_| {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
-            }))
+            });
+            let risk = verify
+                && margin < 0.
+                && matches!(held, Ok(false))
+                && invalid_margin(&devices[i], &rows.x)
+                && turn_off_risk(devices, rows, probe_devices, probe_rows, sample, control);
+            Ok(RightCheck { margin, risk })
         };
         // Probe in time order from the same accepted history. A crest is
         // never itself a control, storage, restart or recording boundary.

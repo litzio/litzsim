@@ -219,6 +219,40 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
             d["parameters"]["forwardVoltage_V"] = json!(vf);
             d["record"] = json!({"current":true,"voltage":true});
         }
+        if hz == 6118 {
+            // The same current reaches the bridge through a small loss or
+            // a transformer. Neither connection has a direct input inductor.
+            for (transformer, reference_us) in [(false, 78.483678), (true, 78.485570)] {
+                let mut variant = input.clone();
+                variant["layout"]["X"] = json!({"x":4,"y":2});
+                if transformer {
+                    variant["parts"]["X"] =
+                        json!({"type":"idealTransformer","parameters":{"turnsRatio":1}});
+                    variant["nets"]["mid"] = json!(["L.n", "X.p1"]);
+                    variant["nets"]["acPlus"][0] = json!("X.p2");
+                    variant["nets"]["acMinus"] = json!(["X.n2", "D2.a", "D3.k"]);
+                    variant["nets"]["primary"] = json!(["G.ref", "V.n", "X.n1"]);
+                } else {
+                    variant["parts"]["X"] =
+                        json!({"type":"resistor","parameters":{"resistance_ohm":0.001}});
+                    variant["nets"]["mid"] = json!(["L.n", "X.p"]);
+                    variant["nets"]["acPlus"][0] = json!("X.n");
+                }
+                let result = run_value(&variant);
+                assert_eq!(result.row_count(), 407);
+                let edges: Vec<_> = result
+                    .rows()
+                    .zip(result.rows().skip(1))
+                    .filter_map(|(a, b)| (a[0] == b[0]).then_some(b))
+                    .collect();
+                assert_eq!(edges.len(), 3);
+                let off = edges[1];
+                assert!((off[0] * 1e6 - reference_us).abs() < 0.001);
+                for id in ["D1_V", "D2_V", "D3_V", "D4_V"] {
+                    assert!(off[column(&result, id)] < vf);
+                }
+            }
+        }
         let wave = run_value(&input);
         assert_eq!(wave.rows().len(), expected_rows, "{hz}");
         let diodes = [1, 2, 3, 4].map(|i| {
@@ -262,6 +296,46 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
             edges += 1;
         }
         assert_eq!(edges, times_us.len());
+    }
+}
+
+#[test]
+fn boost_turnoff_keeps_the_rectifier_conducting_and_body_blocked() {
+    use serde_json::{Value, json};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/bridge-boost.litzsim")).unwrap();
+    let parts = &mut input["parts"];
+    parts["VAC"]["parameters"]["frequency_Hz"] = json!(10000);
+    parts["VAC"]["parameters"]["phase_deg"] = json!(298);
+    parts["LB"]["parameters"]["inductance_H"] = json!(2.4e-6);
+    parts["PWM"]["parameters"]["duty"] = json!(0.43);
+    for id in ["D1", "D4", "DB", "QB"] {
+        parts[id]["record"] = json!({"voltage":true,"current":true});
+    }
+    for h in [50e-6, 60e-6, 70e-6] {
+        input["simulation"]["timeStep_s"] = json!(h);
+        input["simulation"]["stopTime_s"] = json!(360e-6);
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (wave, warnings) =
+            litzsim_core::solver::simulate_with_warnings(&doc, |_| false).unwrap();
+        assert_eq!(wave.last_time(), Some(360e-6));
+        assert!(warnings.iter().any(|w| w.code == "coarseTimeStep"));
+        // Between the PWM edges the first DB turn-off must be the only
+        // event here. A later successful re-ignition would hide the bug.
+        let rows: Vec<_> = wave
+            .rows()
+            .filter(|r| r[0] > 47e-6 && r[0] < 50e-6)
+            .collect();
+        assert_eq!(rows.len(), 2, "{h}: {rows:?}");
+        let [left, right] = [rows[0], rows[1]];
+        assert_eq!(left[0], right[0]);
+        let value = |name| right[column(&wave, name)];
+        let current = value("LB_A");
+        assert!(current > 0. && (current - value("CO_V") / 1e7).abs() < 1e-7);
+        assert!(value("DB_V") < 0. && value("QB_V") > 0.);
+        for id in ["D1_A", "D4_A"] {
+            assert!(value(id) > 0.);
+        }
     }
 }
 
