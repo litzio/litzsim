@@ -624,15 +624,18 @@ impl<'a> Sides<'a> {
                 ..
             } => {
                 let saved = self.saved(at, index);
-                // The left output includes even a refused increment. Only
-                // a change at publication exposes the stored integral.
+                // Replay publication with the control input, before the
+                // electrical switch can change the sensor in the right row.
                 let published = if used == right { candidate } else { stored };
                 let output = |u: f64, integral: f64| (kp * u + integral).clamp(min, max);
-                result.values = [output(sides[0], candidate), output(sides[1], published)];
                 result.rejected = rejected;
                 result.reproduced = same(candidate, saved.integral(ki, used, h))
                     && same(output(right, published), accepted)
                     && same(stored, if rejected { saved.state } else { candidate });
+                result.values = [
+                    output(sides[0], candidate),
+                    settled.pi_after_switch(index, sides[1]),
+                ];
             }
             Equation::TransferFunction(ref space) => {
                 result.values = sides.map(|u| space.output_for(u));
