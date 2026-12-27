@@ -300,43 +300,26 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
 }
 
 #[test]
-fn boost_turnoff_keeps_the_rectifier_conducting_and_body_blocked() {
+fn distinct_turnoff_roots_preserve_the_forward_crossing_error() {
     use serde_json::{Value, json};
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/bridge-boost.litzsim")).unwrap();
     let parts = &mut input["parts"];
     parts["VAC"]["parameters"]["frequency_Hz"] = json!(10000);
     parts["VAC"]["parameters"]["phase_deg"] = json!(298);
-    parts["LB"]["parameters"]["inductance_H"] = json!(2.4e-6);
+    parts["LB"]["parameters"]["inductance_H"] = json!(1e-6);
     parts["PWM"]["parameters"]["duty"] = json!(0.43);
-    for id in ["D1", "D4", "DB", "QB"] {
+    for id in ["D2", "D3", "DB", "QB"] {
         parts[id]["record"] = json!({"voltage":true,"current":true});
     }
-    for h in [50e-6, 60e-6, 70e-6] {
-        input["simulation"]["timeStep_s"] = json!(h);
-        input["simulation"]["stopTime_s"] = json!(360e-6);
-        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-        let (wave, warnings) =
-            litzsim_core::solver::simulate_with_warnings(&doc, |_| false).unwrap();
-        assert_eq!(wave.last_time(), Some(360e-6));
-        assert!(warnings.iter().any(|w| w.code == "coarseTimeStep"));
-        // Between the PWM edges the first DB turn-off must be the only
-        // event here. A later successful re-ignition would hide the bug.
-        let rows: Vec<_> = wave
-            .rows()
-            .filter(|r| r[0] > 47e-6 && r[0] < 50e-6)
-            .collect();
-        assert_eq!(rows.len(), 2, "{h}: {rows:?}");
-        let [left, right] = [rows[0], rows[1]];
-        assert_eq!(left[0], right[0]);
-        let value = |name| right[column(&wave, name)];
-        let current = value("LB_A");
-        assert!(current > 0. && (current - value("CO_V") / 1e7).abs() < 1e-7);
-        assert!(value("DB_V") < 0. && value("QB_V") > 0.);
-        for id in ["D1_A", "D4_A"] {
-            assert!(value(id) > 0.);
-        }
-    }
+    input["simulation"] = json!({"timeStep_s":370e-9,"stopTime_s":100e-6});
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    // DB should turn off first. Tightening D2 and D3 alone can hide the
+    // failure behind a spurious interruption and re-ignition 0.43 fs apart.
+    let error = simulate(&doc, || false).err().unwrap();
+    assert_eq!(error.code, "simulationFailed");
+    assert_eq!(error.target_id.as_deref(), Some("D2"));
+    assert_eq!(error.reason, Some("forwardRootResidual"));
 }
 
 #[test]

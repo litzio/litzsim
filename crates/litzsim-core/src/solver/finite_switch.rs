@@ -1278,13 +1278,6 @@ fn crossing(
         return Ok(None);
     }
     let mut first = None;
-    let mut pending = Vec::new();
-    let mut unresolved = None;
-    let mut defer = |lo: f64, error| {
-        if unresolved.as_ref().is_none_or(|&(earlier, _)| lo < earlier) {
-            unresolved = Some((lo, error));
-        }
-    };
     // Within this search the accepted storage, switch modes and control
     // inputs are fixed. Identical time bits therefore give the same width,
     // source values and RHS. Only advancing margins read these saved x's.
@@ -1354,7 +1347,7 @@ fn crossing(
                 .bridge
                 .as_ref()
                 .is_some_and(|bridge| !bridge.has_conducting_pair(devices));
-            let refined = forward_root::refine(
+            at = forward_root::refine(
                 device.id,
                 lower,
                 upper,
@@ -1367,100 +1360,72 @@ fn crossing(
                     if candidates.len() > 0 {
                         probes.push((t.to_bits(), rows.x.clone()));
                     }
-                    let m = margin_residual(device, &rows.x).expect("passive junction");
-                    if m >= 0. {
-                        lower = (t, m);
-                    }
-                    Ok(m)
+                    Ok(margin_residual(device, &rows.x).expect("passive junction"))
                 },
-            );
-            match refined {
-                Ok(time) => at = time,
-                Err(e) if e.reason == Some("forwardRootResidual") => {
-                    // A later voltage search must not preempt an earlier
-                    // verified loss of mode. Only a valid lower end proves order.
-                    defer(lower.0, e);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
+            )?;
         }
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
-        let mut test_right = |at, verify| {
-            rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
-            check(rows, at, i, verify)
-        };
-        let mut right = test_right(at, device.conducting)?;
-        let moved = right.margin >= 0.;
-        if moved {
-            lower = (at, right.margin);
+        rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+        let right = check(rows, at, i, device.conducting && residual < MARGIN_FLOOR)?;
+        let before = right.margin;
+        if before >= 0. {
             if at == end {
                 continue;
             }
-            let after = test_right(end, false)?.margin;
+            let mut test_right = |t| {
+                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                Ok(check(rows, t, i, false)?.margin)
+            };
+            let after = test_right(end)?;
             if after >= 0. {
                 continue;
             }
-            (at, _) = bracket_root(at, end, right.margin, after, width, false, |t| {
-                let m = test_right(t, false)?.margin;
-                if m >= 0. {
-                    lower = (t, m);
-                }
-                Ok(m)
-            })?;
-            if device.conducting {
-                right = test_right(at, true)?;
-            } else {
+            (at, _) = bracket_root(at, end, before, after, width, false, test_right)?;
+            if !device.conducting {
                 rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
                 let m = margin_residual(device, &rows.x).expect("passive junction");
                 if m < -limit {
-                    let error = forward_root::failure(device.id, at, m, limit);
-                    defer(lower.0, error);
-                    continue;
+                    return Err(forward_root::failure(device.id, at, m, limit));
                 }
             }
-        }
-        // Preserve the original bridge guard independently of the trial
-        // combination. It also protects genuine fast reversals.
-        if device.conducting
-            && (right.risk
-                || (!moved
-                    && residual < MARGIN_FLOOR
-                    && search
-                        .bridge
-                        .as_ref()
-                        .is_some_and(|b| b.overshot(devices, &rows.x))))
-        {
-            pending.push((lower.0, at, i));
+        } else if device.conducting && residual < MARGIN_FLOOR {
+            let guarded = search
+                .bridge
+                .as_ref()
+                .is_some_and(|b| b.overshot(devices, &rows.x));
+            // An isolated turn-off and competing roots require separate
+            // analysis. Only tighten a joint loss of conduction if the
+            // reversed currents share a verified zero on the same history.
+            let mut peers = Vec::new();
+            if !guarded && right.risk {
+                peers.extend(search.junctions.iter().copied().filter(|&j| {
+                    j != i && devices[j].conducting && invalid_margin(&devices[j], &rows.x)
+                }));
+            }
+            if guarded || !peers.is_empty() {
+                at = bridge::refine(lower.0, at, |t| {
+                    rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                    let m = margin_residual(device, &rows.x).expect("passive junction");
+                    if !(MARGIN_FLOOR..0.).contains(&m) || check(rows, t, i, false)?.margin >= 0. {
+                        return Ok((m, false));
+                    }
+                    for &j in &peers {
+                        let other =
+                            margin_residual(&devices[j], &rows.x).expect("passive junction");
+                        if !(MARGIN_FLOOR..0.).contains(&other)
+                            || check(rows, t, j, false)?.margin >= 0.
+                        {
+                            return Ok((m, false));
+                        }
+                    }
+                    Ok((m, true))
+                })?;
+            }
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
         }
-    }
-
-    // A later proposal can have an earlier valid end. Narrow overlapping
-    // brackets in that order, always from the same history. A verified
-    // earlier event invalidates all intervals starting beyond it.
-    pending.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
-    for (lo, hi, i) in pending {
-        if first.is_some_and(|(at, _)| at <= lo) {
-            break;
-        }
-        let at = bridge::refine(lo, hi, |t| {
-            rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
-            let m = margin_residual(&devices[i], &rows.x).expect("passive junction");
-            let rejected = (MARGIN_FLOOR..0.).contains(&m) && check(rows, t, i, true)?.margin < 0.;
-            Ok((m, rejected))
-        })?;
-        if first.is_none_or(|(earlier, _)| at < earlier) {
-            first = Some((at, i));
-        }
-    }
-    if let Some((lo, error)) = unresolved
-        && first.is_none_or(|(at, _)| at >= lo)
-    {
-        return Err(error);
     }
     if first.is_none() {
         // The caller still needs the original advancing endpoint.
