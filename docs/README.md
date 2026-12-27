@@ -19,12 +19,12 @@
 
 ## 작업별 본보기
 
-- 미리보기는 허용할 입력만 좁히고 [`preview_in`](../crates/litzsim-core/src/circuit/edit.rs)처럼 실제 편집 연산을, 배선은 [`checkConnection`](../plugin/rules.js)처럼 코어의 연결 판정을 쓴다.
+- 미리보기는 [`preview_in`](../crates/litzsim-core/src/circuit/edit.rs)처럼 입력만 제한하고 실제 편집 연산을 쓴다. 배선은 [`checkConnection`](../plugin/rules.js)에서 연결 판정을 코어에 맡기는 부분만 참고한다.
 - 동시 사건은 [`Interval::new`와 `Interval::target`](../crates/litzsim-core/src/solver/finite_switch/events.rs)처럼 우선순위를 정하고 시각이 전진하지 않으면 진단한다. 표현할 수 없는 시간 차이는 [`DigitalPwm::advance`](../crates/litzsim-core/src/solver/digital_pwm.rs)처럼 따로 진단한다.
-- 파형을 검증할 때 [`bounded_file_queries_match_original_rows_across_batches_and_discontinuities`](../crates/litzsim-core/src/waves/recording.rs)처럼 같은 불연속과 채널 순서로 파일과 메모리의 조회·측정 결과를 대조한다.
+- 파형을 검증할 때 [`bounded_file_queries_match_original_rows_across_batches_and_discontinuities`](../crates/litzsim-core/src/waves/recording.rs)에서 같은 불연속과 채널 순서로 파일과 메모리의 조회·측정 결과를 비교하는 단언만 참고한다.
 - 조회와 중지를 시험할 때 [`check_admission_wait`](../crates/litzsim/src/runs/batch/jobs.rs)처럼 잠금 경합이 시작됐는지 먼저 확인한다.
 - 사건을 비교할 때 [`compare`와 `rejects_one_event_shifted_by_one_step`](../crates/litzsim-core/tests/time_response/mod.rs)처럼 누락과 추가를 모두 검출하고 사건 하나를 옮겨 비교가 실패하는지 확인한다.
-- 부품 도움말을 검증할 때 [`every core part and terminal has help`](../plugin/part-help.test.mjs)처럼 코어에서 읽은 전체 부품과 단자를 도움말과 대조한다.
+- 부품 도움말을 검증할 때 [`every core part and terminal has help`](../plugin/part-help.test.mjs)처럼 코어의 전체 부품과 반복 단자를 묶은 표시 목록을 도움말과 대조한다. 원본 단자 전체는 [`every core terminal falls in a named group and a conditional one says when it is there`](../plugin/part-help.test.mjs)처럼 그룹별 단자 목록과 대조한다.
 - PSIM과 대조할 때 [`comparison_work`](../tools/verify/psim/cllc_reference.py)처럼 입력 폴더 밖에 새 출력 폴더를 만들고, [해석기 회귀 검증](reviews/release-criterion/README.md)처럼 예제의 변화 감지와 독립 자료를 이용한 정확도 검증을 구분한다.
 
 ## 사용 안내
