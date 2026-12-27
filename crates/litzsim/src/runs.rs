@@ -220,10 +220,16 @@ pub struct Runs {
     pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     snapshots: history::Snapshots,
-    directories: HashMap<String, PathBuf>,
+    directories: HashMap<String, SessionDirectory>,
     supervisors: Vec<thread::JoinHandle<()>>,
     closed: Arc<AtomicBool>,
     wave: Option<CachedWave>,
+}
+
+enum SessionDirectory {
+    Unique(PathBuf),
+    // Even after deletion, an ID-only request may still refer to the deleted run.
+    Ambiguous,
 }
 
 struct CachedWave {
@@ -281,16 +287,24 @@ impl Runs {
         let slot = compute::OWNER.try_single();
         let (response, child) = admit(&file, &document, expected_revision, true, slot.is_none())?;
         let path = PathBuf::from(response["runDirectory"].as_str().expect("run directory"));
-        self.directories.insert(
-            response["runId"].as_str().expect("run ID").into(),
-            path.clone(),
-        );
+        self.remember(response["runId"].as_str().expect("run ID"), &path);
         let closed = self.closed.clone();
         let watcher = thread::Builder::new()
             .spawn(move || watch_supervisor(child, &path, &closed, slot))
             .map_err(io_error)?;
         self.supervisors.push(watcher);
         Ok(response)
+    }
+
+    fn remember(&mut self, id: &str, path: &Path) {
+        self.directories
+            .entry(id.into())
+            .and_modify(|entry| {
+                if matches!(entry, SessionDirectory::Unique(previous) if previous != path) {
+                    *entry = SessionDirectory::Ambiguous;
+                }
+            })
+            .or_insert_with(|| SessionDirectory::Unique(path.to_owned()));
     }
 
     pub fn directory(&self, id: &str, parent: Option<&Path>) -> Result<PathBuf, Value> {
@@ -306,12 +320,18 @@ impl Runs {
                 }
             });
         }
-        self.directories.get(id).cloned().ok_or_else(|| {
-            error(
+        match self.directories.get(id) {
+            Some(SessionDirectory::Unique(path)) => Ok(path.clone()),
+            Some(SessionDirectory::Ambiguous) => Err(json!({
+                "code": "ambiguousRunId",
+                "targetId": id,
+                "message": format!("Run ID {id} was used in multiple circuit folders. Supply directory to select the run."),
+            })),
+            None => Err(error(
                 "unknownRun",
                 "Unknown run ID. Supply the circuit directory to reopen a run.",
-            )
-        })
+            )),
+        }
     }
 
     /// Runs of a circuit folder, newest first. Completed runs add the rows, time
@@ -351,7 +371,9 @@ impl Runs {
             self.wave = None;
         }
         let response = delete(&path)?;
-        self.directories.retain(|_, directory| *directory != path);
+        self.directories.retain(
+            |_, entry| !matches!(entry, SessionDirectory::Unique(directory) if *directory == path),
+        );
         Ok(response)
     }
 
@@ -2373,6 +2395,73 @@ mod save_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_requires_directory_for_a_shared_run_id_even_after_deletion() {
+        let root = std::env::temp_dir().join(format!("litzsim-shared-id-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let create = |folder: &str| {
+            let runs = root.join(folder).join("runs");
+            fs::create_dir_all(&runs).unwrap();
+            let circuit = format!("{folder}.litzsim");
+            let (path, id, _) = create_run(&runs, time, &circuit).unwrap();
+            File::create_new(path.join(CONTROL)).unwrap();
+            replace_json(
+                &path,
+                STATUS,
+                &json!({
+                    "runId": id, "circuit": circuit, "revision": "r", "state": "completed",
+                    "simulatedTime": 1, "stopTime": 1, "solverPid": null,
+                }),
+            )
+            .unwrap();
+            (path.canonicalize().unwrap(), id)
+        };
+        let (a, id) = create("A");
+        let (b, other) = create("B");
+        assert_eq!(id, other);
+        let mut session = Runs::default();
+        let request = |session: &mut Runs, op: &str, folder: Option<&str>| {
+            let mut input = json!({
+                "op": op, "runId": id,
+                "name": "sample", "channels": ["VC"], "from_s": 0, "to_s": 1, "pixels": 100
+            });
+            if let Some(name) = folder {
+                input["directory"] = json!(root.join(name));
+            }
+            json!(crate::commands::serve_request(session, &input.to_string()))
+        };
+        session.remember(&id, &a);
+        assert_eq!(
+            request(&mut session, "status", None)["circuit"],
+            "A.litzsim"
+        );
+        session.remember(&id, &b);
+        for folder in ["A", "B"] {
+            let reply = request(&mut session, "status", Some(folder));
+            assert_eq!(reply["circuit"], format!("{folder}.litzsim"));
+        }
+        let check_ambiguous = |session: &mut Runs| {
+            for op in [
+                "status", "stop", "nameRun", "pin", "unpin", "wave", "measure", "delete",
+            ] {
+                let reply = request(session, op, None);
+                assert_eq!(reply["ok"], false, "{op}: {reply}");
+                assert_eq!(reply["error"]["code"], "ambiguousRunId", "{op}: {reply}");
+                assert_eq!(reply["error"]["targetId"], id);
+            }
+        };
+        check_ambiguous(&mut session);
+        assert!(a.is_dir() && b.is_dir());
+        let deleted = request(&mut session, "delete", Some("A"));
+        assert_eq!(deleted["ok"], true, "{deleted}");
+        check_ambiguous(&mut session);
+        assert!(!a.exists() && b.is_dir());
+        let remaining = request(&mut session, "status", Some("B"));
+        assert_eq!(remaining["circuit"], "B.litzsim");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn deleting_checks_the_actual_directory_and_remaining_status_after_the_marker() {
