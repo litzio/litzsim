@@ -115,6 +115,66 @@ test('blocks pending or failing GitHub checks alongside Windows success', () => 
   assert.equal(gate.checkProblems([windows, { name: 'build', status: 'IN_PROGRESS' }]).length, 1);
 });
 
+function threadPage(nodes, hasNextPage, endCursor) {
+  const reviewThreads = { nodes, pageInfo: { hasNextPage, endCursor } };
+  return { data: { repository: { pullRequest: { reviewThreads } } } };
+}
+
+const resolved = { isResolved: true };
+const firstPage = threadPage(Array(100).fill(resolved), true, 'next+/=');
+
+function reviewStatus(...pages) {
+  const cursors = [];
+  const result = gate.reviewThreadStatus(1, args => {
+    cursors.push(args.find(arg => arg.startsWith('after=')));
+    const page = pages.shift();
+    if (page instanceof Error) throw page;
+    return JSON.stringify(page);
+  });
+  return { ...result, cursors };
+}
+
+test('blocks the PR when only review thread 101 is unresolved', () => {
+  const result = reviewStatus(firstPage, threadPage([{ isResolved: false }], false, 'last'));
+  assert.equal(result.unresolved, 1);
+  assert.deepEqual(result.problems, ['1 unresolved review thread(s)']);
+  assert.deepEqual(result.cursors, [undefined, 'after=next+/=']);
+});
+
+test('counts unresolved review threads across all pages', () => {
+  const open = { isResolved: false };
+  const result = reviewStatus(threadPage([open, resolved], true, 'next'), threadPage([open, open], false, 'last'));
+  assert.equal(result.unresolved, 3);
+  assert.deepEqual(result.problems, ['3 unresolved review thread(s)']);
+});
+
+test('passes after the last resolved review page or an empty review list', () => {
+  const result = reviewStatus(firstPage, threadPage([resolved], true, 'more'), threadPage([resolved], false, 'last'));
+  assert.deepEqual(result, { unresolved: 0, problems: [], cursors: [undefined, 'after=next+/=', 'after=more'] });
+  assert.deepEqual(reviewStatus(threadPage([], false, null)), { unresolved: 0, problems: [], cursors: [undefined] });
+});
+
+test('stops without a count when a middle review page fails', () => {
+  const result = reviewStatus(firstPage, new Error('request failed'), threadPage([resolved], false, 'last'));
+  assert.deepEqual(result.cursors, [undefined, 'after=next+/=']);
+  assert.equal(result.unresolved, null);
+  assert.match(result.problems[0], /review thread/);
+});
+
+test('rejects incomplete review responses and cursors that cannot advance', () => {
+  for (const page of [
+    {}, { ...threadPage([resolved], false, 'last'), errors: [{ message: 'partial data' }] },
+    threadPage(null, false, null), threadPage([resolved], false, undefined),
+    threadPage([null], false, 'last'), threadPage([{ isResolved: 'false' }], false, 'last'),
+    threadPage([resolved], null, 'last'), threadPage([resolved], true, null), firstPage,
+  ]) {
+    const result = reviewStatus(firstPage, page);
+    assert.deepEqual(result.cursors, [undefined, 'after=next+/=']);
+    assert.equal(result.unresolved, null);
+    assert.match(result.problems[0], /review thread/);
+  }
+});
+
 test('skips full verification for docs paths and Markdown anywhere', () => {
   assert.ok(isDocsOnly(['docs/images/waveform.png', 'docs/guide/editor.md']));
   assert.ok(isDocsOnly(['README.md', 'site/README.md']));
