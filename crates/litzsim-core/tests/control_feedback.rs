@@ -1,13 +1,10 @@
+use super::document;
 use litzsim_core::{
     circuit::{Document, Operation, apply},
     solver::{Warning, simulate, simulate_with_warnings},
     waves::{self, Waveform},
 };
 use serde_json::{Value, json};
-
-fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 fn oscillator() -> Value {
     serde_json::from_str(include_str!(

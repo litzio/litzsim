@@ -1,12 +1,9 @@
+use super::document as read;
 use litzsim_core::circuit::{Document, Operation, step::*};
 use litzsim_core::{solver, waves};
 use serde_json::{Value, json};
 
 const BUCK: &str = include_str!("../../../examples/buck-ac-sweep.litzsim");
-
-fn read(v: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap()
-}
 
 fn request(kind: Kind) -> Request<'static> {
     let (id, after) = match kind {

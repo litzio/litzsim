@@ -1,12 +1,9 @@
-use litzsim_core::{circuit::Document, solver::simulate_with_warnings};
+use super::document;
+use litzsim_core::solver::simulate_with_warnings;
 use serde_json::{Value, json};
 
 fn example() -> Value {
     serde_json::from_str(include_str!("../../../examples/divide.litzsim")).unwrap()
-}
-
-fn document(source: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(source).unwrap()).unwrap()
 }
 
 #[test]

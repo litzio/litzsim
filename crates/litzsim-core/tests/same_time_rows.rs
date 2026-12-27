@@ -5,8 +5,9 @@
 //!
 //! The control circuits run on a 1/4 s grid, so grid times and most values are
 //! exact in binary and compare without a tolerance.
+use super::document;
 use litzsim_core::{
-    circuit::{Document, batch::Resistances},
+    circuit::batch::Resistances,
     solver::{BranchPoint, simulate, simulate_observed},
     waves::{self, Waveform},
 };
@@ -23,10 +24,6 @@ const SWITCH_OFF_OHMS: f64 = 10e6;
 /// The default kernel narrows a natural switching time to this fraction of
 /// the step (`ROOT_STEP_FRACTION` in the finite-switch kernel).
 const ROOT_STEP_FRACTION: f64 = 1e-3;
-
-fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
-}
 
 /// The left and right value of `name` at `time`. A single row is both.
 #[track_caller]

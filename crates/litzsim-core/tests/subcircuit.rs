@@ -1,4 +1,5 @@
 //! Linked subcircuits: flattening, name scope and scoped edits.
+use super::document;
 use litzsim_core::circuit::{Document, Error, Operation, apply, apply_in, copy};
 use litzsim_core::{solver, waves::Waveform};
 use serde_json::{Value, json};
@@ -10,10 +11,6 @@ fn fixture(name: &str) -> Value {
         env!("CARGO_MANIFEST_DIR")
     );
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-}
-
-fn document(source: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(source).unwrap()).unwrap()
 }
 
 fn rejected(source: &Value) -> Error {
