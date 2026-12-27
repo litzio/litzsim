@@ -46,6 +46,8 @@ const MAX_NAME: usize = 100;
 /// The last time a JavaScript date can hold, Unix ms. Formatting a later one fails.
 const LAST_DATE: f64 = 8.64e15;
 const DELETING: &str = ".deleting";
+const DELETE_MARKER: &str = "litzsim-delete";
+const DELETE_PAYLOAD: &str = "run";
 /// Limits for the runs of one circuit file that are neither pinned nor named.
 const KEEP: usize = 10;
 const KEEP_BYTES: u64 = 2_000_000_000;
@@ -865,8 +867,8 @@ fn prune_except(
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if id.ends_with(DELETING) {
-            let _ = fs::remove_dir_all(&path);
+        if let Some(run_id) = id.strip_suffix(DELETING) {
+            finish_deletion(&path, run_id);
             continue;
         }
         if id == current_id || !valid_run_id(&id) || kept(&path) {
@@ -946,10 +948,54 @@ fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Orde
 /// fails while any file in the folder is open, so nothing is deleted then.
 fn remove_run(root: &Path, id: &str) -> io::Result<()> {
     let trash = root.join(format!("{id}{DELETING}"));
-    let _ = fs::remove_dir_all(&trash);
-    fs::rename(root.join(id), &trash)?;
-    let _ = fs::remove_dir_all(trash);
+    // Reserve an empty destination exclusively, even on systems where rename
+    // can replace an existing directory. Never adopt a previous destination.
+    fs::create_dir(&trash)?;
+    let marker = trash.join(DELETE_MARKER);
+    let mut file = File::create_new(&marker).inspect_err(|_| {
+        let _ = fs::remove_dir(&trash);
+    })?;
+    let written = file.write_all(id.as_bytes());
+    drop(file);
+    if let Err(err) = written.and_then(|()| fs::rename(root.join(id), trash.join(DELETE_PAYLOAD))) {
+        let _ = fs::remove_file(marker);
+        let _ = fs::remove_dir(&trash);
+        return Err(err);
+    }
+    // The run has left the listing. Cleanup can resume on the next pass.
+    finish_deletion(&trash, id);
     Ok(())
+}
+
+fn finish_deletion(trash: &Path, id: &str) {
+    if let Err(err) = remove_marked_run(trash, id) {
+        eprintln!(
+            "warning: kept {}. Check its contents before removing it manually: {err}",
+            trash.display()
+        );
+    }
+}
+
+/// Keep the marker outside the recursive removal, so even losing status.json
+/// during an interrupted deletion leaves proof of which run was moved here.
+fn remove_marked_run(trash: &Path, id: &str) -> io::Result<()> {
+    if !valid_run_id(id) || !trash.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("unexpected deletion directory"));
+    }
+    let marker = trash.join(DELETE_MARKER);
+    let meta = marker.symlink_metadata()?;
+    if !meta.is_file() || meta.len() != id.len() as u64 || fs::read(&marker)? != id.as_bytes() {
+        return Err(io::Error::other("unconfirmed LitzSim deletion"));
+    }
+    let payload = trash.join(DELETE_PAYLOAD);
+    match payload.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(payload)?,
+        Ok(_) => return Err(io::Error::other("unexpected deletion target")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    fs::remove_file(marker)?;
+    fs::remove_dir(trash)
 }
 
 /// The `runs` folder and ID of a run folder; locks it against automatic pruning.
@@ -1040,6 +1086,12 @@ pub fn delete(path: &Path) -> Response {
         return Err(error("runInProgress", "Stop the run before deleting it"));
     }
     remove_run(&root, &id).map_err(|err| {
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            return error(
+                "runInUse",
+                format!("Run {id} was not deleted. Check the existing {id}{DELETING} first."),
+            );
+        }
         error(
             "runInUse",
             format!("Run {id} was not deleted. Close programs using its files and retry: {err}"),
