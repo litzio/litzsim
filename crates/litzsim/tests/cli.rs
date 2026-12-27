@@ -1925,6 +1925,97 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
 }
 
 #[test]
+fn expanding_after_replacement_checks_the_external_sampler_clock() {
+    check_replaced_clock(false);
+}
+
+#[test]
+fn expanding_after_replacement_checks_the_blocks_own_clock_input() {
+    check_replaced_clock(true);
+}
+
+fn check_replaced_clock(own_input: bool) {
+    let dir = TestDirectory::new("replaced-clock");
+    let pwm = json!({"type":"pwm","parameters":{"frequency_Hz":1e4,"duty":0.4}});
+    let soc = |pwm: &str| json!({"mode":"onCenter","pwm":pwm});
+    let mut document = json!({
+        "version":35, "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
+        "parts":{"X1":{"type":"subcircuit","definition":"Clock","parameters":{}},"PB":pwm},
+        "subcircuits":{"Clock":{"parts":{"PWM1":pwm},"nets":{},"layout":{}}},
+        "nets":{}, "layout":{}
+    });
+    let (target, sampler) = if own_input {
+        document["parts"]["X1"]["clockInputs"] = json!({"sync":"X1/PWM1"});
+        document["subcircuits"]["Clock"]["parts"]["S"] =
+            json!({"type":"sampler","parameters":{"soc":soc("@sync")}});
+        ("X1", "X1_S")
+    } else {
+        document["parts"]["S"] = json!({"type":"sampler","parameters":{"soc":soc("X1/PWM1")}});
+        ("S", "S")
+    };
+    let fix = |pwm: &str| {
+        if own_input {
+            json!({"op":"setClockInput","id":"X1","input":"sync","pwm":pwm})
+        } else {
+            json!({"op":"setParameter","id":"S","key":"soc","value":soc(pwm)})
+        }
+    };
+    let mut bundle = document["subcircuits"].clone();
+    let parts = bundle["Clock"]["parts"].as_object_mut().unwrap();
+    let carrier = parts.remove("PWM1").unwrap();
+    parts.insert("Carrier".into(), carrier);
+    let replace = json!({"op":"importSubcircuit","replace":true,"bundle":bundle,
+                         "source":{"file":"source.litzsim","definition":"Clock"}});
+    let expand = json!({"op":"expandSubcircuit","id":"X1"});
+    let ops = json!([replace, expand]);
+    let file = "clock.litzsim";
+    let before = serde_json::to_vec(&document).unwrap();
+    std::fs::write(dir.0.join(file), &before).unwrap();
+    let initial = dir.run(&["inspect", file, "--json", "--only", "document"], true);
+    let revision = initial["revision"].as_str().unwrap();
+    let (mut child, mut input, mut output) = dir.serve();
+    let mut apply = |ops: Value| {
+        let request =
+            json!({"op":"apply","document":document,"expectedRevision":revision,"ops":ops});
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "serve closed");
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let failed = apply(ops.clone());
+    assert_eq!(failed["ok"], false);
+    let error = &failed["error"];
+    assert_eq!(error["code"], "operationFailed");
+    assert_eq!(error["operation"], 2);
+    assert_eq!(error["reason"], "clockTargetMissing");
+    assert_eq!(error["targetId"], target);
+    assert_eq!(error["relatedIds"], json!(["X1/PWM1"]));
+
+    // The same connection and revision still accept either repair order.
+    for (batch, expected) in [
+        (json!([fix("PB"), replace, expand]), "PB"),
+        (json!([replace, fix("X1/Carrier"), expand]), "X1_Carrier"),
+    ] {
+        let edited = apply(batch);
+        assert_eq!(edited["ok"], true, "{edited}");
+        assert_eq!(
+            edited["document"]["parts"][sampler]["parameters"]["soc"]["pwm"],
+            expected
+        );
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    std::fs::write(dir.0.join("ops.json"), ops.to_string()).unwrap();
+    let rejected = dir.run(
+        &["apply", file, "--expect", revision, "--ops", "ops.json"],
+        false,
+    );
+    assert_eq!(rejected["error"], *error);
+    assert_eq!(std::fs::read(dir.0.join(file)).unwrap(), before);
+}
+
+#[test]
 fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
     let folder = TestDirectory::new("subcircuit-lifecycle");
     let file = "nested.litzsim";

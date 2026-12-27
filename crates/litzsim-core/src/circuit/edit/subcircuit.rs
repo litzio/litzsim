@@ -1702,13 +1702,29 @@ impl Circuit {
                 .map(|(id, _)| id),
         );
         let net_names = expanded_ids(id, self.nets.keys(), body.nets.keys());
-        // Followers of a PWM inside the block follow its new ID on this sheet.
-        // A PWM in a nested block keeps the rest of its path.
-        let released = |reference: &str| {
-            let below = reference.strip_prefix(id)?.strip_prefix('/')?;
-            let head = clock_ref::head(below)?;
-            Some(clock_ref::with_head(below, &part_names[head]))
-        };
+        // A replacement earlier in this batch may have removed a clock source.
+        // Resolve only paths this expansion must rewrite, before moving any parts.
+        let prefix = format!("{id}/");
+        let mut released = BTreeMap::new();
+        for (user, part) in &self.parts {
+            for reference in part.clock_references() {
+                let Some(below) = reference.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let new = clock_ref::head(below)
+                    .and_then(|head| part_names.get(head))
+                    .ok_or_else(|| {
+                        Error::invalid(
+                            user,
+                            format!("Cannot expand {id}: missing clock source {reference}"),
+                        )
+                        .with_reason("clockTargetMissing")
+                        .related([reference])
+                    })?;
+                released.insert(reference.to_owned(), clock_ref::with_head(below, new));
+            }
+        }
+        let released = |reference: &str| released.get(reference).cloned();
         // The block itself can be one of them.
         let mut clock_inputs = block.clock_inputs.clone();
         for reference in clock_inputs.values_mut() {
