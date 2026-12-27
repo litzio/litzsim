@@ -5520,6 +5520,148 @@ fn without_comparison(mut listed: Value) -> Value {
     listed
 }
 
+#[path = "../src/runs/deletion_identity.rs"]
+mod deletion_identity;
+
+fn mark_interrupted_deletion(trash: &Path, id: &str) {
+    let directory = deletion_identity::open(&trash.join("run")).unwrap();
+    let identity = deletion_identity::identity(&directory).unwrap();
+    std::fs::write(trash.join("litzsim-delete"), format!("{id}\n{identity}")).unwrap();
+}
+
+#[test]
+fn deleting_recovery_keeps_a_different_pinned_run_and_warns() {
+    use std::fs;
+    let folder = TestDirectory::new("deleting-replaced");
+    fs::write(
+        folder.0.join("rc.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let id = "20261211-100001";
+    let trash = folder.0.join("runs").join(format!("{id}.deleting"));
+    let copy = trash.join("run");
+    fs::create_dir_all(&copy).unwrap();
+    mark_interrupted_deletion(&trash, id);
+    fs::rename(&copy, folder.0.join("interrupted")).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let status = json!({ "runId": "20261211-100002", "revision": "r", "state": "completed",
+        "simulatedTime": 1, "stopTime": 1, "solverPid": null })
+    .to_string();
+    fs::write(copy.join("status.json"), &status).unwrap();
+    fs::write(copy.join("pinned"), "").unwrap();
+    fs::write(copy.join("notes.csv"), "keep").unwrap();
+    let output = folder
+        .command()
+        .current_dir(&folder.0)
+        .args(["start", "rc.litzsim"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+    terminal(
+        &folder,
+        started["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
+    assert_eq!(fs::read(copy.join("notes.csv")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read_to_string(copy.join("status.json")).unwrap(),
+        status
+    );
+    assert!(copy.join("pinned").is_file());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("20261211-100001.deleting")
+    );
+}
+
+#[test]
+fn deleting_recovery_only_removes_the_marked_run_even_after_status_is_gone() {
+    use std::fs;
+    let folder = TestDirectory::new("deleting-recovery");
+    let root = folder.0.join("runs");
+    fs::write(
+        folder.0.join("rc.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let leftovers = [
+        "notes",
+        "20261211-100001",
+        "20261211-100002",
+        "20261211-100004",
+    ];
+    for id in leftovers {
+        let dir = root.join(format!("{id}.deleting"));
+        fs::create_dir_all(dir.join("run")).unwrap();
+        fs::write(dir.join("run/sample"), "keep").unwrap();
+    }
+    let id = "20261211-100003";
+    fs::write(root.join("20261211-100002.deleting/litzsim-delete"), id).unwrap();
+    fs::write(
+        root.join("20261211-100004.deleting/litzsim-delete"),
+        "20261211-100004",
+    )
+    .unwrap();
+    // The interrupted deletion has already removed status.json.
+    let owned = root.join(format!("{id}.deleting"));
+    fs::create_dir_all(owned.join("run")).unwrap();
+    mark_interrupted_deletion(&owned, id);
+    fs::write(owned.join("run/result.litzwave"), "partial").unwrap();
+
+    let output = folder
+        .command()
+        .current_dir(&folder.0)
+        .args(["start", "rc.litzsim"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+    terminal(
+        &folder,
+        started["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
+    assert!(!owned.try_exists().unwrap());
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    for id in leftovers {
+        let name = format!("{id}.deleting");
+        assert_eq!(
+            fs::read(root.join(&name).join("run/sample")).unwrap(),
+            b"keep"
+        );
+        assert!(diagnostic.contains(&name), "{diagnostic}");
+    }
+}
+
+#[test]
+fn deleting_a_run_refuses_an_existing_destination_and_allows_a_clean_retry() {
+    use std::fs;
+    let folder = TestDirectory::new("deleting-collision");
+    let id = "20261211-100001";
+    let run = folder.0.join("runs").join(id);
+    let trash = run.with_extension("deleting");
+    fs::create_dir_all(&run).unwrap();
+    let status = json!({ "runId": id, "revision": "r", "state": "completed",
+        "simulatedTime": 1, "stopTime": 1, "solverPid": null })
+    .to_string();
+    fs::write(run.join("status.json"), &status).unwrap();
+    fs::File::create_new(run.join("status.lock")).unwrap();
+    fs::create_dir(&trash).unwrap();
+    fs::write(trash.join("sample"), "keep").unwrap();
+    let delete = ["delete", run.to_str().unwrap()];
+    assert_eq!(folder.run(&delete, false)["error"]["code"], "runInUse");
+    assert_eq!(fs::read(trash.join("sample")).unwrap(), b"keep");
+    assert_eq!(fs::read_to_string(run.join("status.json")).unwrap(), status);
+    fs::remove_file(trash.join("sample")).unwrap();
+    assert_eq!(folder.run(&delete, false)["error"]["code"], "runInUse");
+    fs::remove_dir(&trash).unwrap();
+    assert_eq!(folder.run(&delete, true)["runId"], id);
+    assert!(!run.try_exists().unwrap() && !trash.try_exists().unwrap());
+}
+
 #[test]
 fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circuit() {
     use std::fs;
