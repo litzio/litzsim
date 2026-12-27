@@ -3,6 +3,10 @@
 //! Only acceptance publishes the endpoint after observation.
 use super::*;
 use events::Boundary;
+#[cfg(litzsim_probe)]
+mod reintegration;
+#[cfg(litzsim_probe)]
+pub(super) use reintegration::Prefix;
 
 pub(super) struct Integration<'a> {
     startup: Option<Box<Startup<'a>>>,
@@ -697,6 +701,8 @@ impl<'a> Integration<'a> {
         grid: f64,
         endpoint: Endpoint,
     ) {
+        #[cfg(litzsim_probe)]
+        self.clear_prefix();
         self.junction_search.start_probe = false;
         self.rows.commit(&mut electrical.devices);
         std::mem::swap(&mut electrical.x, &mut self.rows.x);

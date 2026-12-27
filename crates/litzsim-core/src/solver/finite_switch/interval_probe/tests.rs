@@ -11,6 +11,15 @@ pub(super) struct Data {
 }
 
 impl Trace {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            #[cfg(litzsim_probe)]
+            parts: 1,
+            data: Data::default(),
+        }
+    }
+
     // Fixture notation in order.json: initial right mode, then changes in
     // microseconds. Digits are diode indices, b the second diode in an arm,
     // B the boost diode, Q the driven channel, q the passive body.
@@ -209,10 +218,7 @@ fn fine_event_order_and_times() {
             "direct" | "meter" | "r" | "tx" | "asym" => 3.27e-9,
             _ => 3.125e-9,
         };
-        let mut t = Trace {
-            enabled: false,
-            data: Data::default(),
-        };
+        let mut t = Trace::new(false);
         run(&circuit(&name, h), Some(&mut t), f64::INFINITY).unwrap();
         assert_eq!(
             t.data.edges.len(),
@@ -247,10 +253,7 @@ fn local_evidence_at_counterexamples() {
         ("asym", 327e-9, 78.476886),
         ("series", 1e-6, 205.495892),
     ] {
-        let mut t = Trace {
-            enabled: true,
-            data: Data::default(),
-        };
+        let mut t = Trace::new(true);
         let at = us * 1e-6;
         let outcome = run(&circuit(name, h), Some(&mut t), at);
         assert_eq!(outcome.err().unwrap().code, "simulationCanceled", "{name}");
@@ -275,10 +278,7 @@ fn experimental_split_regressions() {
         ("low", 370e-9, 44.676408, false),
         ("high", 730e-9, 35.02294, true),
     ] {
-        let mut t = Trace {
-            enabled: true,
-            data: Data::default(),
-        };
+        let mut t = Trace::new(true);
         let outcome = run(&circuit(name, h), Some(&mut t), f64::INFINITY);
         let at = us * 1e-6;
         let here = t
@@ -312,10 +312,7 @@ fn two_half_steps_use_the_midpoint_history() {
     rc["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0.);
     rc["simulation"] = json!({"integrationMethod":"backwardEuler",
         "timeStep_s":0.001,"stopTime_s":0.001});
-    let mut trace = Trace {
-        enabled: true,
-        data: Data::default(),
-    };
+    let mut trace = Trace::new(true);
     run(&rc, Some(&mut trace), f64::INFINITY).unwrap();
     // h=RC. BE leaves 1/2 of the initial voltage gap in a whole
     // step, (2/3)^2 in two half steps. Neither creates a junction.
@@ -336,14 +333,8 @@ fn probe_preserves_wave_file_and_run_metadata() {
         ))
         .unwrap(),
     ] {
-        let mut baseline = Trace {
-            enabled: false,
-            data: Data::default(),
-        };
-        let mut trace = Trace {
-            enabled: true,
-            data: Data::default(),
-        };
+        let mut baseline = Trace::new(false);
+        let mut trace = Trace::new(true);
         let (off, w, i) = run(&v, Some(&mut baseline), f64::INFINITY).unwrap();
         let (on, w2, i2) = run(&v, Some(&mut trace), f64::INFINITY).unwrap();
         assert_eq!(json!([w, i]), json!([w2, i2]));
@@ -359,5 +350,113 @@ fn probe_preserves_wave_file_and_run_metadata() {
             b
         };
         assert!(bytes(&off) == bytes(&on));
+    }
+}
+
+#[cfg(litzsim_probe)]
+mod replay {
+    use super::*;
+
+    fn trace(parts: u32) -> Trace {
+        Trace {
+            parts,
+            ..Trace::new(true)
+        }
+    }
+
+    fn matches_order(name: &str, h: f64, parts: u32) -> bool {
+        let references: BTreeMap<String, Vec<(f64, String)>> =
+            serde_json::from_str(include_str!("order.json")).unwrap();
+        let mut t = trace(parts);
+        run(&circuit(name, h), Some(&mut t), f64::INFINITY).unwrap();
+        t.data
+            .edges
+            .iter()
+            .map(|(_, mode)| mode)
+            .eq(references[name].iter().map(|(_, mode)| mode))
+    }
+
+    #[test]
+    fn recovered_order_including_two_late_signals() {
+        for h in [250e-9, 730e-9, 910e-9] {
+            assert!(!matches_order("original", h, 1));
+            for parts in [8, 128] {
+                assert!(matches_order("original", h, parts), "{h} / {parts}");
+            }
+        }
+        for parts in [8, 128] {
+            assert!(matches_order("one", 370e-9, parts));
+            assert!(matches_order("early", 100e-9, parts));
+            assert!(matches_order("half", 0.01, parts));
+        }
+    }
+
+    #[test]
+    fn still_wrong_or_stopped() {
+        // A deeper replay can also lose a previously recovered order.
+        assert!(matches_order("original", 800e-9, 8));
+        assert!(!matches_order("original", 800e-9, 128));
+        assert!(!matches_order("original", 970e-9, 8));
+        assert!(matches_order("original", 970e-9, 128));
+        for parts in [8, 128] {
+            assert!(!matches_order("original", 1180e-9, parts));
+            assert!(!matches_order("half", 0.02, parts));
+            for h in [50e-6, 60e-6, 70e-6] {
+                let error = run(
+                    &circuit("original", h),
+                    Some(&mut trace(parts)),
+                    f64::INFINITY,
+                )
+                .err()
+                .unwrap();
+                assert_eq!(error.reason, Some("forwardRootResidual"));
+            }
+        }
+        assert!(!matches_order("late", 730e-9, 128));
+    }
+
+    #[test]
+    fn untouched_reservation_and_stable_control_grid() {
+        let v = circuit("original", 120e-9);
+        let mut base = trace(1);
+        let mut replay = trace(128);
+        let (_, w, i) = run(&v, Some(&mut base), f64::INFINITY).unwrap();
+        let (_, u, j) = run(&v, Some(&mut replay), f64::INFINITY).unwrap();
+        assert_eq!(replay.data.reservation, Some(250e-6));
+        assert_eq!(json!([w, i]), json!([u, j]));
+        assert_eq!(base.data.clock_bits, replay.data.clock_bits);
+        assert_eq!(base.data.edges, replay.data.edges);
+    }
+
+    #[test]
+    fn unrelated_rc_takes_one_euler_step_per_accepted_boundary() {
+        let mut v = circuit("half", 0.01);
+        v["parts"]["V1"] = json!({"type":"dc","parameters":{"voltage_V":5}});
+        v["parts"]["R1"] = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+        v["parts"]["C1"] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"esr_ohm":0,"initialVoltage_V":0},"record":{"voltage":true}});
+        v["nets"]["g"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("V1.n"), json!("C1.n")]);
+        v["nets"]["input"] = json!(["V1.p", "R1.p"]);
+        v["nets"]["output"] = json!(["R1.n", "C1.p"]);
+        let mut replay = trace(128);
+        let (wave, _, _) = run(&v, Some(&mut replay), f64::INFINITY).unwrap();
+        let col = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "C1_V")
+            .unwrap();
+        let mut prior = 0.;
+        let mut vc = 0.;
+        assert_eq!(wave.rows().count(), 7);
+        assert_eq!(replay.data.edges.len(), 3);
+        assert!((5200.0..5300.0).contains(&replay.data.edges[2].0));
+        for row in wave.rows() {
+            let dt = row[0] - prior;
+            vc += (5. - vc) * dt / (0.001 + dt);
+            assert!((row[col] - vc).abs() < 1e-11, "{row:?} vs {vc}");
+            prior = row[0];
+        }
     }
 }

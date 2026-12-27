@@ -305,6 +305,8 @@ impl From<Error> for StageError {
 }
 
 struct Rows {
+    #[cfg(litzsim_probe)]
+    prefix: Option<std::sync::Arc<integration::Prefix>>,
     #[cfg(test)]
     trial_solves: usize,
     a: factor::MatrixBuffer,
@@ -434,6 +436,8 @@ impl Rows {
         Self {
             #[cfg(test)]
             trial_solves: 0,
+            #[cfg(litzsim_probe)]
+            prefix: None,
             a: factor::MatrixBuffer::new(size),
             b: vec![0.; size],
             x: vec![0.; size],
@@ -526,6 +530,10 @@ impl Rows {
         method: IntegrationMethod,
         control: Option<&Control>,
     ) -> Result<(), Error> {
+        #[cfg(litzsim_probe)]
+        if self.prefix.is_some() {
+            return self.solve_prefix(devices, sample.time, method, control);
+        }
         let sample = normalized_sample(sample, self.step);
         let cacheable = sample.h == self.step;
         let h = sample.h;
@@ -1937,6 +1945,13 @@ fn advance<'a>(
             );
         }
         let endpoint = endpoint?;
+        #[cfg(litzsim_probe)]
+        let endpoint = match probe.as_ref().and_then(|p| p.retry.as_ref()) {
+            Some(retry) => {
+                solver.reintegrate(&electrical, &updates, time, &interval, target, retry)?
+            }
+            None => endpoint,
+        };
         if updates.observing {
             solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }

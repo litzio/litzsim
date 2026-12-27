@@ -1,5 +1,5 @@
-//! Side calculations only. No mutable path back to Integration, the clock,
-//! control, or the accepted electrical history. Absent from normal binaries.
+//! Side calculations never mutate accepted state. Only a research build
+//! can request a separate replay before observation and acceptance.
 use super::*;
 use serde::Serialize;
 
@@ -56,7 +56,15 @@ struct Path {
 
 type Point = (f64, f64);
 
+#[cfg(litzsim_probe)]
+pub(super) struct Retry {
+    pub parts: u32,
+    pub junctions: Vec<usize>,
+}
+
 pub(super) struct Probe {
+    #[cfg(litzsim_probe)]
+    pub retry: Option<Retry>,
     rows: Rows,
     extrema: sine::Extrema,
 }
@@ -67,6 +75,8 @@ impl Probe {
             let mut rows = Rows::new(e.x.len(), step, &e.devices);
             rows.gauges.clone_from(&e.gauges);
             Self {
+                #[cfg(litzsim_probe)]
+                retry: None,
                 rows,
                 extrema: sine::Extrema::new(&e.devices, step, true),
             }
@@ -100,6 +110,21 @@ impl Probe {
             control: controls.graph.as_ref(),
         };
         let comparison = self.compare(&input, limit, end.zip(natural)).ok();
+        #[cfg(litzsim_probe)]
+        {
+            self.retry = comparison
+                .as_ref()
+                .filter(|c| c.candidate_conflict && endpoint.is_some() && trace.parts > 1)
+                .map(|c| Retry {
+                    parts: trace.parts,
+                    junctions: c
+                        .paths
+                        .iter()
+                        .flat_map(|p| p.first.iter().copied())
+                        .chain(natural)
+                        .collect(),
+                });
+        }
         trace.record(Record {
             start,
             target,
@@ -131,6 +156,8 @@ impl Probe {
 // The test owns its sink for exactly one advance, including early returns.
 // A research CLI can instead stream records or measure without trace I/O.
 pub(super) struct Trace {
+    #[cfg(litzsim_probe)]
+    parts: u32,
     enabled: bool,
     #[cfg(test)]
     data: tests::Data,
@@ -149,6 +176,11 @@ impl Trace {
         });
         Some(Self {
             enabled: true,
+            parts: match std::env::var("LITZSIM_INTERVAL_PARTS").as_deref() {
+                Ok("8") => 8,
+                Ok("128") => 128,
+                _ => 1,
+            },
             output,
             detail: std::env::var_os("LITZSIM_INTERVAL_DETAIL").is_some(),
         })

@@ -10263,3 +10263,42 @@ fn first_solve_warning_identifies_the_switch_and_comparator() {
         assert!(warning["message"].as_str().unwrap().contains(part));
     }
 }
+
+#[cfg(not(litzsim_probe))]
+#[test]
+fn normal_binary_ignores_interval_replay() {
+    let dir = TestDirectory::new("no-interval-replay");
+    let input = "case.litzsim";
+    std::fs::write(
+        dir.0.join(input),
+        include_bytes!("../../../examples/buck-series-inductors.litzsim"),
+    )
+    .unwrap();
+    let args = ["run", input, "base.litzwave"];
+    let base = dir.run(&args, true);
+    let output = dir
+        .command()
+        .current_dir(&dir.0)
+        .env("LITZSIM_INTERVAL_PROBE", "trace")
+        .env("LITZSIM_INTERVAL_PARTS", "128")
+        .args(["run", input, "probe.litzwave"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let probe: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!dir.0.join("trace").exists());
+    for key in [
+        "rows",
+        "channels",
+        "integrationStep",
+        "warnings",
+        "limits",
+        "recording",
+    ] {
+        assert_eq!(base[key], probe[key], "{key}");
+    }
+    assert!(
+        std::fs::read(dir.0.join(args[2])).unwrap()
+            == std::fs::read(dir.0.join("probe.litzwave")).unwrap()
+    );
+}
