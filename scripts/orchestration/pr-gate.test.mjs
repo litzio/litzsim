@@ -125,12 +125,19 @@ const firstPage = threadPage(Array(100).fill(resolved), true, 'next+/=');
 
 function reviewStatus(...pages) {
   const cursors = [];
+  const queries = [];
   const result = gate.reviewThreadStatus(1, args => {
     cursors.push(args.find(arg => arg.startsWith('after=')));
+    queries.push(args.find(arg => arg.startsWith('query=')));
     const page = pages.shift();
     if (page instanceof Error) throw page;
     return JSON.stringify(page);
   });
+  // The gate catches request errors, so assert outside the stub.
+  for (const query of queries) {
+    assert.match(query, /\bquery\s*\([^)]*\$after\s*:\s*String\b/);
+    assert.match(query, /\breviewThreads\s*\([^)]*\bafter\s*:\s*\$after\b/);
+  }
   return { ...result, cursors };
 }
 
