@@ -205,7 +205,7 @@ fn obc_switching_rows() {
         if case == "hard" {
             near(row[i], peak, 2.);
             near(s.average.unwrap(), -114.0503, 0.01);
-            near(s.rms.unwrap(), 2910.2214, 0.1);
+            near(s.rms.unwrap(), 2910.0971, 0.1);
         } else {
             near(row[i].abs(), peak, 0.1);
             near(
@@ -304,9 +304,9 @@ fn obc_switching_rows() {
 #[test]
 fn boost_extinction_and_output_charge() {
     for (h, delay_ps, nc, ma, amps) in [
-        (40e-9, 0.100002, 452.214, -4.718, 3.82498),
-        (10e-9, 0.025001, 97.134, -4.371, 3.72681),
-        (2.5e-9, 0.006250, 14.963, -2.957, 3.70876),
+        (40e-9, 0.000625014, 0.257354, -0.543517, 3.69205),
+        (10e-9, 0.000625014, 0.257362, -0.543534, 3.698405),
+        (2.5e-9, 0.000625014, 0.257363, -0.543536, 3.704442),
     ] {
         let mut c: Value =
             serde_json::from_str(include_str!("../../../../../../examples/boost-dcm.litzsim"))

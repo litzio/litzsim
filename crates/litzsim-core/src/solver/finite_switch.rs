@@ -1282,7 +1282,12 @@ fn crossing(
     let mut candidates = candidates.iter().copied();
     while let Some((i, hi, after)) = candidates.next() {
         let device = &devices[i];
-        let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
+        let mut width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
+        if device.conducting {
+            // A late turn-off reverses the inductor current. That current
+            // through Roff can falsely turn on the opposite junction.
+            width = width.min(ROOT_TIME_TOLERANCE);
+        }
         let initial = margin_residual(device, left).expect("passive junction");
         let mut lower = (start, initial);
         let mut evaluate = |at: f64| {

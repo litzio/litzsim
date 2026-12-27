@@ -247,9 +247,9 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
             assert_eq!((mode(left), mode(right)), expected, "{hz} at {}", left[0]);
             assert!((left[il] - right[il]).abs() < 1e-9);
             if hz == 6121 && edges == 1 {
-                // Already inside the blocking band. Refining every turn-off
-                // would move this edge and change the held current's sign.
-                assert_eq!(left[0], 7.844782027865555e-5);
+                // Pin the narrow turn-off bracket: a wider one lands late
+                // and flips the sign of the current held while blocked.
+                assert_eq!(left[0], 7.844781979835206e-5);
             }
             // Independent piecewise solutions in the bridge chatter study.
             // Only require the correct quarter cycle at the 1 ms step.

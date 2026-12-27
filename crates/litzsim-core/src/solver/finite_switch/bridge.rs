@@ -249,7 +249,7 @@ mod tests {
         // Compare the same document on this machine: even a last-bit
         // difference in a sine sample changes a stored whole-wave hash.
         // This cannot detect common search changes that affect both runs alike.
-        for (input, rows) in [(resistive, 1061), (shunt, 1023)] {
+        for (input, rows) in [(resistive, 1061), (shunt, 1077)] {
             let wave = run_value(&input);
             SKIP_ONCE.set(true);
             let reference = run_value(&input);
