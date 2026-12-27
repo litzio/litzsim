@@ -27,8 +27,8 @@ pub(super) struct Integration<'a> {
 // The matching solution, history and pending crossings stay in Integration
 // through observation. Acceptance consumes this decision and swaps the buffers.
 pub(super) struct Endpoint {
-    at: f64,
-    boundary: Boundary,
+    pub(super) at: f64,
+    pub(super) boundary: Boundary,
     reuse_trial: bool,
 }
 

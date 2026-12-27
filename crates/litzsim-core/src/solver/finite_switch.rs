@@ -6,6 +6,8 @@ mod events;
 mod forward_root;
 mod initial_loops;
 mod integration;
+#[cfg(any(test, litzsim_probe))]
+mod interval_probe;
 #[cfg(test)]
 mod observation;
 mod recording;
@@ -1612,7 +1614,16 @@ impl<'a> BranchPoint<'a> {
     ) -> Result<Self, Error> {
         let state = initial(document.numeric(), None)?;
         let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
-        let (state, wave) = advance(state, None, Some(tick), None, &mut None, stop)?;
+        let (state, wave) = advance(
+            state,
+            None,
+            Some(tick),
+            None,
+            &mut None,
+            stop,
+            #[cfg(test)]
+            None,
+        )?;
         let before = source_paths(&state.electrical.devices, state.integration.applied_s);
         Ok(Self {
             state: std::sync::Mutex::new(state),
@@ -1635,6 +1646,8 @@ impl<'a> BranchPoint<'a> {
             None,
             limits,
             stop,
+            #[cfg(test)]
+            None,
         )?);
         for warning in self.before.iter().rev() {
             if !warnings.contains(warning) {
@@ -1691,7 +1704,17 @@ pub(super) fn simulate<'a>(
     {
         c.watch_command(reader, tone.block_id);
     }
-    advance(state, None, None, command, limits, should_stop).map(finish)
+    advance(
+        state,
+        None,
+        None,
+        command,
+        limits,
+        should_stop,
+        #[cfg(test)]
+        None,
+    )
+    .map(finish)
 }
 
 // Events uses a u64 tick, but converts it to f64 before multiplying.
@@ -1804,6 +1827,7 @@ fn advance<'a>(
     command: Option<&mut CommandTrace<'_>>,
     report: &mut Option<LimitReport>,
     mut should_stop: impl FnMut(f64) -> bool,
+    #[cfg(test)] mut trace: Option<&mut interval_probe::Trace>,
 ) -> Result<(State<'a>, Waveform), Error> {
     let (prefix, mut changes) = resume.unzip();
     let mut recorder = Recorder::new(&mut state, prefix)?;
@@ -1822,6 +1846,12 @@ fn advance<'a>(
     let step = integration.applied_s;
     let settings = &document.circuit().simulation;
     let mut updates = ControlRun::new(controls, command, &electrical.devices, document, step);
+    #[cfg(all(litzsim_probe, not(test)))]
+    let mut output = interval_probe::Trace::open();
+    #[cfg(all(litzsim_probe, not(test)))]
+    let mut trace = output.as_mut();
+    #[cfg(any(test, litzsim_probe))]
+    let mut probe = interval_probe::Probe::new(&electrical, step, trace.as_deref());
     let mut solver = Integration::new(
         &mut electrical,
         &mut updates,
@@ -1864,6 +1894,10 @@ fn advance<'a>(
             changes.take(),
         )?;
         #[cfg(test)]
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.boundary(&events, &electrical, updates.state.control_time, switched);
+        }
+        #[cfg(test)]
         observation::after(
             &events,
             before,
@@ -1887,7 +1921,22 @@ fn advance<'a>(
             updates.start_interval(&electrical, switched)?;
         }
         let target = solver.prepare_interval(&mut electrical, time, &interval)?;
-        let endpoint = solver.trial(&electrical, &updates, time, &interval, target)?;
+        let endpoint = solver.trial(&electrical, &updates, time, &interval, target);
+        #[cfg(any(test, litzsim_probe))]
+        if let (Some(probe), Some(trace)) = (&mut probe, trace.as_deref_mut()) {
+            probe.inspect(
+                trace,
+                &electrical,
+                &updates.state,
+                time,
+                &interval,
+                target,
+                settings.stop_time_s,
+                settings.integration_method,
+                endpoint.as_ref().ok(),
+            );
+        }
+        let endpoint = endpoint?;
         if updates.observing {
             solver.observe_interval(&electrical, &mut updates, time, &endpoint, &mut recorder)?;
         }
