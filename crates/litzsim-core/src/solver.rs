@@ -92,11 +92,46 @@ pub struct IntegrationStep {
 }
 
 impl IntegrationStep {
+    fn checked_limit(
+        requested_s: f64,
+        limit: Option<(&str, f64, f64)>,
+    ) -> Result<Option<(&str, u64, f64)>, Error> {
+        let Some((id, upper, frequency)) = limit else {
+            return Ok(None);
+        };
+        if !upper.is_finite() {
+            let mut error = Error::invalid(
+                "timeStep_s",
+                format!("Cannot represent the carrier step limit for {id} at {frequency:e} Hz."),
+            );
+            error.path = Some("/simulation/timeStep_s".into());
+            return Err(error);
+        }
+        if requested_s <= upper || same_clock_time(requested_s, upper) {
+            return Ok(None);
+        }
+        let divisions = (requested_s / upper).ceil();
+        let applied_s = requested_s / divisions;
+        // u64::MAX rounds up to 2^64 in f64, so the upper bound is exclusive.
+        if (1.0..u64::MAX as f64).contains(&divisions)
+            && applied_s > 0.0
+            && (applied_s <= upper || same_clock_time(applied_s, upper))
+        {
+            return Ok(Some((id, divisions as u64, frequency)));
+        }
+        let mut error = Error::invalid(
+            "timeStep_s",
+            format!(
+                "Cannot subdivide {requested_s:e} s to meet the {upper:e} s carrier limit for {id}. Reduce the requested time step."
+            ),
+        );
+        error.path = Some("/simulation/timeStep_s".into());
+        Err(error)
+    }
+
     fn from_control(requested_s: f64, control: Option<&Control<'_>>) -> (Self, u64) {
-        let limit = control
-            .and_then(Control::step_limit)
-            .filter(|&(_, upper, _)| requested_s > upper && !same_clock_time(requested_s, upper));
-        let divisions = limit.map_or(1, |(_, upper, _)| (requested_s / upper).ceil() as u64);
+        let limit = control.and_then(Control::step_limit);
+        let divisions = limit.map_or(1, |(_, divisions, _)| divisions);
         (
             Self {
                 requested_s,

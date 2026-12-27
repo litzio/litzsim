@@ -1219,7 +1219,7 @@ pub(super) struct Control<'a> {
     observer_comparators: bool,
     right_probe_outputs: Vec<usize>,
     initial_probe_scale: f64,
-    step_limit: Option<(&'a str, f64, f64)>,
+    step_limit: Option<(&'a str, u64, f64)>,
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
     captures: Vec<(usize, f64)>,
@@ -1924,7 +1924,13 @@ impl<'a> Control<'a> {
             }
             match block.equation {
                 Equation::Carrier { frequency, .. } => {
-                    let bound = (1.0 / frequency) / 10.0;
+                    let period = 1.0 / frequency;
+                    let bound = if period.is_finite() {
+                        period / 10.0
+                    } else {
+                        // A tenth of a period can still fit when the full period overflows.
+                        0.1 / frequency
+                    };
                     if gate_inputs[index] && step_limit.is_none_or(|(_, limit, _)| bound < limit) {
                         step_limit = Some((block.id, bound, frequency));
                     }
@@ -2159,6 +2165,7 @@ impl<'a> Control<'a> {
                         && !matches!(blocks[i].equation, Equation::Constant(_)))
             })
             .collect();
+        let requested_s = circuit.simulation.time_step()?;
         let mut control = Self {
             interval_corners: discontinuous_sources
                 .iter()
@@ -2199,11 +2206,8 @@ impl<'a> Control<'a> {
             comparator_event_paths,
             scratch: Scratch::default(),
             right_probe_outputs,
-            initial_probe_scale: circuit
-                .simulation
-                .time_step()?
-                .min(circuit.simulation.stop_time_s),
-            step_limit,
+            initial_probe_scale: requested_s.min(circuit.simulation.stop_time_s),
+            step_limit: super::IntegrationStep::checked_limit(requested_s, step_limit)?,
             late_affected,
             captures: Vec::with_capacity(samplers.len()),
             samplers,
@@ -2390,7 +2394,7 @@ impl<'a> Control<'a> {
         corners.fold(self.next_ticks[usize::from(physical)], f64::min)
     }
 
-    pub(super) fn step_limit(&self) -> Option<(&str, f64, f64)> {
+    pub(super) fn step_limit(&self) -> Option<(&str, u64, f64)> {
         self.step_limit
     }
 
