@@ -2,6 +2,8 @@
 
 해석기·소자 모델을 바꿀 때는 기본 커널(유한 저항 f64)을 사용한다. 비교한 기준 SHA와 미검증 범위는 PR 본문에 남긴다.
 
+시각이 전진하는지, 수치가 상한을 넘지 않는지는 변환 전 범위와 실제 적용값을 모두 확인해 판단한다.
+
 ## 예제 관측량
 
 저장소 루트에서 실행한다.
@@ -14,7 +16,7 @@ cargo test -p litzsim-core-tests --release --test suite finite_switch::default_k
 
 시험은 `examples/`와 `tests/fixtures/solver/` 아래 모든 `.litzsim` 파일에서 마지막 행이 요청 종료 시각에 도달했는지 확인한다. 채널별 전체 구간의 시간 가중 평균·RMS·최솟값·최댓값을 기준값과 비교한다. 기준 채널의 최대 절댓값과 RMS 중 큰 값의 10⁻⁶배와 절대 허용오차 10⁻⁹ 중 큰 쪽을 적용한다. 행 수는 빌드에 따라 달라질 수 있다. [#532](https://github.com/litzio/litzsim/issues/532)
 
-기준값을 의도적으로 갱신할 때는 `LITZSIM_UPDATE_EXAMPLE_OBSERVABLES`를 `1`로 설정한 뒤 같은 Release 시험을 실행하고 환경 변수를 해제한다. [기준값 파일](../../../crates/litzsim-core/tests/example_observables/baseline.json)이 바뀌면 예제·채널·변화의 크기와 이유를 PR 본문에 적는다.
+기준값을 의도적으로 갱신할 때는 `LITZSIM_UPDATE_EXAMPLE_OBSERVABLES`를 `1`로 설정한 뒤 같은 Release 시험을 실행하고 환경 변수를 해제한다. [기준값 파일](../../../crates/litzsim-core/tests/example_observables/baseline.json)이 바뀌면 PR 본문에 예제·채널별 변화의 크기와 이전 허용 한도 초과량, 변경 이유를 적고 독립 자료로 확인한 범위를 구분한다.
 
 ## 기록한 PSIM 결과와 자동 대조
 
@@ -29,7 +31,7 @@ cargo test -p litzsim-core-tests --release --test suite psim_reference::
 
 ## 결과와 PSIM 대조
 
-결과가 바뀌면 대표 회로에서 같은 회로·제어·초기조건과 해석 설정으로 수정 전후를 실행한다. 같은 채널과 구간의 평균·RMS·피크·리플을 비교한다. 리플은 최댓값과 최솟값의 차이다. [CLI 실행·측정 안내](../../guide/cli.md)
+결과가 바뀌면 대표 회로에서 같은 회로·제어·초기조건과 해석 설정으로 수정 전후를 실행한다. 비교 전에는 허용한 변경을 제외하고 이 조건과 실제 적용 해석 간격, 필수 키·행·열의 집합이 일치하는지 확인한다. 같은 채널과 구간의 평균·RMS·피크·리플을 비교한다. 리플은 최댓값과 최솟값의 차이다. [CLI 실행·측정 안내](../../guide/cli.md)
 
 기존 PSIM 대조에 영향이 있으면 같은 조건에서 다시 대조한다. PSIM 2026.1 사용자가 받아들일 결과인지 완주, 눈에 보이는 수치 진동, 평균·RMS·피크 차이 1% 이내, 리플 차이 5% 이내로 점검한다. 차이가 나면 물리 기준으로 판단하고 근거를 검증 기록에 남긴다. PLECS는 보조 자료로 둔다. [제품 정확도 기준](../../purpose.md#정확도와-속도) · [CLLC 개루프·전류 폐루프](../../spikes/2026-12-08-psim-cllc-reference.md) · [CLLC EDF](../../spikes/2026-12-08-psim-cllc-edf.md) · [PSIM 대조 도구](../../../tools/verify/psim/)
 
