@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod batch;
 mod compute;
+mod deletion_identity;
 mod history;
 pub mod sweeps;
 
@@ -947,6 +948,12 @@ fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Orde
 /// Moves the run out of the listing, then deletes it. On Windows the rename
 /// fails while any file in the folder is open, so nothing is deleted then.
 fn remove_run(root: &Path, id: &str) -> io::Result<()> {
+    let source = root.join(id);
+    let identity = {
+        let directory = deletion_identity::open(&source)?;
+        check_deletion_status(&source, id, false)?;
+        deletion_identity::identity(&directory)?
+    };
     let trash = root.join(format!("{id}{DELETING}"));
     // Reserve an empty destination exclusively, even on systems where rename
     // can replace an existing directory. Never adopt a previous destination.
@@ -955,9 +962,9 @@ fn remove_run(root: &Path, id: &str) -> io::Result<()> {
     let mut file = File::create_new(&marker).inspect_err(|_| {
         let _ = fs::remove_dir(&trash);
     })?;
-    let written = file.write_all(id.as_bytes());
+    let written = file.write_all(format!("{id}\n{identity}").as_bytes());
     drop(file);
-    if let Err(err) = written.and_then(|()| fs::rename(root.join(id), trash.join(DELETE_PAYLOAD))) {
+    if let Err(err) = written.and_then(|()| fs::rename(source, trash.join(DELETE_PAYLOAD))) {
         let _ = fs::remove_file(marker);
         let _ = fs::remove_dir(&trash);
         return Err(err);
@@ -976,26 +983,110 @@ fn finish_deletion(trash: &Path, id: &str) {
     }
 }
 
-/// Keep the marker outside the recursive removal, so even losing status.json
-/// during an interrupted deletion leaves proof of which run was moved here.
+fn check_deletion_status(path: &Path, id: &str, resuming: bool) -> io::Result<()> {
+    let file = path.join(STATUS);
+    match file.symlink_metadata() {
+        Err(err) if resuming && err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+        Ok(meta) if meta.is_file() && read_json::<Status>(&file)?.run_id == id => Ok(()),
+        Ok(_) => Err(io::Error::other("unexpected run status during deletion")),
+    }
+}
+
+/// The marker is outside the payload so it survives a partial deletion.
 fn remove_marked_run(trash: &Path, id: &str) -> io::Result<()> {
-    if !valid_run_id(id) || !trash.symlink_metadata()?.is_dir() {
+    if !valid_run_id(id) {
         return Err(io::Error::other("unexpected deletion directory"));
     }
-    let marker = trash.join(DELETE_MARKER);
+    let parent = deletion_identity::open(trash)?;
+    let base = deletion_path(trash, &parent);
+    let marker = base.join(DELETE_MARKER);
     let meta = marker.symlink_metadata()?;
-    if !meta.is_file() || meta.len() != id.len() as u64 || fs::read(&marker)? != id.as_bytes() {
+    // A newline, up to 16 volume digits, a dash and up to 32 file ID digits.
+    if !meta.is_file() || meta.len() > id.len() as u64 + 50 {
         return Err(io::Error::other("unconfirmed LitzSim deletion"));
     }
-    let payload = trash.join(DELETE_PAYLOAD);
-    match payload.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(payload)?,
-        Ok(_) => return Err(io::Error::other("unexpected deletion target")),
+    let record = fs::read_to_string(&marker)?;
+    let expected = record
+        .strip_prefix(id)
+        .and_then(|s| s.strip_prefix('\n'))
+        .filter(|s| {
+            s.split_once('-').is_some_and(|(volume, file)| {
+                u64::from_str_radix(volume, 16).is_ok() && u128::from_str_radix(file, 16).is_ok()
+            })
+        })
+        .ok_or_else(|| io::Error::other("missing deletion identity"))?;
+    #[cfg(test)]
+    if let Some(after_check) = ON_DELETE_CHECK.take() {
+        after_check();
+    }
+    let payload = base.join(DELETE_PAYLOAD);
+    match deletion_identity::open(&payload) {
+        Ok(directory) => {
+            if deletion_identity::identity(&directory)? != expected {
+                return Err(io::Error::other("deletion directory was replaced"));
+            }
+            let path = deletion_path(&payload, &directory);
+            check_deletion_status(&path, id, true)?;
+            // Never reopen the checked directory for recursive removal.
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(entry.path())?;
+                } else {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+            remove_empty_directory(&payload, directory)?;
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => (),
         Err(err) => return Err(err),
     }
     fs::remove_file(marker)?;
-    fs::remove_dir(trash)
+    remove_empty_directory(trash, parent)
+}
+
+// Windows denies a rename through the open handle.
+#[cfg(windows)]
+fn deletion_path(path: &Path, _directory: &File) -> PathBuf {
+    path.to_owned()
+}
+
+// On Unix use the descriptor for child lookups even if the name is reused.
+#[cfg(unix)]
+fn deletion_path(_path: &Path, directory: &File) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    let root = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    Path::new(root).join(directory.as_raw_fd().to_string())
+}
+
+#[cfg(windows)]
+fn remove_empty_directory(_path: &Path, directory: File) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(handle: RawHandle, class: u32, info: &u8, size: u32) -> i32;
+    }
+    // FileDispositionInfo (4) marks only this empty directory for deletion
+    // on close, without releasing the rename guard and reopening by name.
+    if unsafe { SetFileInformationByHandle(directory.as_raw_handle(), 4, &1, 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_empty_directory(path: &Path, directory: File) -> io::Result<()> {
+    if deletion_identity::identity(&directory)?
+        != deletion_identity::identity(&deletion_identity::open(path)?)?
+    {
+        return Err(io::Error::other("deletion directory was replaced"));
+    }
+    fs::remove_dir(path)
 }
 
 /// The `runs` folder and ID of a run folder; locks it against automatic pruning.
@@ -1202,6 +1293,7 @@ fn supervisor_alive(pid: u32) -> io::Result<bool> {
 
 #[cfg(test)]
 thread_local! {
+    static ON_DELETE_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static ON_ADMISSION_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static ON_STATUS_WAIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static ON_STATUS_RETRY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -2281,6 +2373,62 @@ mod save_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_checks_the_actual_directory_and_remaining_status_after_the_marker() {
+        let root =
+            std::env::temp_dir().join(format!("litzsim-delete-check-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let id = "20261211-100003";
+        let trash = root.join(format!("{id}{DELETING}"));
+        let run = trash.join(DELETE_PAYLOAD);
+        let status = |id: &str| {
+            json!({
+                "runId": id, "revision": "r", "state": "completed",
+                "simulatedTime": 1, "stopTime": 1, "solverPid": null,
+            })
+            .to_string()
+        };
+        fs::create_dir(root.join(id)).unwrap();
+        fs::write(root.join(id).join(STATUS), status(id)).unwrap();
+        let swap = run.clone();
+        let original = root.join("original");
+        let saved = original.clone();
+        // Replace the payload after the marker has been checked, even keeping the same ID.
+        let copy = status(id);
+        ON_DELETE_CHECK.set(Some(Box::new(move || {
+            fs::rename(&swap, saved).unwrap();
+            fs::create_dir(&swap).unwrap();
+            fs::write(swap.join(STATUS), copy).unwrap();
+            fs::write(swap.join("notes.csv"), "keep").unwrap();
+        })));
+        remove_run(&root, id).unwrap();
+        assert!(ON_DELETE_CHECK.take().is_none());
+        assert_eq!(fs::read(run.join("notes.csv")).unwrap(), b"keep");
+        fs::remove_file(run.join(STATUS)).unwrap();
+        assert!(remove_marked_run(&trash, id).is_err());
+        assert_eq!(fs::read(run.join("notes.csv")).unwrap(), b"keep");
+        fs::rename(&run, root.join("copy")).unwrap();
+        fs::rename(original, &run).unwrap();
+        fs::write(run.join(RESULT), "partial").unwrap();
+        #[cfg(windows)]
+        {
+            let guard = deletion_identity::open(&run).unwrap();
+            assert!(fs::rename(&run, root.join("swapped")).is_err());
+            drop(guard);
+        }
+        for invalid in [status("20261211-100004"), "{".into()] {
+            fs::write(run.join(STATUS), &invalid).unwrap();
+            assert!(remove_marked_run(&trash, id).is_err());
+            assert_eq!(fs::read_to_string(run.join(STATUS)).unwrap(), invalid);
+            assert_eq!(fs::read(run.join(RESULT)).unwrap(), b"partial");
+        }
+        // A genuine partial deletion can resume even if status.json was removed first.
+        fs::remove_file(run.join(STATUS)).unwrap();
+        remove_marked_run(&trash, id).unwrap();
+        assert!(!trash.try_exists().unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn retention_trims_bytes_at_admission_and_again_after_publishing_the_result() {
