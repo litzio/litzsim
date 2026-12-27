@@ -269,11 +269,11 @@ fn experimental_split_regressions() {
     // modes seen with BOTH 5 and 2.5 ns caps. No such caps are applied here.
     // Extra D1 before D1+D4 (us), in order below:
     // 329.304554 / 329.304669, 44.676196 / 44.676303, 35.022818 / 35.022879.
-    for (name, h, us) in [
-        ("original", 120e-9, 250.),
-        ("original", 1420e-9, 329.304783),
-        ("low", 370e-9, 44.676408),
-        ("high", 730e-9, 35.02294),
+    for (name, h, us, allow_early_residual) in [
+        ("original", 120e-9, 250., false),
+        ("original", 1420e-9, 329.304783, true),
+        ("low", 370e-9, 44.676408, false),
+        ("high", 730e-9, 35.02294, true),
     ] {
         let mut t = Trace {
             enabled: true,
@@ -292,10 +292,15 @@ fn experimental_split_regressions() {
         }
         match here {
             Some(&(_, _, flag)) => assert!(!flag, "{name}: previously missed, review new evidence"),
-            None => assert!(
-                outcome.is_err() && t.data.inspected.last().unwrap().1 < at,
-                "{name}"
-            ),
+            None if allow_early_residual => {
+                let error = outcome
+                    .err()
+                    .expect("missing interval without a solver error");
+                assert_eq!(error.code, "simulationFailed", "{name}");
+                assert_eq!(error.reason, Some("forwardRootResidual"), "{name}");
+                assert!(t.data.inspected.last().unwrap().1 < at, "{name}");
+            }
+            None => panic!("{name} h={h}: did not reach {us} us"),
         }
     }
 }
