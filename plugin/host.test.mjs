@@ -861,6 +861,14 @@ test("step tab uses block defaults and explains exclusions and preview failures 
   await assert.rejects(preview("grid"), e => e.reason === "pwmGrid" && stepMessage(e).includes("해석 간격"));
 });
 
+test("step comparison explains how to keep the time step fixed when tuning gain", () => {
+  const error = { code: "invalidCircuit", reason: "comparisonTimeStep", targetId: "timeStep_s", message: "changed" };
+  const message = "이득과 해석 간격에 같은 변수를 사용해 두 값이 함께 바뀝니다. 비교하려면 해석 간격을 고정하세요.";
+  assert.equal(stepMessage(error), message);
+  assert.equal(stepMessage(error, true), "timeStep_s · " + message);
+  assert.equal(stepMessage({ ...error, reason: "unknown" }), error.message);
+});
+
 test("step trace retains pre-edge midpoints and both extrema in a single column", () => {
   const row = { preAverages: [1, 2], averages: [3, 8, 4, -1, 5] };
   const points = stepTrace(row, 1, -1, 5, 1);

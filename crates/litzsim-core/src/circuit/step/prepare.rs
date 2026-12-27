@@ -4,6 +4,7 @@ use super::{
 };
 use crate::circuit::PartKind;
 use crate::circuit::{Circuit, Document, Error, Operation, Part, apply_in, variables};
+use crate::solver::{integration_step, same_clock_time, validate_step_copy};
 use crate::waves::StepWindow;
 use serde_json::json;
 
@@ -251,6 +252,15 @@ fn check_comparison(
             }
         }
     }
+    let before = integration_step(old.numeric())?.applied_s;
+    let after = integration_step(new.numeric())?.applied_s;
+    if !same_clock_time(before, after) {
+        return Err(refusal(
+            "timeStep_s",
+            "comparisonTimeStep",
+            format!("Comparison changes the applied time step from {before} s to {after} s"),
+        ));
+    }
     if a.parts[&block.id].kind() == PartKind::Gain {
         let updated = super::candidates_for(&super::Network::new(new)?, None)?;
         if !updated.loops.iter().any(|l| {
@@ -322,7 +332,7 @@ fn copy(
     doc.refresh_projection()?;
     doc.numeric().0.validate()?;
     let flat = doc.flatten()?;
-    crate::solver::validate_step_copy(flat.numeric())?;
+    validate_step_copy(flat.numeric())?;
     Ok(doc)
 }
 

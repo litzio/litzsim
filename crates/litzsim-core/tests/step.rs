@@ -265,6 +265,134 @@ fn conversion_follows_sum_signs_and_sensor_gain_and_preserves_unselected_uses() 
 }
 
 #[test]
+fn comparison_requires_the_same_applied_step_but_replaces_recording_settings() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["variables"]["k"] = json!(1);
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*0.025");
+    v["simulation"]["timeStep_s"] = json!("1u");
+    let ops = [Operation::SetVariable {
+        name: "k".into(),
+        value: json!(2),
+    }];
+    let edit = || Comparison {
+        block: "PI",
+        definition: None,
+        ops: &ops,
+    };
+    let req = request(Kind::Resistance);
+    let compare = |doc: &Document| prepare(doc, &req, Some(edit()));
+    let plan = compare(&read(&v)).unwrap();
+    let changed = plan.comparison.unwrap().flat_json().unwrap();
+    assert_eq!(changed["parts"]["PI"]["parameters"]["kp"], 0.05);
+
+    v["simulation"]["outputStep_s"] = json!("k*2u");
+    let plan = compare(&read(&v)).unwrap();
+    for copy in [plan.original, plan.comparison.unwrap()] {
+        let settings = &json!(copy)["simulation"];
+        assert_eq!(settings["stopTime_s"], plan.window.end_s);
+        assert!(settings.get("outputStep_s").is_none());
+    }
+
+    v["simulation"]["timeStep_s"] = json!("k*1u");
+    let doc = read(&v);
+    let err = compare(&doc).unwrap_err();
+    assert_eq!(err.code, "invalidCircuit");
+    assert_eq!(err.reason, Some("comparisonTimeStep"));
+    assert_eq!(err.target_id.as_deref(), Some("timeStep_s"));
+    let preview = draft(&doc, &candidates(&doc).unwrap().loops[0], edit()).unwrap_err();
+    assert_eq!(preview.reason, err.reason);
+    assert_eq!(preview.target_id, err.target_id);
+}
+
+#[test]
+fn comparison_allows_different_requests_with_the_same_applied_step() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-analog-pi.litzsim")).unwrap();
+    v["variables"] = json!({"k":1});
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*0.02");
+    v["simulation"]["timeStep_s"] = json!("k*1u");
+    let doc = read(&v);
+    let changed = draft(
+        &doc,
+        &candidates(&doc).unwrap().loops[0],
+        Comparison {
+            block: "PI",
+            definition: None,
+            ops: &[Operation::SetVariable {
+                name: "k".into(),
+                value: json!(2),
+            }],
+        },
+    )
+    .unwrap();
+    let before = solver::integration_step(&doc).unwrap();
+    let after = solver::integration_step(&changed).unwrap();
+    assert_ne!(before.requested_s, after.requested_s);
+    assert_eq!(before.applied_s, after.applied_s);
+}
+
+#[test]
+fn comparison_accepts_roundoff_from_subdivision_and_expression_evaluation() {
+    let analog = include_str!("../../../examples/buck-analog-pi.litzsim");
+    for (source, kp, interval) in [
+        (analog, "k*0.01", "k/1200000"),
+        (BUCK, "k*0.0125", "k/1200000/k"),
+    ] {
+        let mut v: Value = serde_json::from_str(source).unwrap();
+        v["variables"]["k"] = json!(2);
+        v["parts"]["PI"]["parameters"]["kp"] = json!(kp);
+        v["simulation"]["timeStep_s"] = json!(interval);
+        let doc = read(&v);
+        let ops = [Operation::SetVariable {
+            name: "k".into(),
+            value: json!(3),
+        }];
+        let edit = || Comparison {
+            block: "PI",
+            definition: None,
+            ops: &ops,
+        };
+        let preview = draft(&doc, &candidates(&doc).unwrap().loops[0], edit()).unwrap();
+        let before = solver::integration_step(&doc).unwrap();
+        let after = solver::integration_step(&preview).unwrap();
+        assert_eq!(before.applied_s.next_up(), after.applied_s);
+        let plan = prepare(&doc, &request(Kind::Resistance), Some(edit())).unwrap();
+        assert!(plan.comparison.is_some());
+    }
+}
+
+#[test]
+fn comparison_rejects_the_first_step_outside_clock_roundoff() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let step = 1e-6_f64;
+    v["variables"]["k"] = json!(step);
+    v["parts"]["PI"]["parameters"]["kp"] = json!("k*25000");
+    v["simulation"]["timeStep_s"] = json!("k");
+    let doc = read(&v);
+    let choices = candidates(&doc).unwrap();
+    let compare = |value: f64| {
+        draft(
+            &doc,
+            &choices.loops[0],
+            Comparison {
+                block: "PI",
+                definition: None,
+                ops: &[Operation::SetVariable {
+                    name: "k".into(),
+                    value: json!(value),
+                }],
+            },
+        )
+    };
+    // At 1 µs the same_clock_time relative bound falls between 8 and 9 ULPs.
+    let inside = f64::from_bits(step.to_bits() + 8);
+    compare(inside).unwrap();
+    let error = compare(inside.next_up()).unwrap_err();
+    assert_eq!(error.reason, Some("comparisonTimeStep"));
+    assert_eq!(error.target_id.as_deref(), Some("timeStep_s"));
+}
+
+#[test]
 fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
     let source =
         Document::from_bytes(include_bytes!("subcircuits/digital-pwm-regulator.litzsim")).unwrap();

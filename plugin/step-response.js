@@ -52,6 +52,7 @@ const stepReasons = {
   compensatorValue: "편집할 수 없는 값입니다. 보상기 줄에서 조정할 값을 다시 선택하세요.",
   comparisonPart: "다른 소자 값도 바뀝니다. 보상기 전용 변수를 사용하세요.",
   comparisonState: "계산 시계, 제한값 또는 초기값이 달라집니다. 보상기 계수만 바꾸세요.",
+  comparisonTimeStep: "이득과 해석 간격에 같은 변수를 사용해 두 값이 함께 바뀝니다. 비교하려면 해석 간격을 고정하세요.",
   comparisonTarget: "보상기 조정으로 출력 목표가 달라집니다. 지령과 피드백의 이득을 유지하세요.",
   rampTime: "기동 램프가 끝나기 전입니다. 시작 시각을 램프가 끝난 뒤로 옮기세요.",
 };
