@@ -10,11 +10,10 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PAGES, attributes, links as pageLinks, repositoryLink } from "./links.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SITE = path.join(ROOT, "site");
-const REPO = "https://github.com/litzio/litzsim";
-const PAGES = ["index.html", "en/index.html"];
 const problems = [];
 const fail = (where, message) => problems.push(`${where}: ${message}`);
 const read = file => readFileSync(file, "utf8");
@@ -29,8 +28,6 @@ const slug = heading => heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/
 const headings = file => read(file).split("\n").filter(line => /^#{1,6}\s/.test(line))
   .map(line => slug(line.replace(/^#+\s+/, "").replace(/`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")));
 
-const attributes = (html, tag) => [...html.matchAll(new RegExp(`<${tag}\\b([^>]*)>`, "g"))].map(match =>
-  Object.fromEntries([...match[1].matchAll(/([\w:-]+)(?:="([^"]*)")?/g)].map(([, name, value = ""]) => [name, value])));
 const visibleText = html => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1>/g, "")
   .replace(/<[^>]*\b(?:alt|aria-label|content)="([^"]*)"[^>]*>/g, " $1 ").replace(/<[^>]+>/g, " ");
 
@@ -62,18 +59,18 @@ for (const page of PAGES) {
 
   // Links: in-page anchors, relative files, this repository, and other sites.
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
-  const links = attributes(html, "a").map(tag => tag.href).filter(Boolean);
+  const links = pageLinks(html);
   for (const href of links) {
     if (href.startsWith("#")) { if (!ids.has(href.slice(1))) fail(page, `${href} has no target on the page`); }
     else if (!/^https?:/.test(href)) local(href.endsWith("/") ? `${href}index.html` : href);
-    else if (href.startsWith(REPO)) {
-      const [address, anchor] = decodeURIComponent(href.slice(REPO.length)).split("#");
-      const blob = address.match(/^\/(?:blob|tree)\/main\/(.+)$/);
-      const target = blob ? path.join(ROOT, blob[1]) : address === "" ? path.join(ROOT, "README.md") : null;
-      if (!target) external.add(href);
-      else if (!existsSync(target)) fail(page, `${href}: no such file in this repository`);
+    else {
+      const link = repositoryLink(href);
+      if (!link) { external.add(href); continue; }
+      const { file, anchor } = link;
+      const target = path.join(ROOT, file);
+      if (!existsSync(target)) fail(page, `${href}: no such file in this repository`);
       else if (anchor && !headings(target).includes(anchor)) fail(page, `${href}: no heading "${anchor}" in ${relative(target)}`);
-    } else external.add(href);
+    }
   }
 
   if (/\b(?:src|href)="https?:\/\/[^"]*\.(?:js|css|woff2?|png|jpe?g|webp|avif|svg)"/i.test(html.replace(/<meta[^>]*>/g, "")))

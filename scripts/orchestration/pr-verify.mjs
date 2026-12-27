@@ -2,30 +2,54 @@
 // Build and test on this PC what main would become if a LitzSim PR were merged now.
 // The merge queue does this for every merge; run this by hand to check a risky PR or to reproduce a conflict.
 // Creates a temporary detached worktree at the PR head, merges the current origin/main into it
-// without committing, verifies the result, then removes the worktree. A docs-only diff skips builds
-// and tests. Other changes use cargo and any plugin tests, CMake/CTest, or record no build target.
+// without committing, verifies the result, then removes the worktree. Documentation can require
+// workspace tests, the plugin with its CLI, landing page checks, or no checks at all.
 // On success the last line summarizes the result:
 //   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 린트 통과, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PAGES, links, repositoryLink } from '../../tools/site/links.mjs';
 
 const REPO = 'litzio/litzsim';
 const BASE = 'main';
 const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
 
-// Local verification and CI both use this list, including for deleted paths.
-const buildInputs = new Set([
-  'docs/design-rules.md', // Embedded in layout --help.
-  'CHANGELOG.md', // xtask checks the current version's release notes.
-]);
+const root = path.resolve(import.meta.dirname, '../..');
 
-export function isDocsOnly(paths) {
-  return paths.every(file => !buildInputs.has(file) && (file.startsWith('docs/') || file.endsWith('.md')));
+// A documentation-only diff skips full workspace verification. Links can still require checks.
+export function isDocsOnly(paths, dir = root) {
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'plugin/litzio-plugin.json'), 'utf8'));
+  const workspaceInputs = new Set([
+    'docs/design-rules.md', // layout --help
+    'CHANGELOG.md', // xtask release notes
+    ...manifest.skills.map(skill => `plugin/${skill.directory}/SKILL.md`),
+  ]);
+  return paths.every(file => !workspaceInputs.has(file) && (file.startsWith('docs/') || file.endsWith('.md')));
+}
+
+// Resolve references in the tree being checked, not the checkout that launched pr-verify.
+export function checksFor(paths, dir = root) {
+  const workspace = !isDocsOnly(paths, dir);
+  const { PART_HELP } = createRequire(import.meta.url)(path.join(dir, 'plugin/part-help.js'));
+  const guides = new Set(Object.values(PART_HELP).filter(help => help.guide).map(help => help.guide.split('#')[0]));
+  const siteInputs = new Set(['.github/workflows/ci.yml']);
+  for (const page of PAGES) {
+    for (const href of links(readFileSync(path.join(dir, 'site', page), 'utf8'))) {
+      const link = repositoryLink(href);
+      if (link) siteInputs.add(path.posix.normalize(link.file));
+    }
+  }
+  return {
+    workspace,
+    plugin: workspace || paths.some(file => guides.has(file)),
+    site: paths.some(file => siteInputs.has(file) || file.startsWith('site/') || file.startsWith('tools/site/')),
+  };
 }
 
 export function ctestSummary(output) {
@@ -92,6 +116,19 @@ export function verifyRust(dir, runStep = step) {
   return { compile, test };
 }
 
+export function verifyChanges(dir, changedPaths, runStep = step) {
+  const { workspace, plugin, site } = checksFor(changedPaths, dir);
+  if (site) runStep('landing page', process.execPath, ['tools/site/check.mjs'], { cwd: dir });
+  if (workspace) return existsSync(path.join(dir, 'Cargo.toml')) ? verifyRust(dir, runStep) : null;
+  if (plugin) {
+    runStep('cargo build', 'cargo', ['build', '--release', '-p', 'litzsim'],
+      { cwd: dir, env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') } });
+    runStep('part help', process.execPath, ['--test', path.join('plugin', 'part-help.test.mjs')], { cwd: dir });
+    return { summary: 'CLI 빌드, 부품 도움말 시험 통과' };
+  }
+  return { summary: site ? '랜딩 페이지 검사 통과, 빌드·시험 생략' : `문서만 변경(${changedPaths.length}개), 빌드·시험 생략` };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const i = argv.indexOf('--pr');
@@ -137,12 +174,13 @@ async function main() {
     const changedPaths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
       '--ignore-submodules=none', main, mergedTree, '--'], { cwd: dir, encoding: 'utf8' })
       .split('\0').filter(Boolean);
-    if (isDocsOnly(changedPaths)) {
-      console.log(`${prefix} 문서만 변경(${changedPaths.length}개), 빌드·시험 생략`);
+    const result = verifyChanges(dir, changedPaths);
+    if (result?.summary) {
+      console.log(`${prefix} ${result.summary}`);
       return;
     }
-    if (existsSync(path.join(dir, 'Cargo.toml'))) {
-      const { compile, test } = verifyRust(dir);
+    if (result) {
+      const { compile, test } = result;
       const summary = cargoSummary(test.output);
       if (!summary || summary.passed !== summary.total || summary.total === 0) {
         console.error(test.output.split('\n').slice(-30).join('\n'));

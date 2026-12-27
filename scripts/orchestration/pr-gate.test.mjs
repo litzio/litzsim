@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
-import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary, verifyRust } from './pr-verify.mjs';
+import { PART_HELP } from '../../plugin/part-help.js';
+import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary, verifyChanges, verifyRust } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -133,12 +134,51 @@ for (const file of ['docs/design-rules.md', 'CHANGELOG.md']) {
   test(`runs workspace checks when only ${file} changes`, () => {
     assert.equal(isDocsOnly([file]), false);
     assert.equal(isDocsOnly(['README.md', file, 'docs/guide/compare-runs.md']), false);
+    assert.ok(stepsFor([file]).some(args => args.join(' ') === 'cargo test --release --workspace'));
   });
 }
 
 test('skips workspace checks for changes to the README and comparison examples alone', () => {
   assert.equal(isDocsOnly(['README.md', 'docs/guide/compare-runs.md']), true);
 });
+
+const guides = new Set(Object.values(PART_HELP).filter(help => help.guide).map(help => help.guide.split('#')[0]));
+for (const file of guides) {
+  test(`checks part help when only ${file} changes`, () => {
+    const steps = stepsFor([file]);
+    assert.deepEqual(steps.filter(args => args[0] === 'cargo'), [['cargo', 'build', '--release', '-p', 'litzsim']]);
+    assert.ok(steps.some(args => args.includes(path.join('plugin', 'part-help.test.mjs'))));
+  });
+}
+
+test('checks xtask when the packaged skill is changed, deleted or renamed', () => {
+  for (const paths of [['plugin/bin/SKILL.md'], ['plugin/bin/SKILL.md', 'plugin/bin/guide.md']]) {
+    assert.equal(isDocsOnly(paths), false);
+    assert.ok(stepsFor(paths).some(args => args.join(' ') === 'cargo test --release --workspace'));
+  }
+});
+
+for (const file of ['README.md', 'docs/purpose.md', 'docs/guide/cli.md', 'docs/guide/runs.md', 'site/README.md']) {
+  test(`checks landing page links without building Rust for ${file}`, () => {
+    assert.deepEqual(stepsFor([file]), [[process.execPath, 'tools/site/check.mjs']]);
+  });
+}
+
+test('runs site and plugin checks for overlapping inputs', () => {
+  const steps = stepsFor(['docs/guide/control.md']);
+  assert.ok(steps.some(args => args.includes('tools/site/check.mjs')));
+  assert.ok(steps.some(args => args.includes(path.join('plugin', 'part-help.test.mjs'))));
+});
+
+test('skips all checks for unreferenced guide changes', () => {
+  assert.deepEqual(stepsFor(['docs/guide/compare-runs.md', 'docs/images/waveform.png']), []);
+});
+
+function stepsFor(paths) {
+  const commands = [];
+  verifyChanges(process.cwd(), paths, (_, command, args) => commands.push([command, ...args]));
+  return commands;
+}
 
 test('lint runs on the merged tree after build and a failure stops verification', () => {
   const commands = [];
