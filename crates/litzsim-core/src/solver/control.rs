@@ -1185,6 +1185,7 @@ pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     command_read: Option<CommandRead>,
     order: Vec<usize>,
+    trial_order: Vec<usize>,
     history_path: Vec<usize>,
     trial_states: Vec<usize>,
     between_ticks: Vec<usize>,
@@ -2111,6 +2112,18 @@ impl<'a> Control<'a> {
         if !power_inputs.values().any(|(pin, _)| *pin == "in") {
             order.retain(|&i| i >= blocks.len() || !blocks[i].held);
         }
+        // Trials have no PWM clocks. Keep feedback markers in place so
+        // evaluate still checks each component as a unit.
+        let trial_order = order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                i >= blocks.len()
+                    || (blocks[i].trial_input
+                        && !blocks[i].held
+                        && !matches!(blocks[i].equation, Equation::Pwm))
+            })
+            .collect();
         let mut trial_states = Vec::new();
         let mut clocked_blocks = [Vec::new(), Vec::new()];
         let mut discontinuous_sources = Vec::new();
@@ -2162,6 +2175,7 @@ impl<'a> Control<'a> {
             next_ticks: [f64::INFINITY; 2],
             command_read: None,
             order,
+            trial_order,
             history_path,
             trial_states,
             feedback,
@@ -3256,6 +3270,9 @@ impl<'a> Control<'a> {
                 .position(|&i| i == output)
                 .expect("switching block in control order");
             &self.order[pos + 1..]
+        } else if evaluation == Evaluation::Trial {
+            debug_assert!(clocks.is_empty());
+            &self.trial_order[..]
         } else if evaluation == Evaluation::Accept && self.before_ticks(time) {
             &self.between_ticks[..]
         } else {
@@ -3317,29 +3334,28 @@ impl<'a> Control<'a> {
                 break;
             }
             let block = &self.blocks[index];
-            if block.held
-                || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
-                || match evaluation {
-                    Evaluation::Accept => false,
-                    Evaluation::Trial => !block.trial_input,
-                    Evaluation::Sample | Evaluation::Interval { .. } => !needed(block),
-                    Evaluation::RightProbe { preparing, .. } => {
-                        !block.trial_input || preparing && block.deferred
-                    }
-                    Evaluation::Finish => false,
-                    Evaluation::Observe => {
-                        self.drives_power[index] && matches!(block.equation, Equation::Comparator)
-                    }
-                    Evaluation::Late => {
-                        block.clock.is_none()
-                            && (!block.equation.is_combinational()
-                                || !block
-                                    .inputs
-                                    .iter()
-                                    .any(|&driver| self.late_affected[driver]))
-                    }
+            let skip = match evaluation {
+                Evaluation::Trial => false,
+                _ if block.held => true,
+                _ if clocks.is_empty() && matches!(block.equation, Equation::Pwm) => true,
+                Evaluation::Accept | Evaluation::Finish => false,
+                Evaluation::Sample | Evaluation::Interval { .. } => !needed(block),
+                Evaluation::RightProbe { preparing, .. } => {
+                    !block.trial_input || preparing && block.deferred
                 }
-            {
+                Evaluation::Observe => {
+                    self.drives_power[index] && matches!(block.equation, Equation::Comparator)
+                }
+                Evaluation::Late => {
+                    block.clock.is_none()
+                        && (!block.equation.is_combinational()
+                            || !block
+                                .inputs
+                                .iter()
+                                .any(|&driver| self.late_affected[driver]))
+                }
+            };
+            if skip {
                 continue;
             }
             let mut comparator_high = false;
