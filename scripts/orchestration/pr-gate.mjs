@@ -118,6 +118,41 @@ export function checkProblems(checks) {
   return problems;
 }
 
+export function reviewThreadStatus(pr, request = gh) {
+  const query = `query($after:String) {
+    repository(owner:"litzio",name:"litzsim") {
+      pullRequest(number:${pr}) {
+        reviewThreads(first:100, after:$after) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
+      }
+    }
+  }`;
+  const seen = new Set();
+  const invalid = { unresolved: null, problems: ['invalid review thread response'] };
+  let after, unresolved = 0;
+  for (;;) {
+    const args = ['api', 'graphql', '-f', `query=${query}`];
+    if (after) args.push('-f', `after=${after}`);
+    let response;
+    try {
+      response = JSON.parse(request(args));
+    } catch {
+      return { unresolved: null, problems: ['could not read review threads'] };
+    }
+    const errors = response?.errors;
+    if (errors !== undefined && (!Array.isArray(errors) || errors.length)) return invalid;
+    const { nodes, pageInfo } = response?.data?.repository?.pullRequest?.reviewThreads ?? {};
+    if (!Array.isArray(nodes) || nodes.some(thread => typeof thread?.isResolved !== 'boolean')) return invalid;
+    const { hasNextPage, endCursor } = pageInfo ?? {};
+    if (typeof hasNextPage !== 'boolean' || (hasNextPage && (!endCursor || !nodes.length))) return invalid;
+    if (endCursor !== null && (typeof endCursor !== 'string' || !endCursor.trim() || seen.has(endCursor))) return invalid;
+    unresolved += nodes.filter(thread => !thread.isResolved).length;
+    if (!hasNextPage) break;
+    seen.add(endCursor);
+    after = endCursor;
+  }
+  return { unresolved, problems: unresolved ? [`${unresolved} unresolved review thread(s)`] : [] };
+}
+
 async function main() {
   // Strict parsing, so that an option this script no longer has cannot pass for a successful merge.
   const { values } = parseArgs({ options: { pr: { type: 'string' }, enqueue: { type: 'boolean', default: false }, 'note-file': { type: 'string' } } });
@@ -140,13 +175,10 @@ async function main() {
   if (view.mergeable === 'CONFLICTING') problems.push(`PR conflicts with ${BASE}`);
   problems.push(...checkProblems(view.statusCheckRollup ?? []));
 
-  const threads = JSON.parse(gh(['api', 'graphql', '-f',
-    `query={repository(owner:"litzio",name:"litzsim"){pullRequest(number:${pr}){reviewThreads(first:100){nodes{isResolved}}}}}`]))
-    .data.repository.pullRequest.reviewThreads.nodes;
-  const unresolved = threads.filter(thread => !thread.isResolved).length;
-  if (unresolved) problems.push(`${unresolved} unresolved review thread(s)`);
+  const { unresolved, problems: reviewProblems } = reviewThreadStatus(pr);
+  problems.push(...reviewProblems);
 
-  if (view.state !== 'OPEN') {
+  if (view.state !== 'OPEN' || unresolved === null) {
     console.log(JSON.stringify({ pr, head: view.headRefOid, problems }, null, 2));
     process.exit(1);
   }
