@@ -424,6 +424,44 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
     assert_eq!(details.applied_s, details.requested_s);
 }
 
+#[test]
+fn carrier_divisions_preserve_the_wave_just_below_two_to_the_64() {
+    let mut value = buck(10, true, 1);
+    value["parts"]["CAR1"] = carrier(1, 1.0, 0.0);
+    value["simulation"] = json!({"timeStep_s": 0.1, "stopTime_s": 1});
+    let reference = simulate(&document(&value), || false).unwrap();
+
+    let boundary = 0.1 * 2_f64.powi(64);
+    value["simulation"]["timeStep_s"] = json!(boundary.next_down());
+    let (wave, _, step) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(step.applied_s, 0.1);
+    assert_eq!(step.limiting_part_id.as_deref(), Some("CAR1"));
+    assert_eq!(wave.channels(), reference.channels());
+    assert!(
+        wave.rows()
+            .flatten()
+            .map(|x| x.to_bits())
+            .eq(reference.rows().flatten().map(|x| x.to_bits()))
+    );
+}
+
+#[test]
+fn carrier_divisions_reject_counts_outside_u64_before_stepping() {
+    let mut value = buck(10, true, 1);
+    value["parts"]["CAR1"] = carrier(1, 1.0, 0.0);
+    for requested in [0.1 * 2_f64.powi(64), 1e20, f64::MAX] {
+        value["simulation"] = json!({"timeStep_s": requested, "stopTime_s": 1});
+        let doc = document(&value);
+        let run = simulate(&doc, || panic!("entered time loop")).unwrap_err();
+        let query = litzsim_core::solver::integration_step(&doc).unwrap_err();
+        for error in [run, query] {
+            assert_eq!(error.code, "invalidCircuit");
+            assert_eq!(error.target_id.as_deref(), Some("timeStep_s"));
+            assert_eq!(error.path.as_deref(), Some("/simulation/timeStep_s"));
+        }
+    }
+}
+
 fn reversed_sawtooth() -> Value {
     let mut value: Value = serde_json::from_str(include_str!(
         "../../../examples/buck-analog-open-loop.litzsim"
