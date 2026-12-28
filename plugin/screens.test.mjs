@@ -887,6 +887,11 @@ test("file association routes circuit and waveform files to their own screens", 
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
   assert.match(packaged, /--min-sdk 0\.63\.0\b/);
+  const intro = JSON.parse(readFileSync(`${root}plugin/litzio-intro.json`, "utf8"));
+  for (const file of ["litzio-intro.json", ...intro.images.map(image => image.file)]) {
+    assert.ok(existsSync(`${root}plugin/${file}`), file);
+    assert.ok(packaged.includes(`"${file}"`), `cargo xtask plugin copies ${file}`);
+  }
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
   }
