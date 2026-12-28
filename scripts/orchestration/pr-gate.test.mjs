@@ -220,8 +220,10 @@ for (const file of guides) {
   });
 }
 
+const skillMove = ['plugin/skills/cli/SKILL.md', 'plugin/skills/cli/guide.md'];
+
 test('checks xtask when the packaged skill is changed, deleted or renamed', () => {
-  for (const paths of [['plugin/bin/SKILL.md'], ['plugin/bin/SKILL.md', 'plugin/bin/guide.md']]) {
+  for (const paths of [[skillMove[0]], skillMove]) {
     assert.equal(isDocsOnly(paths), false);
     assert.ok(stepsFor(paths).some(args => args.join(' ') === 'cargo test --release --workspace'));
   }
@@ -253,7 +255,6 @@ const manifest = 'plugin/litzio-plugin.json';
 const help = 'plugin/part-help.js';
 const page = 'site/index.html';
 const english = 'site/en/index.html';
-const skillMove = ['plugin/bin/SKILL.md', 'plugin/bin/guide.md'];
 const guide = 'docs/guide/control.md#heading';
 const heading = '<a href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md#heading">Purpose</a>';
 const html = `<html>${heading}</html>`;
@@ -263,7 +264,7 @@ function inputTree(t, overrides) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const files = {
     'Cargo.toml': '',
-    [manifest]: '{"skills":[{"id":"cli","directory":"bin"}]}',
+    [manifest]: '{"skills":[{"id":"cli","directory":"skills/cli"}]}',
     [help]: `exports.PART_HELP = {sin:{summary:"Sine",pins:{},guide:"${guide}"},dc:{summary:"DC",pins:{}}}`,
     [page]: html, [english]: html, ...overrides,
   };

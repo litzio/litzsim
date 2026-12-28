@@ -28,7 +28,7 @@ C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문�
 
 ## 외부 PC에서 설치하기
 
-Windows x64와 SDK 0.63.0 이상을 포함한 Litzio가 필요합니다.
+Windows x64와 SDK 0.65.0 이상을 포함한 Litzio가 필요합니다.
 
 ### 공식 배포처에서 설치하기
 
@@ -55,7 +55,7 @@ cargo xtask plugin
 
 명령이 출력한 `target/plugin/litzsim/` 폴더를 [ZIP으로 설치할 때](#releases의-zip으로-설치하기)의 2번부터 같은 순서로 추가합니다.
 
-`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.63.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.65.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 [배포용 ZIP](docs/rebuild.md#windows-x64-플러그인-배포)에는 전체 링크 최적화와 프로파일 기반 최적화(PGO)를 적용합니다. ZIP을 만들 때만 고정 버전 `1.100.1-x86_64-pc-windows-gnu`와 `llvm-tools`, Windows의 `curl.exe`, GitHub 다운로드 연결이 필요합니다. CLI를 두 번 빌드하고 그 사이에 현재 소스의 예제 세 개를 실행합니다.
 

@@ -104,7 +104,7 @@ fn build_cli(root: &Path, profile: &str, flags: &[String]) -> Result<String, Box
         .ok_or("Cargo did not report a LitzSim executable.")?)
 }
 
-const PLUGIN_SKILL: &str = "bin/SKILL.md";
+const PLUGIN_SKILL: &str = "skills/cli/SKILL.md";
 
 fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
@@ -143,6 +143,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let output = target.join("plugin/litzsim");
     let bin = output.join("bin");
     fs::create_dir_all(&bin)?;
+    fs::create_dir_all(output.join("skills/cli"))?;
     fs::create_dir_all(output.join("intro"))?;
     fs::create_dir_all(output.join("vendor/katex"))?;
     fs::create_dir_all(output.join("vendor/litzsim-schematic-sans"))?;
@@ -215,17 +216,6 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::copy(source.join(file), output.join(file))?;
         files.push(file.to_owned());
     }
-    // The Host installs only the skill folder for the assistant, so the drawings that the
-    // placement rules name as models travel inside it.
-    fs::create_dir_all(bin.join("examples"))?;
-    for name in ["buck", "buck-dual-loop", "obc-fast", "pfc-stage"] {
-        let file = format!("bin/examples/{name}.litzsim");
-        fs::copy(
-            root.join(format!("examples/{name}.litzsim")),
-            output.join(&file),
-        )?;
-        files.push(file);
-    }
     fs::copy(executable, bin.join("litzsim.exe"))?;
     // The executable writes this font into the schematics it exports and the editor draws the
     // sheet with it. Its license travels with it.
@@ -244,7 +234,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         fs::write(&path, notes)?;
         println!("{}", path.display());
     }
-    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.63.0.");
+    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.65.0.");
     println!("{}", output.display());
     Ok(())
 }
@@ -280,7 +270,20 @@ mod tests {
     #[test]
     fn packaged_skill_is_readable() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin");
-        fs::read(source.join(PLUGIN_SKILL)).expect("read the skill copied into the plugin package");
+        let config: Value =
+            serde_json::from_slice(&fs::read(source.join("litzio-plugin.json")).unwrap()).unwrap();
+        let cli = config["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["id"] == "cli")
+            .unwrap();
+        let directory = cli["directory"].as_str().unwrap();
+        assert_eq!(directory, "skills/cli");
+        assert_eq!(PLUGIN_SKILL, format!("{directory}/SKILL.md"));
+        let skill = fs::read_to_string(source.join(PLUGIN_SKILL)).unwrap();
+        assert!(skill.contains("{{pluginDirectory}}/bin/litzsim.exe"));
+        assert!(skill.contains("{{pluginDirectory}}/examples/"));
     }
 
     #[test]
@@ -296,6 +299,8 @@ mod tests {
             for file in [
                 "buck.litzsim",
                 "buck-dual-loop.litzsim",
+                "obc-fast.litzsim",
+                "pfc-stage.litzsim",
                 "buck-analog-open-loop.litzsim",
                 "buck-analog-pi.litzsim",
                 "pfc.litzsim",
