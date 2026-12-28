@@ -42,7 +42,7 @@ pub fn open_if_changed(
     path: &Path,
     known_disk_revision: Option<&str>,
 ) -> Result<Option<Opened>, Error> {
-    let bytes = fs::read(path).map_err(io_error)?;
+    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
     let disk_revision = revision(&bytes);
     if known_disk_revision == Some(disk_revision.as_str()) {
         return Ok(None);
@@ -383,8 +383,11 @@ impl Drop for StagedFile {
     }
 }
 
-fn io_error(error: io::Error) -> Error {
-    Error::new("ioError", error.to_string())
+fn io_error(path: &Path, error: io::Error) -> Error {
+    Error::new(
+        "ioError",
+        format!("Could not read {}: {error}", path.display()),
+    )
 }
 
 fn save_io_error(stage: &str, path: &Path, error: io::Error) -> Error {

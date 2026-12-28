@@ -5158,17 +5158,41 @@ fn folder_run_list_skips_only_the_run_with_a_damaged_waveform() {
     );
 
     let waveform = Path::new(damaged_run["runDirectory"].as_str().unwrap()).join("result.litzwave");
+    let check_result = |code: &str| {
+        assert_eq!(folder.run(&["runs", healthy], true), listed);
+        let circuit = folder.run(&["runs", damaged], true);
+        let run = &circuit["runs"][0];
+        assert_eq!(run["runId"], damaged_run["runId"]);
+        assert_eq!(run["state"], "completed");
+        assert_eq!(
+            run["resultError"],
+            json!({"code":code, "target":"result.litzwave"})
+        );
+        for field in ["rows", "timeRange", "channels"] {
+            assert!(run.get(field).is_none());
+        }
+        assert_eq!(folder.run(&["runs", "."], true), expected);
+    };
     for bytes in [b"L".as_slice(), b"invalid!".as_slice()] {
         std::fs::write(&waveform, bytes).unwrap();
-        assert_eq!(folder.run(&["runs", healthy], true), listed);
-        assert_eq!(
-            folder.run(&["runs", damaged], false)["error"]["code"],
-            "ioError"
-        );
-        assert_eq!(folder.run(&["runs", "."], true), expected);
+        check_result("damaged");
     }
     std::fs::remove_file(waveform).unwrap();
-    assert_eq!(folder.run(&["runs", "."], true), expected);
+    check_result("missing");
+
+    // A new run of that same circuit still has a waveform and the previous snapshot.
+    let next = folder.run(&["start", damaged], true);
+    terminal(&folder, next["runDirectory"].as_str().unwrap(), "completed");
+    let circuit = folder.run(&["runs", damaged], true);
+    let runs = circuit["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0]["runId"], next["runId"]);
+    assert_eq!(runs[0]["previous"]["runId"], damaged_run["runId"]);
+    assert_eq!(runs[0]["previous"]["changes"], json!([]));
+    assert_eq!(runs[1]["resultError"]["code"], "missing");
+    for field in ["rows", "timeRange", "channels"] {
+        assert_eq!(runs[0][field], listed["runs"][0][field]);
+    }
 }
 
 #[test]

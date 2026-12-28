@@ -542,7 +542,10 @@ impl Runs {
         cache.path = key;
         cache.attempt = None;
         Ok(WaveSource::new(
-            cache.wave.open(result).map_err(io_error)?,
+            cache
+                .wave
+                .open(result)
+                .map_err(|err| file_error(result, err))?,
             status,
         ))
     }
@@ -550,7 +553,7 @@ impl Runs {
 
 /// Rows, time range and signals of a waveform file, read from its header.
 pub fn wave_info(file: &Path) -> Response {
-    let summary = waves::summary(file).map_err(io_error)?;
+    let summary = waves::summary(file).map_err(|err| file_error(file, err))?;
     Ok(ok(json!({
         "rows": summary.rows,
         "timeRange": summary.time_range,
@@ -633,7 +636,8 @@ fn watch_supervisor(
 }
 
 pub fn start_file(path: &OsStr) -> Response {
-    let path = Path::new(path).canonicalize().map_err(io_error)?;
+    let path = Path::new(path);
+    let path = path.canonicalize().map_err(|err| file_error(path, err))?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
     let (response, _) = admit(&path, &opened.document, &opened.revision, None, false)?;
     Ok(response)
@@ -710,7 +714,9 @@ fn admit(
         command.arg("--owned").stdin(Stdio::piped());
     }
     let launch = (|| {
-        let child = command.spawn().map_err(io_error)?;
+        let child = command
+            .spawn()
+            .map_err(|err| file_error(Path::new(command.get_program()), err))?;
         let reservation = Reservation {
             run_id: status.run_id.clone(),
             supervisor_pid: child.id(),
@@ -875,7 +881,7 @@ impl RunGroup {
 
 /// The folder and file name of a saved circuit file.
 fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
-    let file = file.canonicalize().map_err(io_error)?;
+    let file = file.canonicalize().map_err(|err| file_error(file, err))?;
     if !file.is_file() {
         return Err(error("invalidRequest", "Expected a saved circuit file"));
     }
@@ -1282,7 +1288,7 @@ fn clear_dead_reservation(
     let Some(_control) = recovery_control(&path, wait)? else {
         return Ok(());
     };
-    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let mut status = published_status(&path)?;
     status.state = State::Failed;
     status.written_time = None;
     status.error = Some(error(
@@ -1488,7 +1494,7 @@ fn publish_result(
     result: impl FnOnce(bool) -> Result<(), Value>,
 ) -> Result<(Status, File), Value> {
     let _control = control(path)?;
-    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let mut status = published_status(path)?;
     let outcome = result(status.state == State::Stopping);
     finish(path, &mut status, outcome);
     let published = write_status(path, &status).map_err(io_error);
@@ -1516,10 +1522,14 @@ fn supervise_solver(
         command.env("LITZSIM_BACKGROUND_SOLVE", "1");
     }
     command.arg(path).stdin(Stdio::piped());
-    let mut worker = Worker(command.spawn().map_err(io_error)?);
+    let mut worker = Worker(
+        command
+            .spawn()
+            .map_err(|err| file_error(Path::new(command.get_program()), err))?,
+    );
     {
         let _control = control(path)?;
-        let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+        let mut status = published_status(path)?;
         status.solver_pid = Some(worker.0.id());
         write_status(path, &status).map_err(io_error)?;
     }
@@ -1868,7 +1878,7 @@ fn record_build(path: &Path) -> Result<(), Value> {
 
 fn update_status(path: &Path, change: impl FnOnce(&mut Status)) -> Result<(), Value> {
     let _control = control(path)?;
-    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let mut status = published_status(path)?;
     change(&mut status);
     write_status(path, &status).map_err(io_error)
 }
@@ -1936,7 +1946,7 @@ fn stage_simulation(
                 }
                 let mut observe = || -> Result<bool, Value> {
                     let _control = control(path)?;
-                    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                    let mut status = published_status(path)?;
                     let news = status.add_warnings(&solver_warnings(stream));
                     if status.state == State::Stopping {
                         if news {
@@ -2087,14 +2097,13 @@ fn list_run(
     status: Result<Status, Value>,
 ) -> Result<Option<Listed>, Value> {
     match status.and_then(|status| read_listed_run(path, id, circuit, snapshots, status)) {
-        Err(_)
-            if fs::symlink_metadata(path.join(STATUS))
-                .is_err_and(|err| err.kind() == io::ErrorKind::NotFound) =>
-        {
-            Ok(None)
-        }
+        Err(_) if status_removed(path) => Ok(None),
         result => result,
     }
+}
+
+fn status_removed(path: &Path) -> bool {
+    fs::symlink_metadata(path.join(STATUS)).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
 }
 
 fn listed_status(path: &Path) -> Result<Status, Value> {
@@ -2141,24 +2150,25 @@ fn read_listed_run(
     run["circuit"] = json!(status.circuit);
     run["pinned"] = path.join(PINNED).exists().into();
     if status.has_final_wave() {
-        let summary = match waves::summary(&path.join(RESULT)) {
-            Ok(summary) => summary,
-            Err(err)
-                if circuit.is_none()
-                    && matches!(
-                        err.kind(),
-                        io::ErrorKind::InvalidData
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::NotFound
-                    ) =>
-            {
-                return Ok(None);
+        let file = path.join(RESULT);
+        match waves::summary(&file) {
+            Ok(summary) => {
+                run["rows"] = summary.rows.into();
+                run["timeRange"] = json!(summary.time_range);
+                run["channels"] = describe(&summary.channels);
             }
-            Err(err) => return Err(io_error(err)),
-        };
-        run["rows"] = summary.rows.into();
-        run["timeRange"] = json!(summary.time_range);
-        run["channels"] = describe(&summary.channels);
+            Err(err) => {
+                let code = match err.kind() {
+                    io::ErrorKind::NotFound => "missing",
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "damaged",
+                    _ => return Err(file_error(&file, err)),
+                };
+                if circuit.is_none() || status_removed(path) {
+                    return Ok(None);
+                }
+                run["resultError"] = json!({ "code": code, "target": RESULT });
+            }
+        }
     } else if matches!(status.state, State::Running | State::Stopping)
         && let Some(written_time) = status.written_time
         && let Ok(summary) = waves::summary_partial_until(&path.join(STAGED), written_time)
@@ -2303,7 +2313,8 @@ fn read_status(path: &Path) -> Result<Status, Value> {
 // write_status replaces the complete file. A busy run can be displayed from
 // this snapshot, but only a lock holder may recover or update it.
 fn published_status(path: &Path) -> Result<Status, Value> {
-    read_json(&path.join(STATUS)).map_err(io_error)
+    let file = path.join(STATUS);
+    read_json(&file).map_err(|err| file_error(&file, err))
 }
 
 // On Windows a replacement can briefly hide the file or deny the open.
@@ -2325,7 +2336,7 @@ fn unlocked_status(path: &Path) -> Result<Status, Value> {
         thread::sleep(Duration::from_millis(ms));
         result = read_json(&file);
     }
-    result.map_err(io_error)
+    result.map_err(|err| file_error(&file, err))
 }
 
 fn display_status(path: &Path) -> Result<Status, Value> {
@@ -2367,7 +2378,7 @@ fn stop_request(path: &Path) -> Result<Status, Value> {
 
 fn stop_running(path: &Path, owner_closed: bool) -> Result<Status, Value> {
     let _control = control(path)?;
-    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let mut status = published_status(path)?;
     if status.state == State::Running {
         status.state = State::Stopping;
         status.owner_closed = owner_closed;
@@ -2381,7 +2392,7 @@ fn control_file(path: &Path) -> Result<File, Value> {
         .read(true)
         .write(true)
         .open(path.join(CONTROL))
-        .map_err(io_error)
+        .map_err(|err| file_error(&path.join(CONTROL), err))
 }
 
 fn control(path: &Path) -> Result<File, Value> {
@@ -2424,6 +2435,10 @@ fn ok(mut result: Value) -> Value {
 
 fn error(code: &str, message: impl Into<String>) -> Value {
     json!({ "code": code, "message": message.into() })
+}
+
+fn file_error(path: &Path, err: io::Error) -> Value {
+    io_error(format!("{}: {err}", path.display()))
 }
 
 pub fn io_error(err: impl std::fmt::Display) -> Value {
@@ -2925,14 +2940,18 @@ mod tests {
         assert!(ON_STATUS_WAIT.take().is_some());
         drop(owner);
         assert_eq!(err["code"], "ioError", "{err}");
+        assert!(err["message"].as_str().unwrap().contains(STATUS));
 
         // Several errors in a cold scan must still report the first in directory order.
-        let folders = (1..=10)
-            .map(|id| {
-                let id = id.to_string();
-                (run(&id, if id == "1" { b"{" } else { b"[]" }), id)
-            })
-            .collect();
+        let folders = std::iter::once((
+            damaged.canonicalize().unwrap(),
+            "20261128-120000".to_owned(),
+        ))
+        .chain((2..=10).map(|id| {
+            let id = id.to_string();
+            (run(&id, b"[]"), id)
+        }))
+        .collect();
         let errors =
             session
                 .snapshots
