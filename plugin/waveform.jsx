@@ -94,6 +94,7 @@ const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta",
 const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
   .filter(name => channels?.some(channel => channel.name === name));
 const runKeyOf = (source, runId, load) => (source && runId ? `${JSON.stringify(source)}\n${runId}\n${load}` : null);
+const resultIssue = run => ({ missing: "결과 파일 없음", damaged: "결과 파일 손상" })[run?.resultError?.code];
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const runClock = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" };
 
@@ -1005,9 +1006,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // Filter for drawing only. Saved selections come back when a run has those channels again.
   const graphs = useMemo(() => run ? keepSignals(selectedGraphs, run.channels) : selectedGraphs, [selectedGraphs, run]);
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
-  const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
+  const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: selected?.runId };
   const appliedStep = integrationStepText(run?.integrationStep, run?.timeStepFormula);
-  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, tableCollapsed,
+  Object.assign(live, { runs, selected, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, tableCollapsed,
     pointerOnAllGraphs, showCursorValues, timeStep, showEachTimeAxis, choice });
   const targetsReady = Boolean(circuitFile && runs && graphsReady);
   Object.assign(live, { streaming, writtenTime, targetsReady });
@@ -1334,7 +1335,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
-    const current = live.run;
+    const current = live.selected;
     const shown = live.source;
     adapter.call(current.pinned ? "unpin" : "pin", live.target).then(response => {
       if (live.closed) return;
@@ -1348,7 +1349,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   async function deleteRun() {
-    const [current, shown, request] = [live.run, live.source, live.target];
+    const [current, shown, request] = [live.selected, live.source, live.target];
     try {
       const confirmed = await adapter.confirm({
         title: "실행 삭제",
@@ -1874,7 +1875,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         ? formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)
         : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state],
       size: Number.isFinite(size) ? formatValue(size, "B", 3) : undefined,
-      marks: [matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
+      marks: [resultIssue(item), matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
         item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean),
     };
   }
@@ -2043,29 +2044,32 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         {headerTool(tools[1])}
         {wideHeader && <span {...movingTool}><IconButton ui={ui} {...copyAll} label={copyAllLabel} /></span>}
         {headerTool(tools[2])}
-        <WavePopover key={runKey} ui={ui} data-wave-more="" icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
-          {!wideHeader && <span {...movingTool}><MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton></span>}
-          {tools.filter(tool => tool.priority > slots).map(({ label, icon, hint, disabled, onClick, "aria-pressed": pressed }) =>
+      </>}
+      {(run || selected?.resultError) &&
+        <WavePopover key={runKey ?? runId} ui={ui} data-wave-more="" icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
+          {run && !wideHeader && <span {...movingTool}><MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton></span>}
+          {run && tools.filter(tool => tool.priority > slots).map(({ label, icon, hint, disabled, onClick, "aria-pressed": pressed }) =>
             <span key={label} {...movingTool}>
               <MenuButton ui={ui} icon={icon} title={hint} disabled={disabled} aria-pressed={pressed}
                 onClick={() => { close(); onClick(); }}>{label}</MenuButton>
             </span>)}
-          {!run.waveFile && !streaming && <>
-            <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
+          {!selected.waveFile && !streaming && <>
+            <MenuButton ui={ui} icon={selected.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={selected.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지도 이름을 붙이지도 않은 실행은 회로마다 최근 10개만 남습니다."
-              onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
+              onClick={togglePin}>{selected.pinned ? "고정 해제" : "고정"}</MenuButton>
             <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
           </>}
-          {!wideHeader && <span {...movingTool}><MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton></span>}
-          <MenuButton ui={ui} icon={pointerOnAllGraphs ? WAVE_ICONS.Check : WAVE_ICONS.Square}
-            aria-pressed={pointerOnAllGraphs} onClick={() => setPointerOnAllGraphs(on => !on)}>모든 그래프에 포인터 값 표시</MenuButton>
-          <MenuButton ui={ui} icon={showCursorValues ? WAVE_ICONS.Check : WAVE_ICONS.Square}
-            aria-pressed={showCursorValues} onClick={() => setShowCursorValues(on => !on)}>커서 선에 값 표시</MenuButton>
-          <MenuButton ui={ui} icon={WAVE_ICONS.Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
-          <TimeAxis ui={ui} live={live} full={full} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
-        </>}</WavePopover>
-      </>}
+          {run && <>
+            {!wideHeader && <span {...movingTool}><MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton></span>}
+            <MenuButton ui={ui} icon={pointerOnAllGraphs ? WAVE_ICONS.Check : WAVE_ICONS.Square}
+              aria-pressed={pointerOnAllGraphs} onClick={() => setPointerOnAllGraphs(on => !on)}>모든 그래프에 포인터 값 표시</MenuButton>
+            <MenuButton ui={ui} icon={showCursorValues ? WAVE_ICONS.Check : WAVE_ICONS.Square}
+              aria-pressed={showCursorValues} onClick={() => setShowCursorValues(on => !on)}>커서 선에 값 표시</MenuButton>
+            <MenuButton ui={ui} icon={WAVE_ICONS.Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
+            <TimeAxis ui={ui} live={live} full={full} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
+          </>}
+        </>}</WavePopover>}
     </div>
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
@@ -2130,6 +2134,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : !runs ? (error ? <ui.EmptyState title="결과를 읽을 수 없습니다" description={error.message}
           action={<ui.Button onClick={() => { setError(""); setReload(count => count + 1); }}>다시 읽기</ui.Button>} />
           : <ui.Progress label="실행 기록 읽기" />)
+          : selected?.resultError ? <div style={{ marginBlock: "auto" }}>
+            <ui.EmptyState title={resultIssue(selected)} description="실행 기록에서 다른 실행을 고르거나 회로 화면에서 다시 실행하세요." />
+          </div>
           : selected ? <ui.EmptyState title={display.active ? (display.stopping ? "중지하는 중" : "첫 파형을 기다리는 중") : "표시할 파형이 없습니다"} />
           : <ui.EmptyState title="완료된 실행이 없습니다" description="회로 화면에서 [실행]을 누르고 완료되면 이 화면에서 파형을 볼 수 있습니다." />);
   }

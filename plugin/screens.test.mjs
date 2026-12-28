@@ -1671,6 +1671,10 @@ test("a newly admitted run replaces a completed waveform before result publicati
   const manual = chooseWaveformRun(list, { ...options, current: following, requested: "1" });
   assert.equal(chooseWaveformRun([{ ...next, writtenTime: 0 }, ...history], { ...options, current: manual }).runId, "1");
   const finished = [{ ...next, state: "completed" }, ...history];
+  const missing = { ...finished[0], resultError: { code: "missing", target: "result.litzwave" } };
+  const chosen = chooseWaveformRun([missing, ...history], { ...options, preferred: "3", current: following });
+  assert.equal(chosen.runId, "3");
+  assert.deepEqual(waveformRunSelection(missing, circuitFile), { run: null, status: missing });
   const after = chooseWaveformRun(finished, { ...options, preferred: "3", current: manual });
   assert.equal(after.runId, "1");
   assert.equal(chooseWaveformRun([{ ...next, runId: "4" }, ...finished],

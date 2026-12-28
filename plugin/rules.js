@@ -1387,7 +1387,7 @@ export function waveformRunSelection(selected, file, progress) {
   const matches = selected && sameResult(progress, { file, runId: selected.runId })
     && (activeRun(selected) || progress.state === selected?.state);
   const status = matches ? progress : selected?.waveFile ? null : selected;
-  return { run, status };
+  return { run: selected?.resultError ? null : run, status };
 }
 
 export function renamedSweepForm(form, document, scope, { name, newName }) {
