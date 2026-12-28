@@ -3,7 +3,14 @@ name: "회로 편집·해석"
 description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저장하며 시뮬레이션을 실행해 파형을 측정합니다."
 ---
 
-이 SKILL.md가 설치된 디렉터리의 `litzsim.exe`를 절대 경로로 호출한다. PowerShell에서는 SKILL.md의 부모 경로와 `litzsim.exe`를 `Join-Path`로 합치고 `& $cli`로 실행한다. 이 파일은 Host가 스킬과 함께 설치한다.
+플러그인 설치 폴더의 `litzsim.exe`를 절대 경로로 호출한다. PowerShell에서는 다음과 같이 실행한다.
+
+```powershell
+$cli = '{{pluginDirectory}}/bin/litzsim.exe'
+& $cli --help
+```
+
+대화 중 플러그인이 업데이트되어 실행 파일을 찾지 못하면 이 SKILL.md를 다시 읽어 새 경로를 확인한다. 설치 폴더의 파일은 읽거나 실행만 한다. 예제는 작업 폴더에 복사한 뒤 사본을 고치고 결과도 작업 폴더에 저장한다.
 
 저장된 `.litzsim` 파일을 CLI로 읽어 소자·단자·revision을 확인하고, 필요한 편집을 CLI 연산으로 적용한 뒤 실행하고 파형을 측정한다. 열린 편집기의 미저장 변경은 다룰 수 없다. 회로 파일을 직접 수정하지 말고 CLI 편집 연산을 사용한다.
 
@@ -21,7 +28,7 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 
 회로를 만들거나 소자를 추가할 때 초기값은 0으로 두고 예제의 초기값을 그대로 옮기지 않는다. 인덕터 전류, 공진 전류·전압, 자화 전류는 정상상태 값을 계산해 넣지 말고 0에서 실행해 정착한 구간을 본다. 사용자가 초기값을 지정하면 그 값을 쓴다. 전압원이나 배터리에 병렬로 연결한 커패시터는 전원 전압으로 맞춘다. DC 링크·출력의 큰 커패시터 전압과 제어기 시작값(PI 적분값, 듀티, 주파수)은 충전 시간을 줄이거나 기동 과전류를 피할 때만 설정하고 값과 이유를 사용자에게 알린다. 스위칭 주파수를 내는 제어기는 예외로, 시작값이 0이면 최저 주파수로 기동해 과전류가 나므로 운전 주파수 근처로 둔다. 스위치에 병렬 커패시터(Coss)가 있는 회로를 0에서 시작하면 첫 전환에서 스위치 전류가 켜지는 순간과 바로 이어지는 표본에서 매우 크게 나올 수 있다. 남은 전압이 켜진 스위치로 바로 방전된 값이므로 초기값을 바꾸지 말고 정착한 구간에서 전류를 읽는다.
 
-회로를 만들거나 크게 고치기 전에 동봉 CLI의 `layout --help`에서 배치 규칙 8개를 읽고, 거기에 적힌 본보기 중 만들 회로와 가장 비슷한 예제 하나를 본다. 본보기는 이 SKILL.md 옆의 `examples` 폴더에 있다. `inspect examples/obc-fast.litzsim --json --in PFC --only document`의 `document.layout`에서 격자 좌표와 방향을 읽고(최상위 도면은 `--in` 없이), 그림을 볼 수 있으면 `schematic`으로 저장해 함께 본다. 묶음의 자리, 블록 간격, 라벨 방향을 따라 하되 부품 값과 초기값은 옮기지 않는다. 본보기 파일은 읽기만 한다.
+회로를 만들거나 크게 고치기 전에 동봉 CLI의 `layout --help`에서 배치 규칙 8개를 읽고, 거기에 적힌 본보기 중 만들 회로와 가장 비슷한 예제 하나를 본다. 본보기는 `{{pluginDirectory}}/examples/`에 있다. `& $cli inspect '{{pluginDirectory}}/examples/obc-fast.litzsim' --json --in PFC --only document`의 `document.layout`에서 격자 좌표와 방향을 읽고(최상위 도면은 `--in` 없이), 그림을 볼 수 있으면 `schematic`으로 저장해 함께 본다. 묶음의 자리, 블록 간격, 라벨 방향을 따라 하되 부품 값과 초기값은 옮기지 않는다. 본보기 파일은 읽기만 한다.
 
 편집 뒤 `layout FILE --json`의 `quality` 또는 `apply`의 `layout.quality`를 읽는다. `issues`의 겹침 대상을 찾아 배치를 고치고, `labelCandidates`에서 교차가 많거나 긴 신호 배선을 찾아 라벨로 이을지 검토한다. `quality.findings`는 배치를 고칠 곳이다. `farApart`는 `pins`의 두 부품과 그 뒤의 묶음을 당기고, `labelDetour`는 라벨을 단자 쪽으로 뒤집어 같은 높이에 옮기고(돌리지 않은 라벨의 단자는 배치 좌표에서 1격자 아래다), `jog`는 `offsetGrid`만큼 옮겨 가로로 가는 선이면 행을, 세로로 가는 선이면 열을 맞추고, `railStep`은 두 전력선의 높이를 맞춘다. 고친 뒤 다시 계산한다. 목록이 비거나 남길 이유가 있는 항목만 남으면 그 이유를 사용자에게 설명하고 멈춘다. 이때는 `move`·`rotate`·`mirror`만 쓰고 연결과 값은 바꾸지 않는다. 소자를 옮겨도 `simulationRevision`은 그대로여야 한다. 사용자가 직접 그린 부분은 요청받지 않았으면 옮기지 않는다.
 
@@ -45,7 +52,7 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 계단 지령의 전후 값은 `stimulus.before`와 `stimulus.after`로 바꿀 수 있다. 부하 시험은 블록의 변경 후 값을 처음부터 유지한다. 제외·거절 사유는 미리보기의 `excluded[].reason`, 실패 응답의 `error.reason`과 `error.excluded[].reason`에서 확인한다.
 
-지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 지우면 다시 정리 대상이 된다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
+지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. `runs FILE`에서 `resultError`가 있는 기록은 `rows`·`timeRange`·`channels`가 없고 그 실행의 파형을 읽을 수 없으므로 다시 실행하거나 다른 실행을 쓴다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 지우면 다시 정리 대상이 된다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
 
 실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 해석 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.
 
