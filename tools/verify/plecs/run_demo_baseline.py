@@ -12,12 +12,12 @@ from uuid import uuid4
 
 import numpy as np
 
-from run_comparison import HERE, REPO, method_input, rpc, save_plecs_data
+from run_comparison import HERE, REPO, litzsim_input, rpc, save_plecs_data
 from summarize import read_wave, right_grid
 
 MODEL = "boost_converter"
 CIRCUIT = REPO / "tests/fixtures/demo-boost.litzsim"
-METHODS = ("dopri", "be", "discrete", "trap")
+METHODS = ("dopri", "discrete", "trap")
 WINDOW_START = 0.098
 ERROR_LIMITS_PERCENT = np.array([1.0, 5.0])
 
@@ -143,8 +143,7 @@ def compare(source, output, runner, pid):
     grid[-1] = stop
     durations = {method: [] for method in METHODS}
     measurements = {method: [] for method in METHODS}
-    inputs = {method: method_input(CIRCUIT, output / f"{method}.litzsim", method)
-              for method in ("be", "trap")}
+    circuit = litzsim_input(CIRCUIT, output / "trap.litzsim")
     server = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not server:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -163,7 +162,7 @@ def compare(source, output, runner, pid):
                             voltage, = np.asarray(result["Values"])
                         else:
                             path = stem.with_suffix(".litzwave")
-                            cpu = run_litzsim(runner, inputs[method], path, cpu_seconds)
+                            cpu = run_litzsim(runner, circuit, path, cpu_seconds)
                             voltage = right_grid(read_wave(path), grid)["VC_V"]
                         first = round(WINDOW_START / step)
                         t, v = grid[first:], voltage[first:]

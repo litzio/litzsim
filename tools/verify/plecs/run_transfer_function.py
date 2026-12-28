@@ -110,7 +110,6 @@ def litzsim_input(step, path):
     simulation = circuit["simulation"]
     simulation.pop("outputStep_s", None)
     simulation["timeStep_s"] = step
-    simulation["integrationMethod"] = "trapezoidal"
     path.write_text(json.dumps(circuit, indent=2) + "\n", encoding="utf-8")
     return path
 

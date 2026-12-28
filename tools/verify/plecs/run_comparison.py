@@ -21,14 +21,12 @@ CASES = {
     "buck_analog_pi": REPO / "examples/buck-analog-pi.litzsim",
     "pfc": REPO / "examples/pfc.litzsim",
 }
-INTEGRATION_METHODS = {"be": "backwardEuler", "trap": "trapezoidal"}
 
 
-def method_input(source, output, method):
+def litzsim_input(source, output):
     circuit = json.loads(source.read_text(encoding="utf-8"))
     if source == CASES["buck_analog_pi"]:
         circuit["parts"]["L1"]["parameters"]["initialCurrent_A"] = 1.85
-    circuit["simulation"]["integrationMethod"] = INTEGRATION_METHODS[method]
     output.write_text(json.dumps(circuit, indent=2) + "\n", encoding="utf-8")
     return output
 
@@ -143,8 +141,7 @@ def main():
     parser.add_argument("--work", type=Path, required=True, help="fresh output directory")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--cli", type=Path, help="Release CLI executable")
-    parser.add_argument("--label", default="be", help="label for the selected CLI")
-    parser.add_argument("--method", choices=INTEGRATION_METHODS, default="be")
+    parser.add_argument("--label", default="trap", help="label for the selected CLI")
     parser.add_argument("--skip-plecs", action="store_true")
     args = parser.parse_args()
     if args.repeat < 1 or (args.skip_plecs and not args.cli):
@@ -156,7 +153,7 @@ def main():
         run_plecs(args.case, source, work, args.repeat)
     if args.cli:
         with TemporaryDirectory(dir=work) as tmp:
-            circuit = method_input(source, Path(tmp) / source.name, args.method)
+            circuit = litzsim_input(source, Path(tmp) / source.name)
             run_cli(args.case, circuit, work, args.repeat, args.cli.resolve(), args.label)
 
 
