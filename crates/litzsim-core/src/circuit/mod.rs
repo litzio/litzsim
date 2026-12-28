@@ -1270,13 +1270,19 @@ impl Document {
     /// Identity of a run's inputs, including channel selection. Start from the
     /// normalized document so new fields count unless explicitly excluded.
     pub fn simulation_revision(&self) -> String {
-        let mut bytes =
-            serde_json::to_vec(&self.simulation_inputs()).expect("serializable circuit");
-        // Files before v36 stored the integration method last. Every circuit
-        // now uses the former default, so runs saved with it still match.
+        let mut inputs = self.simulation_inputs();
+        let model = inputs.simulation.model.take();
+        let mut bytes = serde_json::to_vec(&inputs).expect("serializable circuit");
+        // Files before v36 stored the integration method last but for the
+        // model. Every circuit now uses the former default, so runs saved
+        // with it still match.
         assert!(bytes.ends_with(b"}}"), "simulation is the last field");
         bytes.truncate(bytes.len() - 2);
-        bytes.extend_from_slice(br#","integrationMethod":"trapezoidal"}}"#);
+        bytes.extend_from_slice(br#","integrationMethod":"trapezoidal""#);
+        if let Some(model) = model {
+            bytes.extend_from_slice(format!(r#","model":{}"#, Value::from(model)).as_bytes());
+        }
+        bytes.extend_from_slice(b"}}");
         revision(&bytes)
     }
 

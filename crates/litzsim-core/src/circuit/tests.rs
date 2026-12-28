@@ -179,7 +179,15 @@ const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.li
 fn simulation_revision_preserves_v31_hashes_across_format_versions() {
     // Hashes recorded by the 0.17.0 CLI for a run and a loop sweep.
     let sweep = include_bytes!("../../../../examples/buck-ac-sweep.litzsim");
+    // The hash of this one was recorded by the last v35 build.
+    let mut with_model: Value = serde_json::from_slice(RC).unwrap();
+    with_model["simulation"]["model"] = json!("mna");
+    let with_model = serde_json::to_vec(&with_model).unwrap();
     for (bytes, expected) in [
+        (
+            with_model.as_slice(),
+            "ef121ff7ba552d6f3c121a1c2fdae33d867ff049fdbadb6f2e4aa4e17f1c9a1b",
+        ),
         (
             RC,
             "43bdb91a8e583a0d55523e6341c55face397b26d0558df9e262db4da995f24b9",
