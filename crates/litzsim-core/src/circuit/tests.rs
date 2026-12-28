@@ -275,7 +275,9 @@ fn v35_files_drop_only_the_integration_method() {
     // Today's files treat it like any other unknown setting.
     let [method, other] = ["integrationMethod", "later"].map(|key| {
         let settings = format!(r#"{{"timeStep_s":1e-6,"stopTime_s":1e-3,"{key}":"trapezoidal"}}"#);
-        rejected(36, &settings).replace(key, "KEY")
+        let message = rejected(36, &settings);
+        let (message, _position) = message.rsplit_once(" at line ").unwrap();
+        message.replace(key, "KEY")
     });
     assert!(method.contains("unknown field `KEY`"), "{method}");
     assert_eq!(method, other);
