@@ -265,6 +265,101 @@ fn series_inductor_bridge_preserves_blocking_intervals() {
     }
 }
 
+// With exact turn-offs these circuits block for a few ps between opposite
+// arms. The search for the next turn-on must reach its voltage limit in any
+// wiring, not only in a four-diode bridge fed directly by an inductor.
+#[test]
+fn rectifiers_reverse_through_a_brief_blocking_interval() {
+    use serde_json::json;
+
+    let bridge = [("a", "out"), ("ret", "a"), ("g", "out"), ("ret", "g")];
+    let transformer = json!({"type":"idealTransformer","parameters":{"turnsRatio":1}});
+    // Sine frequency, amplitude and phase, L, load, Vf, step and stop time.
+    for (name, [f, v, phase, l, load, vf, h, stop], arms, copies, extra, nets) in [
+        (
+            "parallel diodes",
+            [20e3, 52., 0., 96e-9, 0.88, 0.17, 800e-9, 112.5e-6],
+            &bridge[..],
+            &["", "b"][..],
+            json!({}),
+            json!({"g":["G.ref","V.n"],"s":["V.p","L.p"],"a":["L.n"],"out":["R.p"],"ret":["R.n"]}),
+        ),
+        (
+            "centre tap",
+            [47e3, 34., 0., 106e-9, 0.73, 0.7, 150e-9, 48e-6],
+            &[("x", "out"), ("y", "out")],
+            &[""],
+            json!({"T":transformer,"U":transformer}),
+            json!({"g":["G.ref","V.n","T.n1","U.p1"],"s":["V.p","L.p"],"a":["L.n","T.p1","U.n1"],
+                "x":["T.p2"],"y":["U.p2"],"out":["R.p"],"ret":["R.n","T.n2","U.n2"]}),
+        ),
+        (
+            "series resistor",
+            [9.2e3, 91., 64., 3.2e-6, 24., 0.17, 1.4e-6, 540e-6],
+            &bridge,
+            &[""],
+            json!({"X":{"type":"resistor","parameters":{"resistance_ohm":1.6e-3}}}),
+            json!({"g":["G.ref","V.n"],"s":["V.p","L.p"],"m":["L.n","X.p"],"a":["X.n"],"out":["R.p"],"ret":["R.n"]}),
+        ),
+    ] {
+        let mut input = json!({"version":35,"layout":{},"parts":extra,"nets":nets,
+            "simulation":{"timeStep_s":h,"stopTime_s":stop}});
+        let parts = &mut input["parts"];
+        parts["G"] = json!({"type":"ground","parameters":{}});
+        parts["V"] = json!({"type":"sine","parameters":{"amplitude_V":v,"frequency_Hz":f,"phase_deg":phase,"internalResistance_ohm":0}});
+        parts["L"] =
+            json!({"type":"inductor","parameters":{"inductance_H":l,"initialCurrent_A":0}});
+        parts["R"] = json!({"type":"resistor","parameters":{"resistance_ohm":load},"record":{"voltage":true}});
+        for (arm, (anode, cathode)) in arms.iter().enumerate() {
+            for copy in copies {
+                let id = format!("D{arm}{copy}");
+                input["parts"][&id] = json!({"type":"diode","parameters":{"forwardVoltage_V":vf},"record":{"voltage":true,"current":true}});
+                for (net, pin) in [(anode, "a"), (cathode, "k")] {
+                    let pins = input["nets"][net].as_array_mut().unwrap();
+                    pins.push(json!(format!("{id}.{pin}")));
+                }
+            }
+        }
+
+        let [(order, rms), (fine_order, fine_rms)] = [1., 32.].map(|divide| {
+            input["simulation"]["timeStep_s"] = json!(h / divide);
+            let wave = run_value(&input);
+            assert_eq!(wave.last_time(), Some(stop), "{name}");
+            // Conducting arms in order. Changes within h/1000 count as one.
+            let mode = |row: &[f64]| -> Vec<bool> {
+                let on = |id: String| {
+                    let [v, i] = ["V", "A"].map(|unit| row[column(&wave, &format!("{id}_{unit}"))]);
+                    (v - vf - 1e-5 * i).abs() < (v - 1e7 * i).abs()
+                };
+                (0..arms.len())
+                    .map(|arm| copies.iter().any(|copy| on(format!("D{arm}{copy}"))))
+                    .collect()
+            };
+            let mut edges: Vec<(f64, [Vec<bool>; 2])> = Vec::new();
+            for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+                if left[0] != right[0] || left[0] == 0. {
+                    continue;
+                }
+                match edges.last_mut() {
+                    Some((time, [_, to])) if left[0] - *time < h * 1e-3 => {
+                        (*time, *to) = (left[0], mode(right));
+                    }
+                    _ => edges.push((left[0], [mode(left), mode(right)])),
+                }
+            }
+            let order: Vec<_> = edges.into_iter().map(|(_, change)| change).collect();
+            (order, measures(&wave, "R_V")[1])
+        });
+        assert!(order.len() > 3, "{name}: {order:?}");
+        assert_eq!(order, fine_order, "{name}");
+        // The release criterion accepts 1% against PSIM.
+        assert!(
+            (rms / fine_rms - 1.).abs() < 0.01,
+            "{name}: {rms}, {fine_rms} V"
+        );
+    }
+}
+
 #[test]
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};

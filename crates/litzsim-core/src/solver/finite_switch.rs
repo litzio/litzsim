@@ -1345,26 +1345,13 @@ fn crossing(
                 } else {
                     None
                 };
-            let blocking_bridge = search
-                .bridge
-                .as_ref()
-                .is_some_and(|bridge| !bridge.has_conducting_pair(devices));
-            at = forward_root::refine(
-                device.id,
-                lower,
-                upper,
-                limit,
-                probe,
-                estimate,
-                blocking_bridge,
-                |t| {
-                    rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
-                    if candidates.len() > 0 {
-                        probes.push((t.to_bits(), rows.x.clone()));
-                    }
-                    Ok(margin_residual(device, &rows.x).expect("passive junction"))
-                },
-            )?;
+            at = forward_root::refine(device.id, lower, upper, limit, probe, estimate, |t| {
+                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                if candidates.len() > 0 {
+                    probes.push((t.to_bits(), rows.x.clone()));
+                }
+                Ok(margin_residual(device, &rows.x).expect("passive junction"))
+            })?;
         }
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
@@ -2178,7 +2165,6 @@ mod tests {
                 1e-6,
                 probe,
                 None,
-                false,
                 |_| unreachable!(),
             )
         };
@@ -2190,22 +2176,17 @@ mod tests {
     #[test]
     fn forward_voltage_search_reports_an_unresolved_crossing() {
         for end in [1_f64.next_up(), 2.] {
-            let mut trials = 0;
-            let error = forward_root::refine(
-                "X/D",
-                (1., 1.),
-                (end, -1.),
-                0.25,
-                false,
-                None,
-                false,
-                |_| {
-                    trials += 1;
-                    Ok(1.)
-                },
-            )
+            let mut trials = Vec::new();
+            let error = forward_root::refine("X/D", (1., 1.), (end, -1.), 0.25, false, None, |t| {
+                trials.push(t);
+                Ok(1.)
+            })
             .unwrap_err();
-            assert_eq!(trials, if end == 2. { 32 } else { 0 });
+            // Every trial stays blocked, so the last one is the lower end.
+            // The search stops because no time is left between the ends.
+            assert_eq!(trials.last().unwrap_or(&1.).next_up(), end);
+            assert!(trials.len() <= 32 + f64::MANTISSA_DIGITS as usize);
+            assert_eq!(trials.len(), if end == 2. { 51 } else { 0 });
             assert_eq!(error.reason, Some("forwardRootResidual"));
             assert_eq!(error.target_id.as_deref(), Some("X/D"));
             assert!(error.message.contains(&format!("{end} s")));

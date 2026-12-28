@@ -1341,17 +1341,44 @@ fn finite_diode_extinctions(wave: &Waveform, part: &str) -> Vec<f64> {
 fn resolved_diode_extinctions(wave: &Waveform, part: &str, rounding: f64) -> Vec<f64> {
     let current = channel(wave, &format!("{part}_A"));
     let voltage = channel(wave, &format!("{part}_V"));
+    let rows: Vec<_> = wave
+        .rows()
+        .map(|row| [row[0], row[voltage], row[current]])
+        .collect();
+    junction_extinctions(&rows, rounding)
+}
+
+// Rows of time, voltage and current.
+fn junction_extinctions(rows: &[[f64; 3]], rounding: f64) -> Vec<f64> {
     // The conducting-side current can already be slightly negative at
-    // extinction. Distinguish the sides by the junction's resistance.
-    let conducts = |row: &[f64]| {
-        row[current] != 0.0
-            && row[voltage].abs() <= rounding.max(2.0 * SWITCH_ON_OHMS * row[current].abs())
+    // extinction. Distinguish the sides by the junction's resistance. A
+    // voltage within the rounding fits both, so rule out leakage as well.
+    let conducts = |&[_, v, i]: &[f64; 3]| {
+        !junction_blocks(v, i) && v.abs() <= rounding.max(2.0 * SWITCH_ON_OHMS * i.abs())
     };
-    wave.rows()
-        .zip(wave.rows().skip(1))
-        .filter(|(left, right)| conducts(left) && !conducts(right))
-        .map(|(_, right)| right[0])
+    rows.windows(2)
+        .filter(|r| conducts(&r[0]) && !conducts(&r[1]))
+        .map(|r| r[1][0])
         .collect()
+}
+
+#[test]
+fn extinction_reader_separates_leakage_from_a_tiny_conducting_current() {
+    // Half-wave extinction near 325 V: both sides read one ulp or less.
+    // A 1.5 nA reconduction then ends before the next 1 us grid row.
+    let ulp = 325_f64.next_up() - 325.0;
+    let blocked = [-ulp, -6.7763e-21];
+    let rows = [
+        [5215.0, 5e-6, 0.5],
+        [5215.5, ulp, 1.58e-9],
+        [5215.5, blocked[0], blocked[1]],
+        [5215.6, blocked[0], blocked[1]],
+        [5215.6, 1.5e-14, 1.5e-9],
+        [5215.7, 1.5e-14, 1.5e-9],
+        [5215.7, -1e-8, -1e-15],
+        [5216.0, -0.01, -1e-9],
+    ];
+    assert_eq!(junction_extinctions(&rows, ulp), [5215.5, 5215.7]);
 }
 
 #[test]
