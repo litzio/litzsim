@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "subcircuits": {
     "PFC": {
       "variables": {
@@ -751,7 +751,6 @@
   "simulation": {
     "timeStep_s": 5e-7,
     "stopTime_s": 0.18,
-    "outputStep_s": 2e-6,
-    "integrationMethod": "trapezoidal"
+    "outputStep_s": 2e-6
   }
 }

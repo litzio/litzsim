@@ -69,7 +69,7 @@ pub(super) fn obc(edge: &Transition, left: &[f64], wave: &Waveform) {
 
 #[test]
 fn storage_grid_does_not_change_the_window() {
-    let mut c = json!({"version":35,"layout":{},
+    let mut c = json!({"version":36,"layout":{},
         "simulation":{"timeStep_s":1e-9,"stopTime_s":12e-9},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -100,7 +100,7 @@ fn storage_grid_does_not_change_the_window() {
 fn unrelated_switch_cuts_the_discharge_before_the_next_grid() {
     // Stretch tau to 1 ns so that the independent event lies well inside
     // the transient and is resolvable by the product clock.
-    let c = json!({"version":35,"layout":{},
+    let c = json!({"version":36,"layout":{},
         "simulation":{"timeStep_s":1e-9,"stopTime_s":4e-9},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -133,7 +133,7 @@ fn unrelated_switch_cuts_the_discharge_before_the_next_grid() {
 fn a_ramp_corner_cannot_be_assumed_to_be_a_switch_event() {
     // The ramp ends inside the first grid interval. Its start slope alone
     // cannot justify integrating the contact as a constant-input mode.
-    let c = json!({"version":35,"layout":{},
+    let c = json!({"version":36,"layout":{},
         "simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -234,7 +234,7 @@ fn uncertain_rank_leaves_no_interval_at_closure() {
     // the product circuit grounded even when the rank check declines.
     // The independent RC would otherwise yield a nonzero integral.
     for r in [2., 1. + 1e-13] {
-        let c = json!({"version":35,"layout":{},
+        let c = json!({"version":36,"layout":{},
             "simulation":{"timeStep_s":1e-9,"stopTime_s":3e-9},
             "parts":{
                 "G":{"type":"ground","parameters":{}},

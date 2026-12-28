@@ -516,14 +516,13 @@ impl Rows {
     }
 
     /// Advance the stored state from `sample.interval_start` to `sample.time`.
-    /// The default method is TR-BDF2. A restarting element takes two backward
+    /// The method is TR-BDF2. A restarting element takes two backward
     /// Euler stages instead: half steps if every element restarts, otherwise
     /// at the TR-BDF2 stage time so the other blocks keep their steps.
     fn solve(
         &mut self,
         devices: &[Device],
         sample: Sample,
-        method: IntegrationMethod,
         control: Option<&Control>,
     ) -> Result<(), Error> {
         let sample = normalized_sample(sample, self.step);
@@ -531,12 +530,6 @@ impl Rows {
         let h = sample.h;
         let restarting = |s: &Storage| s.restart || s.slope.is_none();
         self.stage_end = None;
-        if method == IntegrationMethod::BackwardEuler {
-            for (companion, d) in self.companions.iter_mut().zip(devices) {
-                *companion = d.storage().map(|s| Companion::euler(s.state, h));
-            }
-            return self.final_stage(devices, sample, cacheable, control);
-        }
         let fraction = if self
             .storage_devices
             .iter()
@@ -599,7 +592,6 @@ impl Rows {
         &mut self,
         devices: &[Device],
         sample: Sample,
-        method: IntegrationMethod,
         control: Option<&Control>,
         solved_at: &mut Option<u64>,
     ) -> Result<(), Error> {
@@ -609,7 +601,7 @@ impl Rows {
             {
                 self.trial_solves += 1;
             }
-            self.solve(devices, sample, method, control)?;
+            self.solve(devices, sample, control)?;
             *solved_at = at;
         }
         Ok(())
@@ -1247,7 +1239,6 @@ fn crossing(
     left: &[f64],
     start: f64,
     end: f64,
-    method: IntegrationMethod,
     control: Option<&Control>,
     solved_at: &mut Option<u64>,
     mut right_margin: impl FnMut(&mut Rows, f64, usize) -> Result<f64, Error>,
@@ -1295,7 +1286,7 @@ fn crossing(
             let value = if let Some((_, x)) = probes.iter().find(|(key, _)| *key == bits) {
                 margin_residual(device, x)
             } else {
-                rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+                rows.solve_trial(devices, Sample::step(at, start), control, solved_at)?;
                 if candidates.len() > 0 {
                     probes.push((bits, rows.x.clone()));
                 }
@@ -1346,7 +1337,7 @@ fn crossing(
                     None
                 };
             at = forward_root::refine(device.id, lower, upper, limit, probe, estimate, |t| {
-                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                rows.solve_trial(devices, Sample::step(t, start), control, solved_at)?;
                 if candidates.len() > 0 {
                     probes.push((t.to_bits(), rows.x.clone()));
                 }
@@ -1356,7 +1347,7 @@ fn crossing(
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
         let mut test_right = |at| {
-            rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+            rows.solve_trial(devices, Sample::step(at, start), control, solved_at)?;
             right_margin(rows, at, i)
         };
         let before = test_right(at)?;
@@ -1370,7 +1361,7 @@ fn crossing(
             }
             (at, _) = bracket_root(at, end, before, after, width, false, test_right)?;
             if !device.conducting {
-                rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+                rows.solve_trial(devices, Sample::step(at, start), control, solved_at)?;
                 let m = margin_residual(device, &rows.x).expect("passive junction");
                 if m < -limit {
                     return Err(forward_root::failure(device.id, at, m, limit));
@@ -1384,7 +1375,7 @@ fn crossing(
                 .is_some_and(|bridge| bridge.overshot(devices, &rows.x))
         {
             at = bridge::refine(lower.0, at, |t| {
-                rows.solve_trial(devices, Sample::step(t, start), method, control, solved_at)?;
+                rows.solve_trial(devices, Sample::step(t, start), control, solved_at)?;
                 let m = margin_residual(device, &rows.x).expect("passive junction");
                 let rejected = (MARGIN_FLOOR..0.).contains(&m) && right_margin(rows, t, i)? < 0.;
                 Ok((m, rejected))
@@ -1396,13 +1387,7 @@ fn crossing(
     }
     if first.is_none() {
         // The caller still needs the original advancing endpoint.
-        rows.solve_trial(
-            devices,
-            Sample::step(end, start),
-            method,
-            control,
-            solved_at,
-        )?;
+        rows.solve_trial(devices, Sample::step(end, start), control, solved_at)?;
     }
     Ok(first)
 }
@@ -1423,7 +1408,6 @@ fn comparator_edges<'a>(
     origin: f64,
     start: f64,
     end: f64,
-    method: IntegrationMethod,
     power: bool,
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
@@ -1510,13 +1494,7 @@ fn comparator_edges<'a>(
         }
         let search = |at| {
             if electrical {
-                rows.solve_trial(
-                    devices,
-                    Sample::step(at, origin),
-                    method,
-                    Some(control),
-                    solved_at,
-                )?;
+                rows.solve_trial(devices, Sample::step(at, origin), Some(control), solved_at)?;
             }
             differences_at(
                 trial,
@@ -1844,13 +1822,7 @@ fn advance<'a>(
     let mut trace = output.as_mut();
     #[cfg(any(test, litzsim_probe))]
     let mut probe = interval_probe::Probe::new(&electrical, step, trace.as_deref());
-    let mut solver = Integration::new(
-        &mut electrical,
-        &mut updates,
-        events.time,
-        step,
-        settings.integration_method,
-    )?;
+    let mut solver = Integration::new(&mut electrical, &mut updates, events.time, step)?;
     loop {
         let time = events.time;
         if should_stop(time) {
@@ -1924,7 +1896,6 @@ fn advance<'a>(
                 &interval,
                 target,
                 settings.stop_time_s,
-                settings.integration_method,
                 endpoint.as_ref().ok(),
             );
         }
@@ -2037,7 +2008,7 @@ mod tests {
         for vf in [0.7, 0.] {
             let mut circuit = serde_json::json!({
                 "version":33, "layout":{},
-                "simulation":{"timeStep_s":1e-8,"stopTime_s":0.002,"integrationMethod":"trapezoidal"},
+                "simulation":{"timeStep_s":1e-8,"stopTime_s":0.002},
                 "parts":{
                     "G":{"type":"ground","parameters":{}},
                     "S":{"type":"sine","parameters":{"amplitude_V":48.,"frequency_Hz":100000.}},
@@ -2086,8 +2057,7 @@ mod tests {
         };
         let end = 0.2;
         let mut rows = Rows::new(4, end, &devices);
-        let method = IntegrationMethod::BackwardEuler;
-        rows.solve(&devices, Sample::step(end, 0.), method, None)?;
+        rows.solve(&devices, Sample::step(end, 0.), None)?;
         let mut checks = 0;
         let root = crossing(
             &mut search,
@@ -2096,7 +2066,6 @@ mod tests {
             &[0.; 4],
             0.,
             end,
-            method,
             None,
             &mut Some(end.to_bits()),
             |_, at, _| {
@@ -2264,43 +2233,38 @@ mod tests {
     #[test]
     fn dc_current_accepts_the_same_initial_inductor_jump_as_a_constant_signal() {
         use serde_json::json;
-        for method in ["trapezoidal", "backwardEuler"] {
-            let mut circuit = json!({
-                "version":35,"layout":{},
-                "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-4,"integrationMethod":method},
-                "parts":{
-                    "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"voltage":true,"current":true}},
-                    "L2":{"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0},"record":{"voltage":true,"current":true}},
-                    "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
-                    "G":{"type":"ground","parameters":{}}
-                },
-                "nets":{"a":["I1.n","L2.p"],"b":["L2.n","R.p"],"g":["G.ref","I1.p","R.n"]}
-            });
-            let run = |input: &serde_json::Value| {
-                let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
-                simulate(&doc, None, None, &mut None, |_| false).unwrap()
-            };
-            let (dc, warnings, _) = run(&circuit);
-            circuit["parts"]["I1"]["type"] = json!("signalCurrent");
-            circuit["parts"]["I1"]["parameters"] = json!({"gain":1});
-            circuit["parts"]["K"] = json!({"type":"constant","parameters":{"value":2}});
-            circuit["nets"]["command"] = json!(["K.out", "I1.in"]);
-            let (reference, expected, _) = run(&circuit);
-            assert_eq!(warnings, expected, "{method}");
-            assert_eq!(warnings[0].code, "sourceStorageConflict");
-            assert_eq!(warnings[0].part_ids, ["L2"]);
-            assert_eq!(dc.channels(), reference.channels());
-            assert_eq!(dc.row_count(), reference.row_count());
-            let column = dc.channels().iter().position(|c| c.name == "L2_V").unwrap();
-            assert!(dc.rows().nth(1).unwrap()[column].abs() < 1e-8, "{method}");
-            for (a, b) in dc.rows().zip(reference.rows()) {
-                assert_eq!(a.len(), b.len());
-                for (&x, &y) in a.iter().zip(b) {
-                    assert!(
-                        (x - y).abs() <= 1e-8 + 1e-12 * y.abs(),
-                        "{method} {a:?} vs {b:?}"
-                    );
-                }
+        let mut circuit = json!({
+            "version":36,"layout":{},
+            "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-4},
+            "parts":{
+                "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"voltage":true,"current":true}},
+                "L2":{"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0},"record":{"voltage":true,"current":true}},
+                "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
+                "G":{"type":"ground","parameters":{}}
+            },
+            "nets":{"a":["I1.n","L2.p"],"b":["L2.n","R.p"],"g":["G.ref","I1.p","R.n"]}
+        });
+        let run = |input: &serde_json::Value| {
+            let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+            simulate(&doc, None, None, &mut None, |_| false).unwrap()
+        };
+        let (dc, warnings, _) = run(&circuit);
+        circuit["parts"]["I1"]["type"] = json!("signalCurrent");
+        circuit["parts"]["I1"]["parameters"] = json!({"gain":1});
+        circuit["parts"]["K"] = json!({"type":"constant","parameters":{"value":2}});
+        circuit["nets"]["command"] = json!(["K.out", "I1.in"]);
+        let (reference, expected, _) = run(&circuit);
+        assert_eq!(warnings, expected);
+        assert_eq!(warnings[0].code, "sourceStorageConflict");
+        assert_eq!(warnings[0].part_ids, ["L2"]);
+        assert_eq!(dc.channels(), reference.channels());
+        assert_eq!(dc.row_count(), reference.row_count());
+        let column = dc.channels().iter().position(|c| c.name == "L2_V").unwrap();
+        assert!(dc.rows().nth(1).unwrap()[column].abs() < 1e-8);
+        for (a, b) in dc.rows().zip(reference.rows()) {
+            assert_eq!(a.len(), b.len());
+            for (&x, &y) in a.iter().zip(b) {
+                assert!((x - y).abs() <= 1e-8 + 1e-12 * y.abs(), "{a:?} vs {b:?}");
             }
         }
     }
@@ -2308,99 +2272,93 @@ mod tests {
     #[test]
     fn dc_current_drives_passive_loads_and_reports_cutsets() {
         use serde_json::json;
-        for method in ["trapezoidal", "backwardEuler"] {
-            let base = json!({
-                "version":35, "layout":{},
-                "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001,"integrationMethod":method},
-                "parts":{
-                    "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"current":true,"voltage":true}},
-                    "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
-                    "G":{"type":"ground","parameters":{}}
-                },
-                "nets":{"out":["I1.n","R.p"],"ref":["I1.p","R.n","G.ref"]}
-            });
-            let run = |input: &serde_json::Value| {
-                let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
-                super::super::simulate(&doc, || false)
-            };
-            let check = |v: f64, expected: f64| {
-                assert!((v - expected).abs() < 1e-8, "{method}: {v} vs {expected}")
-            };
-            let mut parallel = base.clone();
-            parallel["parts"]["I2"] = json!({"type":"dcCurrent","parameters":{"current_A":3}});
-            parallel["nets"]["out"] = json!(["I1.n", "I2.n", "R.p"]);
-            parallel["nets"]["ref"] = json!(["I1.p", "I2.p", "R.n", "G.ref"]);
-            for row in run(&parallel).unwrap().rows() {
-                check(row[3], 50.);
-            }
-            for (i, reverse) in [(2., false), (-2., false), (0., false), (2., true)] {
-                let mut c = base.clone();
-                c["parts"]["I1"]["parameters"]["current_A"] = json!(i);
-                if reverse {
-                    c["nets"]["out"][0] = json!("I1.p");
-                    c["nets"]["ref"][0] = json!("I1.n");
-                }
-                let wave = run(&c).unwrap();
-                for row in wave.rows() {
-                    check(row[1], -10. * i);
-                    check(row[2], i);
-                    check(row[3], if reverse { -10. * i } else { 10. * i });
-                }
-            }
+        let base = json!({
+            "version":36, "layout":{},
+            "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+            "parts":{
+                "I1":{"type":"dcCurrent","parameters":{"current_A":2},"record":{"current":true,"voltage":true}},
+                "R":{"type":"resistor","parameters":{"resistance_ohm":10},"record":{"voltage":true}},
+                "G":{"type":"ground","parameters":{}}
+            },
+            "nets":{"out":["I1.n","R.p"],"ref":["I1.p","R.n","G.ref"]}
+        });
+        let run = |input: &serde_json::Value| {
+            let doc = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+            super::super::simulate(&doc, || false)
+        };
+        let check =
+            |v: f64, expected: f64| assert!((v - expected).abs() < 1e-8, "{v} vs {expected}");
+        let mut parallel = base.clone();
+        parallel["parts"]["I2"] = json!({"type":"dcCurrent","parameters":{"current_A":3}});
+        parallel["nets"]["out"] = json!(["I1.n", "I2.n", "R.p"]);
+        parallel["nets"]["ref"] = json!(["I1.p", "I2.p", "R.n", "G.ref"]);
+        for row in run(&parallel).unwrap().rows() {
+            check(row[3], 50.);
+        }
+        for (i, reverse) in [(2., false), (-2., false), (0., false), (2., true)] {
             let mut c = base.clone();
-            c["parts"]["R"] = json!({"type":"capacitor","parameters":{"capacitance_F":0.001,"initialVoltage_V":0,"esr_ohm":0}});
+            c["parts"]["I1"]["parameters"]["current_A"] = json!(i);
+            if reverse {
+                c["nets"]["out"][0] = json!("I1.p");
+                c["nets"]["ref"][0] = json!("I1.n");
+            }
             let wave = run(&c).unwrap();
             for row in wave.rows() {
-                check(row[1], -2000. * row[0]);
+                check(row[1], -10. * i);
+                check(row[2], i);
+                check(row[3], if reverse { -10. * i } else { 10. * i });
             }
-            check(wave.rows().last().unwrap()[1], -2.);
+        }
+        let mut c = base.clone();
+        c["parts"]["R"] = json!({"type":"capacitor","parameters":{"capacitance_F":0.001,"initialVoltage_V":0,"esr_ohm":0}});
+        let wave = run(&c).unwrap();
+        for row in wave.rows() {
+            check(row[1], -2000. * row[0]);
+        }
+        check(wave.rows().last().unwrap()[1], -2.);
+        let mut c = base.clone();
+        c["parts"]["L"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0,"dcr_ohm":0}});
+        c["nets"]["out"] = json!(["I1.n", "R.p", "L.p"]);
+        c["nets"]["ref"] = json!(["I1.p", "R.n", "G.ref", "L.n"]);
+        let v = run(&c).unwrap().rows().last().unwrap()[3];
+        assert!((v - 20. / std::f64::consts::E).abs() < 0.01, "{v}");
+        for initial in [0, 2] {
             let mut c = base.clone();
-            c["parts"]["L"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":0,"dcr_ohm":0}});
-            c["nets"]["out"] = json!(["I1.n", "R.p", "L.p"]);
-            c["nets"]["ref"] = json!(["I1.p", "R.n", "G.ref", "L.n"]);
-            let v = run(&c).unwrap().rows().last().unwrap()[3];
+            c["parts"]["R"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":initial,"dcr_ohm":0},"record":{"current":true}});
+            check(run(&c).unwrap().rows().last().unwrap()[3], 2.);
+        }
+        for (kind, params, voltage) in [
+            ("dc", json!({"voltage_V":5}), 5.),
+            (
+                "timedSwitch",
+                json!({"initiallyClosed":0,"switchTime_s":1}),
+                2e7,
+            ),
+            ("diode", json!({}), -2e7),
+        ] {
+            let mut c = base.clone();
+            c["parts"]["R"] = json!({"type":kind,"parameters":params});
+            if kind == "diode" {
+                c["nets"]["out"][1] = json!("R.a");
+                c["nets"]["ref"][1] = json!("R.k");
+                c["parts"]["I1"]["parameters"]["current_A"] = json!(-2);
+            }
+            check(run(&c).unwrap().rows().last().unwrap()[1], -voltage);
+        }
+        let mut c = base.clone();
+        c["parts"]["V"] = json!({"type":"dc","parameters":{"voltage_V":5}});
+        c["nets"]["ref"][1] = json!("V.n");
+        c["nets"]["mid"] = json!(["V.p", "R.n"]);
+        check(run(&c).unwrap().rows().last().unwrap()[1], -25.);
+        for other in [1, 2] {
+            let mut c = base.clone();
+            c["parts"]["R"] = json!({"type":"dcCurrent","parameters":{"current_A":other}});
+            let error = run(&c).err().unwrap();
             assert!(
-                (v - 20. / std::f64::consts::E).abs() < 0.01,
-                "{method}: {v}"
+                error.message.contains("DC current source cutset"),
+                "{error:?}"
             );
-            for initial in [0, 2] {
-                let mut c = base.clone();
-                c["parts"]["R"] = json!({"type":"inductor","parameters":{"inductance_H":0.01,"initialCurrent_A":initial,"dcr_ohm":0},"record":{"current":true}});
-                check(run(&c).unwrap().rows().last().unwrap()[3], 2.);
-            }
-            for (kind, params, voltage) in [
-                ("dc", json!({"voltage_V":5}), 5.),
-                (
-                    "timedSwitch",
-                    json!({"initiallyClosed":0,"switchTime_s":1}),
-                    2e7,
-                ),
-                ("diode", json!({}), -2e7),
-            ] {
-                let mut c = base.clone();
-                c["parts"]["R"] = json!({"type":kind,"parameters":params});
-                if kind == "diode" {
-                    c["nets"]["out"][1] = json!("R.a");
-                    c["nets"]["ref"][1] = json!("R.k");
-                    c["parts"]["I1"]["parameters"]["current_A"] = json!(-2);
-                }
-                check(run(&c).unwrap().rows().last().unwrap()[1], -voltage);
-            }
-            let mut c = base.clone();
-            c["parts"]["V"] = json!({"type":"dc","parameters":{"voltage_V":5}});
-            c["nets"]["ref"][1] = json!("V.n");
-            c["nets"]["mid"] = json!(["V.p", "R.n"]);
-            check(run(&c).unwrap().rows().last().unwrap()[1], -25.);
-            for other in [1, 2] {
-                let mut c = base.clone();
-                c["parts"]["R"] = json!({"type":"dcCurrent","parameters":{"current_A":other}});
-                let error = run(&c).err().unwrap();
-                assert!(
-                    error.message.contains("DC current source cutset"),
-                    "{error:?}"
-                );
-                assert_eq!(error.target_id.as_deref(), Some("I1"));
-            }
+            assert_eq!(error.target_id.as_deref(), Some("I1"));
         }
     }
 
@@ -2585,23 +2543,12 @@ mod tests {
         // short restart must leave the same stages and history as a fresh solve.
         let mut solved_at = None;
         for at in [0.125, 0.0625, 0.1875, 0.125] {
-            rows.solve_trial(
-                &devices,
-                Sample::step(at, 0.),
-                IntegrationMethod::Trapezoidal,
-                None,
-                &mut solved_at,
-            )
-            .unwrap();
+            rows.solve_trial(&devices, Sample::step(at, 0.), None, &mut solved_at)
+                .unwrap();
         }
         let mut fresh = Rows::new(2, 0.125, &devices);
         fresh
-            .solve(
-                &devices,
-                Sample::step(0.125, 0.),
-                IntegrationMethod::Trapezoidal,
-                None,
-            )
+            .solve(&devices, Sample::step(0.125, 0.), None)
             .unwrap();
         let bits = |r: &Rows| {
             r.stage_x
@@ -2623,8 +2570,7 @@ mod tests {
         for (i, factor) in [restart, tr_bdf2, tr_bdf2, tr_bdf2].into_iter().enumerate() {
             let time = i as f64 * 0.25;
             let sample = Sample::step(time + 0.25, time);
-            rows.solve(&devices, sample, IntegrationMethod::Trapezoidal, None)
-                .unwrap();
+            rows.solve(&devices, sample, None).unwrap();
             expected *= factor;
             assert!(
                 (rows.x[0] - expected).abs() < 1e-14,
@@ -2656,13 +2602,7 @@ mod tests {
             devices[0].kind = resistance(ohms);
             let mut fresh = Rows::new(2, 1., &devices);
             for run in [&mut fresh, &mut rows] {
-                run.solve(
-                    &devices,
-                    Sample::step(width, 0.),
-                    IntegrationMethod::Trapezoidal,
-                    None,
-                )
-                .unwrap();
+                run.solve(&devices, Sample::step(width, 0.), None).unwrap();
             }
             assert_eq!(!rows.stamp_matrix, hit);
             assert_eq!(bits(&rows), bits(&fresh));

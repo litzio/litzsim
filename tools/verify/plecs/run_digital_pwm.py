@@ -44,7 +44,6 @@ def litzsim_input(case, step, path):
     simulation = circuit["simulation"]
     simulation.pop("outputStep_s", None)
     simulation["timeStep_s"] = step
-    simulation["integrationMethod"] = "trapezoidal"
     if case == "sequence":
         for part in ("VS", "REF", "ERR", "PI_V"):
             del circuit["parts"][part]

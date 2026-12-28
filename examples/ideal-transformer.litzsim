@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "parts": {
     "AM1": {
       "type": "ammeter",
@@ -201,7 +201,6 @@
   },
   "simulation": {
     "timeStep_s": 1e-6,
-    "stopTime_s": 4e-6,
-    "integrationMethod": "trapezoidal"
+    "stopTime_s": 4e-6
   }
 }

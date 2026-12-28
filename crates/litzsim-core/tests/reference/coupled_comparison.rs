@@ -3,13 +3,7 @@
 use crate::reference_solver::acceptance::{assert_window, passes, roundoff};
 use crate::reference_solver::reference::{advance, coupled::*};
 use crate::reference_solver::stage5::Fixture;
-use litzsim_core::{
-    circuit::{
-        Document,
-        IntegrationMethod::{BackwardEuler, Trapezoidal},
-    },
-    solver::simulate_with_warnings,
-};
+use litzsim_core::{circuit::Document, solver::simulate_with_warnings};
 use serde_json::{Value, json};
 
 const CHANNELS: [&str; 4] = ["I1_A", "I2_A", "V1_V", "V2_V"];
@@ -21,7 +15,7 @@ const SETTLED_RELATIVE_ERROR: f64 = 1e-4;
 
 fn source(fixture: Fixture) -> &'static str {
     match fixture {
-        Fixture::Lc(m) | Fixture::LcBe(m) => {
+        Fixture::Lc(m) => {
             assert!(m == 0. || m.abs() == PAIR.mutual, "{fixture:?}");
             if m > 0. {
                 include_str!("coupled_fixtures/lc-aiding.litzsim")
@@ -51,11 +45,6 @@ fn observe<const N: usize>(
     let mut input: Value = serde_json::from_str(source(fixture)).unwrap();
     input["simulation"]["timeStep_s"] = json!(h);
     input["simulation"]["stopTime_s"] = json!(stop);
-    input["simulation"]["integrationMethod"] = if matches!(fixture, Fixture::LcBe(_)) {
-        json!(BackwardEuler)
-    } else {
-        json!(Trapezoidal)
-    };
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{fixture:?}: {warnings:?}");
@@ -115,64 +104,47 @@ fn settles<const N: usize>(errors: [[f64; N]; 3], floors: [f64; N], limits: [f64
 
 #[test]
 fn coupled_lc_modes_phase_amplitude_and_energy() {
-    for be in [false, true] {
-        // BE's damping over four slow periods needs a finer mesh for a 1%
-        // continuous amplitude comparison: (1 + h²ω²)^(-T/(2h)).
-        let h = if be { 1e-6 } else { 40e-6 };
-        for mutual in [PAIR.mutual, -PAIR.mutual, 0.] {
-            let pair = Windings { mutual, ..PAIR };
-            let matrix = lc_matrix(mutual);
-            // No mode changes: one reference and one engine interval per mesh step.
-            let intervals = (LC_END / (h / 4.)).ceil() as usize;
-            let errors = [h, h / 2., h / 4.].map(|step| {
-                let fixture = if be {
-                    Fixture::LcBe(mutual)
-                } else {
-                    Fixture::Lc(mutual)
-                };
-                let rows = observe(fixture, step, LC_END, CHANNELS);
-                let mut prev_t = 0.;
-                let mut truth = [0., 0., 1., 0., 1.];
-                let mut prev = [0., 0., 1., 0.];
-                let mut dissipation = 0.;
-                let mut errors = [0_f64; 5]; // two (amplitude,phase) pairs; energy balance
-                for (t, actual) in rows {
-                    truth = advance(&matrix, truth, t - prev_t);
-                    let [i1, i2, v1, v2] = actual;
-                    for (k, sign) in [1., -1.].into_iter().enumerate() {
-                        let w = (CAP * (pair.l1 + sign * mutual)).sqrt().recip();
-                        let up = v1 + sign * v2;
-                        let uq = (i1 + sign * i2) / (CAP * w);
-                        let rp = truth[2] + sign * truth[3];
-                        let rq = (truth[0] + sign * truth[1]) / (CAP * w);
-                        errors[2 * k] = errors[2 * k].max((up.hypot(uq) - rp.hypot(rq)).abs());
-                        let phase = (uq * rp - up * rq).atan2(up * rp + uq * rq);
-                        errors[2 * k + 1] = errors[2 * k + 1].max(phase.abs());
-                    }
-                    if be {
-                        // BE's discrete loss includes BOTH the coupled windings and capacitors.
-                        dissipation += pair.energy([i1 - prev[0], i2 - prev[1]])
-                            + CAP * ((v1 - prev[2]).powi(2) + (v2 - prev[3]).powi(2)) / 2.;
-                    }
-                    let energy = pair.energy([i1, i2]) + CAP * (v1 * v1 + v2 * v2) / 2.;
-                    errors[4] = errors[4].max(((energy + dissipation) / (CAP / 2.) - 1.).abs());
-                    if mutual == 0. {
-                        assert_eq!([i2, v2], [0., 0.]);
-                    }
-                    prev_t = t;
-                    prev = actual;
+    let h = 40e-6;
+    for mutual in [PAIR.mutual, -PAIR.mutual, 0.] {
+        let pair = Windings { mutual, ..PAIR };
+        let matrix = lc_matrix(mutual);
+        // No mode changes: one reference and one engine interval per mesh step.
+        let intervals = (LC_END / (h / 4.)).ceil() as usize;
+        let errors = [h, h / 2., h / 4.].map(|step| {
+            let rows = observe(Fixture::Lc(mutual), step, LC_END, CHANNELS);
+            let mut prev_t = 0.;
+            let mut truth = [0., 0., 1., 0., 1.];
+            let mut errors = [0_f64; 5]; // two (amplitude,phase) pairs; energy balance
+            for (t, actual) in rows {
+                truth = advance(&matrix, truth, t - prev_t);
+                let [i1, i2, v1, v2] = actual;
+                for (k, sign) in [1., -1.].into_iter().enumerate() {
+                    let w = (CAP * (pair.l1 + sign * mutual)).sqrt().recip();
+                    let up = v1 + sign * v2;
+                    let uq = (i1 + sign * i2) / (CAP * w);
+                    let rp = truth[2] + sign * truth[3];
+                    let rq = (truth[0] + sign * truth[1]) / (CAP * w);
+                    errors[2 * k] = errors[2 * k].max((up.hypot(uq) - rp.hypot(rq)).abs());
+                    let phase = (uq * rp - up * rq).atan2(up * rp + uq * rq);
+                    errors[2 * k + 1] = errors[2 * k + 1].max(phase.abs());
                 }
-                errors
-            });
-            // #522: the trapezoidal coupled pair's energy deviation falls as
-            // h² and is held to the 1e-6 lossless-circuit limit.
-            let energy = if be || mutual == 0. { 1e-10 } else { 1e-6 };
-            check(
-                errors,
-                [roundoff(2 * intervals); 5],
-                [0.01, 0.01, 0.01, 0.01, energy],
-            );
-        }
+                let energy = pair.energy([i1, i2]) + CAP * (v1 * v1 + v2 * v2) / 2.;
+                errors[4] = errors[4].max((energy / (CAP / 2.) - 1.).abs());
+                if mutual == 0. {
+                    assert_eq!([i2, v2], [0., 0.]);
+                }
+                prev_t = t;
+            }
+            errors
+        });
+        // #522: the trapezoidal coupled pair's energy deviation falls as
+        // h² and is held to the 1e-6 lossless-circuit limit.
+        let energy = if mutual == 0. { 1e-10 } else { 1e-6 };
+        check(
+            errors,
+            [roundoff(2 * intervals); 5],
+            [0.01, 0.01, 0.01, 0.01, energy],
+        );
     }
 }
 

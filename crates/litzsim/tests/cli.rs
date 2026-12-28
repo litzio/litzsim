@@ -111,7 +111,7 @@ fn average_buck_publishes_only_checked_new_files() {
             assert!(peak["to_s"].as_f64().unwrap() > peak["from_s"].as_f64().unwrap());
         }
         let copy: Value = serde_json::from_slice(&std::fs::read(&dst).unwrap()).unwrap();
-        assert_eq!(copy["version"], 35);
+        assert_eq!(copy["version"], 36);
         assert_eq!(
             copy["parts"]["L1"]["parameters"]["initialCurrent_A"].as_f64(),
             Some(0.)
@@ -774,7 +774,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 35",
+            "Circuit files are saved as version 36",
         ),
         (
             &["apply", "--help"],
@@ -981,7 +981,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 35);
+    assert_eq!(reopened["document"]["version"], 36);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -1033,7 +1033,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 35);
+    assert_eq!(reopened["document"]["version"], 36);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1559,8 +1559,7 @@ fn source_period_warning_matches_inspection_and_background_run() {
     let mut c: Value =
         serde_json::from_str(include_str!("../../../examples/half-wave.litzsim")).unwrap();
     c["parts"]["C"]["parameters"]["esr_ohm"] = json!(0);
-    c["simulation"] =
-        json!({"timeStep_s":0.02,"stopTime_s":0.02,"integrationMethod":"backwardEuler"});
+    c["simulation"] = json!({"timeStep_s":0.02,"stopTime_s":0.02});
     std::fs::write(folder.0.join(file), c.to_string()).unwrap();
     let run = folder.run(&["run", file, "coarse.litzwave"], true);
     let start = folder.run(&["start", file], true);
@@ -1659,7 +1658,7 @@ fn inactive_block_reports_each_output_consumer() {
     let pi =
         json!({"type":"pi","parameters":{"initialIntegral":0,"ki":1,"kp":1,"max":10,"min":-10}});
     let mut source = json!({
-        "version":35,
+        "version":36,
         "subcircuits":{"Box":{
             "parts":{
                 "U":{"type":"constant","parameters":{"value":1}},
@@ -1673,7 +1672,7 @@ fn inactive_block_reports_each_output_consumer() {
         "parts":{"PI":pi,"PJ":pi,"X1":{"type":"subcircuit","definition":"Box","parameters":{}}},
         "nets":{"a":["PI.in","X1.a"],"b":["PJ.in","X1.b"]},
         "layout":{"PI":{"x":15,"y":0},"PJ":{"x":15,"y":10},"X1":{"x":0,"y":5}},
-        "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04,"integrationMethod":"trapezoidal"}
+        "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04}
     });
     let layout = |source: &Value, ok| {
         std::fs::write(folder.0.join("case.litzsim"), source.to_string()).unwrap();
@@ -1939,7 +1938,7 @@ fn check_replaced_clock(own_input: bool) {
     let pwm = json!({"type":"pwm","parameters":{"frequency_Hz":1e4,"duty":0.4}});
     let soc = |pwm: &str| json!({"mode":"onCenter","pwm":pwm});
     let mut document = json!({
-        "version":35, "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
+        "version":36, "simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
         "parts":{"X1":{"type":"subcircuit","definition":"Clock","parameters":{}},"PB":pwm},
         "subcircuits":{"Clock":{"parts":{"PWM1":pwm},"nets":{},"layout":{}}},
         "nets":{}, "layout":{}
@@ -2093,7 +2092,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 35);
+        assert_eq!(saved["version"], 36);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -2440,7 +2439,7 @@ fn run_rejections_keep_the_english_diagnostic_and_identify_the_cause() {
     );
 
     let mut x = json!({
-        "version":35,"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
+        "version":36,"simulation":{"timeStep_s":0.001,"stopTime_s":0.02},
         "parts":{"GND":{"type":"ground","parameters":{}},"V1":{"type":"dc","parameters":{"voltage_V":5}}},
         "layout":{},"nets":{"n":["GND.ref","V1.n","V1.p"]}
     });
@@ -2741,7 +2740,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
     // v26 wrote "inf" for a missing limit. The other limit stops at zero.
     let no_limit = include_str!("../../../tests/fixtures/v26/integrator-no-limit.litzsim");
-    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 35", 1);
+    let no_limit_now = no_limit.replacen("\"version\": 26", "\"version\": 36", 1);
     for (version, old, current) in [
         (
             17,
@@ -2841,6 +2840,22 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v34/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
+        // The chosen integration method is dropped, whichever it was.
+        (
+            35,
+            include_bytes!("../../../tests/fixtures/v35/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
+        (
+            35,
+            include_bytes!("../../../tests/fixtures/v35/rc-backward-euler.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
+        (
+            35,
+            include_bytes!("../../../tests/fixtures/v35/cllc-stage.litzsim").as_slice(),
+            include_bytes!("../../../examples/cllc-stage.litzsim").as_slice(),
+        ),
         // An NMOS without a body diode forward voltage keeps its diode at zero volts.
         (
             32,
@@ -2905,7 +2920,9 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
                 restore_drawing(body, &legacy["subcircuits"][name]);
                 // The v17 CLLC used literal component values. Migration does not
                 // introduce the shared variables in today's example.
-                if let Some(vars) = body.as_object_mut().unwrap().remove("variables") {
+                if legacy["subcircuits"][name].get("variables").is_none()
+                    && let Some(vars) = body.as_object_mut().unwrap().remove("variables")
+                {
                     let resolved = folder.run(
                         &[
                             "inspect",
@@ -2931,7 +2948,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
         let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 35);
+        assert_eq!(opened["document"]["version"], 36);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -2958,7 +2975,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 35);
+        assert_eq!(saved["document"]["version"], 36);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -3772,7 +3789,7 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 fn wrap_with_equal_limits_names_the_failed_operation() {
     let folder = TestDirectory::new("wrap-limits");
     let source = json!({
-        "version":35, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04},
+        "version":36, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.04},
         "layout":{}, "nets":{}, "parts":{"I":{"type":"integrator",
             "parameters":{"initialValue":0,"min":0,"max":0}}}
     });
@@ -3805,7 +3822,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
         r#""version": 19"#,
-        r#""version": 35"#,
+        r#""version": 36"#,
         1,
     );
     let buck = source.as_bytes();
@@ -3868,7 +3885,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         {"op":"mirror","id":"Q1","axis":"horizontal"},
         {"op":"setParameter","id":"R1","key":"resistance_ohm","value":47},
         {"op":"rename","id":"VC","newId":"Vout"},
-        {"op":"setSimulation","key":"integrationMethod","value":"backwardEuler"},
+        {"op":"setSimulation","key":"outputStart_s","value":0.000001},
         {"op":"setRecording","id":"L1","quantity":"voltage","enabled":true},
         {"op":"setRecording","id":"L1","quantity":"current","enabled":true},
         {"op":"setShowName","id":"R1","show":false},
@@ -3884,14 +3901,11 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 35);
+    assert_eq!(stored["document"]["version"], 36);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(stored["document"]["parts"]["L1"]["showValue"], false);
     assert!(stored["document"]["parts"]["R1"].get("showValue").is_none());
-    assert_eq!(
-        stored["document"]["simulation"]["integrationMethod"],
-        "backwardEuler"
-    );
+    assert_eq!(stored["document"]["simulation"]["outputStart_s"], 1e-6);
     assert_eq!(
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})
@@ -6798,7 +6812,7 @@ fn ac_sweep_measures_the_phase_a_third_leg_applies() {
         let nmos = json!({"type":"nmos","parameters":{"onResistance_ohm":0.001}});
         // Legs one and three put a 180 V bridge on 10 ohms.
         let circuit = json!({
-            "version": 35, "layout": {},
+            "version": 36, "layout": {},
             "simulation": {"timeStep_s": 1e-7, "stopTime_s": 1e-4},
             "parts": {
                 "V": {"type":"dc","parameters":{"voltage_V":180},"record":{"current":true}},
@@ -9943,14 +9957,12 @@ fn run_list_leaves_out_only_the_damaged_side_record() {
     let clock = json!({"in":"Loop","op":"setParameter","id":"ZOH","key":"soc",
         "value":{"mode":"fixed","frequency_Hz":10000,"phase_deg":0}});
     let numbers = json!({"op":"setParameter","id":"TF","key":"numerator","value":["Kp",1]});
-    let method = json!({"op":"setSimulation","key":"integrationMethod","value":"trapezoidal"});
     let interval = json!({"op":"setSimulation","key":"timeStep_s","value":"1u"});
-    let record =
-        json!({"operations":[extra, clock, numbers, method, interval, {"op":"delete","id":"R2"}]});
+    let record = json!({"operations":[extra, clock, numbers, interval, {"op":"delete","id":"R2"}]});
     fs::write(second.join("case.json"), record.to_string()).unwrap();
     assert_eq!(
         list()[0]["case"],
-        json!({"kind":"batch","caseId":null,"operations":[set, clock, numbers, method, interval]})
+        json!({"kind":"batch","caseId":null,"operations":[set, clock, numbers, interval]})
     );
     // A step response names the definition once for all of its operations.
     let gain = json!({"op":"setParameter","id":"PI","key":"ki","value":62.5});

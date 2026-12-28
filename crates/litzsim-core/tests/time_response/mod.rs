@@ -52,7 +52,7 @@ fn rejects_one_event_shifted_by_one_step() {
 fn run(mut input: Value, h: f64, stop: f64) -> Waveform {
     // No outputStep_s: retain every grid point and off-grid event.
     input["simulation"] = json!({
-        "timeStep_s":h, "stopTime_s":stop, "integrationMethod":"trapezoidal"
+        "timeStep_s":h, "stopTime_s":stop
     });
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, _, step) = simulate_with_details(&doc, |_| false).unwrap();

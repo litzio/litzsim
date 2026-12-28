@@ -1,10 +1,4 @@
-use litzsim_core::{
-    circuit::{
-        Document,
-        IntegrationMethod::{BackwardEuler, Trapezoidal},
-    },
-    solver::simulate_with_warnings,
-};
+use litzsim_core::{circuit::Document, solver::simulate_with_warnings};
 const SWITCH_OFF_OHMS: f64 = 10e6;
 const CIRCUIT: &[u8] = include_bytes!("../../../tests/fixtures/pfc-current-control.litzsim");
 fn grid_voltage(us: usize) -> f64 {
@@ -19,120 +13,111 @@ fn span(values: impl Iterator<Item = f64>) -> (f64, f64) {
 
 #[test]
 fn current_control() {
-    let mut data: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
-    for method in [BackwardEuler, Trapezoidal] {
-        data["simulation"]["integrationMethod"] = serde_json::json!(method);
-        let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
-        let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].code, "coarseTimeStep");
-        assert_eq!(warnings[0].part_ids, ["Car1", "Car2"]);
-        assert_eq!(warnings[0].recommended_step_s, Some(800e-9));
-        let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
-        let phase = [col("L1_A"), col("L2_A")];
-        let slow = [col("Q3H_A"), col("Q3L_A")];
-        let gates =
-            ["1", "2", "3"].map(|leg| ["H", "L"].map(|side| col(&format!("Cmp{leg}{side}_out"))));
-        // Both limits must obey KCL and exclude shoot-through. Keep the right limit per grid point.
-        let mut rows = Vec::new();
-        for row in wave.rows() {
-            for [h, l] in gates {
-                assert!(row[h] + row[l] <= 1.0);
-            }
-            let total = row[phase[0]] + row[phase[1]];
-            assert!((total + row[slow[1]] - row[slow[0]]).abs() < 1e-6);
-            let us = (row[0] * 1e6).round() as usize;
-            assert!((us as f64 * 1e-6 - row[0]).abs() < 1e-14);
-            if us == rows.len() {
-                rows.push(row)
-            } else {
-                assert_eq!(us + 1, rows.len());
-                rows[us] = row;
-            }
+    let data: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
+    let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "coarseTimeStep");
+    assert_eq!(warnings[0].part_ids, ["Car1", "Car2"]);
+    assert_eq!(warnings[0].recommended_step_s, Some(800e-9));
+    let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
+    let phase = [col("L1_A"), col("L2_A")];
+    let slow = [col("Q3H_A"), col("Q3L_A")];
+    let gates =
+        ["1", "2", "3"].map(|leg| ["H", "L"].map(|side| col(&format!("Cmp{leg}{side}_out"))));
+    // Both limits must obey KCL and exclude shoot-through. Keep the right limit per grid point.
+    let mut rows = Vec::new();
+    for row in wave.rows() {
+        for [h, l] in gates {
+            assert!(row[h] + row[l] <= 1.0);
         }
-        assert_eq!(rows.len(), 21001);
-        let link = col("Cdc_V");
-        for (us, row) in rows.iter().enumerate() {
-            let negative = (10000..20000).contains(&us);
-            assert_eq!(row[gates[2][0]], f64::from(negative), "at {us} us");
-            // #522 6-나: the default kernel starts the lower slow-leg
-            // comparator at 0 and agrees from the first grid step on.
-            if us > 0 {
-                assert_eq!(row[gates[2][1]], f64::from(!negative), "at {us} us");
-            }
-            // #522 2: the open slow-leg switch leaks the link voltage.
-            assert!(
-                row[slow[usize::from(negative)]].abs() <= 2. * row[link].abs() / SWITCH_OFF_OHMS
-            );
+        let total = row[phase[0]] + row[phase[1]];
+        assert!((total + row[slow[1]] - row[slow[0]]).abs() < 1e-6);
+        let us = (row[0] * 1e6).round() as usize;
+        assert!((us as f64 * 1e-6 - row[0]).abs() < 1e-14);
+        if us == rows.len() {
+            rows.push(row)
+        } else {
+            assert_eq!(us + 1, rows.len());
+            rows[us] = row;
         }
-        let bus = span(rows.iter().map(|r| r[link]));
-        // Twice-line-frequency energy amplitude P/(2 omega) gives roughly 22.5 V ripple amplitude.
-        assert!(bus.0 > 370.0 && bus.1 < 430.0);
-        let errors = phase.map(|i| {
-            let mut squared = 0.0;
-            let mut count = 0;
-            for start in (1008..20000).step_by(16) {
-                let mean_error = (0..=16)
-                    .map(|offset| {
-                        let us = start + offset;
-                        let weight = if offset == 0 || offset == 16 {
-                            0.5
-                        } else {
-                            1.0
-                        };
-                        weight * (rows[us][i] - 0.1 * grid_voltage(us))
-                    })
-                    .sum::<f64>()
-                    / 16.0;
-                squared += mean_error.powi(2);
-                count += 1;
-            }
-            (squared / f64::from(count)).sqrt()
-        });
-        assert!(errors.iter().all(|e| *e < 2.0));
-        let mut vi = 0.0;
-        let mut ii = 0.0;
-        let mut vv = 0.0;
-        for (us, r) in rows[..=20000].iter().enumerate() {
-            let i = r[phase[0]] + r[phase[1]];
-            let v = grid_voltage(us);
-            let w = if us == 0 || us == 20000 { 0.5 } else { 1.0 };
-            vi += w * v * i;
-            ii += w * i * i;
-            vv += w * v * v;
+    }
+    assert_eq!(rows.len(), 21001);
+    let link = col("Cdc_V");
+    for (us, row) in rows.iter().enumerate() {
+        let negative = (10000..20000).contains(&us);
+        assert_eq!(row[gates[2][0]], f64::from(negative), "at {us} us");
+        // #522 6-나: the default kernel starts the lower slow-leg
+        // comparator at 0 and agrees from the first grid step on.
+        if us > 0 {
+            assert_eq!(row[gates[2][1]], f64::from(!negative), "at {us} us");
         }
-        let pf = vi / (ii * vv).sqrt();
-        assert!(pf > 0.99);
-        // Near |vg|=Vdc/2, equal and opposite phase ripple should nearly vanish at the input.
-        let ripple = [(1., 0.), (0., 1.), (1., 1.)].map(|(a, b)| {
-            let (lo, hi) = span(
-                rows[1856..=1872]
-                    .iter()
-                    .map(|r| a * r[phase[0]] + b * r[phase[1]]),
-            );
-            hi - lo
-        });
-        assert!(ripple[2] < 0.25 * ripple[0].min(ripple[1]));
-        println!("{method:?} PF={pf:.6} RMSE={errors:?} bus={bus:?} ripple={ripple:?}");
-        for us in [9999, 10000, 10001, 19999, 20000, 20001] {
-            let r = rows[us];
-            println!(
-                "{us} us: link {:.4}, grid current {:.4}, upper {:.4}, lower {:.4}",
-                r[link],
-                r[phase[0]] + r[phase[1]],
-                r[slow[0]],
-                r[slow[1]]
-            );
+        // #522 2: the open slow-leg switch leaks the link voltage.
+        assert!(row[slow[usize::from(negative)]].abs() <= 2. * row[link].abs() / SWITCH_OFF_OHMS);
+    }
+    let bus = span(rows.iter().map(|r| r[link]));
+    // Twice-line-frequency energy amplitude P/(2 omega) gives roughly 22.5 V ripple amplitude.
+    assert!(bus.0 > 370.0 && bus.1 < 430.0);
+    let errors = phase.map(|i| {
+        let mut squared = 0.0;
+        let mut count = 0;
+        for start in (1008..20000).step_by(16) {
+            let mean_error = (0..=16)
+                .map(|offset| {
+                    let us = start + offset;
+                    let weight = if offset == 0 || offset == 16 {
+                        0.5
+                    } else {
+                        1.0
+                    };
+                    weight * (rows[us][i] - 0.1 * grid_voltage(us))
+                })
+                .sum::<f64>()
+                / 16.0;
+            squared += mean_error.powi(2);
+            count += 1;
         }
+        (squared / f64::from(count)).sqrt()
+    });
+    assert!(errors.iter().all(|e| *e < 2.0));
+    let mut vi = 0.0;
+    let mut ii = 0.0;
+    let mut vv = 0.0;
+    for (us, r) in rows[..=20000].iter().enumerate() {
+        let i = r[phase[0]] + r[phase[1]];
+        let v = grid_voltage(us);
+        let w = if us == 0 || us == 20000 { 0.5 } else { 1.0 };
+        vi += w * v * i;
+        ii += w * i * i;
+        vv += w * v * v;
+    }
+    let pf = vi / (ii * vv).sqrt();
+    assert!(pf > 0.99);
+    // Near |vg|=Vdc/2, equal and opposite phase ripple should nearly vanish at the input.
+    let ripple = [(1., 0.), (0., 1.), (1., 1.)].map(|(a, b)| {
+        let (lo, hi) = span(
+            rows[1856..=1872]
+                .iter()
+                .map(|r| a * r[phase[0]] + b * r[phase[1]]),
+        );
+        hi - lo
+    });
+    assert!(ripple[2] < 0.25 * ripple[0].min(ripple[1]));
+    println!("PF={pf:.6} RMSE={errors:?} bus={bus:?} ripple={ripple:?}");
+    for us in [9999, 10000, 10001, 19999, 20000, 20001] {
+        let r = rows[us];
+        println!(
+            "{us} us: link {:.4}, grid current {:.4}, upper {:.4}, lower {:.4}",
+            r[link],
+            r[phase[0]] + r[phase[1]],
+            r[slow[0]],
+            r[slow[1]]
+        );
     }
 }
 const VOLTAGE_LOOP: &[u8] = include_bytes!("../../../examples/pfc.litzsim");
 
-fn check_voltage_response(
-    wave: &litzsim_core::waves::Waveform,
-    method: litzsim_core::circuit::IntegrationMethod,
-    h: f64,
-) {
+fn check_voltage_response(wave: &litzsim_core::waves::Waveform, h: f64) {
     let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
     let [link, g, i1, i2, reference] = ["Cdc_V", "G_out", "L1_A", "L2_A", "Iref_out"].map(col);
     let mut rows = Vec::new();
@@ -195,7 +180,7 @@ fn check_voltage_response(
             .map(|r| (r[link] - 400.).abs())
             .fold(0., f64::max);
         println!(
-            "{method:?} {h} {label} mean={} peak={peak} PF={pf} RMSE={rmse:?} post_peak={transient} settling_us={settling}",
+            "{h} {label} mean={} peak={peak} PF={pf} RMSE={rmse:?} post_peak={transient} settling_us={settling}",
             mean(last)
         );
         assert!((mean(last) - 400.).abs() <= 4. && pf >= 0.99);
@@ -205,26 +190,21 @@ fn check_voltage_response(
 fn voltage_response(h: f64, repetitions: usize) {
     let mut data: serde_json::Value = serde_json::from_slice(VOLTAGE_LOOP).unwrap();
     data["simulation"]["timeStep_s"] = h.into();
-    let mut times = [Vec::new(), Vec::new()];
+    let mut samples = Vec::new();
     for _ in 0..repetitions {
-        for (idx, method) in [BackwardEuler, Trapezoidal].into_iter().enumerate() {
-            data["simulation"]["integrationMethod"] = serde_json::json!(method);
-            let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
-            let start = std::time::Instant::now();
-            let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
-            times[idx].push(start.elapsed().as_secs_f64());
-            assert_eq!(warnings.len(), usize::from(h > 800e-9));
-            if let Some(warning) = warnings.first() {
-                assert_eq!(warning.code, "coarseTimeStep");
-                assert_eq!(warning.part_ids, ["Car1", "Car2"]);
-            }
-            check_voltage_response(&wave, method, h);
+        let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let start = std::time::Instant::now();
+        let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+        samples.push(start.elapsed().as_secs_f64());
+        assert_eq!(warnings.len(), usize::from(h > 800e-9));
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning.code, "coarseTimeStep");
+            assert_eq!(warning.part_ids, ["Car1", "Car2"]);
         }
+        check_voltage_response(&wave, h);
     }
-    for (method, mut samples) in [BackwardEuler, Trapezoidal].into_iter().zip(times) {
-        samples.sort_by(f64::total_cmp);
-        println!("{method:?} median={} s", samples[repetitions / 2]);
-    }
+    samples.sort_by(f64::total_cmp);
+    println!("median={} s", samples[repetitions / 2]);
 }
 
 #[test]
@@ -233,7 +213,7 @@ fn voltage_loop() {
 }
 
 #[test]
-#[ignore = "three alternating pairs and half-step comparison"]
+#[ignore = "three repetitions and half-step comparison"]
 fn voltage_loop_benchmark() {
     voltage_response(1e-6, 3);
     voltage_response(0.5e-6, 1);

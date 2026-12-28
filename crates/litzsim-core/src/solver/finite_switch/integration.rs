@@ -10,7 +10,6 @@ pub(super) struct Integration<'a> {
     dirty: Vec<bool>,
     modes: Vec<bool>,
     switches: Vec<TimedSwitch>,
-    method: IntegrationMethod,
     rows: Rows,
     probe_rows: Rows,
     probe_devices: Vec<Device<'a>>,
@@ -38,7 +37,6 @@ impl<'a> Integration<'a> {
         updates: &mut ControlRun<'a, '_, '_>,
         time: f64,
         step: f64,
-        method: IntegrationMethod,
     ) -> Result<Self, Error> {
         let devices = &electrical.devices;
         let size = electrical.x.len();
@@ -130,7 +128,6 @@ impl<'a> Integration<'a> {
             dirty,
             modes: Vec::new(),
             switches,
-            method,
             rows,
             probe_rows,
             probe_devices,
@@ -337,7 +334,7 @@ impl<'a> Integration<'a> {
         time: f64,
         interval: &Interval,
     ) -> Result<f64, Error> {
-        let target = interval.target(time, self.method, &electrical.restart_until)?;
+        let target = interval.target(time, &electrical.restart_until)?;
         // Grid or control boundaries may split a restart into smaller
         // intervals.
         for (d, &block) in electrical.devices.iter_mut().zip(&self.blocks.of_device) {
@@ -377,7 +374,6 @@ impl<'a> Integration<'a> {
             crossings,
             ..
         } = self;
-        let method = self.method;
         let step = rows.step;
         let mut right_margin = |rows: &mut Rows, at, i: usize| {
             let sample = normalized_sample(Sample::step(at, time), step);
@@ -402,12 +398,7 @@ impl<'a> Integration<'a> {
         let mut solved_at;
         let crossing = loop {
             let end = self.extrema.next(cursor, target);
-            rows.solve(
-                devices,
-                Sample::step(end, time),
-                method,
-                controls.graph.as_ref(),
-            )?;
+            rows.solve(devices, Sample::step(end, time), controls.graph.as_ref())?;
             solved_at = Some(end.to_bits());
             let found = crossing(
                 junction_search,
@@ -416,7 +407,6 @@ impl<'a> Integration<'a> {
                 left,
                 time,
                 end,
-                method,
                 controls.graph.as_ref(),
                 &mut solved_at,
                 &mut right_margin,
@@ -431,7 +421,6 @@ impl<'a> Integration<'a> {
             rows.solve_trial(
                 devices,
                 Sample::step(at, time),
-                method,
                 controls.graph.as_ref(),
                 &mut solved_at,
             )?;
@@ -449,7 +438,6 @@ impl<'a> Integration<'a> {
                 time,
                 time,
                 at,
-                method,
                 true,
                 crossings,
                 differences,
@@ -467,7 +455,6 @@ impl<'a> Integration<'a> {
             rows.solve_trial(
                 devices,
                 Sample::step(at, time),
-                method,
                 controls.graph.as_ref(),
                 &mut solved_at,
             )?;
@@ -525,7 +512,6 @@ impl<'a> Integration<'a> {
         let mut command = updates.command.as_deref_mut();
         let end = endpoint.at;
         let closes = endpoint.boundary.closes();
-        let method = self.method;
         let left = &electrical.x;
         let endpoint_x = &self.rows.x;
         let mut search = self.trial_control.as_mut();
@@ -574,7 +560,6 @@ impl<'a> Integration<'a> {
                 rows.solve_trial(
                     devices,
                     Sample::step(next, time),
-                    method,
                     Some(control),
                     &mut solved_at,
                 )?;
@@ -592,7 +577,6 @@ impl<'a> Integration<'a> {
                     time,
                     cursor,
                     next,
-                    method,
                     false,
                     &mut edges,
                     differences,
@@ -607,7 +591,6 @@ impl<'a> Integration<'a> {
                     rows.solve_trial(
                         devices,
                         Sample::step(next, time),
-                        method,
                         Some(control),
                         &mut solved_at,
                     )?;
@@ -637,7 +620,7 @@ impl<'a> Integration<'a> {
             trial.capture(next, next - control_time, &read)?;
             let mut probe = |c: &Control<'_>, output, at| {
                 c.right_comparator_level(output, at, end, clocks, |t| {
-                    probe_rows.solve(devices, Sample::step(t, time), method, Some(c))?;
+                    probe_rows.solve(devices, Sample::step(t, time), Some(c))?;
                     c.probe_comparator(
                         output,
                         at,

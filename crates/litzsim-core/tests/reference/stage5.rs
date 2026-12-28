@@ -2,7 +2,7 @@
 //! inductances directly and never serialize a device or import the solver.
 use crate::reference_solver::acceptance::assert_window;
 use litzsim_core::{
-    circuit::{Document, IntegrationMethod},
+    circuit::Document,
     solver::{simulate, simulate_with_warnings},
 };
 use serde_json::{Value, json};
@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug)]
 pub enum Fixture {
     Lc(f64),
-    LcBe(f64),
     Open,
     ForcedOpen,
     Clamped,
@@ -101,12 +100,11 @@ impl Circuit {
     }
 }
 
-fn cllc_document(method: IntegrationMethod, h: f64, stop: f64) -> Circuit {
+fn cllc_document(h: f64, stop: f64) -> Circuit {
     let mut doc: Value =
         serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim")).unwrap();
     doc["simulation"]["timeStep_s"] = json!(h);
     doc["simulation"]["stopTime_s"] = json!(stop);
-    doc["simulation"]["integrationMethod"] = json!(method);
     Circuit { doc }
 }
 
@@ -117,7 +115,7 @@ fn default_cllc_receiver_reverses_in_each_dead_time() {
     // each of the four dead times, alternating from the start.
     use crate::reference_solver::reference::cllc::{DEAD, HALF, STOP};
     for h in [10e-9, 5e-9, 2.5e-9] {
-        let c = cllc_document(IntegrationMethod::Trapezoidal, h, STOP);
+        let c = cllc_document(h, STOP);
         let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
         let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
         assert!(warnings.is_empty(), "h={h}: {warnings:?}");
@@ -145,11 +143,6 @@ fn default_cllc_receiver_reverses_in_each_dead_time() {
         eprintln!("CLLC receiver h={h}: reversals {reversals:?}");
     }
 }
-
-const METHODS: [IntegrationMethod; 2] = [
-    IntegrationMethod::BackwardEuler,
-    IntegrationMethod::Trapezoidal,
-];
 
 fn load_and_meter(c: &mut Circuit) {
     c.meter("I1", "ammeter", "source", "dot1");
@@ -182,22 +175,19 @@ fn ratio_fixture(reverse: bool) -> Circuit {
 
 #[test]
 fn transformer_ratio_polarity_and_power() {
-    for method in METHODS {
-        for reverse in [false, true] {
-            let mut c = ratio_fixture(reverse);
-            c.doc["simulation"]["integrationMethod"] = json!(method);
-            let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-            let wave = simulate(&doc, || false).unwrap();
-            for row in wave.rows() {
-                let [_, i1, i2, v1, v2] = row else {
-                    unreachable!()
-                };
-                let sign = if reverse { -1. } else { 1. };
-                assert!((i1 - 12. / 5.5).abs() <= 1e-14);
-                assert!((i2 + sign * 1.5 * i1).abs() <= 1e-14);
-                assert!((v1 - sign * 1.5 * v2).abs() <= 1e-14);
-                power(*v1, *i1, *v2, *i2);
-            }
+    for reverse in [false, true] {
+        let mut c = ratio_fixture(reverse);
+        let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
+        let wave = simulate(&doc, || false).unwrap();
+        for row in wave.rows() {
+            let [_, i1, i2, v1, v2] = row else {
+                unreachable!()
+            };
+            let sign = if reverse { -1. } else { 1. };
+            assert!((i1 - 12. / 5.5).abs() <= 1e-14);
+            assert!((i2 + sign * 1.5 * i1).abs() <= 1e-14);
+            assert!((v1 - sign * 1.5 * v2).abs() <= 1e-14);
+            power(*v1, *i1, *v2, *i2);
         }
     }
 }
@@ -230,45 +220,42 @@ fn reflected_rl_converges() {
     let charging = |t: f64| a + (0.25 - a) * (-t / tau).exp();
     let ie = charging(edge);
     let extinction = edge + tau * (ie / a).ln_1p();
-    for method in METHODS {
-        let errors = [1e-6, 0.5e-6, 0.25e-6].map(|h| {
-            let mut c = reflected_rl_fixture(h, stop, edge);
-            c.doc["simulation"]["integrationMethod"] = json!(method);
-            let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-            let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
-            assert!(warnings.is_empty(), "{warnings:?}");
-            assert_window(wave.rows().map(|r| r[0]), stop);
-            let mut errors = [0_f64; 2];
-            let mut zero = None;
-            for row in wave.rows() {
-                let &[t, d, j1, j2, v1, v2] = row else {
-                    unreachable!()
-                };
-                let expected = if t <= edge {
-                    charging(t)
-                } else {
-                    (-a + (ie + a) * (-(t - edge) / tau).exp()).max(0.)
-                };
-                errors[0] = errors[0].max((j1 - expected).abs());
-                errors[1] = errors[1].max((-j2 / 1.5 - expected).abs());
-                assert!((d + j2).abs() <= 1e-12 * (1.5 * a));
-                let (p1, p2) = (v1 * j1, v2 * j2);
-                assert!(
-                    (p1 + p2).abs() <= 1e-12 * (p1.abs() + p2.abs()),
-                    "{p1:e}, {p2:e}"
-                );
-                if d <= 0. {
-                    zero.get_or_insert(t);
-                }
+    let errors = [1e-6, 0.5e-6, 0.25e-6].map(|h| {
+        let mut c = reflected_rl_fixture(h, stop, edge);
+        let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
+        let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_window(wave.rows().map(|r| r[0]), stop);
+        let mut errors = [0_f64; 2];
+        let mut zero = None;
+        for row in wave.rows() {
+            let &[t, d, j1, j2, v1, v2] = row else {
+                unreachable!()
+            };
+            let expected = if t <= edge {
+                charging(t)
+            } else {
+                (-a + (ie + a) * (-(t - edge) / tau).exp()).max(0.)
+            };
+            errors[0] = errors[0].max((j1 - expected).abs());
+            errors[1] = errors[1].max((-j2 / 1.5 - expected).abs());
+            assert!((d + j2).abs() <= 1e-12 * (1.5 * a));
+            let (p1, p2) = (v1 * j1, v2 * j2);
+            assert!(
+                (p1 + p2).abs() <= 1e-12 * (p1.abs() + p2.abs()),
+                "{p1:e}, {p2:e}"
+            );
+            if d <= 0. {
+                zero.get_or_insert(t);
             }
-            [errors[0], errors[1], (zero.unwrap() - extinction).abs()]
-        });
-        eprintln!("{method:?} reflected RL {errors:?}");
-        for (j, (scale, limit)) in [(1., 0.01), (1., 0.01), (stop, 0.25e-6)]
-            .into_iter()
-            .enumerate()
-        {
-            assert!(passes(errors.map(|v| v[j]), roundoff(205) * scale, limit));
         }
+        [errors[0], errors[1], (zero.unwrap() - extinction).abs()]
+    });
+    eprintln!("reflected RL {errors:?}");
+    for (j, (scale, limit)) in [(1., 0.01), (1., 0.01), (stop, 0.25e-6)]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(passes(errors.map(|v| v[j]), roundoff(205) * scale, limit));
     }
 }

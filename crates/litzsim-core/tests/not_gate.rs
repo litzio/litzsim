@@ -21,7 +21,7 @@ use wave::column;
 /// VDC / 2, so either error shows in the recorded switch voltages.
 pub(super) fn bridge(control: Value, nets: Value) -> Value {
     let mut value = json!({
-        "version": 35,
+        "version": 36,
         "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
         "parts": {
             "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},
@@ -321,7 +321,7 @@ fn sensor_dependent_inverted_gates_stay_open_for_the_initial_read() {
 /// open too for the first SOC. The sensed midpoint is then VDC / 2 through
 /// the load, and the first sample and applied duty are 0.1 * 5 V = 0.5. The
 /// same loop with the low side on `gateB` (no dead time) is the reference.
-pub(super) fn digital_pwm_soc_fixture(low: &str, method: &str) -> Value {
+pub(super) fn digital_pwm_soc_fixture(low: &str) -> Value {
     let mut value = bridge(
         json!({
             "VS": {"type": "voltageSensor", "parameters": {"gain": 0.1}},
@@ -343,42 +343,39 @@ pub(super) fn digital_pwm_soc_fixture(low: &str, method: &str) -> Value {
     value["nets"]["mid"] = json!(["Q1.s", "Q2.d", "R1.p", "VS.p"]);
     value["nets"]["ground"] = json!(["GND.ref", "V1.n", "VREF.n", "Q2.s", "VS.n"]);
     value["nets"]["low"] = json!([low, "Q2.g"]);
-    value["simulation"]["integrationMethod"] = json!(method);
     value
 }
 
 #[test]
 fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
-    for method in ["backwardEuler", "trapezoidal"] {
-        let inverted = digital_pwm_soc_fixture("NOT1.out", method);
-        let mut direct = digital_pwm_soc_fixture("DPWM.gateB", method);
-        direct["parts"].as_object_mut().unwrap().remove("NOT1");
-        direct["nets"]["high"] = json!(["DPWM.gateA", "Q1.g"]);
-        let [inverted_wave, direct_wave] =
-            [&inverted, &direct].map(|value| simulate(&document(value), || false).unwrap());
-        let channels = ["ZOH_out", "DPWM_duty", "DPWM_gateA", "Q1_V", "Q2_V"];
-        let first_after_zero = |wave: &Waveform| {
-            let row = wave.rows().find(|row| row[0] > 0.0).unwrap().to_vec();
-            channels.map(|channel| row[column(wave, channel)])
-        };
-        // The first SOC reads 0.5 and the first load applies it.
-        let [sample, duty, ..] = first_after_zero(&inverted_wave);
-        for value in [sample, duty] {
-            assert!((value - 0.5).abs() <= 1e-12 * 0.5, "{method}: {value}");
-        }
-        for channel in channels {
-            let [a, b] = [&inverted_wave, &direct_wave].map(|wave| {
-                let index = column(wave, channel);
-                wave.rows()
-                    .map(|row| (row[0], row[index]))
-                    .collect::<Vec<_>>()
-            });
-            assert_eq!(a, b, "{method} {channel}");
-        }
-        let gate = column(&inverted_wave, "DPWM_gateA");
-        assert!(!edges(&inverted_wave, gate).is_empty(), "{method}");
-        assert_stride_invariant(&inverted);
+    let inverted = digital_pwm_soc_fixture("NOT1.out");
+    let mut direct = digital_pwm_soc_fixture("DPWM.gateB");
+    direct["parts"].as_object_mut().unwrap().remove("NOT1");
+    direct["nets"]["high"] = json!(["DPWM.gateA", "Q1.g"]);
+    let [inverted_wave, direct_wave] =
+        [&inverted, &direct].map(|value| simulate(&document(value), || false).unwrap());
+    let channels = ["ZOH_out", "DPWM_duty", "DPWM_gateA", "Q1_V", "Q2_V"];
+    let first_after_zero = |wave: &Waveform| {
+        let row = wave.rows().find(|row| row[0] > 0.0).unwrap().to_vec();
+        channels.map(|channel| row[column(wave, channel)])
+    };
+    // The first SOC reads 0.5 and the first load applies it.
+    let [sample, duty, ..] = first_after_zero(&inverted_wave);
+    for value in [sample, duty] {
+        assert!((value - 0.5).abs() <= 1e-12 * 0.5, "{value}");
     }
+    for channel in channels {
+        let [a, b] = [&inverted_wave, &direct_wave].map(|wave| {
+            let index = column(wave, channel);
+            wave.rows()
+                .map(|row| (row[0], row[index]))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(a, b, "{channel}");
+    }
+    let gate = column(&inverted_wave, "DPWM_gateA");
+    assert!(!edges(&inverted_wave, gate).is_empty());
+    assert_stride_invariant(&inverted);
 }
 
 #[test]

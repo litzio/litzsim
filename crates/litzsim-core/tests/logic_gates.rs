@@ -584,53 +584,50 @@ fn logic_of_modulator_gates_that_drives_no_switch_leaves_the_power_stage_alone()
         ),
     ];
     for (index, (base, parts, taps, nets, truths)) in cases.into_iter().enumerate() {
-        for method in ["trapezoidal", "backwardEuler"] {
-            let mut base = base.clone();
-            base["simulation"]["integrationMethod"] = json!(method);
-            let mut watch = merge(base.clone(), parts.clone(), nets.clone());
-            for &(net, pin) in taps {
-                watch["nets"][net].as_array_mut().unwrap().push(json!(pin));
-            }
-            // With an output step the observers add no row either.
-            let [thinned, thinned_watch] = [&base, &watch].map(run);
-            assert_eq!(thinned.rows().len(), thinned_watch.rows().len());
-            assert_common_trace_bits(&thinned, &thinned_watch);
-            for value in [&mut base, &mut watch] {
-                value["simulation"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("outputStep_s");
-            }
-            let wave = run(&watch);
-            assert_common_trace_bits(&run(&base), &wave);
+        let mut base = base.clone();
+        let mut watch = merge(base.clone(), parts.clone(), nets.clone());
+        for &(net, pin) in taps {
+            watch["nets"][net].as_array_mut().unwrap().push(json!(pin));
+        }
+        // With an output step the observers add no row either.
+        let [thinned, thinned_watch] = [&base, &watch].map(run);
+        assert_eq!(thinned.rows().len(), thinned_watch.rows().len());
+        assert_common_trace_bits(&thinned, &thinned_watch);
+        for value in [&mut base, &mut watch] {
+            value["simulation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("outputStep_s");
+        }
+        let wave = run(&watch);
+        assert_common_trace_bits(&run(&base), &wave);
 
-            assert_truths(&wave, truths);
-            let falls: Vec<_> = edges(&wave, column(&wave, "EX_out"))
-                .into_iter()
-                .filter(|&(_, level)| level == 0.0)
-                .map(|(time, _)| time)
-                .collect();
-            assert_eq!(falls.len(), 10, "case {index} {method}");
-            for (k, time) in falls.iter().enumerate() {
-                assert!(
-                    (time - (k as f64 * PERIOD + FALL)).abs() <= EDGE_TOLERANCE,
-                    "case {index} {method}: EX falls at {time} s"
-                );
-            }
-            let obs = edges(&wave, column(&wave, "OBS_out"));
-            if parts["ST"].is_object() {
-                assert!(
-                    obs.iter()
-                        .any(|(edge, _)| (edge - STEP).abs() <= EDGE_TOLERANCE)
-                );
-            }
+        assert_truths(&wave, truths);
+        let falls: Vec<_> = edges(&wave, column(&wave, "EX_out"))
+            .into_iter()
+            .filter(|&(_, level)| level == 0.0)
+            .map(|(time, _)| time)
+            .collect();
+        assert_eq!(falls.len(), 10, "case {index}");
+        for (k, time) in falls.iter().enumerate() {
             assert!(
-                falls
-                    .iter()
-                    .any(|time| obs.iter().any(|(edge, _)| edge == time)),
-                "case {index} {method}: no fall of EX reaches OBS"
+                (time - (k as f64 * PERIOD + FALL)).abs() <= EDGE_TOLERANCE,
+                "case {index}: EX falls at {time} s"
             );
         }
+        let obs = edges(&wave, column(&wave, "OBS_out"));
+        if parts["ST"].is_object() {
+            assert!(
+                obs.iter()
+                    .any(|(edge, _)| (edge - STEP).abs() <= EDGE_TOLERANCE)
+            );
+        }
+        assert!(
+            falls
+                .iter()
+                .any(|time| obs.iter().any(|(edge, _)| edge == time)),
+            "case {index}: no fall of EX reaches OBS"
+        );
     }
 }
 
@@ -648,7 +645,7 @@ fn truth_tables_hold_for_two_to_eight_inputs() {
                 })
                 .collect();
             let mut value = json!({
-                "version": 35, "layout": {}, "nets": {},
+                "version": 36, "layout": {}, "nets": {},
                 "simulation": {"timeStep_s": 1.0, "stopTime_s": 1.0},
                 "parts": {"A": logic("and", count), "O": logic("or", count), "X": logic("xor", count)}
             });
@@ -745,8 +742,7 @@ fn pass_through_logic_gives_the_bits_of_the_direct_drive() {
         .map(|(command, sawtooth)| comparator_bridge(command, carrier(sawtooth)));
     let chains = switching_chain_cases().map(|(value, ..)| value);
     let initial = initial_gate_cases().map(|(value, _)| value);
-    let soc = ["backwardEuler", "trapezoidal"]
-        .map(|method| digital_pwm_soc_fixture("DPWM.gateB", method));
+    let soc = [digital_pwm_soc_fixture("DPWM.gateB")];
     for (index, value) in ties
         .iter()
         .chain(&chains)
@@ -921,7 +917,8 @@ fn v29_files_only_change_their_number_and_logic_blocks_reopen() {
     let (opened, version) = Document::from_bytes_with_version(V29.as_bytes()).unwrap();
     assert_eq!(version, Some(29));
     let mut expected: Value = serde_json::from_str(V29).unwrap();
-    expected["version"] = json!(35);
+    expected["version"] = json!(36);
+    crate::remove_integration_method(&mut expected);
     assert_eq!(stored(&opened), expected);
 
     let ops: Vec<Operation> = serde_json::from_value(json!([

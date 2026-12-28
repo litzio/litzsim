@@ -125,20 +125,14 @@ impl Interval {
         time.midpoint(self.reserved.min(self.grid))
     }
 
-    pub fn target(
-        &self,
-        time: f64,
-        method: IntegrationMethod,
-        restart_until: &[f64],
-    ) -> Result<f64, Error> {
+    pub fn target(&self, time: f64, restart_until: &[f64]) -> Result<f64, Error> {
         let end = self.end;
         // Only a strictly interior expiry can shorten this trial.
         let restart_end = restart_until
             .iter()
             .copied()
             .filter(|&until| {
-                method != IntegrationMethod::BackwardEuler
-                    && until > time
+                until > time
                     && until < end
                     && !same_clock_time(until, time)
                     && !same_clock_time(until, end)

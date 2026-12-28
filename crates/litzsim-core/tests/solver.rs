@@ -304,7 +304,7 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
         .unwrap()
         .push(json!("L1.n"));
     input["simulation"] = json!({
-        "integrationMethod": "trapezoidal", "timeStep_s": h, "stopTime_s": 5.0 * h
+        "timeStep_s": h, "stopTime_s": 5.0 * h
     });
     let wave = simulate(&document(&input), || false).unwrap();
     let row = wave.rows().find(|row| row[0] == 4.0 * h).unwrap();
@@ -1891,8 +1891,8 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
         } else {
             before(row[0])
         };
-        // Backward Euler, h/tau <= 0.004 on either segment. Allow 8 mV
-        // for first-order integration error including the carried edge error.
+        // h/tau <= 0.004 on either segment. Allow 8 mV for the integration
+        // error, including the carried edge error.
         assert!((row[v] - expected).abs() < 8e-3, "{row:?}");
         if closed {
             assert!(row[sw_v].abs() <= closed_voltage, "{row:?}");
@@ -2648,7 +2648,6 @@ fn voltage_feedback_buck_reaches_reference_in_ten_milliseconds() {
 
 fn feedback_buck_load_step() -> Value {
     let mut circuit: Value = serde_json::from_str(VOLTAGE_LOOP).unwrap();
-    circuit["simulation"]["integrationMethod"] = json!("backwardEuler");
     circuit["simulation"]["stopTime_s"] = json!(1.1e-3);
     circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0);
     circuit["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 10}});
@@ -2883,7 +2882,7 @@ fn rejects_a_loop_of_ideal_voltage_sources() {
 #[test]
 fn singular_circuit_messages_name_each_part_once() {
     let value = json!({
-        "version": 35, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 36, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "Q": {"type": "nmos", "parameters": {"bodyDiodeForwardVoltage_V": 0.7}},
@@ -2914,14 +2913,10 @@ fn singular_circuit_messages_name_each_part_once() {
 
 #[test]
 fn rc_and_rlc_converge_to_the_step_response() {
-    for (name, example, archive_mv) in [
-        ("RC", RC, [9.159, 4.589, 2.297]),
-        ("RLC", RLC, [19.435, 9.751, 4.884]),
-    ] {
+    for (name, example) in [("RC", RC), ("RLC", RLC)] {
         let mut value: Value = serde_json::from_str(example).unwrap();
-        value["simulation"]["integrationMethod"] = json!("backwardEuler");
         let mut previous = f64::INFINITY;
-        for (h, reference_mv) in [10e-6, 5e-6, 2.5e-6].into_iter().zip(archive_mv) {
+        for h in [10e-6, 5e-6, 2.5e-6] {
             value["simulation"]["timeStep_s"] = json!(h);
             let circuit = document(&value);
             let start = Instant::now();
@@ -2956,11 +2951,10 @@ fn rc_and_rlc_converge_to_the_step_response() {
                 "{name} h={h:e}s max_error={:.6}mV solve={elapsed:?}",
                 error * 1000.0
             );
-            // Issue #53 adopts the archived error with a relative 1e-3 tolerance.
-            let reference_error = reference_mv * 1e-3;
-            assert!((error - reference_error).abs() <= reference_error * 1e-3);
+            // The error is largest at the start, where two BE half steps
+            // miss h^2 |v''(0)| / 4 and |v''(0)| is 5e6 V/s^2 in both circuits.
             assert!(
-                error <= 0.04 && error <= 0.55 * previous,
+                error <= 5e6 * h * h / 4.0 && error <= 0.26 * previous,
                 "{error} after {previous}"
             );
             previous = error;
@@ -2992,7 +2986,6 @@ fn inrush_current_converges_and_charges_the_capacitor() {
     let mut previous = None;
     for step in [10e-9, 5e-9, 2.5e-9] {
         let mut value = inrush(step, 0.0);
-        value["simulation"]["integrationMethod"] = json!("backwardEuler");
         value["parts"]["C"]["parameters"]["esr_ohm"] = json!(1.0);
         let start = Instant::now();
         let (wave, warnings) = simulate_with_warnings(&document(&value), |_| false).unwrap();
@@ -3001,15 +2994,17 @@ fn inrush_current_converges_and_charges_the_capacitor() {
         let i = channel(&wave, "I_A");
         assert_eq!(wave.rows().next().unwrap()[i], 5.0);
         let (mut error, mut charge, mut time) = (0.0_f64, 0.0, 0.0);
+        let mut last = 5.0;
         for row in wave.rows() {
             let reference = 5.0 * (-row[0] / 1e-6).exp();
             error = error.max((row[i] - reference).abs());
-            charge += row[i] * (row[0] - time);
+            charge += 0.5 * (row[i] + last) * (row[0] - time);
+            last = row[i];
             time = row[0];
         }
         if let Some(coarser) = previous {
             assert!(
-                (0.48..=0.52).contains(&(error / coarser)),
+                (0.24..=0.26).contains(&(error / coarser)),
                 "{error} after {coarser}"
             );
         }
@@ -3046,20 +3041,25 @@ fn aligned_ideal_dc_initializes_parallel_capacitors_at_zero_current() {
 #[test]
 fn source_internal_resistance_applies_to_dc_and_sine() {
     let mut value = inrush(1e-6, 0.0);
-    value["simulation"]["integrationMethod"] = json!("backwardEuler");
     value["parts"]["C"]["parameters"]["esr_ohm"] = json!(0.0);
     value["parts"]["V"]["parameters"]["internalResistance_ohm"] = json!(2.0);
     let wave = simulate(&document(&value), || false).unwrap();
     let i = channel(&wave, "I_A");
     assert_eq!(wave.rows().next().unwrap()[i], 2.5);
-    assert!((wave.rows().nth(1).unwrap()[i] - 5.0 / 3.0).abs() < 1e-12);
+    // The start takes two BE half steps of h/2 = 0.25 RC. Each divides the
+    // charging current by 1.25.
+    assert!((wave.rows().nth(1).unwrap()[i] - 2.5 / 1.25_f64.powi(2)).abs() < 1e-12);
 
     value["parts"]["V"] = json!({"type": "sine", "parameters": {
         "amplitude_V": 5, "frequency_Hz": 250_000, "internalResistance_ohm": 2
     }});
     let wave = simulate(&document(&value), || false).unwrap();
     assert_eq!(wave.rows().next().unwrap()[i], 0.0);
-    assert!((wave.rows().nth(1).unwrap()[i] - 5.0 / 3.0).abs() < 1e-12);
+    // The same two half steps, at an eighth and a quarter of the period.
+    let capacitor = [5.0 * std::f64::consts::FRAC_1_SQRT_2, 5.0]
+        .iter()
+        .fold(0.0, |v, source| (v + 0.25 * source) / 1.25);
+    assert!((wave.rows().nth(1).unwrap()[i] - (5.0 - capacitor) / 2.0).abs() < 1e-12);
 }
 
 fn stiff_buck(initial: f64) -> Value {
@@ -3286,7 +3286,7 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
 /// resistance, fed by `source` through 1 Ohm. Positive volts drive the drain.
 fn body_diode_circuit(source: Value, gate: f64) -> Value {
     json!({
-        "version": 35, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 36, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "V": source,

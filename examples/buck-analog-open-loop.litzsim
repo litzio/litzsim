@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "parts": {
     "C1": {
       "type": "capacitor",
@@ -311,7 +311,6 @@
   },
   "simulation": {
     "timeStep_s": 7.8125e-8,
-    "stopTime_s": 0.002,
-    "integrationMethod": "trapezoidal"
+    "stopTime_s": 0.002
   }
 }

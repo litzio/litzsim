@@ -15,12 +15,10 @@ const LABELS = {
   ...INTERVAL_LABELS,
   stopTime_s: "종료 시각",
   outputStart_s: "기록 시작",
-  integrationMethod: "적분법",
 };
 const OPTIONS = {
   ...Object.fromEntries(Object.entries(CHOICES).map(([key, [, options]]) => [key, options])),
   waveform: { 0: "삼각파", 1: "상승 톱니파" },
-  integrationMethod: { trapezoidal: "사다리꼴", backwardEuler: "후진 오일러" },
 };
 const ABSENT = { outputStart_s: "0 s", outputStep_s: "모든 스텝", soc: "기본", sampleClock: "기본" };
 const UNITS = { ohm: "Ω", H: "H", F: "F", V: "V", A: "A", Hz: "Hz", s: "s", deg: "°" };

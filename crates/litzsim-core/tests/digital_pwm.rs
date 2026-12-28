@@ -908,45 +908,39 @@ fn example_saves_and_reopens_identically() {
 }
 
 // An ISR one ulp before the next SOC cannot be ordered before that SOC, so
-// it would read the next sample and apply it a period early. Both methods
-// reject it with the PWM ID; 32 ulp is resolved and loads one period later.
+// it would read the next sample and apply it a period early. The solver
+// rejects it with the PWM ID; 32 ulp is resolved and loads one period later.
 #[test]
 fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
     let period = 1.0 / DYADIC_F;
     let ulp = period - period.next_down();
-    for method in ["trapezoidal", "backwardEuler"] {
-        let circuit = |delay: f64| {
-            let timer = Timer {
-                delay,
-                dead: period / 16.0,
-                ..Timer::new(DYADIC_F)
-            };
-            let mut value = leg(
-                timer,
-                step_command(period / 4.0, 0.0, 1.0),
-                period / 32.0,
-                3.0 * period,
-            );
-            value["simulation"]["integrationMethod"] = json!(method);
-            value
+    let circuit = |delay: f64| {
+        let timer = Timer {
+            delay,
+            dead: period / 16.0,
+            ..Timer::new(DYADIC_F)
         };
-        let (id, text) = diagnostic(&circuit(period.next_down()));
-        assert_eq!(id.as_deref(), Some("DPWM1"), "{method}: {text}");
-        assert!(
-            text.contains("ISR 0") && text.contains("SOC 1"),
-            "{method}: {text}"
+        let value = leg(
+            timer,
+            step_command(period / 4.0, 0.0, 1.0),
+            period / 32.0,
+            3.0 * period,
         );
+        value
+    };
+    let (id, text) = diagnostic(&circuit(period.next_down()));
+    assert_eq!(id.as_deref(), Some("DPWM1"), "{text}");
+    assert!(text.contains("ISR 0") && text.contains("SOC 1"), "{text}");
 
-        let wave = run(&circuit(period - 64.0 * ulp));
-        let (load, row) = first_at(&wave, "DPWM1_duty", 1.0);
-        assert_eq!(load, 2.0 * period, "{method}");
-        assert_eq!(row[column(&wave, "DPWM1_loadTick")], 4.0);
-        let (on, _) = first_at(&wave, "DPWM1_gateA", 1.0);
-        assert!(
-            (on - (2.0 * period + period / 16.0)).abs() <= EDGE_LIMIT,
-            "{method}: {on}"
-        );
-    }
+    let wave = run(&circuit(period - 64.0 * ulp));
+    let (load, row) = first_at(&wave, "DPWM1_duty", 1.0);
+    assert_eq!(load, 2.0 * period);
+    assert_eq!(row[column(&wave, "DPWM1_loadTick")], 4.0);
+    let (on, _) = first_at(&wave, "DPWM1_gateA", 1.0);
+    assert!(
+        (on - (2.0 * period + period / 16.0)).abs() <= EDGE_LIMIT,
+        "{on}"
+    );
 }
 
 // A grid point or the stop time between ISR k and SOC k+1 can merge both
@@ -994,37 +988,34 @@ fn events_processed_out_of_nominal_order_are_diagnosed() {
         leg(timer, constant(0.5), (half + 6.0 * v) / 16.0, 2.0 * period)
     };
     let mut mismatches = Vec::new();
-    for method in ["trapezoidal", "backwardEuler"] {
-        for (case, mut value, first, second) in [
-            (
-                "grid",
-                zero(period - 12.0 * u, (period - 6.0 * u) / 32.0, 1.5 * period),
-                "SOC 1",
-                "ISR 0",
-            ),
-            (
-                "stop",
-                zero(period - 12.0 * u, period / 32.0, period - 6.0 * u),
-                "SOC 1",
-                "ISR 0",
-            ),
-            ("prd", prd.clone(), "SOC 1", "ISR 0"),
-            ("load", late_isr.clone(), "ISR 0", "load 1"),
-        ] {
-            value["simulation"]["integrationMethod"] = json!(method);
-            let outcome = match simulate(&document(&value), || false) {
-                Ok(_) => "completed without a diagnostic".to_string(),
-                Err(error)
-                    if error.target_id.as_deref() == Some("DPWM1")
-                        && error.message.contains(first)
-                        && error.message.contains(second) =>
-                {
-                    continue;
-                }
-                Err(error) => error.message,
-            };
-            mismatches.push(format!("{method} {case}: {outcome}"));
-        }
+    for (case, value, first, second) in [
+        (
+            "grid",
+            zero(period - 12.0 * u, (period - 6.0 * u) / 32.0, 1.5 * period),
+            "SOC 1",
+            "ISR 0",
+        ),
+        (
+            "stop",
+            zero(period - 12.0 * u, period / 32.0, period - 6.0 * u),
+            "SOC 1",
+            "ISR 0",
+        ),
+        ("prd", prd.clone(), "SOC 1", "ISR 0"),
+        ("load", late_isr.clone(), "ISR 0", "load 1"),
+    ] {
+        let outcome = match simulate(&document(&value), || false) {
+            Ok(_) => "completed without a diagnostic".to_string(),
+            Err(error)
+                if error.target_id.as_deref() == Some("DPWM1")
+                    && error.message.contains(first)
+                    && error.message.contains(second) =>
+            {
+                continue;
+            }
+            Err(error) => error.message,
+        };
+        mismatches.push(format!("{case}: {outcome}"));
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
@@ -1035,27 +1026,20 @@ fn events_processed_out_of_nominal_order_are_diagnosed() {
 fn isr_tied_with_a_load_within_resolution_loads_there() {
     let period = 1.0 / DYADIC_F;
     let half = period / 2.0;
-    for method in ["trapezoidal", "backwardEuler"] {
-        for delay in [half.next_down(), half.next_up()] {
-            let timer = Timer {
-                delay,
-                load: "prd",
-                dead: period / 16.0,
-                initial: 0.25,
-                ..Timer::new(DYADIC_F)
-            };
-            let mut value = leg(timer, constant(0.5), period / 32.0, 2.0 * period);
-            value["simulation"]["integrationMethod"] = json!(method);
-            let wave = run(&value);
-            let (load, row) = first_at(&wave, "DPWM1_duty", 0.5);
-            assert_eq!(load, half, "{method} {delay}");
-            assert_eq!(
-                row[column(&wave, "DPWM1_loadTick")],
-                1.0,
-                "{method} {delay}"
-            );
-            assert_eq!(row[column(&wave, "DPWM1_isrTick")], 0.0, "{method} {delay}");
-        }
+    for delay in [half.next_down(), half.next_up()] {
+        let timer = Timer {
+            delay,
+            load: "prd",
+            dead: period / 16.0,
+            initial: 0.25,
+            ..Timer::new(DYADIC_F)
+        };
+        let value = leg(timer, constant(0.5), period / 32.0, 2.0 * period);
+        let wave = run(&value);
+        let (load, row) = first_at(&wave, "DPWM1_duty", 0.5);
+        assert_eq!(load, half, "{delay}");
+        assert_eq!(row[column(&wave, "DPWM1_loadTick")], 1.0, "{delay}");
+        assert_eq!(row[column(&wave, "DPWM1_isrTick")], 0.0, "{delay}");
     }
 }
 
@@ -1064,44 +1048,40 @@ fn isr_tied_with_a_load_within_resolution_loads_there() {
 #[test]
 fn isr_at_half_period_loads_at_every_prd() {
     let periods = 2_500;
-    for method in ["trapezoidal", "backwardEuler"] {
-        let timer = Timer {
-            delay: T / 2.0,
-            load: "prd",
-            dead: 20e-9,
-            ..Timer::new(F)
-        };
-        let command = json!({"type": "ramp", "parameters": {"startTime_s": 0.0, "slope_per_s": 50.0, "finalValue": 1.0}});
-        let mut value = leg(timer, command, 1e-7, f64::from(periods) * T);
-        value["simulation"]["integrationMethod"] = json!(method);
-        let wave = run(&value);
-        let [load, isr, duty, sample] =
-            ["DPWM1_loadTick", "DPWM1_isrTick", "DPWM1_duty", "ZOH_out"]
-                .map(|name| column(&wave, name));
-        let mut previous = -1.0;
-        let mut loads = 0;
-        let mut last_duty = -1.0;
-        for row in wave.rows() {
-            if row[load] == previous {
-                continue;
-            }
-            previous = row[load];
-            let half = row[load];
-            assert_eq!(half, f64::from(2 * loads + 1), "{method} at {}", row[0]);
-            let expected = half / 2.0 * T;
-            assert!(
-                (row[0] - expected).abs() <= EDGE_LIMIT,
-                "{method} load {half} at {}",
-                row[0]
-            );
-            assert_eq!(row[isr], (half - 1.0) / 2.0, "{method} load {half}");
-            assert_eq!(row[duty], row[sample], "{method} load {half}");
-            assert!(row[duty] > last_duty, "{method} load {half}");
-            last_duty = row[duty];
-            loads += 1;
+    let timer = Timer {
+        delay: T / 2.0,
+        load: "prd",
+        dead: 20e-9,
+        ..Timer::new(F)
+    };
+    let command = json!({"type": "ramp", "parameters": {"startTime_s": 0.0, "slope_per_s": 50.0, "finalValue": 1.0}});
+    let value = leg(timer, command, 1e-7, f64::from(periods) * T);
+    let wave = run(&value);
+    let [load, isr, duty, sample] = ["DPWM1_loadTick", "DPWM1_isrTick", "DPWM1_duty", "ZOH_out"]
+        .map(|name| column(&wave, name));
+    let mut previous = -1.0;
+    let mut loads = 0;
+    let mut last_duty = -1.0;
+    for row in wave.rows() {
+        if row[load] == previous {
+            continue;
         }
-        assert_eq!(loads, periods, "{method}");
+        previous = row[load];
+        let half = row[load];
+        assert_eq!(half, f64::from(2 * loads + 1), "at {}", row[0]);
+        let expected = half / 2.0 * T;
+        assert!(
+            (row[0] - expected).abs() <= EDGE_LIMIT,
+            "load {half} at {}",
+            row[0]
+        );
+        assert_eq!(row[isr], (half - 1.0) / 2.0, "load {half}");
+        assert_eq!(row[duty], row[sample], "load {half}");
+        assert!(row[duty] > last_duty, "load {half}");
+        last_duty = row[duty];
+        loads += 1;
     }
+    assert_eq!(loads, periods);
 }
 
 // A request edge scheduled 12 ulp before a PRD load is outside resolution,
@@ -1115,7 +1095,7 @@ fn request_edge_merged_with_a_later_load_is_diagnosed() {
     let period = 1.0 / DYADIC_F;
     let half = period / 2.0;
     let v = half.next_up() - half;
-    let circuit = |method: &str, load: &'static str, step: f64, stop: f64| {
+    let circuit = |load: &'static str, step: f64, stop: f64| {
         let timer = Timer {
             delay: period / 4.0,
             load,
@@ -1123,54 +1103,51 @@ fn request_edge_merged_with_a_later_load_is_diagnosed() {
             initial: 1.0 - 12.0 * f64::EPSILON,
             ..Timer::new(DYADIC_F)
         };
-        let mut value = leg(timer, constant(1.0), step, stop);
-        value["simulation"]["integrationMethod"] = json!(method);
+        let value = leg(timer, constant(1.0), step, stop);
         value
     };
     let mut mismatches = Vec::new();
-    for method in ["trapezoidal", "backwardEuler"] {
-        for (case, load, step, stop, boundary) in [
-            (
-                "grid",
-                "prd",
-                (half - 6.0 * v) / 16.0,
-                0.75 * period,
-                "load 1",
-            ),
-            ("stop", "prd", period / 32.0, half - 6.0 * v, "load 1"),
-            (
-                "no load",
-                "zero",
-                (half - 6.0 * v) / 16.0,
-                0.75 * period,
-                "PWM half 1",
-            ),
-        ] {
-            let value = circuit(method, load, step, stop);
-            let outcome = match simulate(&document(&value), || false) {
-                Ok(_) => "completed without a diagnostic".to_string(),
-                Err(error)
-                    if error.target_id.as_deref() == Some("DPWM1")
-                        && error.message.contains("gate request")
-                        && error.message.contains(boundary) =>
-                {
-                    continue;
-                }
-                Err(error) => error.message,
-            };
-            mismatches.push(format!("{method} {case}: {outcome}"));
-        }
-        let stop = 0.75 * period;
-        let wave = run(&circuit(method, "prd", period / 32.0, stop));
-        assert_edges(
-            &observed_edges(&wave, stop),
-            &[
-                (period / 16.0, 0, 1.0),
-                (half - 12.0 * v, 0, 0.0),
-                (half + period / 16.0, 0, 1.0),
-            ],
-        );
+    for (case, load, step, stop, boundary) in [
+        (
+            "grid",
+            "prd",
+            (half - 6.0 * v) / 16.0,
+            0.75 * period,
+            "load 1",
+        ),
+        ("stop", "prd", period / 32.0, half - 6.0 * v, "load 1"),
+        (
+            "no load",
+            "zero",
+            (half - 6.0 * v) / 16.0,
+            0.75 * period,
+            "PWM half 1",
+        ),
+    ] {
+        let value = circuit(load, step, stop);
+        let outcome = match simulate(&document(&value), || false) {
+            Ok(_) => "completed without a diagnostic".to_string(),
+            Err(error)
+                if error.target_id.as_deref() == Some("DPWM1")
+                    && error.message.contains("gate request")
+                    && error.message.contains(boundary) =>
+            {
+                continue;
+            }
+            Err(error) => error.message,
+        };
+        mismatches.push(format!("{case}: {outcome}"));
     }
+    let stop = 0.75 * period;
+    let wave = run(&circuit("prd", period / 32.0, stop));
+    assert_edges(
+        &observed_edges(&wave, stop),
+        &[
+            (period / 16.0, 0, 1.0),
+            (half - 12.0 * v, 0, 0.0),
+            (half + period / 16.0, 0, 1.0),
+        ],
+    );
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
@@ -1184,7 +1161,7 @@ fn boundary_spanning_more_than_resolution_is_diagnosed() {
     let period = 1.0 / DYADIC_F;
     let half = period / 2.0;
     let v = half.next_up() - half;
-    let circuit = |method: &str, step: f64, stop: f64| {
+    let circuit = |step: f64, stop: f64| {
         let timer = Timer {
             delay: half + 6.0 * v,
             load: "prd",
@@ -1192,38 +1169,35 @@ fn boundary_spanning_more_than_resolution_is_diagnosed() {
             initial: 1.0 - 6.0 * f64::EPSILON,
             ..Timer::new(DYADIC_F)
         };
-        let mut value = leg(timer, constant(1.0), step, stop);
-        value["simulation"]["integrationMethod"] = json!(method);
+        let value = leg(timer, constant(1.0), step, stop);
         value
     };
     let mut mismatches = Vec::new();
-    for method in ["trapezoidal", "backwardEuler"] {
-        for (case, stop) in [("3T/4", 0.75 * period), ("H", half)] {
-            let value = circuit(method, period / 32.0, stop);
-            let outcome = match simulate(&document(&value), || false) {
-                Ok(_) => "completed without a diagnostic".to_string(),
-                Err(error)
-                    if error.target_id.as_deref() == Some("DPWM1")
-                        && error.message.contains("gate request 0")
-                        && error.message.contains("ISR 0") =>
-                {
-                    continue;
-                }
-                Err(error) => error.message,
-            };
-            mismatches.push(format!("{method} stop {case}: {outcome}"));
-        }
-        let stop = 0.75 * period;
-        let wave = run(&circuit(method, (half - 9.0 * v) / 16.0, stop));
-        assert_edges(
-            &observed_edges(&wave, stop),
-            &[
-                (period / 16.0, 0, 1.0),
-                (half - 6.0 * v, 0, 0.0),
-                (half + period / 16.0, 0, 1.0),
-            ],
-        );
+    for (case, stop) in [("3T/4", 0.75 * period), ("H", half)] {
+        let value = circuit(period / 32.0, stop);
+        let outcome = match simulate(&document(&value), || false) {
+            Ok(_) => "completed without a diagnostic".to_string(),
+            Err(error)
+                if error.target_id.as_deref() == Some("DPWM1")
+                    && error.message.contains("gate request 0")
+                    && error.message.contains("ISR 0") =>
+            {
+                continue;
+            }
+            Err(error) => error.message,
+        };
+        mismatches.push(format!("stop {case}: {outcome}"));
     }
+    let stop = 0.75 * period;
+    let wave = run(&circuit((half - 9.0 * v) / 16.0, stop));
+    assert_edges(
+        &observed_edges(&wave, stop),
+        &[
+            (period / 16.0, 0, 1.0),
+            (half - 6.0 * v, 0, 0.0),
+            (half + period / 16.0, 0, 1.0),
+        ],
+    );
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
@@ -1242,18 +1216,15 @@ fn turn_on_within_an_ulp_of_zero_follows_the_schedule() {
         .count();
     assert!(near_zero > 0);
     let stop = f64::from(periods) * T;
-    for method in ["trapezoidal", "backwardEuler"] {
-        let timer = Timer {
-            dead,
-            ..Timer::new(F)
-        };
-        let mut value = leg(timer, constant(duty), 1e-7, stop);
-        value["simulation"]["integrationMethod"] = json!(method);
-        let wave = run(&value);
-        let halves = 2 * periods + 1;
-        let expected = hand_edges(timer, &active_duties(timer, |_| duty, halves), stop);
-        assert_edges(&observed_edges(&wave, stop), &expected);
-    }
+    let timer = Timer {
+        dead,
+        ..Timer::new(F)
+    };
+    let value = leg(timer, constant(duty), 1e-7, stop);
+    let wave = run(&value);
+    let halves = 2 * periods + 1;
+    let expected = hand_edges(timer, &active_duties(timer, |_| duty, halves), stop);
+    assert_edges(&observed_edges(&wave, stop), &expected);
 }
 
 #[test]
