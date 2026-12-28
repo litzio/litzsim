@@ -1095,7 +1095,11 @@ fn series_diodes_share_one_localized_extinction() {
     single["simulation"]["stopTime_s"] = json!(7e-3);
     let step = single["simulation"]["timeStep_s"].as_f64().unwrap();
     let reference = default_wave(BackwardEuler, &single);
-    let expected = finite_diode_extinctions(&reference, "D");
+    // Each node voltage is rounded by half an ulp at 325 V or less, so
+    // their difference is uncertain by one ulp.
+    let rounding = 325_f64.next_up() - 325.0;
+    let extinctions = |wave: &Waveform, id: &str| resolved_diode_extinctions(wave, id, rounding);
+    let expected = extinctions(&reference, "D");
     assert_eq!(expected.len(), 1);
 
     let mut series = single.clone();
@@ -1111,12 +1115,12 @@ fn series_diodes_share_one_localized_extinction() {
                 .find(|(from, _)| *from == old)
                 .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
         };
-        let found = finite_diode_extinctions(&wave, &id("D"));
+        let found = extinctions(&wave, &id("D"));
         assert_eq!(found.len(), 1, "{names:?}");
         // Blocking one diode opens the path; the other then carries only
         // the leakage of the first. Which one blocks first follows the
         // unknown order, so the path opens at the earlier extinction.
-        let opening = found[0].min(finite_diode_extinctions(&wave, &id("E"))[0]);
+        let opening = found[0].min(extinctions(&wave, &id("E"))[0]);
         // The added junction's finite resistance moves the extinction of
         // the series path, together with the discretization: one step.
         // Different circuits shift each transition differently, so their
@@ -1329,18 +1333,52 @@ fn junction_blocks(voltage: f64, current: f64) -> bool {
 }
 
 fn finite_diode_extinctions(wave: &Waveform, part: &str) -> Vec<f64> {
+    resolved_diode_extinctions(wave, part, 0.0)
+}
+
+// `rounding` is the error of the junction voltage as a difference of two
+// recorded node voltages. Near extinction it can exceed the Ron drop.
+fn resolved_diode_extinctions(wave: &Waveform, part: &str, rounding: f64) -> Vec<f64> {
     let current = channel(wave, &format!("{part}_A"));
     let voltage = channel(wave, &format!("{part}_V"));
+    let rows: Vec<_> = wave
+        .rows()
+        .map(|row| [row[0], row[voltage], row[current]])
+        .collect();
+    junction_extinctions(&rows, rounding)
+}
+
+// Rows of time, voltage and current.
+fn junction_extinctions(rows: &[[f64; 3]], rounding: f64) -> Vec<f64> {
     // The conducting-side current can already be slightly negative at
-    // extinction. Distinguish the sides by the junction's resistance.
-    let conducts = |row: &[f64]| {
-        row[current] != 0.0 && row[voltage].abs() <= 2.0 * SWITCH_ON_OHMS * row[current].abs()
+    // extinction. Distinguish the sides by the junction's resistance. A
+    // voltage within the rounding fits both, so rule out leakage as well.
+    let conducts = |&[_, v, i]: &[f64; 3]| {
+        !junction_blocks(v, i) && v.abs() <= rounding.max(2.0 * SWITCH_ON_OHMS * i.abs())
     };
-    wave.rows()
-        .zip(wave.rows().skip(1))
-        .filter(|(left, right)| conducts(left) && !conducts(right))
-        .map(|(_, right)| right[0])
+    rows.windows(2)
+        .filter(|r| conducts(&r[0]) && !conducts(&r[1]))
+        .map(|r| r[1][0])
         .collect()
+}
+
+#[test]
+fn extinction_reader_separates_leakage_from_a_tiny_conducting_current() {
+    // Half-wave extinction near 325 V: both sides read one ulp or less.
+    // A 1.5 nA reconduction then ends before the next 1 us grid row.
+    let ulp = 325_f64.next_up() - 325.0;
+    let blocked = [-ulp, -6.7763e-21];
+    let rows = [
+        [5215.0, 5e-6, 0.5],
+        [5215.5, ulp, 1.58e-9],
+        [5215.5, blocked[0], blocked[1]],
+        [5215.6, blocked[0], blocked[1]],
+        [5215.6, 1.5e-14, 1.5e-9],
+        [5215.7, 1.5e-14, 1.5e-9],
+        [5215.7, -1e-8, -1e-15],
+        [5216.0, -0.01, -1e-9],
+    ];
+    assert_eq!(junction_extinctions(&rows, ulp), [5215.5, 5215.7]);
 }
 
 #[test]
@@ -1926,7 +1964,12 @@ fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
                 continue;
             }
             if conducts(r) {
-                close(r[u], source(r[0]), 2.0 * r[di].abs() * SWITCH_ON_OHMS);
+                // Both the solver and this test round the sine's phase (two
+                // products and TAU: 1.5 eps) and its value (1.5 eps). Near
+                // extinction that exceeds the Ron drop.
+                let rounding = 3.0 * f64::EPSILON * (r[0] * slope(r[0]).abs() + source(r[0]).abs());
+                let limit = rounding.max(2.0 * r[di].abs() * SWITCH_ON_OHMS);
+                close(r[u], source(r[0]), limit);
                 // At the reconduction instant the capacitor still carries
                 // its discharge current; the junction takes over within
                 // C Ron. Check the charge current from the first grid on.

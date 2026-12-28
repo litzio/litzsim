@@ -39,14 +39,6 @@ impl Bridge {
         (left || right).then_some(Self([[u, m], [v, l]]))
     }
 
-    // Unequal drops can leave a single diode on. Until a diagonal
-    // conducts, the input current can still depend on off-state leakage.
-    pub(super) fn has_conducting_pair(&self, devices: &[Device]) -> bool {
-        self.0
-            .iter()
-            .any(|&[a, b]| devices[a].conducting && devices[b].conducting)
-    }
-
     pub(super) fn overshot(&self, devices: &[Device], x: &[f64]) -> bool {
         let [[u, m], [v, l]] = self.0;
         let on = |i: usize| devices[i].conducting;
@@ -249,7 +241,7 @@ mod tests {
         // Compare the same document on this machine: even a last-bit
         // difference in a sine sample changes a stored whole-wave hash.
         // This cannot detect common search changes that affect both runs alike.
-        for (input, rows) in [(resistive, 1061), (shunt, 1023)] {
+        for (input, rows) in [(resistive, 1061), (shunt, 1077)] {
             let wave = run_value(&input);
             SKIP_ONCE.set(true);
             let reference = run_value(&input);

@@ -228,6 +228,67 @@ fn fine_event_order_and_times() {
 }
 
 #[test]
+fn turn_off_overshoot_does_not_reverse_the_rectifier() {
+    // With turn-offs located only to h/1000 the reversed inductor current
+    // through Roff stopped "one" and 60 us (forwardRootResidual), dropped
+    // events at 250 ns, and also put 388 V across a junction at 890 ns.
+    let references: BTreeMap<String, Vec<(f64, String)>> =
+        serde_json::from_str(include_str!("order.json")).unwrap();
+    let mut failures = Vec::new();
+    for (name, h) in [
+        ("one", 370e-9),
+        ("original", 250e-9),
+        ("original", 890e-9),
+        ("original", 60e-6), // #1240
+    ] {
+        let input = circuit(name, h);
+        let mut t = Trace {
+            enabled: false,
+            data: Data::default(),
+        };
+        let (wave, warnings, _) = match run(&input, Some(&mut t), f64::INFINITY) {
+            Ok(result) => result,
+            Err(error) => {
+                failures.push(format!("{name} h={h}: {}", error.message));
+                continue;
+            }
+        };
+        assert_eq!(wave.last_time(), input["simulation"]["stopTime_s"].as_f64());
+
+        let coarse = h > 1e-6;
+        assert_eq!(warnings.iter().any(|w| w.code == "coarseTimeStep"), coarse);
+        let modes = |edges: &[(f64, String)]| {
+            let mut modes: Vec<_> = edges.iter().map(|(_, mode)| mode.clone()).collect();
+            if coarse {
+                // 60 us steps over the two short blocking intervals. The
+                // order of the remaining conducting modes must still hold.
+                modes.retain(|mode| mode != "-");
+                modes.dedup();
+            }
+            modes
+        };
+        if modes(&t.data.edges) != modes(&references[name]) {
+            failures.push(format!("{name} h={h}: order {:?}", t.data.edges));
+        }
+
+        // Vf is zero, so a blocking junction sees at most the source peak or
+        // the output. Two 0.25 V turn-on budgets and the on-state drops
+        // (three 10 uohm junctions below 1 kA) stay within 1 V.
+        let column = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
+        let junctions = ["D1_V", "D2_V", "D3_V", "D4_V", "DB_V", "QB_V"].map(column);
+        let output = column("CO_V");
+        let excess = wave
+            .rows()
+            .flat_map(|row| junctions.map(|i| row[i].abs() - row[output].max(100.)))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if excess > 1. {
+            failures.push(format!("{name} h={h}: junction {excess} V above its bound"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
 fn local_evidence_at_counterexamples() {
     // Inspect the interval containing the fine event, not any early flag.
     // Do not spend the rest of the test replaying 120,000 chatter edges.
@@ -256,9 +317,9 @@ fn local_evidence_at_counterexamples() {
         assert_eq!(outcome.err().unwrap().code, "simulationCanceled", "{name}");
         let &(start, end, flag) = t.data.inspected.last().unwrap();
         assert!(start < at && end >= at, "{name}");
-        // These two controls already have the fine turn-off order. Their
-        // earlier turn-on flag must not count as a local turn-off hit.
-        let expected = !matches!(name, "direct" | "meter");
+        // These controls have the fine turn-off order. An earlier turn-on
+        // flag must not count as a local turn-off hit.
+        let expected = !matches!(name, "direct" | "meter" | "r" | "tx");
         assert_eq!(flag, expected, "{name} h={h}: {start}..{end}");
     }
 }

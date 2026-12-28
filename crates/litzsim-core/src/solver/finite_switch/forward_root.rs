@@ -65,19 +65,14 @@ pub(super) fn refine(
     limit: f64,
     mut probe: bool,
     mut estimate: Option<f64>,
-    blocking_bridge: bool,
     mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
 ) -> Result<f64, Error> {
-    // Without a conducting diagonal, a bridge can reverse in a few L/Roff time constants.
-    // Keep the ordinary search unchanged. If still unresolved, bisect
-    // for at most one binary64 significand, stopping at adjacent times.
+    // An inductor behind blocking junctions can reverse within a few L/Roff
+    // time constants. If the ordinary search leaves such a steep crossing
+    // unresolved, bisect for at most one binary64 significand, stopping at
+    // adjacent times.
     const NORMAL: u32 = 32;
-    let extra = if blocking_bridge {
-        f64::MANTISSA_DIGITS
-    } else {
-        0
-    };
-    for iteration in 1..=NORMAL + extra {
+    for iteration in 1..=NORMAL + f64::MANTISSA_DIGITS {
         if hi.1 >= -limit {
             return Ok(hi.0);
         }
