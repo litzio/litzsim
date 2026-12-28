@@ -143,11 +143,15 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     let output = target.join("plugin/litzsim");
     let bin = output.join("bin");
     fs::create_dir_all(&bin)?;
+    fs::create_dir_all(output.join("intro"))?;
     fs::create_dir_all(output.join("vendor/katex"))?;
     fs::create_dir_all(output.join("vendor/litzsim-schematic-sans"))?;
     let mut files = copy_examples(&root.join("examples"), &output.join("examples"))?;
     for file in [
         manifest,
+        "litzio-intro.json",
+        "intro/editor.webp",
+        "intro/waveform.webp",
         PLUGIN_SKILL,
         "host.mjs",
         "circuit-state.js",
