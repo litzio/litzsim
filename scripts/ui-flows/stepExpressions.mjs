@@ -66,7 +66,7 @@ export async function run(page, work, log, expect, evidence) {
   await shot(properties, "settings-light");
   await button(page, "색상 모드: 라이트").click();
   await expect(button(page, "색상 모드: 다크")).toBeVisible();
-  await expect(properties.getByRole("combobox", { name: "적분법" })).toBeEnabled();
+  await expect(time).toBeEnabled();
   await shot(properties, "settings-dark");
   log("Saved and reopened both sources");
 

@@ -523,14 +523,6 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
             operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]}
             guidance={name === "timeStep_s" && stepGuidance?.coarse &&
               <StepGuidance ui={ui} guidance={stepGuidance} edit={edit} busy={busy} value={simulation[name]} />} />)}
-        <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
-          options={[
-            { value: "trapezoidal", label: "사다리꼴" },
-            { value: "backwardEuler", label: "후진 오일러" },
-          ]}
-          onValueChange={value => {
-            if (value !== simulation.integrationMethod) edit([{ op: "setSimulation", key: "integrationMethod", value }]);
-          }} />
       </div>
       {missing.length > 0 && <div style={styles.group}>
         <h4 style={{ margin: 0 }}>미접속 단자 {missing.length}</h4>
