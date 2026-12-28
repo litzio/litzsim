@@ -20,7 +20,6 @@ pub(super) struct ControlRun<'a, 'run, 'trace> {
     changes: ControlChanges,
     step: f64,
     stop: f64,
-    method: IntegrationMethod,
     resistors: Vec<(usize, usize)>,
     sampled: Vec<(&'a str, usize, usize)>,
     pending: Vec<(&'a str, usize, usize)>,
@@ -96,7 +95,6 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             changes: ControlChanges::default(),
             step,
             stop: settings.stop_time_s,
-            method: settings.integration_method,
             resistors,
             sampled,
             pending: Vec::new(),
@@ -117,7 +115,6 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             changes: Default::default(),
             step: self.step,
             stop: self.stop,
-            method: self.method,
             resistors: self.resistors.clone(),
             sampled: self.sampled.clone(),
             pending: self.pending.clone(),
@@ -232,7 +229,7 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         };
         let mut probe = |c: &Control<'_>, output, start| {
             c.right_comparator_level(output, start, grid, clocks, |at| {
-                probe_rows.solve(devices, Sample::step(at, start), self.method, Some(c))?;
+                probe_rows.solve(devices, Sample::step(at, start), Some(c))?;
                 c.probe_comparator(
                     output,
                     start,

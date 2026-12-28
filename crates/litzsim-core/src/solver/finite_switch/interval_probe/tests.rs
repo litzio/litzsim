@@ -86,7 +86,7 @@ impl Data {
 fn circuit(name: &str, h: f64) -> Value {
     let mut doc = match name {
         "half" => json!({
-            "version":35,"layout":{},
+            "version":36,"layout":{},
             "parts":{
                 "G":{"type":"ground","parameters":{}},
                 "A":{"type":"sine","parameters":{"amplitude_V":325,"frequency_Hz":50,"phase_deg":0,"internalResistance_ohm":0}},
@@ -95,7 +95,7 @@ fn circuit(name: &str, h: f64) -> Value {
                 "C":{"type":"capacitor","parameters":{"capacitance_F":470e-6,"esr_ohm":0,"initialVoltage_V":0},"record":{"voltage":true}}
             },
             "nets":{"g":["G.ref","A.n","R.n","C.n"],"a":["A.p","D.a"],"r":["D.k","R.p","C.p"]},
-            "simulation":{"integrationMethod":"backwardEuler","stopTime_s":0.02}
+            "simulation":{"stopTime_s":0.02}
         }),
         "direct" | "meter" | "r" | "tx" | "asym" | "series" => bridge(name),
         _ => {
@@ -130,7 +130,7 @@ fn circuit(name: &str, h: f64) -> Value {
 fn bridge(name: &str) -> Value {
     let series = name == "series";
     let mut v = json!({
-        "version":35,"layout":{},
+        "version":36,"layout":{},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"sine","parameters":{"amplitude_V":39,"frequency_Hz":6118,"phase_deg":0,"internalResistance_ohm":0}},
@@ -299,8 +299,8 @@ fn local_evidence_at_counterexamples() {
         ("one", 370e-9, 78.648411),
         ("late", 730e-9, 46.044456),
         ("early", 100e-9, 22.148863),
-        ("half", 0.02, 5215.508),
-        ("half", 0.01, 5215.508),
+        ("half", 0.02, 5215.253),
+        ("half", 0.01, 5215.253),
         ("direct", 327e-9, 78.48557),
         ("meter", 327e-9, 78.48557),
         ("r", 327e-9, 78.483678),
@@ -371,17 +371,17 @@ fn two_half_steps_use_the_midpoint_history() {
     let mut rc: Value =
         serde_json::from_str(include_str!("../../../../../../examples/rc.litzsim")).unwrap();
     rc["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0.);
-    rc["simulation"] = json!({"integrationMethod":"backwardEuler",
-        "timeStep_s":0.001,"stopTime_s":0.001});
+    rc["simulation"] = json!({"timeStep_s":0.001,"stopTime_s":0.001});
     let mut trace = Trace {
         enabled: true,
         data: Data::default(),
     };
     run(&rc, Some(&mut trace), f64::INFINITY).unwrap();
-    // h=RC. BE leaves 1/2 of the initial voltage gap in a whole
-    // step, (2/3)^2 in two half steps. Neither creates a junction.
-    let whole = 5e-6 / 2.;
-    let split = 5e-6 * (1. - 4. / 9.);
+    // h=RC. The start restarts with two BE stages per step. A whole step
+    // leaves (2/3)^2 of the initial voltage gap, two half steps (4/5)^4.
+    // Neither creates a junction.
+    let whole = 5e-6 * (1. - (2_f64 / 3.).powi(2));
+    let split = 5e-6 * (1. - (4_f64 / 5.).powi(4));
     let expected = (split - whole) / (1e-12 + 1e-3 * split);
     assert!((trace.data.peak - expected).abs() < 1e-9);
     assert_eq!(trace.data.inspected, [(0., 0.001, false)]);

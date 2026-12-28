@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "parts": {
     "CS1": {
       "type": "currentSensor",
@@ -1424,8 +1424,7 @@
   "simulation": {
     "timeStep_s": 5e-7,
     "stopTime_s": 0.14,
-    "outputStep_s": 1e-6,
-    "integrationMethod": "trapezoidal"
+    "outputStep_s": 1e-6
   },
   "variables": {
     "VinRms": "240V",

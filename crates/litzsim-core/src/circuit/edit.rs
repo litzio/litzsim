@@ -5,9 +5,8 @@ use super::migration::{OldProducts, ends_at_moved};
 use super::subcircuit::{in_definition, is_port, state_path};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
-    Caption, Circuit, Document, Error, InputList, IntegrationMethod, Mirror, Part, PartState,
-    Placement, RecordQuantity, SampleTiming, choice_parameter, numeric_parameter, part_definition,
-    transfer,
+    Caption, Circuit, Document, Error, InputList, Mirror, Part, PartState, Placement,
+    RecordQuantity, SampleTiming, choice_parameter, numeric_parameter, part_definition, transfer,
 };
 use crate::circuit::PartKind;
 use schemars::JsonSchema;
@@ -230,9 +229,9 @@ pub enum Operation {
     },
     /// Change a simulation setting.
     SetSimulation {
-        /// timeStep_s, stopTime_s, outputStep_s, outputStart_s or integrationMethod.
+        /// timeStep_s, stopTime_s, outputStep_s or outputStart_s.
         key: String,
-        /// Time in seconds (timeStep_s and outputStep_s also accept formulas), or "trapezoidal" / "backwardEuler" for integrationMethod.
+        /// Time in seconds (timeStep_s and outputStep_s also accept formulas).
         /// null removes outputStep_s (record every step) or outputStart_s (record from 0).
         value: Value,
     },
@@ -607,7 +606,6 @@ pub fn is_simulation_value(key: &str, value: &Value) -> bool {
     match key {
         "timeStep_s" | "outputStep_s" => value.is_number() || value.is_string(),
         "stopTime_s" | "outputStart_s" => value.is_number(),
-        "integrationMethod" => IntegrationMethod::deserialize(value).is_ok(),
         _ => false,
     }
 }
@@ -2117,12 +2115,6 @@ impl Circuit {
                         simulation.output_start_s = Some(value.as_f64().ok_or_else(|| {
                             Error::invalid(key, "expected a numeric recording start time")
                         })?);
-                    }
-                    "integrationMethod" => {
-                        simulation.integration_method = IntegrationMethod::deserialize(value)
-                            .map_err(|error| {
-                                Error::invalid("simulation.integrationMethod", error.to_string())
-                            })?;
                     }
                     _ => {
                         return Err(Error::invalid(

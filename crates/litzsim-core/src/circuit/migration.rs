@@ -1,6 +1,6 @@
 use super::input_list::InputList;
 use super::subcircuit::in_definition;
-use super::{Candidates, Circuit, Error, FILE_VERSION, Part, PartKind, Point, input_list};
+use super::{Candidates, Circuit, Error, FILE_VERSION, Part, PartKind, Point, input_list, present};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -28,7 +28,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=34 => {
+            17..=35 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -59,8 +59,13 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // absent, which keeps the diode conducting from zero volts.
                 // v33 -> v34 keeps both numeric intervals unchanged.
                 // v34 -> v35 adds dcCurrent without changing existing parts.
+                // v35 -> v36 drops simulation.integrationMethod below. Every
+                // circuit now uses the method that was the default.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
+                if version == 35 {
+                    drop_integration_method(&mut next)?;
+                }
                 bytes = Cow::Owned(next);
             }
             _ => {
@@ -73,6 +78,68 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
             }
         }
     }
+}
+
+/// The settings of a file before v36, which could choose the method.
+#[derive(Deserialize)]
+struct OldSettings<'a> {
+    #[serde(
+        borrow,
+        default,
+        rename = "integrationMethod",
+        deserialize_with = "present"
+    )]
+    method: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum OldMethod {
+    BackwardEuler,
+    Trapezoidal,
+}
+
+/// Cut the member with one of its commas and keep every other byte.
+fn drop_integration_method(bytes: &mut Vec<u8>) -> Result<(), Error> {
+    #[derive(Deserialize)]
+    struct Sheet<'a> {
+        #[serde(borrow)]
+        simulation: Option<&'a RawValue>,
+    }
+    let sheet: Sheet<'_> = serde_json::from_slice(bytes).map_err(invalid_json)?;
+    // The circuit parser rejects settings that are missing or not an object.
+    let Some(settings) = sheet
+        .simulation
+        .map(RawValue::get)
+        .filter(|text| text.starts_with('{'))
+    else {
+        return Ok(());
+    };
+    let old: OldSettings<'_> = serde_json::from_str(settings).map_err(invalid_json)?;
+    let Some(method) = old.method.map(RawValue::get) else {
+        return Ok(());
+    };
+    serde_json::from_str::<OldMethod>(method).map_err(|error| {
+        Error::new(
+            "invalidCircuit",
+            format!("simulation.integrationMethod: {error}"),
+        )
+    })?;
+    let value = method.as_ptr() as usize - settings.as_ptr() as usize;
+    let end = value + method.len();
+    let quote = settings[..value].rfind('"').expect("closing quote");
+    let key = settings[..quote].rfind('"').expect("opening quote");
+    let before = settings[..key].trim_end();
+    let cut = if let Some(before) = before.strip_suffix(',') {
+        before.len()..end
+    } else {
+        let after = settings[end..].trim_start();
+        let after = after.strip_prefix(',').unwrap_or(after);
+        key..settings.len() - after.len()
+    };
+    let offset = settings.as_ptr() as usize - bytes.as_ptr() as usize;
+    bytes.drain(offset + cut.start..offset + cut.end);
+    Ok(())
 }
 
 /// The multiply and divide blocks of one sheet as v27 stored them. v28 has one

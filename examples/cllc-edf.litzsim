@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "subcircuits": {
     "CLLC": {
       "parts": {
@@ -520,7 +520,6 @@
   "simulation": {
     "timeStep_s": 5e-7,
     "stopTime_s": 0.008,
-    "outputStep_s": 1e-6,
-    "integrationMethod": "trapezoidal"
+    "outputStep_s": 1e-6
   }
 }

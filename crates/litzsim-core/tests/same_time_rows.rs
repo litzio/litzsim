@@ -652,7 +652,7 @@ fn sensor_opens_the_next_interval_after_switching() {
 #[test]
 fn switched_sensor_releases_the_pi_limit_in_the_right_row() {
     let mut value = switched_sensor();
-    value["version"] = json!(35);
+    value["version"] = json!(36);
     value["parts"].as_object_mut().unwrap().remove("I");
     value["parts"]["PI"] = block(
         "pi",

@@ -2116,7 +2116,6 @@ fn comparator_pi_buck_tracks_five_volts_through_a_ccm_load_step() {
 fn initial_comparator_feedback_fixture() -> (Value, Value) {
     let mut value = buck(32, true, 1);
     value.as_object_mut().unwrap().remove("routes");
-    value["simulation"]["integrationMethod"] = json!("backwardEuler");
     value["simulation"]["stopTime_s"] = value["simulation"]["timeStep_s"].clone();
     value["parts"]["CMD"]["parameters"]["value"] = json!(1);
     let independent = value.clone();
@@ -2328,7 +2327,7 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
 
 fn product_case() -> serde_json::Value {
     json!({
-        "version":35, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
+        "version":36, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
         "parts":{
             "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
             "One":{"type":"constant","parameters":{"value":1}},
@@ -2384,29 +2383,20 @@ fn product_crosses_comparator_threshold_twice_inside_one_step() {
 #[test]
 #[ignore = "Ideal-switch current assertion awaits separate model approval"]
 fn product_ideal_switch_current_matches_logic_level() {
-    let mut circuit = product_case();
-    for method in ["backwardEuler", "trapezoidal"] {
-        circuit["simulation"]["integrationMethod"] = json!(method);
-        let (wave, warnings, step) = simulate_with_details(&document(&circuit), |_| false).unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(step.applied_s, 10e-6);
-        let edges = gate_edges(&wave, "Cmp_out");
-        // x(1-x) = 0.2475 at x = 0.45 and 0.55 on the 50 us ramp.
-        assert_eq!(edges.len(), 2, "{method:?}: {edges:?}");
-        for ((time, level), (expected, gate)) in
-            edges.into_iter().zip([(22.5e-6, 1.), (27.5e-6, 0.)])
-        {
-            assert!((time - expected).abs() <= EDGE_TOLERANCE);
-            assert_eq!(level, gate);
-        }
-        let gate = column(&wave, "Cmp_out");
-        let current = column(&wave, "Q_A");
-        for row in wave.rows() {
-            assert!(
-                (row[current] - row[gate]).abs() < 1e-9,
-                "{method:?} at {} s",
-                row[0]
-            );
-        }
+    let circuit = product_case();
+    let (wave, warnings, step) = simulate_with_details(&document(&circuit), |_| false).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(step.applied_s, 10e-6);
+    let edges = gate_edges(&wave, "Cmp_out");
+    // x(1-x) = 0.2475 at x = 0.45 and 0.55 on the 50 us ramp.
+    assert_eq!(edges.len(), 2, "{edges:?}");
+    for ((time, level), (expected, gate)) in edges.into_iter().zip([(22.5e-6, 1.), (27.5e-6, 0.)]) {
+        assert!((time - expected).abs() <= EDGE_TOLERANCE);
+        assert_eq!(level, gate);
+    }
+    let gate = column(&wave, "Cmp_out");
+    let current = column(&wave, "Q_A");
+    for row in wave.rows() {
+        assert!((row[current] - row[gate]).abs() < 1e-9, "at {} s", row[0]);
     }
 }

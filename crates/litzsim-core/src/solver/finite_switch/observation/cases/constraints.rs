@@ -53,7 +53,7 @@ fn singular_matrix_and_repeated_modes_are_not_solutions() {
 
 #[test]
 fn expression_slope_reaches_the_voltage_loop() {
-    let c = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
+    let c = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
           "U":{"type":"constant","parameters":{"value":2}},
           "M":{"type":"mathFunction","parameters":{"inputCount":1,"expression":"x1*sin(3*t)/4"}},
@@ -118,7 +118,7 @@ fn signal_slope_or_forced_jump() {
             } else {
                 json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":500,"finalValue":1}})
             };
-            let c = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
+            let c = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
                 "parts":{"G":{"type":"ground","parameters":{}},"U":command,"X":storage,
                     "S":{"type":source,"parameters":{"gain":2},"record":{"current":true,"voltage":true}}},
                 "nets":{"u":["U.out","S.in"],"p":["S.p","X.p"],"g":["S.n","X.n","G.ref"]}});
@@ -166,7 +166,7 @@ fn signal_slope_or_forced_jump() {
 #[test]
 fn series_inductors_share_voltage_or_reject_inconsistent_currents() {
     for initial in [0., 1.] {
-        let c = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
+        let c = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
             "parts":{"G":{"type":"ground","parameters":{}},
                 "V":{"type":"dc","parameters":{"voltage_V":12}},
                 "L1":{"type":"inductor","parameters":{"inductance_H":1e-3,"initialCurrent_A":initial},"record":{"voltage":true}},

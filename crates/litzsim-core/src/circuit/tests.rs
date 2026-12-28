@@ -200,6 +200,88 @@ fn simulation_revision_preserves_v31_hashes_across_format_versions() {
 }
 
 #[test]
+fn v35_files_drop_only_the_integration_method() {
+    // Odd spacing shows that every other byte survives. The
+    // subcircuit uses the same name for a variable.
+    let file = |version: i32, settings: &str| {
+        format!(
+            r#"{{ "version":{version}, "subcircuits":{{"Box":{{
+  "variables":{{"integrationMethod" : 2}}, "parts":{{"K":{{"type":"constant","parameters":{{"value":"integrationMethod"}}}},
+    "o":{{"type":"outputPort","parameters":{{"side":"right"}}}}}},
+  "nets":{{"o":["K.out","o.p"]}},"layout":{{"K":{{"x":0,"y":0}},"o":{{"x":4,"y":0}}}} }}}},
+ "parts":{{"X1":{{"type":"subcircuit","definition":"Box","parameters":{{}}}}}},"nets":{{}},
+ "simulation" : {settings}, "layout":{{"X1":{{"x":0,"y":0}}}} }}"#
+        )
+    };
+    let upgraded = |settings: &str| {
+        let source = file(35, settings);
+        let (bytes, from) = migration::upgrade(source.as_bytes()).unwrap();
+        assert_eq!(from, Some(35));
+        String::from_utf8(bytes.into_owned()).unwrap()
+    };
+    for (before, after) in [
+        (
+            r#"{"timeStep_s":1e-6 , "stopTime_s":1.0e-3 }"#,
+            r#"{"timeStep_s":1e-6 , "stopTime_s":1.0e-3 }"#,
+        ),
+        (
+            r#"{"timeStep_s":1e-6 , "stopTime_s":1.0e-3 , "integrationMethod" : "trapezoidal" }"#,
+            r#"{"timeStep_s":1e-6 , "stopTime_s":1.0e-3  }"#,
+        ),
+        (
+            r#"{ "integrationMethod":"backwardEuler" , "timeStep_s":1e-6,"stopTime_s":1.0e-3}"#,
+            r#"{  "timeStep_s":1e-6,"stopTime_s":1.0e-3}"#,
+        ),
+        (
+            r#"{"timeStep_s":1e-6,"integrationMethod":"backwardEuler","stopTime_s":1.0e-3}"#,
+            r#"{"timeStep_s":1e-6,"stopTime_s":1.0e-3}"#,
+        ),
+    ] {
+        assert_eq!(upgraded(before), file(36, after));
+        let old = Document::from_bytes(file(35, before).as_bytes()).unwrap();
+        let new = Document::from_bytes(file(36, after).as_bytes()).unwrap();
+        assert_eq!(old, new);
+        assert_eq!(Document::from_bytes(&old.to_bytes()).unwrap(), old);
+    }
+    // Alone in the settings, it leaves an object without its required times.
+    assert_eq!(
+        upgraded(r#"{ "integrationMethod":"trapezoidal" }"#),
+        file(36, "{ }")
+    );
+
+    let rejected = |version: i32, settings: &str| {
+        let error = Document::from_bytes(file(version, settings).as_bytes()).unwrap_err();
+        assert_eq!(error.code, "invalidCircuit");
+        error.message
+    };
+    // Every older file goes through v35, so its rules are the same.
+    for version in [17, 35] {
+        for value in [r#""unknown""#, r#""BackwardEuler""#, "null", "1", "{}"] {
+            let settings =
+                format!(r#"{{"timeStep_s":1e-6,"stopTime_s":1e-3,"integrationMethod":{value}}}"#);
+            let message = rejected(version, &settings);
+            assert!(
+                message.starts_with("simulation.integrationMethod: "),
+                "{message}"
+            );
+        }
+    }
+    let twice = r#"{"integrationMethod":"trapezoidal","timeStep_s":1e-6,"stopTime_s":1e-3,"integrationMethod":"trapezoidal"}"#;
+    let message = rejected(35, twice);
+    assert!(
+        message.contains("duplicate field `integrationMethod`"),
+        "{message}"
+    );
+    // Today's files treat it like any other unknown setting.
+    let [method, other] = ["integrationMethod", "later"].map(|key| {
+        let settings = format!(r#"{{"timeStep_s":1e-6,"stopTime_s":1e-3,"{key}":"trapezoidal"}}"#);
+        rejected(36, &settings).replace(key, "KEY")
+    });
+    assert!(method.contains("unknown field `KEY`"), "{method}");
+    assert_eq!(method, other);
+}
+
+#[test]
 fn simulation_revision_ignores_drawing_edits_but_tracks_run_inputs() {
     let check = |bytes: &[u8], path: &str, value: Value, affects_run: bool| {
         let original = Document::from_bytes(bytes).unwrap();
@@ -291,7 +373,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 35);
+    assert_eq!(stored["version"], 36);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -409,10 +491,10 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let reopened = Document::from_bytes(&saved).unwrap();
         assert_eq!(original, reopened);
         assert_eq!(saved, reopened.to_bytes());
-        let version_one = std::str::from_utf8(&saved)
-            .unwrap()
-            .replacen(r#""version": 35"#, r#""version": 1"#, 1)
-            .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
+        let version_one =
+            std::str::from_utf8(&saved)
+                .unwrap()
+                .replacen(r#""version": 36"#, r#""version": 1"#, 1);
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
         }
@@ -448,7 +530,6 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert!(error.message.contains("unsupported circuit version: 8"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
-        source["simulation"]["integrationMethod"] = json!("trapezoidal");
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
         normalize_numbers(&mut source);
         normalize_numbers(&mut canonical);
@@ -902,14 +983,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 36] {
-        let bytes = rc.replacen(r#""version": 35"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 37] {
+        let bytes = rc.replacen(r#""version": 36"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v35)")
+            format!("unsupported circuit version: {version} (supported: v17–v36)")
         );
     }
     for (old, new, id, reason) in [
@@ -1253,7 +1334,7 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
     let saved = Document::from_bytes(&timed.document.to_bytes()).unwrap();
     assert_eq!(
         json!(saved)["simulation"],
-        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "outputStep_s": 1e-3, "outputStart_s": 8.0, "integrationMethod": "trapezoidal" })
+        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "outputStep_s": 1e-3, "outputStart_s": 8.0 })
     );
     // null removes the optional settings and nothing else.
     let cleared = apply(
@@ -1267,24 +1348,8 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
     .unwrap();
     assert_eq!(
         json!(Document::from_bytes(&cleared.document.to_bytes()).unwrap())["simulation"],
-        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "integrationMethod": "trapezoidal" })
+        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0 })
     );
-    for method in ["backwardEuler", "trapezoidal"] {
-        let edited = apply(
-            &document,
-            &revision,
-            &[setting("integrationMethod", json!(method))],
-        )
-        .unwrap();
-        let reopened = Document::from_bytes(&edited.document.to_bytes()).unwrap();
-        assert_eq!(json!(reopened)["simulation"]["integrationMethod"], method);
-    }
-    let mut invalid = json!(saved);
-    for value in [json!("unknown"), Value::Null, json!(1)] {
-        invalid["simulation"]["integrationMethod"] = value;
-        let error = Document::from_bytes(&serde_json::to_vec(&invalid).unwrap()).unwrap_err();
-        assert!(error.message.contains("simulation.integrationMethod"));
-    }
     for (ops, target) in [
         (vec![setting("timeStep_s", json!(0.0))], "timeStep_s"),
         (vec![setting("timeStep_s", Value::Null)], "timeStep_s"),
@@ -1307,8 +1372,8 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
         ),
         (vec![setting("model", json!(1.0))], "simulation"),
         (
-            vec![setting("integrationMethod", json!("unknown"))],
-            "simulation.integrationMethod",
+            vec![setting("integrationMethod", json!("trapezoidal"))],
+            "simulation",
         ),
     ] {
         let error = apply(&document, &revision, &ops).unwrap_err();
@@ -2120,7 +2185,7 @@ fn an_unreadable_snapshot_leaves_the_file_unchanged() {
     let divide = include_str!("../../../../tests/fixtures/v27/divide.litzsim");
     for snapshot in [
         divide.replacen("DIV1.den", "DIV1.b", 1),
-        divide.replacen("\"version\": 27", "\"version\": 35", 1),
+        divide.replacen("\"version\": 27", "\"version\": 36", 1),
     ] {
         let error = save_snapshot(&path, snapshot.as_bytes(), &revision(RC)).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
@@ -2612,7 +2677,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 35);
+    assert_eq!(stored["version"], 36);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2675,7 +2740,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 35);
+    assert_eq!(stored["version"], 36);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2816,7 +2881,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 35);
+    assert_eq!(stored["version"], 36);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"

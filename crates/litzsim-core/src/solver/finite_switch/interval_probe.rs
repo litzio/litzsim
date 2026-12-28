@@ -83,7 +83,6 @@ impl Probe {
         interval: &Interval,
         target: f64,
         stop: f64,
-        method: IntegrationMethod,
         endpoint: Option<&integration::Endpoint>,
     ) {
         let end = endpoint.map(|p| p.at);
@@ -96,7 +95,6 @@ impl Probe {
         let input = search::Input {
             e,
             start,
-            method,
             control: controls.graph.as_ref(),
         };
         let comparison = self.compare(&input, limit, end.zip(natural)).ok();
@@ -111,8 +109,7 @@ impl Probe {
                 same_clock_time(target, interval.grid),
                 same_clock_time(target, interval.reserved),
                 target == stop,
-                method != IntegrationMethod::BackwardEuler
-                    && e.restart_until.iter().any(|&t| same_clock_time(target, t)),
+                e.restart_until.iter().any(|&t| same_clock_time(target, t)),
             ],
             expires: &e.restart_until,
             control: controls.control_time,

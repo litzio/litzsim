@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "parts": {
     "C1": {
       "type": "dc",
@@ -252,7 +252,6 @@
   },
   "simulation": {
     "timeStep_s": 3.7e-7,
-    "stopTime_s": 0.0004,
-    "integrationMethod": "trapezoidal"
+    "stopTime_s": 0.0004
   }
 }

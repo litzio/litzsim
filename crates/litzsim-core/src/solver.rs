@@ -25,9 +25,7 @@ pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 
 use crate::CLOCK_EPSILON;
-use crate::circuit::{
-    Connections, Document, Error, IntegrationMethod, Part, PartKind, Record, RecordQuantity,
-};
+use crate::circuit::{Connections, Document, Error, Part, PartKind, Record, RecordQuantity};
 pub(crate) use crate::same_clock_time;
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;

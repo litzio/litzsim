@@ -1,12 +1,5 @@
 use super::reference::cases::{Case, Trace, checked_reference, waveform_errors};
-use litzsim_core::{
-    circuit::{
-        Document, IntegrationMethod,
-        IntegrationMethod::{BackwardEuler, Trapezoidal},
-    },
-    solver::simulate_with_warnings,
-    waves::Waveform,
-};
+use litzsim_core::{circuit::Document, solver::simulate_with_warnings, waves::Waveform};
 use serde_json::{Value, json};
 const SWITCH_OFF_OHMS: f64 = 10e6;
 // #522 2-라: a halving step that does not contract still passes when its
@@ -111,9 +104,8 @@ pub(super) fn circuit(case: Case, h: f64) -> Value {
     d
 }
 
-fn engine(method: IntegrationMethod, case: Case, h: f64) -> Trace {
-    let mut input = circuit(case, h);
-    input["simulation"]["integrationMethod"] = json!(method);
+fn engine(case: Case, h: f64) -> Trace {
+    let input = circuit(case, h);
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{case:?} {warnings:?}");
@@ -145,8 +137,7 @@ fn assert_observation_window(run: &Trace, stop: f64) {
 fn truncated_half_wave_fails_even_after_extinction() {
     let case = Case::Half;
     let p = case.point();
-    let mut input = circuit(case, p.step);
-    input["simulation"]["integrationMethod"] = json!(BackwardEuler);
+    let input = circuit(case, p.step);
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -158,14 +149,14 @@ fn truncated_half_wave_fails_even_after_extinction() {
     assert_observation_window(&run, p.period * p.cycles as f64);
 }
 
-fn compare(method: IntegrationMethod, case: Case) {
+fn compare(case: Case) {
     let p = case.point();
     let reference = checked_reference(case);
     let expected = reference.events.len();
     let mut history = [[0.; 5]; 3];
     let steps = [1., 2., 4.].map(|divisor| p.step / divisor);
     for (level, divisor) in [1., 2., 4.].into_iter().enumerate() {
-        let run = engine(method, case, steps[level]);
+        let run = engine(case, steps[level]);
         assert_observation_window(&run, p.period * p.cycles as f64);
         assert_eq!(run.events.len(), expected, "{case:?} {:?}", run.events);
         let mut errors = [0.; 5];
@@ -176,7 +167,7 @@ fn compare(method: IntegrationMethod, case: Case) {
             .zip(&reference.events)
             .map(|(a, b)| (a - b).abs())
             .fold(0., f64::max);
-        println!("{method:?} {case:?} h/{} errors {errors:?}", divisor);
+        println!("{case:?} h/{} errors {errors:?}", divisor);
         history[level] = errors;
     }
 
@@ -200,6 +191,6 @@ fn compare(method: IntegrationMethod, case: Case) {
     assert!(failures.is_empty(), "{case:?} failed {failures:?}");
 }
 macro_rules! operating_points {
-    ($($test:ident => $case:ident),*)=>{$(#[test] fn $test(){compare(BackwardEuler,Case::$case); compare(Trapezoidal,Case::$case);})*};
+    ($($test:ident => $case:ident),*)=>{$(#[test] fn $test(){compare(Case::$case);})*};
 }
 operating_points!(buck_ccm=>BuckCcm,buck_dcm=>BuckDcm,boost_dcm=>Boost,half_wave=>Half,bridge=>Bridge,pfc=>Pfc);

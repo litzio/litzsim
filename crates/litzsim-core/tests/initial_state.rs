@@ -50,8 +50,7 @@ fn fixture(case: Circuit, nonzero: bool, h: f64) -> Value {
     d["layout"] = json!({});
     d.as_object_mut().unwrap().remove("bends");
     d.as_object_mut().unwrap().remove("routes");
-    d["simulation"] =
-        json!({"integrationMethod":"backwardEuler","timeStep_s":h,"stopTime_s":500e-6});
+    d["simulation"] = json!({"timeStep_s":h,"stopTime_s":500e-6});
     let vc = if nonzero {
         2.0
     } else if let Circuit::Off(v) = case {
@@ -457,7 +456,7 @@ fn initial_wave(input: &Value) -> Waveform {
 }
 
 fn phase_capacitor(phase: f64, voltage: f64, meter: bool) -> Value {
-    let mut input = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
+    let mut input = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10,"phase_deg":phase}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":voltage,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -571,7 +570,7 @@ fn diode_turn_off_does_not_reuse_the_startup_current_equation() {
 
 #[test]
 fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() {
-    let mut input = json!({"version":35,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let mut input = json!({"version":36,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10},"record":{"current":true}},
         "C1":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}},
@@ -605,7 +604,7 @@ fn series_capacitors_share_the_initial_current_with_opposite_meter_directions() 
 
 #[test]
 fn conflicting_dc_start_keeps_the_probe_and_restart_currents() {
-    let input = json!({"version":35,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
+    let input = json!({"version":36,"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-5},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":5}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -884,7 +883,7 @@ fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
 }
 
 fn voltage_tie_fixture(a: f64, series: bool, reconnect: f64, step: f64, capacitance: f64) -> Value {
-    let mut d = json!({"version":19,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":step,"stopTime_s":500e-6},
+    let mut d = json!({"version":19,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":500e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
           "V":{"type":"dc","parameters":{"voltage_V":1}},
           "A":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":a}},
@@ -915,8 +914,9 @@ fn voltage_tie_survives_switching_and_an_unloaded_hold() {
     for (amplitude, series) in [(1e-18, true), (1e-18, false), (0.2, true), (0.25, true)] {
         let peak = 1.0 + amplitude;
         // At the sine crest the earlier driving voltages are at most
-        // a*(omega*n*h)^2/2 below the peak. BE carries the n-th earlier
-        // value with weight (1-q)*q^n, where q is bounded by retained.
+        // a*(omega*n*h)^2/2 below the peak. A BE step would carry the
+        // n-th earlier value with weight (1-q)*q^n, where q is bounded by
+        // retained. That first-order lag bounds the second-order step's.
         let crest_lag = 0.5 * amplitude * (omega * step).powi(2) * retained * (1.0 + retained)
             / (1.0 - retained).powi(2)
             + amplitude * retained.powi(on_steps);
@@ -943,7 +943,7 @@ fn voltage_tie_survives_switching_and_an_unloaded_hold() {
             for row in holding {
                 let elapsed = row[0] - open_at;
                 // Only SA's source moves away from the crest. A one-step
-                // shift upper-bounds the BE sum of its leakage into C.
+                // shift upper-bounds the integral of its leakage into C.
                 let source_deficit = 0.5 * amplitude * (omega * elapsed).powi(2);
                 let drift = amplitude * omega.powi(2) * (elapsed + step).powi(3)
                     / (6.0 * SWITCH_OFF_OHMS * capacitance);
@@ -1001,7 +1001,7 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
                         d["parts"][id] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"esr_ohm":0,"initialVoltage_V":v},"record":{"voltage":true}});
                     }
                     for stop in [4e-7, 1e-6] {
-                        d["simulation"] = json!({"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":stop});
+                        d["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":stop});
                         let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
                         let expected = if stop < 5e-7 {
                             pair

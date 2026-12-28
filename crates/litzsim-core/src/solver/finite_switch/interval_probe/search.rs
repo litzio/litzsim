@@ -4,7 +4,6 @@ pub(super) struct Input<'a, 'd> {
     pub e: &'a Electrical<'d>,
     pub control: Option<&'a Control<'d>>,
     pub start: f64,
-    pub method: IntegrationMethod,
 }
 
 struct Sampled<'d> {
@@ -48,12 +47,7 @@ impl Probe {
                 return Err(());
             }
             self.rows
-                .solve(
-                    &devices,
-                    Sample::step(to, from),
-                    input.method,
-                    input.control,
-                )
+                .solve(&devices, Sample::step(to, from), input.control)
                 .map_err(|_| ())?;
             if check_inside {
                 let invalid = |x: &[f64]| devices.iter().any(|d| invalid_margin(d, x));

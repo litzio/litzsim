@@ -1,10 +1,7 @@
 //! Engine-side observation contracts for the three receiver/dead-time fixtures.
 use crate::reference_solver::acceptance::{passes, roundoff};
 use crate::reference_solver::reference::cllc::*;
-use litzsim_core::{
-    circuit::{Document, IntegrationMethod},
-    solver::simulate_with_warnings,
-};
+use litzsim_core::{circuit::Document, solver::simulate_with_warnings};
 use serde_json::{Value, json};
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
@@ -108,7 +105,6 @@ fn observe_receiver<const N: usize>(
 ) -> Vec<(f64, [f64; N])> {
     input["simulation"]["timeStep_s"] = json!(h);
     input["simulation"]["stopTime_s"] = json!(stop);
-    input["simulation"]["integrationMethod"] = json!(IntegrationMethod::Trapezoidal);
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -128,7 +124,6 @@ fn observe_settled_cllc(h: f64) -> Vec<(f64, [f64; 10])> {
         serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim")).unwrap();
     input["simulation"]["timeStep_s"] = json!(h);
     input["simulation"]["stopTime_s"] = json!(STOP);
-    input["simulation"]["integrationMethod"] = json!(IntegrationMethod::Trapezoidal);
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");

@@ -302,7 +302,7 @@ fn rectifiers_reverse_through_a_brief_blocking_interval() {
             json!({"g":["G.ref","V.n"],"s":["V.p","L.p"],"m":["L.n","X.p"],"a":["X.n"],"out":["R.p"],"ret":["R.n"]}),
         ),
     ] {
-        let mut input = json!({"version":35,"layout":{},"parts":extra,"nets":nets,
+        let mut input = json!({"version":36,"layout":{},"parts":extra,"nets":nets,
             "simulation":{"timeStep_s":h,"stopTime_s":stop}});
         let parts = &mut input["parts"];
         parts["G"] = json!({"type":"ground","parameters":{}});
@@ -449,22 +449,6 @@ fn measures(wave: &Waveform, name: &str) -> [f64; 4] {
 }
 
 #[test]
-fn default_kernel_uses_backward_euler_for_every_rc_step() {
-    let mut input: serde_json::Value =
-        serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
-    input["simulation"]["integrationMethod"] = "backwardEuler".into();
-    input["parts"]["C1"]["parameters"]["esr_ohm"] = 0.into();
-    let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-    let wave = simulate(&document, || false).unwrap();
-    let mut voltage = 0.;
-    for row in wave.rows().skip(1) {
-        // 10 us / (1 kΩ × 1 µF) = 0.01.
-        voltage = (voltage + 0.01 * 5.) / 1.01;
-        assert!((row[1] - voltage).abs() < 1e-11);
-    }
-}
-
-#[test]
 fn merged_grid_rows_use_their_own_time() {
     use serde_json::{Value, json};
     use std::f64::consts::TAU;
@@ -500,7 +484,7 @@ fn merged_grid_rows_use_their_own_time() {
         (grid.next_up(), None),
     ] {
         input["simulation"] = json!({
-            "timeStep_s": step, "stopTime_s": stop, "integrationMethod": "trapezoidal",
+            "timeStep_s": step, "stopTime_s": stop,
         });
         if let Some(stride) = stride {
             input["simulation"]["outputStep_s"] = json!(step * stride);

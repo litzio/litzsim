@@ -97,7 +97,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 35;
+const FILE_VERSION: i32 = 36;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -797,30 +797,11 @@ pub(crate) struct Simulation {
     )]
     pub(crate) output_start_s: Option<f64>,
     #[serde(
-        rename = "integrationMethod",
-        default,
-        deserialize_with = "integration_method"
-    )]
-    pub(crate) integration_method: IntegrationMethod,
-    #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
     model: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IntegrationMethod {
-    BackwardEuler,
-    #[default]
-    Trapezoidal,
-}
-
-fn integration_method<'de, D: Deserializer<'de>>(value: D) -> Result<IntegrationMethod, D::Error> {
-    IntegrationMethod::deserialize(value)
-        .map_err(|error| D::Error::custom(format!("simulation.integrationMethod: {error}")))
 }
 
 // The four modes share one identity for inheritance and reference editing.
@@ -1139,7 +1120,6 @@ impl Document {
                     stop_time_s: 0.001,
                     output_step_s: None,
                     output_start_s: None,
-                    integration_method: IntegrationMethod::default(),
                     model: None,
                 },
                 scope: None,
@@ -1290,7 +1270,14 @@ impl Document {
     /// Identity of a run's inputs, including channel selection. Start from the
     /// normalized document so new fields count unless explicitly excluded.
     pub fn simulation_revision(&self) -> String {
-        revision(&serde_json::to_vec(&self.simulation_inputs()).expect("serializable circuit"))
+        let mut bytes =
+            serde_json::to_vec(&self.simulation_inputs()).expect("serializable circuit");
+        // Files before v36 stored the integration method last. Every circuit
+        // now uses the former default, so runs saved with it still match.
+        assert!(bytes.ends_with(b"}}"), "simulation is the last field");
+        bytes.truncate(bytes.len() - 2);
+        bytes.extend_from_slice(br#","integrationMethod":"trapezoidal"}}"#);
+        revision(&bytes)
     }
 
     fn simulation_inputs(&self) -> Circuit {

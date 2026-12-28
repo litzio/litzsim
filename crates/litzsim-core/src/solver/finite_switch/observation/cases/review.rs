@@ -5,7 +5,7 @@ fn winding_currents_follow_the_turns_ratios() {
     for grounded in [false, true] {
         for r in [0.1, 0.3, 1. / 3., std::f64::consts::SQRT_2] {
             for third in [false, true] {
-                let mut c = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
+                let mut c = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
                     "parts":{"G":{"type":"ground","parameters":{}},
                     "V":{"type":"dc","parameters":{"voltage_V":100}},
                     "RI":{"type":"resistor","parameters":{"resistance_ohm":10}},
@@ -73,7 +73,7 @@ fn winding_currents_follow_the_turns_ratios() {
 }
 
 pub(super) fn driven(h: f64) -> Value {
-    json!({"version":35,"layout":{},"simulation":{"timeStep_s":h,"stopTime_s":0.004801},
+    json!({"version":36,"layout":{},"simulation":{"timeStep_s":h,"stopTime_s":0.004801},
         "parts":{"G":{"type":"ground","parameters":{}},
         "U":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":10000,"finalValue":48}},
         "V":{"type":"signalVoltage","parameters":{},"record":{"current":true}},
@@ -308,7 +308,7 @@ fn large_and_small_turns_ratios_ignore_node_and_capacitor_order() {
         ] {
             for [cp, cs] in [["C1", "C0"], ["C0", "C1"]] {
                 let capacitor = json!({"type":"capacitor","parameters":{"capacitance_F":1e-9,"esr_ohm":0,"initialVoltage_V":0},"record":{"current":true}});
-                let circuit = json!({"version":35,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
+                let circuit = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-6},
                     "parts":{"G":{"type":"ground","parameters":{}},
                         "V":{"type":"dc","parameters":{"voltage_V":100}},
                         "RI":{"type":"resistor","parameters":{"resistance_ohm":1}},

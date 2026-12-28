@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "variables": {
     "Vin": "12V",
     "Vout": "5V",
@@ -259,7 +259,6 @@
   },
   "simulation": {
     "timeStep_s": 5e-08,
-    "stopTime_s": 0.0012,
-    "integrationMethod": "trapezoidal"
+    "stopTime_s": 0.0012
   }
 }
