@@ -2,12 +2,14 @@ import React from "react";
 import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
 import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
-import { Icon } from "./properties.jsx";
-import { intervalUse, PARAMETER_LABELS } from "./parts.js";
+import { Icon, ParameterField } from "./properties.jsx";
+import { RefusedDrafts } from "./field-commit.jsx";
+import { shownFields } from "./value-fields.js";
+import { formatSI, intervalUse, PARAMETER_LABELS } from "./parts.js";
 import { expressionProblem, toggleGroup, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { locatedPart, ownEntry, scopedRequest } from "./subcircuits.js";
-import { addVariableKeys, checkPastedEdits, fieldKeys, isComposing, pastedVariableEdits, pastedVariableRows, variableRowKeys } from "./field-edits.js";
+import { addVariableKeys, checkPastedEdits, fieldKeys, isComposing, partFieldOwner, pastedVariableEdits, pastedVariableRows, variableRowKeys } from "./field-edits.js";
 import { FormulaEditor } from "./formula-editor.jsx";
 import { formulaCandidates, formulaProblem, isFormula, problemText, refusedName, relatedVariables, variableGroups, variableNameProblem, variableResult } from "./formula.js";
 
@@ -359,23 +361,27 @@ function RowName({ name, variable, relation, state, selected }) {
 const SourceText = ({ source, role }) => <span role={role} title={source} data-variable-head="" style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono }}>{source}</span>;
 
 const Result = ({ variable, wide, role }) => <span role={role} data-variable-head=""
-  style={{ gridColumn: wide ? 3 : 2, gridRow: 1, textAlign: "end", ...oneLine, fontVariantNumeric: "tabular-nums" }}>{variableResult(variable)}</span>;
+  style={{ gridColumn: wide ? 3 : 2, gridRow: 1, textAlign: "end", ...oneLine, fontVariantNumeric: "tabular-nums",
+    ...(variable.block && (variable.assigned ? { fontWeight: "var(--font-weight-semibold)" } : { color: muted.color })) }}>{variableResult(variable)}</span>;
 
 const WIDE_COLUMNS = "24% minmax(0, 1fr) 7.5rem 28%";
 
 // Typing changes only the selected row. The others keep their props, so a long list is not drawn again.
 const VariableRow = React.memo(function VariableRow({ ui, wide, name, variable, relation, state, tabbable, added, editor, jumpToPart, select }) {
-  return <div role="row" aria-selected={!!editor} tabIndex={tabbable ? 0 : -1} data-variable-row={name} data-variable-added={added || undefined}
+  const { block } = variable;
+  return <div role="row" aria-selected={!!editor} tabIndex={tabbable ? 0 : -1} data-variable-row={block ? block + "/" + name : name} data-variable-added={added || undefined}
     style={{ display: "grid", alignItems: "center", columnGap: "var(--space-2)", fontSize: "var(--font-size-sm)", cursor: "default",
       gridTemplateColumns: wide ? WIDE_COLUMNS : editor && isPlainNumber(variable) ? "minmax(0, 9fr) minmax(0, 11fr)" : "minmax(0, 1fr) fit-content(50%)",
-      padding: `${wide ? "var(--space-1)" : editor ? "1px" : "2px"} var(--space-2)`, ...(wide && { borderBottom: border }),
+      padding: block && !wide ? "2px var(--space-2) 2px 26px" : `${wide ? "var(--space-1)" : editor ? "1px" : "2px"} var(--space-2)`,
+      ...(wide && { borderBottom: border }), ...(block && { minHeight: 25, scrollMarginBlock: 30 }),
       ...(editor && { background: "var(--id-color-surface-selected)" }),
+      ...(block && editor && { boxShadow: "inset 3px 0 0 var(--id-color-accent)" }),
       ...(added && { boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" }) }}>
     {editor ?? <>
       <div role="gridcell" style={{ minWidth: 0 }}><RowName {...{ name, variable, relation, state }} /></div>
       {wide && <SourceText source={String(variable.source)} role="gridcell" />}
       <Result variable={variable} wide={wide} role="gridcell" />
-      {wide && <div role="gridcell" style={{ minWidth: 0 }}><VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} /></div>}
+      {wide && <div role="gridcell" style={block ? oneLine : { minWidth: 0 }}>{block ?? <VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} />}</div>}
     </>}
   </div>;
 });
@@ -390,6 +396,107 @@ function GroupToggle({ ui, kind, count, open, searching, updatePanels }) {
   </ui.Button>;
 }
 
+// The layout already contains the numeric keys and evaluated values for each instance.
+// A closed block needs only a count. Build fields only for the row being edited.
+function blockGroups(sheet, query, expanded) {
+  const lower = query.trim().toLowerCase();
+  const matches = text => text.toLowerCase().includes(lower);
+  const groups = [];
+  for (const [id, part] of Object.entries(sheet.document.parts)) {
+    if (part.type !== "subcircuit") continue;
+    const resolved = ownEntry(sheet.layout.resolvedParameters, id);
+    const names = Object.keys(resolved);
+    const whole = !lower || [id, part.definition].some(text => lower.length > 1 ? matches(text) : text.toLowerCase() === lower);
+    const found = whole ? names : names.filter(matches);
+    if (!found.length) continue;
+    const open = !!lower || expanded.includes(id);
+    const rows = open ? found.sort((a, b) => a.localeCompare(b, "en")).map(name => {
+      const assigned = Object.hasOwn(part.parameters, name);
+      const source = assigned ? part.parameters[name] : sheet.rootDocument.subcircuits[part.definition].variables[name];
+      return { name, row: id + "/" + name, block: id, kind: "number", assigned, source, value: resolved[name] };
+    }) : [];
+    groups.push({ id, part, resolved, open, count: found.length, assigned: Object.keys(part.parameters).length, rows });
+  }
+  return groups.sort((a, b) => a.id.localeCompare(b.id, "en"));
+}
+
+function BlockToggle({ ui, group, current, searching, toggle, wide }) {
+  const { id, part, count, assigned, open } = group;
+  const label = id + " " + part.definition;
+  return <div role="row" style={wide ? undefined : { position: "sticky", top: 0, zIndex: 1 }}>
+    <div role="gridcell" aria-colspan={wide ? 4 : 2}>
+      <ui.Button type="button" size="sm" variant="ghost" aria-expanded={open} aria-disabled={searching}
+        aria-label={label + " 변수 " + count + "개" + (assigned ? " · " + assigned + "개 지정" : "")}
+        title={label} onClick={() => { if (!searching) toggle(); }}
+        style={{ ...line, gap: "var(--space-1)", width: "100%", height: 28, paddingInline: "var(--space-2)",
+          borderRadius: 0, borderTop: border, background: "var(--id-color-surface-subtle)",
+          ...(current && { boxShadow: "inset 3px 0 var(--id-color-accent)" }) }}>
+        <Icon name={open ? "unfolded" : "folded"} size={14} />
+        <strong style={oneLine}>{id}</strong>
+        <span style={{ ...oneLine, ...muted, marginRight: "auto" }}>{part.definition}</span>
+        {!!assigned && <span style={{ ...muted, color: "var(--id-color-interaction)", flex: "none" }}>{assigned}개 지정</span>}
+        <span style={muted}>{count}</span>
+      </ui.Button>
+    </div>
+  </div>;
+}
+
+function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled, blockFields, leave, exit }) {
+  const { id, part, resolved } = group;
+  const { history, restoreVersion, editValue, partEdit, save, restoreEdit } = blockFields;
+  const owner = partFieldOwner(id, history);
+  const field = React.useMemo(() => shownFields(sheet, id).find(field => field.name === name), [sheet, id, name]);
+  const assigned = field.value !== undefined;
+  // A default formula can depend on other values overridden in this very block.
+  const reset = useEditPreview(context, assigned ? field.operations(null, part.parameters, id) : null);
+  const base = ownEntry(ownEntry(reset?.response?.resolvedParameters, id), name);
+  const defaultValue = !assigned ? variableResult(variable) : Number.isFinite(base) ? formatSI(base, { space: true })
+    : sheet.rootDocument.subcircuits[part.definition].variables[name];
+  const scope = { owner: id, fieldOwner: owner, owners: [owner], document: sheet.document, restoreVersion,
+    variableRename: sheet.variableRename, editValue: (ops, applied) => editValue(id, ops, applied) };
+  const store = React.useContext(RefusedDrafts);
+  const mirror = React.useSyncExternalStore(store.subscribe, () => partEdit && store.blockText(owner, name));
+  const label = id + " " + name + " 값";
+  const props = { compact: true, size: 1, "aria-label": label, "data-variable-field": "value",
+    placeholder: assigned ? undefined : defaultValue, style: { textAlign: wide ? "start" : "end", paddingInline: "var(--space-1)" } };
+  const below = { gridColumn: "1 / -1", minWidth: 0 };
+  const expanded = !wide && isFormula(variable);
+  const render = ({ input, draft, shown, change, submit, error, resultText }) => <>
+    <div role="gridcell" style={expanded ? below : { minWidth: 0, gridColumn: 2, gridRow: 1 }}>
+      {partEdit ? <ui.Input {...props} readOnly value={mirror ?? shown} /> :
+        <ui.Input {...props} ref={input} value={draft} readOnly={disabled} aria-invalid={!!error}
+          data-circuit-draft={draft !== shown || undefined} title={resultText || undefined}
+          onChange={event => change(event.target.value)}
+          onBlur={() => leave(submit)}
+          onKeyDown={event => {
+            if (isComposing(event)) return;
+            const modifier = event.ctrlKey || event.metaKey;
+            if (modifier && event.key.toLowerCase() === "s") {
+              event.preventDefault();
+              save();
+            } else if (modifier && event.key.toLowerCase() === "z" && draft === shown) {
+              event.preventDefault();
+              restoreEdit(event.shiftKey ? "redo" : "undo");
+            } else fieldKeys(() => { submit(); input.current.select(); }, () => { change(null); exit(); })(event);
+          }} />}
+    </div>
+    {error && <span role="alert" style={{ ...below, ...errorStyle }}>{error}</span>}
+    {reset?.error && <span role="alert" style={{ ...below, ...errorStyle }}>기본값 확인 실패 · {expressionProblem(reset.error)}</span>}
+    <div style={{ ...below, ...spread, gap: 0, flexWrap: "wrap" }}>
+      <span style={{ ...muted, overflowWrap: "anywhere" }}>{id}만 바뀜 · 기본값 {defaultValue}</span>
+      {assigned && <ui.Button type="button" size="sm" variant="ghost" style={small} onPointerDown={event => event.preventDefault()}
+        disabled={disabled || !!partEdit} onClick={() => { change(""); submit(); input.current.focus(); }}>기본값으로</ui.Button>}
+    </div>
+  </>;
+  return <>
+    <div role="gridcell" style={{ minWidth: 0 }}><RowName name={name} variable={variable} selected /></div>
+    {(wide || expanded) && <Result variable={variable} wide={wide} role="gridcell" />}
+    {wide && <span role="gridcell" style={{ ...oneLine, gridColumn: 4, gridRow: 1 }}>{id}</span>}
+    {partEdit ? render({ shown: typeof field.value === "number" ? formatSI(field.value) : field.value ?? "" }) :
+      <ParameterField ui={ui} field={field} scope={scope} context={context} resolved={resolved[name]} inline={render} />}
+  </>;
+}
+
 /** The latest function under one identity, for memoized rows. */
 function useLatest(run) {
   const latest = React.useRef(run);
@@ -398,9 +505,10 @@ function useLatest(run) {
 }
 
 export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapter, wide, togglePlacement, disabled, edits,
-  jumpToPart, drafts, changeDraft, selection, setSelection, returning, returned }) {
+  jumpToPart, drafts, changeDraft, selection, setSelection, returning, returned, blockFields }) {
   const variables = sheet.layout.variables;
-  const name = ownEntry(variables, selection) ? selection : undefined;
+  const block = selection?.includes("/") ? selection.split("/")[0] : undefined;
+  const name = block || ownEntry(variables, selection) ? selection : undefined;
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const root = React.useRef(null);
   const list = React.useRef(null);
@@ -408,6 +516,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const [catalog, setCatalog] = React.useState(null);
   const [query, setQuery] = React.useState("");
+  const [expanded, setExpanded] = React.useState(() => block ? [block] : []);
   const [added, setAdded] = React.useState([]);
   // The row that took the focus of a deleted one, without being selected.
   const [neighbor, setNeighbor] = React.useState(undefined);
@@ -416,12 +525,13 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const setPasted = rows => changeDraft(undefined, undefined, previous => ({ ...previous, pasted: rows ?? undefined }));
   // What the next render shows and focuses, once its rows and fields exist. Without a row it is the new variable's field.
   const [target, setTarget] = React.useState({ row: name, focus: name ? "value" : "name" });
-  const related = React.useMemo(() => name ? relatedVariables(variables, name) : new Map(), [variables, name]);
+  const related = React.useMemo(() => name && !block ? relatedVariables(variables, name) : new Map(), [variables, name, block]);
   const groups = React.useMemo(() => variableGroups(variables, query), [variables, query]);
+  const blocks = React.useMemo(() => blockGroups(sheet, query, expanded), [sheet, query, expanded]);
   const searching = !!query.trim();
   const grouped = Object.values(variables).some(({ kind }) => kind === "transfer");
   const isOpen = kind => searching || !grouped || !panels.collapsedVariables.includes(kind);
-  const visible = groups.flatMap(({ kind, names }) => isOpen(kind) ? names : []);
+  const visible = groups.flatMap(({ kind, names }) => isOpen(kind) ? names : []).concat(blocks.flatMap(group => group.rows.map(item => item.row)));
   const tabbable = [name, neighbor].find(row => visible.includes(row)) ?? visible[0];
 
   React.useEffect(() => {
@@ -436,6 +546,14 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     const { focus, top, caret, ifLost } = next;
     // A renamed row is still the selected one.
     const at = next.selected ? name : next.row;
+    if (at?.includes("/") && !visible.includes(at)) {
+      const [id, key] = at.split("/");
+      if (ownEntry(ownEntry(sheet.layout.resolvedParameters, id), key) !== undefined) {
+        setQuery("");
+        setExpanded(current => current.includes(id) ? current : [...current, id]);
+        return;
+      }
+    }
     const kind = ownEntry(variables, at)?.kind;
     if (kind && !visible.includes(at)) {
       // A search or a folded group hides it. Show the row first.
@@ -456,6 +574,10 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   }, [target, returning, visible]);
 
   const select = useLatest((next, focus = "value", top) => {
+    if (next?.includes("/")) {
+      const [id] = next.split("/");
+      setExpanded(current => current.includes(id) ? current : [...current, id]);
+    }
     setSelection(next);
     setTarget({ row: next, focus, top });
   });
@@ -524,6 +646,19 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     select(at, "value", row.getBoundingClientRect().top);
   }
 
+  function renderBlock(group) {
+    const { id } = group;
+    return <React.Fragment key={id}>
+      <BlockToggle {...{ ui, group, wide, searching }} current={blockFields.selectedId === id} toggle={() => {
+        if (block === id) setSelection(undefined);
+        setExpanded(current => toggleGroup(current, id));
+      }} />
+      {group.rows.map(variable => <VariableRow key={variable.name} {...{ ui, wide, variable }} name={variable.name} tabbable
+        editor={variable.row === name ? <BlockEditor {...{ ui, sheet, context, group, variable, wide, disabled, blockFields }}
+          name={variable.name} leave={editing.leave} exit={() => select(variable.row, "row")} /> : undefined} />)}
+    </React.Fragment>;
+  }
+
   const draftState = name => {
     const draft = drafts.get(name);
     return !draft ? undefined : draft.failure?.action === "edit" || draft.renameError ? "오류" : draft.failure ? undefined : "입력 중";
@@ -548,8 +683,11 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       <ui.Input compact aria-label="변수 찾기" placeholder="찾기 · Enter로 값 고치기" style={{ paddingInlineStart: "calc(var(--space-3) + 14px)" }}
         value={query} spellCheck={false} autoComplete="off"
         onFocus={event => event.currentTarget.select()} onPaste={disabled ? undefined : paste}
-        onChange={event => setQuery(event.target.value)}
-        onKeyDown={fieldKeys(() => { if (groups.length) select(groups[0].names[0]); }, () => setQuery(""))} />
+        onChange={event => { setQuery(event.target.value); if (block) setSelection(undefined); }}
+        onKeyDown={fieldKeys(() => {
+          const first = groups[0]?.names[0] ?? blocks[0]?.rows[0]?.row;
+          if (first) select(first);
+        }, () => setQuery(""))} />
     </div>
     <VariableEditor {...editing} focusField={focus => setTarget({ focus })} />
     {pasted && <PasteReview {...{ ui, context, variables, disabled }} rows={pasted} apply={applyPaste}
@@ -567,7 +705,8 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
           open={isOpen(kind)} count={names.length} /></div></div>,
         ...(isOpen(kind) ? names.map(renderRow) : []),
       ])}
-      {!groups.length && <p style={{ ...muted, margin: "var(--space-2)" }}>{searching ? "맞는 변수가 없습니다."
+      {blocks.map(renderBlock)}
+      {!groups.length && !blocks.length && <p style={{ ...muted, margin: "var(--space-2)" }}>{searching ? "맞는 변수가 없습니다."
         : "위에 이름과 값을 입력하세요. ‘이름 = 수식’ 여러 줄을 붙여넣을 수도 있습니다."}</p>}
     </div>
   </div>;

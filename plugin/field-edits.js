@@ -493,6 +493,9 @@ export function ownedParts(owners, document, history) {
   return found.includes(undefined) ? null : found.map(id => ({ id, values: document.parts[id].parameters, part: document.parts[id] }));
 }
 
+// A block may have a numeric variable named "id" as well as the part's name field.
+const draftKey = ({ owner, info }) => JSON.stringify([info?.owners ?? owner ?? null, info?.name, !!info?.block]);
+
 /**
  * Drafts by field, kept while a submission waits and after it is refused. A refused draft outlives
  * its field, so a command that uses the confirmed values can stop and return to it. `changed` runs
@@ -500,22 +503,36 @@ export function ownedParts(owners, document, history) {
  */
 export function refusedDrafts(changed = () => {}) {
   const sources = new Map();
+  const listeners = new Set();
+  const notify = () => {
+    changed();
+    for (const listener of listeners) listener();
+  };
   const refused = source => sources.get(source.key) === source && Boolean(source.draft && source.feedback?.problem);
   const list = () => [...sources.values()].filter(refused);
+  const inline = () => [...sources.values()].filter(source => source.inlineSubmit && source.draft && !refused(source));
   const discard = source => {
     source.draft = source.feedback = null;
     sources.delete(source.key);
     source.view?.publish(null, null);
     // The field on screen also keeps the refused outcome, which would still stop a command.
     source.view?.clear();
-    changed();
+    notify();
   };
   return {
+    // Only one editor owns a block value. While the popover is open the list mirrors its text.
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    blockText: (owner, name) => sources.get(draftKey({ info: { owners: [owner], name, block: true } }))?.draft?.text,
+    hasInline: () => inline().length > 0,
+    submitInline: () => Promise.all(inline().map(source => source.inlineSubmit())),
     open: key => sources.get(key) ?? { key, draft: null, feedback: null, applied: null },
     hold: source => { sources.set(source.key, source); },
     settle(source) {
       if (!source.draft && sources.get(source.key) === source) sources.delete(source.key);
-      changed();
+      notify();
     },
     refused, discard,
     first: () => list()[0],
@@ -538,11 +555,15 @@ export function refusedDrafts(changed = () => {}) {
 // `confirmed.info` describes the field: its owners, name, label and `confirm`, which reads the
 // comparable confirmed value.
 export function valueDraft(confirmed, fieldCommit, publish, store = refusedDrafts()) {
-  const open = ({ owner, info }) => Object.assign(store.open(JSON.stringify([info?.owners ?? owner ?? null, info?.name])), { view: { publish, clear: fieldCommit.clear } });
+  const open = current => Object.assign(store.open(draftKey(current)), { view: { publish, clear: fieldCommit.clear } });
   let sourceField = open(confirmed);
-  function change(text, value) {
+  function change(text, value, inlineSubmit) {
     sourceField.draft = text === null ? null : { text, value };
     sourceField.feedback = null;
+    if (confirmed.info?.block && text !== null) {
+      sourceField.inlineSubmit = inlineSubmit;
+      store.hold(sourceField);
+    }
     publish(sourceField.draft, null);
     fieldCommit.clear();
     store.settle(sourceField);
@@ -580,6 +601,9 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
         source.view?.publish(source.draft, result);
       }
       if (info) info.blank = Boolean(result?.problem?.blank);
+      // A command can submit after the list unmounted (Ctrl+[). Its next field has a new
+      // commit id, so keep the refusal only in the shared store that Esc and Undo clear.
+      if (info?.inline && result?.problem) fieldCommit.clear();
       store.settle(source);
       return !result?.problem;
     }, info);

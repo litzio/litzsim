@@ -260,7 +260,7 @@ function PartValuePopover({ session, fields, close, restore, setTyping, save }) 
   function focus(info) {
     const root = form.current;
     const key = info?.name && CSS.escape(info.name);
-    const field = (key && root?.querySelector(key === "id" ? "[data-name]"
+    const field = (key && root?.querySelector(key === "id" && !info.block ? "[data-name]"
       : `[data-parameter="${key}"], [data-parameter-choice="${key}"] select`))
       || root?.querySelector("input:enabled, select:enabled");
     field?.focus({ preventScroll: true });
@@ -643,6 +643,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const leftPanelId = React.useId();
   const [variablesWide, setVariablesWide] = useState(false);
   const [variableSelection, setVariableSelection] = useState(undefined);
+  const [blockId, blockKey] = variableSelection?.split("/") ?? [];
+  const variableBlock = leftView === "variables" && blockKey && ownEntry(ownEntry(sheet?.layout.resolvedParameters, blockId), blockKey) !== undefined
+    ? blockId : null;
   const [variableReturn, setVariableReturn] = useState(null);
   const [widthPreview, setWidthPreview] = useState(null);
   const [variableDrafts, setShownVariableDrafts] = useState(() => new Map());
@@ -846,7 +849,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function followDrafts() {
-    latest.current.hasRefused = Boolean(refusedProperty() || refusedCommit(activePartEdit.current?.commits));
+    latest.current.hasRefused = Boolean(valueDrafts.hasInline() || refusedProperty() || refusedCommit(activePartEdit.current?.commits));
     setHasRefused(latest.current.hasRefused);
     setBlocked(current => current?.live() ? current : null);
   }
@@ -1931,7 +1934,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (refused) noteStop(action, refused);
         return;
       }
+      const inline = valueDrafts.submitInline();
       const submitted = variableEdits.submitAll();
+      await inline;
       const accepted = await inputCommits.accepted();
       const refusedVariable = await submitted;
       if (refusedVariable) {
@@ -1949,7 +1954,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         noteStop(action, refused);
         return;
       }
-      if (!accepted) return;
+      if (!accepted || valueDrafts.hasInline()) return;
       const partSession = activePartEdit.current;
       const result = await afterPartValues(() => perform(() => {
         if (session === circuitSession.current && !circuitSwitches.current) return task();
@@ -1983,6 +1988,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function returnToField(info) {
+    if (info.inline) {
+      const [id] = ownersOf(info);
+      if (id) return returnToVariable(id + "/" + info.name, "value");
+    }
     setSelected({ ...EMPTY_SELECTION, parts: ownersOf(info) });
     setSweepWide(false);
     setVariablesWide(false);
@@ -2657,6 +2666,11 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function openPartEdit(id, focus) {
     if (activePartEdit.current || switchingCircuit || nameEdit || transferEditId) return;
+    // Let a list edit reach the same shared draft or the document before taking the Esc snapshot.
+    if (valueDrafts.hasInline()) {
+      valueDrafts.submitInline().then(() => openPartEdit(id, focus));
+      return;
+    }
     if (id && !canEditPartValues(latest.current.sheet.document.parts[id]?.type, focus ? 1 : selectedCount, focus ? null : suggestion)) return;
     const anchor = id ? partAnchor(id) : settingsButton.current;
     if (!anchor) return;
@@ -3285,6 +3299,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             onFocusCapture={leavePartValues}
             style={{ ...leftPanelStyle, ...(variablesWide && { minWidth: variableWidth, flex: 1, borderRight: "none" }) }}>
             <VariablePanel key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+              blockFields={{ history: scopeHistory, editValue, restoreVersion, partEdit, selectedId, save, restoreEdit }}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
               panels={panels} updatePanels={updatePanels} selection={variableSelection} setSelection={setVariableSelection}
               returning={variableReturn} returned={() => setVariableReturn(null)}
@@ -3344,7 +3359,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   limitedIds={limitedSymbols(limitedBlocks(limitedRun).filter(item => limitsOpen || item.untilEnd), sheet.trail)}
                   helpId={helpOpen && !helpOpen.anchor ? helpOpen.id : undefined} helpRef={setHelpTarget}
-                  selectedLabelId={selection?.type === "label" ? selectedId : undefined}
+                  selectedLabelId={selection?.type === "label" ? selectedId : undefined} variableBlock={variableBlock}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} showValues={showValues} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
