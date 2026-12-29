@@ -40,10 +40,11 @@ export async function run(page, work, log, expect, evidence) {
   await expect(part("R2")).toHaveCount(0);
 
   // A refused setting keeps its reason beside the field.
-  await circuit.locator('[data-parameter="stopTime_s"]').fill("0");
-  await circuit.locator('[data-parameter="stopTime_s"]').press("Enter");
+  await button(circuit, "실행 설정").click();
+  await page.locator('[data-parameter="stopTime_s"]').fill("0");
+  await page.locator('[data-parameter="stopTime_s"]').press("Enter");
   await shown("종료 시각은 0보다 큰 유한한 값이어야 합니다.", "setting");
-  await circuit.locator('[data-parameter="stopTime_s"]').press("Escape");
+  await page.locator('[data-parameter="stopTime_s"]').press("Escape");
 
   await remove("PWM");
   await button(circuit, "실행").click();

@@ -3,13 +3,13 @@ import { fileCommands, openExamples, pickerStart, runCommands, runTuningCommand,
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
-import { CATEGORIES, CHOICES, ROTATE_SHORTCUT, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
+import { CATEGORIES, CHOICES, formatSI, ROTATE_SHORTCUT, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile, ShortcutList } from "./part-tile.jsx";
 import { partHelp, tileTitle } from "./part-help.js";
 import { PartHelpPopover } from "./part-help.jsx";
 import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
-import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
+import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
@@ -19,10 +19,9 @@ import {
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, ownedParts, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
-import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
+import { DisplayOptions, Icon, PartValueFields, SimulationFields, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
-import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariablePanel } from "./variable-panel.jsx";
@@ -58,7 +57,6 @@ const styles = {
   rail: { zIndex: 5, width: "var(--layout-activity-bar-width)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) var(--space-1)", borderRight: border, background: "var(--id-color-surface-subtle)" },
   library: { background: "var(--id-color-surface)", zIndex: 4, flex: "0 1 auto", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
-  panel: { pointerEvents: "auto", background: "var(--id-color-surface)", width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
   status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   // Beside the line about limited blocks, the hint gives up its width first so that the bar stays one row.
   shortHint: { flex: "1 1 8rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
@@ -66,7 +64,6 @@ const styles = {
   groupToggle: { display: "flex", alignItems: "center", gap: "var(--space-1)", width: "100%", minHeight: "var(--size-control-compact)", padding: "0 var(--space-1)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", font: "inherit", textAlign: "start", cursor: "pointer" },
   groupCount: { marginInlineStart: "auto", fontWeight: "var(--font-weight-regular, 400)", fontVariantNumeric: "tabular-nums" },
   libraryHead: { display: "flex", alignItems: "center", gap: "var(--space-1)" },
-  reveal: { position: "absolute", top: "var(--space-3)", right: floatingRight, zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   hint: { position: "absolute", zIndex: 1 },
@@ -109,7 +106,7 @@ function freeSpot(layout, near) {
 const [SIDE_LABEL, SIDE_NAMES] = CHOICES.side;
 const SIDE_OPTIONS = Object.entries(SIDE_NAMES).map(([value, label]) => ({ value, label }));
 
-function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge, rename, close }) {
+function NamePopover({ ui, anchor, drawing, type, value, side, part, count, checkMerge, rename, close }) {
   const isLabel = type === "label";
   const title = partLabel(type) + " 이름";
   const { useRef, useState } = React;
@@ -118,6 +115,7 @@ function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge
   const mergeCheck = useRef(null);
   const [submission] = useState(labelDraftSubmission);
   const [draft, setDraft] = useState(value);
+  const [showName, setShowName] = useState(part.showName !== false);
   const [all, setAll] = useState(false);
   const [sideDraft, setSideDraft] = useState(side);
   const [mergeWarning, setMergeWarning] = useState(false);
@@ -151,7 +149,7 @@ function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
-    if (draft === value && !all && sideDraft === side) {
+    if (draft === value && !all && sideDraft === side && showName === (part.showName !== false)) {
       dismiss(true);
       return;
     }
@@ -165,7 +163,7 @@ function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge
     }
     submitting.current = true;
     setPending(true);
-    const reason = await rename(submitted.text, submitted.all, submitted.side);
+    const reason = await rename(submitted.text, submitted.all, submitted.side, showName);
     if (reason === null) dismiss(true);
     else if (input.current) {
       submitting.current = false;
@@ -205,6 +203,8 @@ function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge
         <ui.Select compact hideLabel label={SIDE_LABEL} value={sideDraft} options={SIDE_OPTIONS} disabled={pending}
           onValueChange={next => { setSideDraft(next); setProblem(null); }} />
       </label>}
+      {!isLabel && side === undefined && <DisplayOptions part={{ showName }} disabled={pending}
+        change={(_key, show) => setShowName(show)} />}
       {isLabel && count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <input type="checkbox" checked={all} disabled={pending}
           onChange={event => {
@@ -228,27 +228,79 @@ function NamePopover({ ui, anchor, drawing, type, value, side, count, checkMerge
   </ui.Popover>;
 }
 
-function PartValuePopover({ session, fields, close, restore }) {
-  const { anchor, id, commits } = session;
+function PartValuePopover({ session, fields, close, restore, setTyping, save }) {
+  const { id, commits } = session;
+  const [anchor, setAnchor] = React.useState(session.anchor);
   const { ui, sheet } = fields;
   const form = React.useRef(null);
   const lastField = React.useRef(null);
   const [requestDismiss] = React.useState(partDismissals);
   const [drafts] = React.useState(() => new Map());
+  const part = id && sheet.document.parts[id];
+  const title = id ?? "실행 설정";
+  const subtitle = part ? [partLabel(part.type), part.definition].filter(Boolean).join(" · ") : sheet.scope && "회로 전체";
+  const mark = React.useRef(null);
+  const [moved, setMoved] = React.useState(false);
+  const drag = React.useRef(null);
+
+  function move(event) {
+    const start = drag.current;
+    if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    pin(event.clientX - start.x, event.clientY - start.y, start);
+  }
+
+  // Keep the public Popover anchored in the viewport after a drag or when zoom/scroll
+  // takes its symbol off screen. CSS clamps the point again when the window shrinks.
+  function pin(x, y, { width, height }) {
+    mark.current.style.left = `clamp(4px, ${x - 4}px, 100vw - ${width + 12}px)`;
+    mark.current.style.top = `clamp(4px, ${y}px, 100vh - ${height + 8}px)`;
+    setMoved(true);
+  }
+
+  function focus(info) {
+    const root = form.current;
+    const key = info?.name && CSS.escape(info.name);
+    const field = (key && root?.querySelector(key === "id" ? "[data-name]"
+      : `[data-parameter="${key}"], [data-parameter-choice="${key}"] select`))
+      || root?.querySelector("input:enabled, select:enabled");
+    field?.focus({ preventScroll: true });
+    field?.select?.();
+  }
   React.useEffect(() => {
+    if (moved) return;
     const frame = requestAnimationFrame(() => {
-      const first = form.current?.querySelector("input:enabled, select:enabled");
-      first?.focus({ preventScroll: true });
-      first?.select?.();
+      if (!form.current?.contains(document.activeElement) || session.initialFocus?.name) focus(session.initialFocus);
     });
-    return () => cancelAnimationFrame(frame);
-  }, []);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting || !anchor.isConnected || !form.current) return;
+      const box = form.current.closest('[role="dialog"]').getBoundingClientRect();
+      pin(box.left, box.top, box);
+    });
+    observer.observe(anchor);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [session, anchor, moved]);
 
   function dismiss(reason) {
-    const submit = () => drafts.get(lastField.current)?.submit();
+    // Selects submit on change. Revisiting a rejected choice must not apply it on close.
+    const submit = () => {
+      if (lastField.current?.matches("input")) drafts.get(lastField.current)?.submit();
+    };
     const settle = () => dismissPartValues(reason, () => commits.accepted(), restore);
     return requestDismiss(reason, submit, settle, accepted => {
-      if (accepted && (reason === "escape" || ![...drafts.values()].some(({ hasDraft }) => hasDraft()))) {
+      if (accepted && reason === "escape") {
+        for (const draft of drafts.values()) draft.change(null);
+      }
+      // A reopened refusal belongs to the shared store even before this session has submitted it.
+      const remaining = [...drafts.values()].filter(draft => draft.hasDraft());
+      if (session.leave && reason !== "escape" && remaining.length
+        && remaining.every(draft => draft.refused())) {
+        close();
+        return false;
+      }
+      if (accepted && (reason === "escape" || !remaining.length)) {
         const outsideField = reason !== "enter" && reason !== "escape"
           ? form.current?.ownerDocument.activeElement : null;
         close(outsideField);
@@ -264,33 +316,118 @@ function PartValuePopover({ session, fields, close, restore }) {
     });
   }
   React.useLayoutEffect(() => {
+    if (id && !anchor.isConnected) {
+      const renamed = session.partAnchor(id);
+      if (renamed) setAnchor(renamed);
+    }
     session.dismiss = dismiss;
+    session.focus = focus;
     return () => { session.dismiss = null; };
   });
 
-  return <ui.Popover anchor={anchor} open side="right" align="start" compact label={`${id} 값 편집`}
-    onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
-    <form ref={form} style={{ display: "grid", gap: "var(--space-1)" }}
-      onFocusCapture={event => {
-        if (event.target.matches("input, select")) lastField.current = event.target;
-      }}
-      onSubmit={event => event.preventDefault()}
-      onKeyDown={fieldKeys(event => { if (!event.repeat) void dismiss("enter"); })}>
-      <span className="type-item-name">{id} · {partLabel(sheet.document.parts[id].type)}</span>
-      <FieldCommits.Provider value={commits}>
-        <PartValueDrafts.Provider value={drafts}>
-          {/* The popover stays open on a refused value, so its fields keep their own drafts. */}
-          <RefusedDrafts.Provider value={undefined}>
-            <PartValueFields {...fields} selectedId={id} compact />
-          </RefusedDrafts.Provider>
-        </PartValueDrafts.Provider>
-      </FieldCommits.Provider>
-    </form>
-  </ui.Popover>;
+  return <>
+    <span ref={mark} aria-hidden="true" style={{ position: "fixed", pointerEvents: "none", width: 1, height: 1 }} />
+    <ui.Popover anchor={moved ? mark.current : anchor} open side={moved || id ? "right" : "bottom"} align="start" compact
+      label={id ? `${id} 값 편집` : title}
+      onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
+      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
+        onFocusCapture={event => {
+          if (event.target.matches("input:not([type=checkbox]), select")) lastField.current = event.target;
+        }}
+        onChange={() => setTyping(true)}
+        onSubmit={event => event.preventDefault()}
+        onKeyDown={event => {
+          if (isComposing(event)) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            void dismiss("escape");
+          } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+            event.preventDefault();
+            save();
+          } else if (!event.target.closest("button")) fieldKeys(event => { if (!event.repeat) void dismiss("enter"); })(event);
+        }}>
+        <div data-edit-title="" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", cursor: "move",
+          touchAction: "none", userSelect: "none", borderBottom: border, paddingBottom: "var(--space-1)" }}
+          onPointerDown={event => {
+            if (event.button !== 0 || event.target.closest("button")) return;
+            event.preventDefault();
+            const box = form.current.closest('[role="dialog"]').getBoundingClientRect();
+            drag.current = { x: event.clientX - box.left, y: event.clientY - box.top, width: box.width, height: box.height };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }} onPointerMove={move} onLostPointerCapture={() => { drag.current = null; }}>
+          <strong style={{ overflowWrap: "anywhere" }}>{title}</strong>
+          <span className="type-helper" style={{ overflowWrap: "anywhere" }}>{subtitle}</span>
+          <ui.Button type="button" variant="ghost" size="sm" aria-label="닫기" title="닫기"
+            style={{ ...styles.iconButton, marginInlineStart: "auto" }} onClick={() => dismiss("other")}>×</ui.Button>
+        </div>
+        <FieldCommits.Provider value={commits}>
+          <PartValueDrafts.Provider value={drafts}>
+            {id ? <PartValueFields {...fields} selectedId={id} /> : <SimulationFields {...fields} />}
+          </PartValueDrafts.Provider>
+        </FieldCommits.Provider>
+      </form>
+    </ui.Popover>
+  </>;
+}
+
+function ConnectionWarnings({ ui, layout, parts, jump }) {
+  const [anchor, setAnchor] = React.useState(null);
+  const [open, setOpen] = React.useState(false);
+  const groups = React.useMemo(() => [
+    ["미접속 단자", Object.entries(layout.pins).filter(([, pin]) => pin.netId === null)
+      .map(([pin, { partId }]) => ({
+        text: parts[partId]?.type === "label" ? parts[partId].parameters.text + ".p" : pin, partId,
+      }))],
+    ["짝 없는 라벨", layout.labelWarnings ?? []],
+  ].filter(([, rows]) => rows.length), [layout, parts]);
+  if (!groups.length) return null;
+  return <>
+    <ui.Button ref={setAnchor} size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={open}
+      style={{ color: "var(--id-color-warning)", marginInlineStart: "auto" }} onClick={() => setOpen(!open)}>
+      <span aria-hidden="true">⚠</span>{groups.map(([label, rows]) => label + " " + rows.length).join(" · ")}
+    </ui.Button>
+    {open && <ui.Popover anchor={anchor} open compact side="top" align="end" label="회로 경고" onOpenChange={setOpen}>
+      <div style={{ ...styles.group, maxHeight: "22rem", overflow: "auto", minWidth: "13rem", padding: "var(--space-1)" }}>
+        {groups.map(([label, rows]) => <React.Fragment key={label}>
+          <strong className="type-helper">{label} {rows.length}</strong>
+          {rows.map(({ text, partId }) => <ui.Button key={partId + ":" + text} variant="ghost" size="sm"
+            style={{ justifyContent: "start", height: "auto", whiteSpace: "normal", overflowWrap: "anywhere" }}
+            onClick={() => { setOpen(false); jump(partId); }}>{text}</ui.Button>)}
+        </React.Fragment>)}
+      </div>
+    </ui.Popover>}
+  </>;
+}
+
+// After dragging, the button is outside the popover. Its pointerdown can dismiss
+// the popover before the click, which must then leave it closed.
+function usePopoverToggle(open, toggle) {
+  const closing = React.useRef(false);
+  return {
+    "aria-expanded": open,
+    onPointerDown: () => { closing.current = open; },
+    onClick: event => { if (!event.detail || !closing.current || open) toggle(); },
+  };
+}
+
+// The first stroke of a block is the body rectangle. The symbol bounds include its terminal leads.
+function BlockGear({ symbol, scaled, view, visible, open, toggle, enter, leave }) {
+  const [x, y] = symbol.strokes[0].points[0].map(Math.abs);
+  const [width, height] = symbol.rotation % 180 ? [y, x] : [x, y];
+  const trigger = usePopoverToggle(open, toggle);
+  return <button type="button" title="속성 (Enter)" aria-label={symbol.id + " 속성 (Enter)"} aria-haspopup="dialog" {...trigger}
+    style={{ ...styles.iconButton, position: "absolute", width: 26, height: 26, border,
+      visibility: visible ? "visible" : "hidden", transition: visible ? "none" : "visibility 0s 140ms", boxShadow: "var(--shadow-overlay)",
+      background: open ? "var(--id-color-interaction)" : "var(--id-color-surface)", color: open ? "var(--id-color-surface)" : "var(--id-color-text)",
+      left: scaled(symbol.center[0] + width - view.x) - 17, top: scaled(symbol.center[1] - height - view.y) - 9 }}
+    onPointerEnter={enter} onPointerLeave={leave}>
+    <Icon name="settings" size={16} />
+  </button>;
 }
 
 // Sample before React removes the panel. Only the user's own toggles request a slide.
-function panelSlide(left) {
+function panelSlide() {
   let pending, running;
 
   function stop() {
@@ -321,13 +458,12 @@ function panelSlide(left) {
     if (Boolean(old) === Boolean(panel)) return;
     const node = panel ?? old;
     const width = previousWidth ?? node.getBoundingClientRect().width;
-    const out = left ? -width : width;
-    const margin = left ? "marginLeft" : "marginRight";
+    const out = -width;
     let clip;
     if (panel) {
       // Keep the real, interactive drawing under the whole opening, including the grid.
       // The stage and its floating controls already have their final positions.
-      pane.style[margin] = -width + "px";
+      pane.style.marginLeft = -width + "px";
     } else {
       // React has unmounted the fields and cleared their refs and commit handlers.
       // Paint only the detached DOM, outside the flex layout, until it slides away.
@@ -337,7 +473,7 @@ function panelSlide(left) {
       delete node.dataset.panel;
       Object.assign(node.style, { width: width + "px", height: "100%" });
       clip = document.createElement("div");
-      Object.assign(clip.style, { position: "absolute", insetBlock: 0, [left ? "left" : "right"]: 0,
+      Object.assign(clip.style, { position: "absolute", insetBlock: 0, left: 0,
         width: width + "px", maxWidth: "100%", overflow: "clip", pointerEvents: "none", zIndex: 4 });
       clip.append(node);
       pane.parentElement.append(clip);
@@ -345,7 +481,7 @@ function panelSlide(left) {
     const frames = [offset ?? (panel ? out : 0), panel ? 0 : out].map(x => ({ transform: `translateX(${x}px)` }));
     const timing = { duration, easing, fill: "both" };
     const animation = node.animate(frames, timing);
-    const handle = left && panel ? panel.parentElement.querySelector("[data-left-panel-resize]").animate(frames, timing) : null;
+    const handle = panel ? panel.parentElement.querySelector("[data-left-panel-resize]").animate(frames, timing) : null;
     // Remove the extra drawing area in the same layout effect that compensates scroll.
     animation.onfinish = redraw;
     running = {
@@ -355,7 +491,7 @@ function panelSlide(left) {
         animation.cancel();
         handle?.cancel();
         clip?.remove();
-        pane.style[margin] = "";
+        pane.style.marginLeft = "";
       },
     };
   }
@@ -373,8 +509,7 @@ function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, preview
     const stage = stageRef.current;
     const min = parseFloat(getComputedStyle(panel).minWidth);
     const railWidth = frame.firstElementChild.offsetWidth;
-    const propertiesWidth = frame.querySelector("[data-panel='properties']")?.offsetWidth ?? 0;
-    const max = Math.max(min, frame.clientWidth - railWidth - propertiesWidth - parseFloat(getComputedStyle(stage).minWidth));
+    const max = Math.max(min, frame.clientWidth - railWidth - parseFloat(getComputedStyle(stage).minWidth));
     return { min, max, now: Math.round(panel.getBoundingClientRect().width) };
   }
 
@@ -469,9 +604,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [catalog, setCatalog] = useState(null);
   const [helpOpen, setHelpOpen] = useState(null);
   const [helpTarget, setHelpTarget] = useState(null);
-  const propertiesEdge = useRef(null);
-  const common = useMemo(() => commonValueFields(sheet, selected.parts, catalog), [sheet, selected.parts, catalog]);
-  const extraction = useMemo(() => sheet && extractionTargets(sheet, selected.parts, common), [sheet, selected.parts, common]);
+  const extraction = useMemo(() => sheet && extractionTargets(sheet, selected.parts), [sheet, selected.parts]);
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
   const [showNames, setShowNames] = useState(true);
@@ -506,7 +639,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [suggestion, setSuggestion] = useState(null);
   // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
   const [panels, setPanels] = useState(DEFAULT_VIEW);
-  const { leftView, propertiesOpen, collapsedGroups } = panels;
+  const { leftView, collapsedGroups } = panels;
   const leftPanelId = React.useId();
   const [variablesWide, setVariablesWide] = useState(false);
   const [variableSelection, setVariableSelection] = useState(undefined);
@@ -588,6 +721,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [nameEdit, setNameEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
+  const [hoverBlock, setHoverBlock] = useState(null);
+  const submittingUndo = useRef(false);
+  const settingsButton = useRef(null);
+  const [typing, setTyping] = useState(false);
   const [partEdit, setPartEdit] = useState(null);
   const [extractEdit, setExtractEdit] = useState(null);
   const [routeNotice, setRouteNotice] = useState(null);
@@ -626,7 +763,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [blocked, setBlocked] = useState(null);
   // Finds the field a stopped command returns to. It can be drawn only by the change that sets this.
   const [returning, setReturning] = useState(null);
-  useEffect(() => { returning?.find()?.focus(); }, [returning]);
+  useEffect(() => {
+    if (!returning) return;
+    const id = ownersOf(returning)[0];
+    if (!activePartEdit.current) openPartEdit(id, returning);
+    else activePartEdit.current.focus?.(returning);
+    setReturning(null);
+  }, [returning]);
   const command = useRef(false);
   const [commandPending, setCommandPending] = useState(false);
   const circuitSwitches = useRef(0);
@@ -648,9 +791,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const scrollRef = useRef(null);
   const frameRef = useRef(null);
   const leftPanelRef = useRef(null);
-  const propertiesRef = useRef(null);
-  const [leftSlide] = useState(() => panelSlide(true));
-  const [rightSlide] = useState(() => panelSlide(false));
+  const [leftSlide] = useState(() => panelSlide());
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
@@ -710,22 +851,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setBlocked(current => current?.live() ? current : null);
   }
 
-  function togglePanel(name) {
-    if (name === "library") {
-      toggleView("library");
-      return;
-    }
-    const panel = propertiesRef.current;
-    // A field of the panel being hidden applies its draft (blur) before it goes away.
-    if (panel?.contains(document.activeElement)) {
-      document.activeElement.blur();
-      scrollRef.current?.focus({ preventScroll: true });
-    }
-    if (!variablesCoverCanvas) rightSlide.request(frameRef.current, panel);
-    updatePanels(view => ({ [`${name}Open`]: !view[`${name}Open`] }));
-  }
-
   function toggleView(id, direct = true) {
+    if (id === "variables") void leavePartValues();
     const focused = document.activeElement;
     if (focused?.closest("[data-left-view]:not([data-left-view='variables'])")) focused.blur();
     if (direct && !variablesCoverCanvas && (!leftView || leftView === id)) leftSlide.request(frameRef.current, leftPanelRef.current);
@@ -773,7 +900,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       const at = [(visibleLeft + visibleRight) / 2 - left, pane.clientHeight / 2];
       pane.focus({ preventScroll: true });
       if (symbols.length === 1) {
-        zoomTo(geometry.current.zoom, symbols[0].center, at);
+        const { center, bounds, id } = symbols[0];
+        // A label's origin is the pin at its edge. Center the tag itself.
+        const point = latest.current.sheet.document.parts[id]?.type === "label"
+          ? bounds.min.map((v, axis) => (v + bounds.max[axis]) / 2) : center;
+        zoomTo(geometry.current.zoom, point, at);
         return;
       }
       const bounds = symbols.map(item => item.bounds);
@@ -798,6 +929,15 @@ export function Editor({ ui, adapter, fileOpen }) {
     const session = activePartEdit.current;
     if (!session) return task();
     return session.dismiss?.("other").then(accepted => accepted ? task() : undefined);
+  }
+
+  // Selection, placement and variable editing can leave a refused draft behind.
+  // Commands such as Save still require acceptance of every field.
+  function leavePartValues() {
+    const session = activePartEdit.current;
+    if (!session) return;
+    session.leave = true;
+    return session.dismiss("other");
   }
 
   function perform(task, { clearError = true, switchCircuit = false } = {}) {
@@ -838,6 +978,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function commit(next, history, redoHistory = [], edit) {
     if (!edit) setRestoreVersion(version => version + 1);
+    const session = activePartEdit.current;
+    if (session?.id && !Object.hasOwn(next.document.parts, session.id)) closePartEdit(session);
     const { variableRename } = next;
     if (variableRename) setVariableSelection(current => current === variableRename.name ? variableRename.newName : current);
     setVariableDrafts(drafts => edit || next.variableRename
@@ -888,6 +1030,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setTransferEditId(null);
     activePartEdit.current = null;
     setPartEdit(null);
+    setTyping(false);
     setTransferNotice(null);
     setMovedNotice(null);
     fitPending.current = true;
@@ -953,7 +1096,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     pane.addEventListener("wheel", onWheel, { passive: false });
     const stopSlides = () => {
       leftSlide.stop();
-      rightSlide.stop();
     };
     window.addEventListener("resize", stopSlides);
     return () => {
@@ -966,9 +1108,9 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const inspectFields = [
     hasDefinitions && (sheet?.scope || leftView === "measurements") && "subcircuits",
-    propertiesOpen && sheet?.scope && selectedId && "instances",
+    sheet?.scope && partEdit?.id && "instances",
     hasDefinitions && leftView === "measurements" && "configuredRecordings",
-    propertiesOpen && !sheet?.scope && !selectedCount && "stepGuidance",
+    "stepGuidance", sheet?.scope && "resolvedSimulation",
   ].filter(Boolean).join(",");
   useEffect(() => {
     const document = sheet?.rootDocument;
@@ -1090,7 +1232,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function openSubcircuitName(operation, id) {
-    const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+    const anchor = partAnchor(id);
     if (anchor) setSubcircuitNameEdit({ sheet, operation, anchor, selectionVersion: selectionVersion.current,
       definition: sheet.document.parts[id]?.definition });
   }
@@ -1237,7 +1379,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     const pane = scrollRef.current;
     const redraw = () => setAnchorTick(tick => tick + 1);
     leftSlide.commit(pane, leftPanelRef.current, variablesCoverCanvas, redraw);
-    rightSlide.commit(pane, propertiesRef.current, variablesCoverCanvas, redraw);
     const current = geometry.current;
     if (!pane?.clientWidth || !current || !canvasSize[0]) return;
     // Update the sheet padding before adjusting scroll, which would otherwise clamp to the old sheet.
@@ -1347,10 +1488,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyNow(resolved, options);
   }
 
-  function editProperty(ops) {
-    return afterPartValues(() => perform(() => applyField(ops)));
-  }
-
   async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
@@ -1375,6 +1512,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
+    const session = activePartEdit.current;
+    if (session?.id) [session.id] = renamedIds([session.id], receipt.renamed);
     onApplied?.(next.document);
     followVariableRename(next, scope, variableRename);
     commit(next, [...undoable, { previous: before.rootDocument, next: next.rootDocument, scope, receipt, variableRename }], [], { activeName });
@@ -1395,12 +1534,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Resolves to the name field's reason when the core refuses the name, else null. */
-  function rename(id, text, before = []) {
+  function rename(id, text, before = [], partSession) {
     const ops = [...before, ...renameOps(id, text)];
     if (!ops.length) return Promise.resolve(null);
     return perform(async () => {
       try {
-        await applyField(ops);
+        await applyField(ops, { partSession });
         return null;
       } catch (failure) {
         return renameProblem(failure);
@@ -1412,19 +1551,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     return perform(async () => {
       try {
         const current = latest.current;
-        const batch = Array.isArray(id);
-        const targets = queuedFieldOps((batch ? id : [id]).map(id => ({ id })), sheet.rootDocument, history, current, sheet.scope);
-        if (!targets) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
+        const [target] = queuedFieldOps([{ id }], sheet.rootDocument, history, current, sheet.scope) ?? [];
+        if (!target) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
         const { document } = current.sheet;
-        const values = target => target.id === undefined ? document.simulation : document.parts[target.id].parameters;
-        const parts = targets.map(({ id }) => document.parts[id]);
-        const ops = batch ? operations(targets.map(values), targets.map(target => target.id), parts)
-          : operations(values(targets[0]), targets[0].id, parts[0]);
+        const part = target.id === undefined ? undefined : document.parts[target.id];
+        const ops = operations(part ? part.parameters : document.simulation, target.id, part);
         if (!ops.length) return {};
         if (!clockTargetsKept(ops, document.parts, current.history.slice(history.length))) {
           throw Error("그 사이 회로가 바뀌었습니다. PWM을 다시 고르세요.");
         }
-        const next = await applyNow(ops, { partSession, onApplied });
+        const next = await applyNow(ops, { partSession, onApplied, fileLevel: id === undefined });
         return { notices: next.notices.map(notice => notice.message) };
       } catch (problem) {
         return { problem };
@@ -1443,12 +1579,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  // Buttons and variable edits report errors separately from the field registry.
+  // Use the queued promise as a unique key so even consecutive clicks are awaited.
+  function trackAction(commits, outcome) {
+    commits.run(outcome, () => outcome.then(() => true));
+  }
+
   // The outcome stays with the draft, so a toolbar command only waits for it here.
   const variableEdits = variableSubmissions({
     store: { get: () => latest.current.variableDrafts, update: setVariableDrafts },
     snapshot: () => ({ sheet: latest.current.sheet, history: latest.current.history }),
     apply: editDraft,
-    track: outcome => { inputCommits.run(outcome, () => outcome.then(() => true)); },
+    track: outcome => trackAction(inputCommits, outcome),
   });
 
   function editExtraction(session, field, name) {
@@ -1500,9 +1642,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function restoreEdit(operation) {
-    perform(async () => {
+  async function restoreEdit(operation) {
+    if (activePartEdit.current) {
+      await leavePartValues();
       if (activePartEdit.current) return;
+    }
+    perform(async () => {
       // A refused draft is the latest change. Undo takes it back before any accepted edit.
       const refused = operation === "undo" && valueDrafts.last();
       if (refused) {
@@ -1536,7 +1681,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
-  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, { waiting: editWaiting, variableDrafts, hasRefused }));
+  const dirty = Boolean(sheet && hasUnsavedWork(sheet.revision, storage, { waiting: editWaiting || typing, variableDrafts, hasRefused }));
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
@@ -1690,6 +1835,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setTransferEditId(null);
     activePartEdit.current = null;
     setPartEdit(null);
+    setTyping(false);
     setTransferNotice(null);
     return true;
   }
@@ -1779,6 +1925,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     setCommandPending(true);
     try {
       // Drafts can be left behind by a view change. Submit them as they read at the click.
+      const editing = activePartEdit.current;
+      if (editing && !await editing.dismiss("other")) {
+        const refused = refusedProperty() ?? refusedCommit(editing.commits);
+        if (refused) noteStop(action, refused);
+        return;
+      }
       const submitted = variableEdits.submitAll();
       const accepted = await inputCommits.accepted();
       const refusedVariable = await submitted;
@@ -1833,12 +1985,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   function returnToField(info) {
     setSelected({ ...EMPTY_SELECTION, parts: ownersOf(info) });
     setSweepWide(false);
-    updatePanels(() => ({ propertiesOpen: true }));
-    setReturning({ find() {
-      const panel = propertiesRef.current;
-      const name = CSS.escape(info.name);
-      return panel?.querySelector(`[data-parameter="${name}"], [data-parameter-choice="${name}"] select`) ?? (info.name === "id" ? panel?.querySelector("[data-name]") : null);
-    } });
+    setVariablesWide(false);
+    setReturning(info);
   }
 
   function save() {
@@ -2121,14 +2269,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
     const add = { op: "add", type, grid: at, definition, inputs };
-    const next = await afterPartValues(() => perform(async () => {
+    if (activePartEdit.current) {
+      await leavePartValues();
+      if (activePartEdit.current) return;
+    }
+    const next = await perform(async () => {
       try {
         return await applyNow([add], { kind: "add" });
       } catch (failure) {
         if (failure.reason !== "missingClockInput") throw failure;
         await placeWithClocks(add);
       }
-    }));
+    });
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
@@ -2245,6 +2397,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function onSymbolDown(id, event) {
+    if (activePartEdit.current) activePartEdit.current.leave = true;
     if (space.current || (event.button !== 0 && event.button !== 2)) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
@@ -2466,19 +2619,26 @@ export function Editor({ ui, adapter, fileOpen }) {
       pressed.first = pressed.down;
     }
     if (event.detail !== 2) return;
-    if (activePartEdit.current) return;
     if (pressed.down && pressed.down === pressed.first) {
       const id = pressed.down;
       pressed.first = null;
+      if (activePartEdit.current) {
+        const session = activePartEdit.current;
+        session.dismiss("other").then(() => {
+          if (!activePartEdit.current) editSymbol(id);
+        });
+      } else editSymbol(id);
+      return;
+    }
+    function editSymbol(id) {
       const type = sheet.document.parts[id]?.type;
       if (opensNamePopover(type)) {
-        const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+        const anchor = partAnchor(id);
         if (anchor) openNameEdit(id, anchor);
       } else if (type === "transferFunction") {
         openTransferEdit(id);
       } else if (type === "subcircuit") enterBlock(id);
-      else openPartEdit(id);
-      return;
+      else openPartEdit(id, {});
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
     firstBackgroundClick.current = false;
@@ -2491,26 +2651,45 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function openPartEdit(id) {
-    if (waiting.current || activePartEdit.current || nameEdit || transferEditId || selectedId !== id
-      || !canEditPartValues(sheet.document.parts[id]?.type, selectedCount, suggestion, hasPartValues(sheet, id))) return;
-    const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+  function partAnchor(id) {
+    return svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+  }
+
+  function openPartEdit(id, focus) {
+    if (activePartEdit.current || switchingCircuit || nameEdit || transferEditId) return;
+    if (id && !canEditPartValues(latest.current.sheet.document.parts[id]?.type, focus ? 1 : selectedCount, focus ? null : suggestion)) return;
+    const anchor = id ? partAnchor(id) : settingsButton.current;
     if (!anchor) return;
-    const { sheet: before, history, redoHistory } = latest.current;
-    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits(countEdit) };
+    // A preceding edit or redo can still be in flight. Esc must keep that result,
+    // while discarding only edits submitted after this popover opened.
+    const session = { id, anchor, partAnchor, initialFocus: focus, commits: fieldCommits(countEdit) };
+    session.baseline = queue.current.then(() => {
+      const { sheet, history, redoHistory } = latest.current;
+      return { sheet, history, redoHistory, id: session.id };
+    });
     activePartEdit.current = session;
     clearWire();
     setQuickInsert(null);
     setPartEdit(session);
   }
 
+  function toggleEdit(id) {
+    if (activePartEdit.current && activePartEdit.current.id === id) return activePartEdit.current.dismiss("other");
+    afterPartValues(() => {
+      if (id) setSelected({ ...EMPTY_SELECTION, parts: [id] });
+      openPartEdit(id, id ? {} : undefined);
+    });
+  }
+
   function closePartEdit(session, outsideField) {
     if (activePartEdit.current !== session) return;
     activePartEdit.current = null;
     setPartEdit(null);
+    setTyping(false);
     requestAnimationFrame(() => {
+      if (activePartEdit.current || document.activeElement?.closest('[role="dialog"], [data-left-view]')) return;
       const next = outsideField?.isConnected && ownsEditingKeys(outsideField)
-        && outsideField.closest("[data-panel='properties'], [data-left-view='variables']")
+        && outsideField.closest("[data-left-view='variables']")
         ? outsideField : scrollRef.current;
       next?.focus({ preventScroll: true });
     });
@@ -2524,13 +2703,19 @@ export function Editor({ ui, adapter, fileOpen }) {
     try {
       restored = await perform(async () => {
         if (activePartEdit.current !== session) return false;
+        const { sheet: before, history, redoHistory, id } = await session.baseline;
         const current = latest.current.sheet;
-        if (current !== session.before) {
+        if (current !== before) {
           const response = await adapter.call("undo", {
-            document: current.rootDocument, previous: session.before.rootDocument,
-            expectedAfter: current.revision, expectedBefore: session.before.revision,
+            document: current.rootDocument, previous: before.rootDocument,
+            expectedAfter: current.revision, expectedBefore: before.revision,
           });
-          commit(await restoreSheet(response.document, current, response.layout), session.history, session.redoHistory);
+          const next = await restoreSheet(response.document, current, response.layout);
+          if (session.id !== id) {
+            session.id = id;
+            setSelected({ ...EMPTY_SELECTION, parts: [session.id] });
+          }
+          commit(next, history, redoHistory);
         }
         return true;
       });
@@ -2554,7 +2739,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function openTransferEdit(id) {
     if (circuitSwitches.current || activePartEdit.current) return;
-    // Moving focus to Edit can queue a name change before the click arrives.
+    // An earlier edit may still be queued when the dialog opens.
     perform(() => {
       const current = latest.current;
       const [target] = queuedFieldOps([{ id }], sheet.rootDocument, history, current, sheet.scope) ?? [];
@@ -2712,7 +2897,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const panel = sheet && panelShortcut(event);
     if (panel) {
       event.preventDefault();
-      togglePanel(panel);
+      toggleView(panel);
       return;
     }
     if (helpOpen && event.key === "Escape") {
@@ -2767,7 +2952,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     } else if (event.key === "Enter" && suggestion) acceptSuggestion();
     else if (event.key === "Enter" && event.target === scrollRef.current && selectedId
       && !modifier && !event.altKey && !event.shiftKey && !isComposing(event)) {
-      if (!event.repeat) openPartEdit(selectedId);
+      if (!event.repeat) {
+        if (opensNamePopover(selection.type)) openNameEdit(selectedId, partAnchor(selectedId));
+        else if (selection.type === "transferFunction") openTransferEdit(selectedId);
+        else openPartEdit(selectedId);
+      }
     }
     else if ((event.key === "Delete" || event.key === "Backspace") && selectedCount) {
       if (!busy && !marquee) edit(deleteSelection(selected));
@@ -2801,6 +2990,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return edit([{ op: "mirrorGroup", ids: selected.parts, axis }]);
   }
 
+  const settingsTrigger = usePopoverToggle(!!partEdit && !partEdit.id, () => toggleEdit());
   const circuitActionPending = switchingCircuit || (busy && !partEdit);
   const circuitActions = <>
     <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
@@ -2845,6 +3035,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const info = ownEntry(definitionInfo, sheet.scope);
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
   const chattering = chatteringParts(run).filter(id => id !== errorPart).slice(0, 3);
+  const resolved = sheet.layout.resolvedSimulation ?? currentInspection?.resolvedSimulation;
   const scopeHistory = inScope(sheet, history);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
@@ -2892,7 +3083,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     </div>;
   }
 
-  const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(library, quickInsert.query).flatMap(group => group.parts) : [];
   const quickWidth = Math.min(256, canvasSize[0]);
   const quickHeight = Math.min(240, canvasSize[1]);
@@ -2903,7 +3093,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const pendingYield = preview && check?.ok ? yieldNotice(check.response.receipt, true) : null;
   const notice = pendingYield ?? (routeNotice?.sheet === sheet && routeNotice.selection === selectionVersion.current ? routeNotice : null);
   const resistorKey = shortcuts.byId.get("resistor").key;
+  const editHint = opensNamePopover(selection?.type) ? "이름 변경"
+    : selection?.type === "transferFunction" ? "전달함수 편집" : selection?.type === "ground" ? null : "속성";
   const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
+  const partHint = editHint ? ` · 더블클릭 또는 Enter ${editHint}` : "";
+  const placementHint = editHint && canvasSize[0] < 600 ? "" : ` · ${transformHint} · Delete 삭제 · 끌어서 이동`;
   const hint = contextNet ? `${contextNet} 전체 · 자동 배선은 연결 유지 · 도선 삭제는 선택한 가지만`
     : preview && check && !check.ok ? (check.reason === "routeConflict" ? `${check.targetId} 배선과 충돌 · 이동할 수 없습니다`
       : check.reason === "routeFailed" ? `${check.targetId} 배선에 연결할 수 없습니다 · 다른 위치로 옮기세요` : check.message)
@@ -2914,10 +3108,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       : wiring && wiring.mode !== "press" ? wireHint(wiring, aimedCheck)
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · 원은 분기점, 사각형은 선분 이동 · 선을 끌면 새 가지 · Delete 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택${canTransform ? ` · ${transformHint}` : ""} · Delete 삭제 · Esc 해제`
-            : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
+            : selection?.type === "subcircuit" ? `${selectionName} 선택 · 더블클릭 안으로 · Enter 속성`
+            : selection ? `${selectionName} 선택${partHint}${placementHint}`
               : `빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동${resistorKey ? ` · ${resistorKey} 저항` : ""} · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기`;
 
   const block = selection?.type === "subcircuit";
+  const showGears = !preview && !wiring && !marquee && !panning && !ghost && selectedCount <= 1;
   const expandReason = block ? expandBlockReason(sheet, selection) : undefined;
   const blockActions = block ? [
     { id: "enter-block", label: "내부 보기", icon: null, group: "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
@@ -2982,14 +3178,28 @@ export function Editor({ ui, adapter, fileOpen }) {
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       {/* Leaving a refused field submits it again. That must not disable the button under the click. */}
-      <ui.Button disabled={!valueDrafts.last() && (busy || !history.length)} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
-      <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
+      <ui.Button disabled={!valueDrafts.last() && (busy || (!partEdit && !history.length))} title="Ctrl+Z"
+        onPointerDown={() => {
+          // Leaving an unsubmitted field applies it first. A second click undoes that edit.
+          submittingUndo.current = !!partEdit && !valueDrafts.last() && document.activeElement?.hasAttribute("data-circuit-draft");
+        }}
+        onClick={event => { if (!event.detail || !submittingUndo.current) restoreEdit("undo"); }}>되돌리기</ui.Button>
+      <ui.Button disabled={(busy && !partEdit) || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
-      <RunButton ui={ui} display={display}
-        disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
-        title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
-        onPointerDown={() => { valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']"); }}
-        onClick={runFromValue} />
+      <div style={{ display: "flex", alignItems: "center" }}>
+        <ui.Button ref={settingsButton} aria-label="실행 설정" aria-haspopup="dialog" {...settingsTrigger}
+          title={currentInspection?.stepGuidance?.coarse ? "해석 간격이 큽니다" : "해석 간격 · 종료 시각"}
+          style={{ borderStartEndRadius: 0, borderEndEndRadius: 0, fontVariantNumeric: "tabular-nums",
+            ...(currentInspection?.stepGuidance?.coarse && { color: "var(--id-color-warning)", borderColor: "currentColor" }) }}>
+          <Icon name="clock" size={15} />
+          {resolved ? ["timeStep_s", "stopTime_s"].map(key => formatSI(resolved[key], { unit: "s" })).join(" · ") : "실행 설정"}
+        </ui.Button>
+        <RunButton ui={ui} display={display}
+          disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
+          title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
+          onPointerDown={() => { valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']"); }}
+          onClick={runFromValue} />
+      </div>
       {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}
       <RunStatus ui={ui} run={shownRun} display={display} />
       {ac.active && <ui.Status label={ac.label} />}
@@ -3072,6 +3282,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
+            onFocusCapture={leavePartValues}
             style={{ ...leftPanelStyle, ...(variablesWide && { minWidth: variableWidth, flex: 1, borderRight: "none" }) }}>
             <VariablePanel key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
@@ -3103,6 +3314,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
+                void leavePartValues();
                 const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
                 menuGrid.current = scene ? gridOf(scene) : undefined;
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
@@ -3111,6 +3323,11 @@ export function Editor({ ui, adapter, fileOpen }) {
                 loadWaveMenu(extractAnchor.current ?? selectedId);
                 setMenuWire(wire);
               }}
+              onPointerOver={event => {
+                const id = event.target.dataset.part;
+                if (id && sheet.document.parts[id]?.type === "subcircuit") setHoverBlock(id);
+              }}
+              onPointerOut={event => { if (event.target.dataset.part === hoverBlock) setHoverBlock(null); }}
               onScroll={event => {
                 const last = shown.current;
                 if (last && last.scrollLeft !== event.currentTarget.scrollLeft) {
@@ -3139,6 +3356,9 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} onEditLabel={openNameEdit} />
+                {showGears && sheet.layout.symbols.filter(symbol => sheet.document.parts[symbol.id]?.type === "subcircuit")
+                  .map(symbol => <BlockGear key={symbol.id} symbol={symbol} scaled={scaled} view={view} open={partEdit?.id === symbol.id}
+                    visible={hoverBlock === symbol.id || selectedId === symbol.id} enter={() => setHoverBlock(symbol.id)} leave={() => setHoverBlock(null)} toggle={() => toggleEdit(symbol.id)} />)}
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={acceptSuggestion}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -3163,11 +3383,6 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>}
             {clockChoice?.mark && <span key={clockChoice.mark.join()} ref={setClockMark} aria-hidden="true"
               style={{ position: "absolute", left: clockChoice.mark[0], top: clockChoice.mark[1], width: 1, height: 1 }} />}
-            {!propertiesOpen && <button type="button" style={styles.reveal} aria-label={revealLabel} title={revealLabel}
-              data-properties-show="" onClick={() => togglePanel("properties")}>
-              <Icon name="properties" size={16} />
-              <span>{selection ? `${selectionName} 속성` : "속성"}</span>
-            </button>}
             <div role="toolbar" aria-label="확대" style={styles.zoom}>
               <ui.Button size="sm" variant="ghost" aria-label="축소" title="축소 (-)" onClick={() => zoomCenter(1 / ZOOM.step)}>−</ui.Button>
               <span style={styles.zoomValue} data-zoom={zoom}>{`${Math.round(zoom * 100)}%`}</span>
@@ -3175,27 +3390,6 @@ export function Editor({ ui, adapter, fileOpen }) {
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
           </div>
-          {/* The help opens beside this edge, so it covers no property. */}
-          {propertiesOpen && <span ref={propertiesEdge} aria-hidden="true" style={{ flex: "none", width: 0, height: 0 }} />}
-          {propertiesOpen && <div style={{ display: "flex", flex: "none", overflow: "clip", pointerEvents: "none", zIndex: 4 }}>
-          <aside ref={propertiesRef} aria-label="속성" data-panel="properties"
-            style={sweepPanel && sweepWide ? { display: "none" } : styles.panel}>
-            {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
-              onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
-              history={scopeHistory} common={common} blockActions={blockActions} catalog={catalog}
-              stepGuidance={currentInspection?.stepGuidance}
-              instances={currentInspection?.instances} onNewInput={startClockInput}
-              restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
-              selectionSummary={selectedCount && !selectedId ? {
-                title: wire ? "도선" : "여러 항목 선택",
-                detail: wire ? wire.terminals.join(" – ")
-                  : ["소자 " + selected.parts.length, "도선 " + selected.wires.length].join(" · "),
-              } : null}
-              onHide={() => togglePanel("properties")} onHelp={selectionHelp ? () => openHelp(propertiesEdge.current) : undefined} helpOpen={Boolean(helpOpen?.id)}
-              selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editValue={editValue}
-              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />}
-          </aside></div>}
         </div>
         <footer style={styles.status} aria-live="polite">
           {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
@@ -3216,6 +3410,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           </span>
           <LimitLine ui={ui} run={limitedRun} open={limitsOpen} setOpen={setLimitsOpen} reveal={revealTarget} />
           <RunTime run={shownRun} display={display} />
+          <ConnectionWarnings ui={ui} layout={sheet.layout} parts={sheet.document.parts} jump={jumpToPart} />
         </footer>
     </section>
     {leftView === "library" && definitionInUse?.anchor.isConnected && <DefinitionInUsePopover ui={ui} problem={definitionInUse}
@@ -3228,16 +3423,19 @@ export function Editor({ ui, adapter, fileOpen }) {
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
       onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
     {nameEdit && <NamePopover key={nameEdit.id} ui={ui} anchor={nameEdit.anchor} drawing={scrollRef.current}
-      type={nameEdit.type} value={nameEdit.value} side={nameEdit.side}
+      part={sheet.document.parts[nameEdit.id]} type={nameEdit.type} value={nameEdit.value} side={nameEdit.side}
       count={sheet.layout.labelCounts?.[nameEdit.id]}
       checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: nameEdit.id, text })}
-      rename={(value, all, side) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
+      rename={(value, all, side, showName) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
         // The side applies under the old name, so one undo restores both.
-        : rename(nameEdit.id, value, side === nameEdit.side ? [] : [{ op: "setParameter", id: nameEdit.id, key: "side", value: side }])}
+        : rename(nameEdit.id, value, [
+          ...side === nameEdit.side ? [] : [{ op: "setParameter", id: nameEdit.id, key: "side", value: side }],
+          ...showName === (sheet.document.parts[nameEdit.id].showName !== false) ? [] : [{ op: "setShowName", id: nameEdit.id, show: showName }],
+        ])}
       close={() => setNameEdit(current => current === nameEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       variables={sheet.layout.variables}
-      parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
+      part={transferPart} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, ...scopedRequest(sheet), revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
     {extractEdit && <ExtractVariablePopover ui={ui} session={extractEdit} canvas={scrollRef.current}
@@ -3247,9 +3445,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     {helpOpen && <PartHelpPopover ui={ui} anchor={helpOpen.anchor ?? helpTarget} side={helpOpen.side} type={helpOpen.type}
       info={helpInfo(helpOpen.type)} preview={previews[helpOpen.tile ?? helpOpen.type]}
       onClose={() => setHelpOpen(null)} />}
-    {partEdit && <PartValuePopover session={partEdit}
+    {partEdit && <PartValuePopover session={partEdit} setTyping={setTyping} save={save}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
       fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter, catalog,
+        instances: currentInspection?.instances, onNewInput: startClockInput, stepGuidance: currentInspection?.stepGuidance, resolved,
+        rename: (id, text) => rename(id, text, [], partEdit),
+        edit: ops => trackAction(partEdit.commits, perform(() =>
+          applyField(ops, { partSession: partEdit, fileLevel: !partEdit.id }))),
         editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
       }} />}
   </ui.ScreenLayout></RefusedDrafts.Provider></FieldCommits.Provider>;

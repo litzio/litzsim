@@ -11,7 +11,7 @@ export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "CLLLC 배터리 충전 전류 제어 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^clllc-current-loop\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const legs = panel.locator('[data-parameter="legs"]');
   const undo = button(circuit, "되돌리기");
   const blocked = circuit.locator("[data-run-blocked]");
@@ -32,8 +32,8 @@ export async function run(page, work, log, expect, evidence) {
       [pin, [x - origin.x, y - origin.y].map(offset => Math.round(10 * offset / pitch) / 10)]));
   });
 
-  await part("PWM").click();
-  await expect(panel.getByRole("heading", { name: "가변 주파수·위상천이 PWM" })).toBeVisible();
+  await part("PWM").dblclick();
+  await expect(panel.getByText("가변 주파수·위상천이 PWM")).toBeVisible();
   await expect(legs).toHaveValue("2");
   const two = await terminals();
   expect(two).toEqual({
@@ -53,6 +53,7 @@ export async function run(page, work, log, expect, evidence) {
   log("ok four legs");
 
   // A count outside 2 to 6 or with a fraction is refused and stops a save.
+  await part("PWM").dblclick();
   for (const value of ["7", "1", "2.5"]) {
     await submit(legs, value);
     await expect(legs, value).toHaveAttribute("aria-invalid", "true");
@@ -62,6 +63,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("저장 안 함 · PWM 레그 수: 입력 오류");
   await shot("refused");
   await legs.press("Escape");
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("4");
   await expect(panel.getByRole("alert")).toHaveCount(0);
   expect(Object.keys(await terminals())).toHaveLength(12);
@@ -71,17 +73,20 @@ export async function run(page, work, log, expect, evidence) {
   await legs.fill("3");
   await button(circuit, "저장").click();
   await expect.poll(() => stored().legs, { message: "저장한 레그 수" }).toBe(3);
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("3");
   await legs.fill("5");
   await undo.click();
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("5");
   await expect(legs).not.toHaveAttribute("data-circuit-draft");
   await undo.click();
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("3");
   await legs.fill("6");
   await part("PH").click();
   await expect(legs).toHaveCount(0);
-  await part("PWM").click();
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("6");
   await expect.poll(async () => Object.keys(await terminals()).length, { message: "여섯 레그의 단자" }).toBe(18);
   await expect(canvas.getByText("φ6", { exact: true })).toBeVisible();
@@ -89,9 +94,11 @@ export async function run(page, work, log, expect, evidence) {
   log("ok drafts");
 
   // Back at two legs the block is the one it was, the file has no legs and the circuit runs.
+  await part("PWM").dblclick();
   await legs.fill("2");
   await button(circuit, "실행").click();
   await waitForRun(circuit);
+  await part("PWM").dblclick();
   await expect(legs).toHaveValue("2");
   expect(await terminals()).toEqual(two);
   await button(circuit, "저장").click();

@@ -32,15 +32,16 @@ export async function run(page, work, log, expect) {
   await canvas.locator('[data-part^="X"]').dblclick();
   const path = circuit.getByRole("navigation", { name: "회로 경로" });
   await expect(path.getByText(/\(Sense\)$/), "열린 정의").toBeVisible();
-  await part("REF").click();
+  await part("REF").dblclick();
   await expect(page.getByText("정의에서는 미리 볼 수 없습니다", { exact: false }), "지령 미리보기 안내").toBeVisible();
-  await part("ZOH_V").click();
+  await part("ZOH_V").dblclick();
   const reference = page.getByRole("combobox", { name: "기준 PWM" });
   await expect(reference, "안쪽 샘플러의 기준").toHaveValue("@sync");
   await page.getByRole("combobox", { name: "샘플링 위치" }).selectOption("offCenter");
   await expect(button(page, "되돌리기")).toBeEnabled();
   await expect(reference, "위치를 바꾼 뒤의 기준").toHaveValue("@sync");
   await button(page, "되돌리기").click();
+  await part("ZOH_V").dblclick();
   await expect(page.getByRole("combobox", { name: "샘플링 위치" })).toHaveValue("pwm");
   await button(path, "회로").click();
   await expect(path).toBeHidden();

@@ -11,10 +11,10 @@ export const files = [
 export async function run(page, work, log, expect) {
   await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
-  await submit(circuit.getByRole("textbox", { name: /^종료 시각/ }), "1");
+  await button(circuit, "실행 설정").click();
+  await submit(page.getByRole("textbox", { name: /^종료 시각/ }), "1");
   await expect(button(circuit, "되돌리기")).toBeEnabled();
   await button(circuit, "부품").click();
-  await circuit.getByRole("button", { name: /^속성 패널 숨기기/ }).click();
   await button(circuit, "실행").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   const label = /^기록 ([1-9].*)s까지$/;

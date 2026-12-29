@@ -49,6 +49,7 @@ export async function run(page, work, log, expect, evidence) {
     await runAgain(circuit, wave);
   }
   await circuit.locator('[data-part="L1"]').first().click({ force: true });
+  await circuit.getByRole("application").press("Enter");
   await submit(page.getByRole("textbox", { name: /^인덕턴스/ }).first(), "150u");
   await enterVariable("Imin", "0.5");
   await runAgain(circuit, wave);

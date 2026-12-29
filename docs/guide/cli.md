@@ -917,7 +917,7 @@ litzsim plot demo.litzwave report.svg --panel VC_V --panel PWM_out --from 0 --to
 
 ### 변압기 부하와 등록 CLLC 예제
 
-[변압기 부하 예제](../../examples/ideal-transformer.litzsim)는 플러그인의 예제 목록에 포함됩니다. 플러그인에서 파일을 열고 실행하거나 `litzsim run examples/ideal-transformer.litzsim transformer.litzwave`로 실행합니다. `litzsim measure transformer.litzwave --channel VM1_V --channel AM1_A --from 0 --to 4e-6`로 2차의 8 V와 4 A를 확인할 수 있습니다. 회로 편집기의 [수동 소자]에서 이상 변압기를 배치하고, 속성에서 양수 권수비(1차 ÷ 2차)를 편집합니다. 두 권선의 점은 `p1`과 `p2` 쪽에 표시됩니다. 점 극성을 바꾸려면 해당 권선의 배선을 맞바꿉니다.
+[변압기 부하 예제](../../examples/ideal-transformer.litzsim)는 플러그인의 예제 목록에 포함됩니다. 플러그인에서 파일을 열고 실행하거나 `litzsim run examples/ideal-transformer.litzsim transformer.litzwave`로 실행합니다. `litzsim measure transformer.litzwave --channel VM1_V --channel AM1_A --from 0 --to 4e-6`로 2차의 8 V와 4 A를 확인할 수 있습니다. 회로 편집기의 [수동 소자]에서 이상 변압기를 배치하고, 더블클릭해 양수 권수비(1차 ÷ 2차)를 편집합니다. 두 권선의 점은 `p1`과 `p2` 쪽에 표시됩니다. 점 극성을 바꾸려면 해당 권선의 배선을 맞바꿉니다.
 
 [등록 CLLC 운전점](../../examples/reference/cllc.litzsim)도 CLI에서 2.5 ns 스텝으로 20 µs까지 실행할 수 있습니다.
 

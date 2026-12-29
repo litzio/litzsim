@@ -64,7 +64,7 @@ node tools/site/build-data.mjs
 1. SDK 0.65.0 이상을 포함한 Litzio를 실행하고 `cargo xtask plugin`으로 만든 LitzSim을 등록합니다.
 2. 브라우저 화면을 1440×900, 배율 2로 두고(결과 2880×1800) 밝은 테마와 어두운 테마에서 각각 찍습니다. 동봉 `examples/`의 사본만 엽니다. 탐색기는 접어 둡니다(폴더 경로가 보이지 않게).
    - `shot-editor-{dark,light}.png`: `buck-dual-loop.litzsim`을 열고 **전체 보기**.
-   - `shot-popover-{dark,light}.png`: 같은 회로에서 속성 패널을 숨기고 `PI_I`를 더블클릭.
+   - `shot-popover-{dark,light}.png`: 같은 회로에서 `PI_I`를 더블클릭.
    - `shot-wave-{dark,light}.png`: `pfc.litzsim`을 실행하고 파형 화면에 그래프 세 개(`L1_A`·`L2_A`, `Cdc_V`, `Duty1_out`)를 만들고 커서를 켠 뒤 회로 탭을 닫음.
 3. 찍은 그림을 열어 로컬 경로나 계정 이름이 보이지 않는지 확인합니다.
 4. 여섯 장을 한 폴더에 두고 변환합니다. Pillow가 필요합니다.

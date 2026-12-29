@@ -1,3 +1,5 @@
+import { DisplayOptions } from "./properties.jsx";
+import { renameOps } from "./rules.js";
 import React from "react";
 import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
@@ -98,15 +100,12 @@ const arrayInput = text => {
   }
 };
 
-export function TransferFunctionSummary({ ui, display, disabled, onEdit }) {
-  return <section aria-label="전달함수" style={stack}>
-    <style>{katexCss}</style>
-    <Formula ui={ui} latex={symbolicTransferLatex(display, { compact: true })} copyable={false} />
-    <div><ui.Button size="sm" onClick={onEdit} disabled={disabled}>편집…</ui.Button></div>
-  </section>;
-}
-
-export function TransferFunctionDialog({ ui, id, parameters, display, variables, context, disabled, commit, onClose }) {
+export function TransferFunctionDialog({ ui, id, part, display, variables, context, disabled, commit, onClose }) {
+  const { parameters } = part;
+  const [name, setName] = React.useState(id);
+  const [options, setOptions] = React.useState({});
+  const appearance = Object.entries(options).filter(([key, show]) => (part[key] !== false) !== show)
+    .map(([key, show]) => ({ op: key === "showName" ? "setShowName" : "setShowValue", id, show }));
   const hasExpression = typeof parameters.expression === "string";
   const fitsSlots = display.denominator.length <= COEFFICIENT_POWERS.length;
   const [mode, setMode] = React.useState(hasExpression ? "expression" : fitsSlots ? "coefficients" : "arrays");
@@ -157,16 +156,17 @@ export function TransferFunctionDialog({ ui, id, parameters, display, variables,
   const expanded = shown?.syntax.expression && expandedExpressionLatex(shown.syntax.expression, variables);
   const error = problem || inputProblem || (preview?.error && expressionProblem(preview.error));
 
+  const changes = [...(ops ?? []), ...appearance, ...renameOps(id, name)];
   function close() {
     if (!pending.current) onClose();
   }
 
   async function apply(event) {
     event.preventDefault();
-    if (disabled || pending.current || !ops?.length || error || !candidate) return;
+    if (disabled || pending.current || !changes.length || error || !shown) return;
     pending.current = true;
     try {
-      const result = await commit(ops);
+      const result = await commit(changes);
       if (result?.problem) setProblem(expressionProblem(result.problem));
       else if (result) onClose();
     } finally {
@@ -178,7 +178,7 @@ export function TransferFunctionDialog({ ui, id, parameters, display, variables,
     description={`${id} · 연속 전달함수`} size="wide" actions={<>
       <ui.Button type="button" size="sm" disabled={disabled} onClick={close}>취소</ui.Button>
       <ui.Button type="submit" form={formId} size="sm" variant="default"
-        disabled={disabled || !ops?.length || !!error || !candidate}>적용</ui.Button>
+        disabled={disabled || !changes.length || !!error || !shown}>적용</ui.Button>
     </>}>
     <style>{katexCss}</style>
     <form id={formId} style={{ ...stack, gap: "var(--space-3)" }} onSubmit={apply}>
@@ -248,6 +248,10 @@ export function TransferFunctionDialog({ ui, id, parameters, display, variables,
           <Formula ui={ui} latex={symbolicTransferLatex(shown)} label="원본 기호식" />
         </details>
       </section>}
+      <label style={stack}>이름<ui.Input compact value={name} disabled={disabled} data-name={id} data-circuit-draft={name !== id || undefined}
+        onChange={event => { setName(event.target.value); setProblem(""); }} /></label>
+      <DisplayOptions part={{ ...part, ...options }} valueLabel disabled={disabled} draft={appearance.length > 0}
+        change={(key, show) => setOptions({ ...options, [key]: show })} />
     </form>
   </ui.Dialog>;
 }

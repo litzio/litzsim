@@ -14,7 +14,7 @@ export async function run(page, work, log, expect, evidence) {
   const file = join(work, "buck-dual-loop.litzsim");
   const read = () => JSON.parse(readFileSync(file, "utf8"));
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const field = name => panel.locator(`[data-parameter="${name}"]`);
   const undo = button(circuit, "되돌리기");
   const blocked = circuit.locator("[data-run-blocked]");
@@ -35,7 +35,7 @@ export async function run(page, work, log, expect, evidence) {
       log("ok " + name);
     } catch (error) {
       failures.push(`${name}: ${error.message.split("\n")[0]}`);
-      log("FAILED " + failures.at(-1));
+      log("FAILED " + error.stack);
       await page.screenshot({ path: join(evidence, `failed-${failures.length}.png`) });
       // A field drawn again has no outcome of its own.
       for (const id of redraw) await part(id).click();
@@ -56,17 +56,18 @@ export async function run(page, work, log, expect, evidence) {
   }
 
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await part("ZOH_V").click();
+  await part("ZOH_V").dblclick();
   const position = field("position");
   const refusedPosition = "ZOH_V 주기 내 위치 (0–1): 입력 오류";
   async function refuse(value = "1.37") {
+    await part("ZOH_V").dblclick();
     await position.fill(value);
     await position.press("Tab");
     await expect(position).toHaveAttribute("aria-invalid", "true");
     await expect(panel.getByRole("alert")).toBeVisible();
   }
   await submit(position, "0.25");
-  await expect(position).not.toHaveAttribute("data-circuit-draft");
+  await expect(position).toBeHidden();
 
   await check("되돌리기 → 저장", async () => {
     await refuse();
@@ -88,10 +89,12 @@ export async function run(page, work, log, expect, evidence) {
   await check("Esc → 저장", async () => {
     await refuse();
     await position.press("Escape");
+    await part("ZOH_V").dblclick();
     await expect(position).toHaveValue("0.25");
     await save();
   });
   await check("이름 되돌리기 → 저장", async () => {
+    await part("ZOH_V").dblclick();
     const name = panel.locator("[data-name]");
     await submit(name, "PWM");
     await expect(name).toHaveAttribute("aria-invalid", "true");
@@ -105,43 +108,53 @@ export async function run(page, work, log, expect, evidence) {
     const popover = page.getByRole("dialog", { name: "ZOH_V 값 편집" });
     await submit(popover.locator('[data-parameter="position"]'), "0.3");
     await expect(popover).toBeHidden();
+    await part("ZOH_V").dblclick();
     await expect(position).toHaveValue("0.3");
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await save();
   });
   await check("다시 실행 뒤 남은 거절 값", async () => {
+    await part("ZOH_V").dblclick();
     await submit(position, "0.35");
-    await expect(position).not.toHaveAttribute("data-circuit-draft");
+    await expect(position).toBeHidden();
     await undo.click();
+    await part("ZOH_V").dblclick();
     await expect(position).toHaveValue("0.3");
     // Redoing another change of the part keeps the draft on screen, and it still blocks.
     await refuse();
     await button(circuit, "다시 실행").click();
+    await part("ZOH_V").dblclick();
     await expect(position, "다시 실행으로 바뀐 값").toHaveValue("0.35");
     await save();
+    await part("ZOH_V").dblclick();
     await submit(panel.locator("[data-name]"), "ZOH_W");
     await undo.click();
+    await part("ZOH_V").dblclick();
     await expect(panel.locator("[data-name]")).toHaveValue("ZOH_V");
     await refuse();
     await button(circuit, "다시 실행").click();
+    await part("ZOH_W").dblclick();
     await expect(panel.locator("[data-name]")).toHaveValue("ZOH_W");
     await expect(position).toHaveValue("1.37");
     await stays("ZOH_W 주기 내 위치 (0–1): 입력 오류");
     await undo.click();
     await undo.click();
+    await part("ZOH_V").dblclick();
     await expect(panel.locator("[data-name]")).toHaveValue("ZOH_V");
     await save();
   });
   await check("기본값 단추 → 되돌리기 → 저장", async () => {
-    await part("L1").click();
+    await part("L1").dblclick();
     const inductance = field("inductance_H");
     const original = await inductance.inputValue();
     await submit(inductance, "");
     await panel.locator("[data-fill-default]").click();
     await expect(inductance).toHaveValue("1m");
     await undo.click();
+    await part("L1").dblclick();
     await expect(inductance).toHaveValue(original);
     await save();
+    await part("L1").dblclick();
     await submit(inductance, "");
     await expect(panel.locator("[data-fill-default]")).toBeVisible();
     await undo.click();
@@ -149,20 +162,9 @@ export async function run(page, work, log, expect, evidence) {
     await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
     await save();
   });
-  await check("두 소자의 값 되돌리기 → 저장", async () => {
-    await part("PI_V").click();
-    await part("PI_I").click({ modifiers: ["Control"] });
-    await submit(field("kp"), "nope+1");
-    await expect(field("kp")).toHaveAttribute("aria-invalid", "true");
-    await undo.click();
-    await expect(field("kp")).toHaveValue("");
-    await expect(panel.getByRole("alert")).toHaveCount(0);
-    await save();
-  });
-
-  // Nothing selected: the settings stay on screen while the file is read again.
   await page.keyboard.press("Escape");
   await canvas.click({ position: { x: 20, y: 20 } });
+  await button(circuit, "실행 설정").click();
   const stopTime = field("stopTime_s");
   await expect(stopTime).toBeVisible();
   const originalStop = await stopTime.inputValue();
@@ -178,19 +180,36 @@ export async function run(page, work, log, expect, evidence) {
       edit(circuit);
       writeFileSync(file, JSON.stringify(circuit, null, 2));
     };
+    await button(circuit, "실행 설정").click();
     await submit(stopTime, "");
     // The file is not read again while the refused field has the focus.
-    await stopTime.press("Tab");
+    await part("L1").click();
     change(({ parts }) => { parts.L1.parameters.inductance_H = 0.00012; });
     await expect(canvas.getByText("120 µH", { exact: true })).toBeVisible();
+    await button(circuit, "실행 설정").click();
     await expect(stopTime).toHaveValue("");
     await stays("종료 시각: 비어 있음");
-    await stopTime.press("Tab");
+    await part("L1").click();
     change(({ simulation }) => { simulation.stopTime_s = 0.004; });
+    await expect(button(circuit, "실행 설정")).toContainText("4 ms");
+    await button(circuit, "실행 설정").click();
     await expect(stopTime, "다시 읽은 종료 시각").toHaveValue("4m");
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await save();
     expect(read().simulation.stopTime_s).toBe(0.004);
+  });
+
+  await check("소자 값 거절 → 부품 배치", async () => {
+    await refuse();
+    await button(circuit, "저항 R").click();
+    await expect(part("R1")).toBeVisible();
+    await expect(panel).toBeHidden();
+    await stays(refusedPosition);
+    await expect(position).toHaveValue("1.37");
+    await position.press("Escape");
+    await expect(panel).toBeHidden();
+    await undo.click();
+    await expect(part("R1")).toHaveCount(0);
   });
 
   await check("변수 초안", async () => {
@@ -208,7 +227,7 @@ export async function run(page, work, log, expect, evidence) {
   });
 
   await check("되돌리기 → 실행", async () => {
-    await part("ZOH_V").click();
+    await part("ZOH_V").dblclick();
     // The example runs with the sample at the start of the period.
     await submit(position, "0");
     await refuse();
@@ -257,7 +276,7 @@ export async function run(page, work, log, expect, evidence) {
   const drawing = pll.getByRole("application", { name: "회로도 편집 영역" });
   redraw = ["W0"];
   const symbol = id => drawing.locator(`[data-part="${id}"]`);
-  const settings = pll.getByRole("complementary", { name: "속성" });
+  const settings = page.locator("[data-edit-fields]");
   const mode = settings.getByRole("combobox", { name: "한계 동작" });
   const max = settings.locator('[data-parameter="max"]');
   const stop = settings.locator('[data-parameter="stopTime_s"]');
@@ -267,7 +286,7 @@ export async function run(page, work, log, expect, evidence) {
   const undoPll = button(pll, "되돌리기");
   const pllFile = () => JSON.parse(readFileSync(join(work, "sogi-pll.litzsim"), "utf8"));
   async function refuseMode() {
-    await symbol("TH").click();
+    await symbol("TH").dblclick();
     await mode.selectOption("wrap");
     await expect(alert).toHaveText(/상한을 먼저 숫자로 바꾸세요/);
     await expect(mode).toHaveValue("clamp");
@@ -284,15 +303,16 @@ export async function run(page, work, log, expect, evidence) {
     await expect.poll(() => saves.length, { message: "저장 요청" }).toBe(before + 1);
     await expect(reason).toHaveCount(0);
   }
-  await symbol("TH").click();
+  await symbol("TH").dblclick();
   const turn = await max.inputValue();
   await mode.selectOption("clamp");
   await expect(mode).toHaveValue("clamp");
   await submit(max, "inf");
-  await expect(max).not.toHaveAttribute("data-circuit-draft");
+  await expect(max).toBeHidden();
   await check("설정과 목록이 함께 거절 → 되돌리기 한 번에 하나씩", async () => {
     await pll.getByRole("button", { name: "전체 보기", exact: true }).click();
     await drawing.click({ position: { x: 20, y: 20 } });
+    await button(pll, "실행 설정").click();
     const original = await stop.inputValue();
     await stop.fill("");
     await stop.press("Tab");
@@ -318,7 +338,7 @@ export async function run(page, work, log, expect, evidence) {
     await stopped("실행", refusedMode);
     await symbol("W0").click();
     await button(page, "sogi-pll.litzsim 닫기").click();
-    const question = page.getByRole("dialog");
+    const question = page.getByRole("dialog", { name: /변경 사항을 저장할까요/ });
     await button(question, "취소").click();
     await expect(question).toBeHidden();
     // Undo works from another part too.
@@ -329,7 +349,8 @@ export async function run(page, work, log, expect, evidence) {
   });
   await check("거절된 목록에서 허용되는 값 고르기", async () => {
     await refuseMode();
-    await submit(max, turn);
+    await max.fill(turn);
+    await max.press("Tab");
     await expect(max).not.toHaveAttribute("data-circuit-draft");
     await stopped("저장", refusedMode);
     await mode.selectOption("wrap");

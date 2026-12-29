@@ -64,9 +64,12 @@ export async function run(page, work, log, expect) {
   await expect(part("R1"), "바깥에 붙인 R1").toHaveCount(1);
 
   // The new circuit has no Rload variable.
-  const resistance = circuit.getByRole("complementary", { name: "속성" }).locator('[data-parameter="resistance_ohm"]');
+  await part("R1").dblclick();
+  const resistance = page.locator('[data-parameter="resistance_ohm"]');
   await submit(resistance, "2");
+  await part("R1").dblclick();
   await expect(resistance).toHaveValue("2");
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await canvas.focus();
   await page.keyboard.press("Control+x");
   await expect(part("R1"), "바깥에서 다시 자른 R1").toHaveCount(0);

@@ -12,7 +12,7 @@ export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const field = name => panel.locator(`[data-parameter="${name}"]`);
   const undo = button(circuit, "되돌리기");
   const blocked = circuit.locator("[data-run-blocked]");
@@ -31,19 +31,23 @@ export async function run(page, work, log, expect, evidence) {
 
   // A setting that can be left out goes back to its hint.
   const outputStep = field("outputStep_s");
+  await button(circuit, "실행 설정").click();
   await submit(outputStep, "1u");
   await expect(undo).toBeEnabled();
+  await button(circuit, "실행 설정").click();
   await submit(outputStep, "");
+  await button(circuit, "실행 설정").click();
   await expect(outputStep).not.toHaveAttribute("data-circuit-draft");
   await expect(outputStep).toHaveValue("");
   await expect(outputStep).toHaveAttribute("placeholder", "모든 스텝");
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await shot("output-step");
   await undo.click();
+  await button(circuit, "실행 설정").click();
   await expect(outputStep, "되돌린 저장 간격").toHaveValue("1µ");
   await undo.click();
   // A required one stops the run and has no button.
-  await outputStep.press("Escape");
+  await button(circuit, "실행 설정").click();
   const stopTime = field("stopTime_s");
   const originalStop = await stopTime.inputValue();
   await stopTime.fill("");
@@ -51,44 +55,38 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("실행 안 함 · 종료 시각: 비어 있음");
   await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
   await stopTime.press("Escape");
+  await button(circuit, "실행 설정").click();
   await expect(stopTime).toHaveValue(originalStop);
   await expect(blocked).toHaveCount(0);
 
   // A secondary value is filled in when the field is left, never while typing.
-  await part("L1").click();
+  await part("L1").dblclick();
   const dcr = field("dcr_ohm");
   await submit(dcr, "50m");
+  await part("L1").dblclick();
   await dcr.fill("");
   await expect(dcr).toHaveValue("");
-  await part("C1").click();
+  await part("C1").dblclick();
   await expect(field("capacitance_F")).toBeVisible();
-  await part("L1").click();
+  await part("L1").dblclick();
   await expect(dcr, "채워진 DCR").toHaveValue("0");
   await dcr.focus();
   await shot("dcr");
   await undo.click();
+  await part("L1").dblclick();
   await expect(dcr, "되돌린 DCR").toHaveValue("50m");
 
-  // The same for a field shared by two parts.
-  await part("Q1").click();
-  await part("D1").click({ modifiers: ["Control"] });
-  const shared = field("onResistance_ohm");
-  await submit(shared, "10m");
-  await expect(shared).toHaveValue("10m");
-  await submit(shared, "");
-  await expect(shared, "두 소자에 채운 온저항").toHaveValue("0");
-
   // A main value stays empty and stops the run, even after its field has gone.
-  await part("R1").click();
+  await part("R1").dblclick();
   const resistance = field("resistance_ohm");
   await resistance.fill("");
   await resistance.press("Enter");
   const fill = panel.getByRole("button", { name: "기본값 1k 넣기", exact: true });
   await expect(fill).toBeVisible();
   await shot("resistance");
-  await part("C1").click();
+  await part("C1").dblclick();
   await expect(field("capacitance_F")).toBeVisible();
-  await circuit.locator("[data-properties-hide]").click();
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await expect(panel).toBeHidden();
   await button(circuit, "실행").click();
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
@@ -112,6 +110,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveCount(0);
 
   // The value popover follows the same rules.
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await part("R1").dblclick();
   const popover = page.getByRole("dialog", { name: "R1 값 편집" });
   const popoverValue = popover.locator('[data-parameter="resistance_ohm"]');
@@ -123,6 +122,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
   await popoverValue.press("Escape");
   await expect(popover).toBeHidden();
+  await part("R1").dblclick();
   await expect(resistance).toHaveValue("Rload");
   await expect(blocked).toHaveCount(0);
 
@@ -145,22 +145,32 @@ export async function run(page, work, log, expect, evidence) {
   await part("R1").click({ button: "right" });
   await page.getByRole("menuitem", { name: "값을 변수로 만들기…" }).click();
   await submit(page.getByRole("textbox", { name: "변수 이름" }), "Rload");
+  await part("R1").dblclick();
   await expect(resistance).toHaveValue("Rload");
   await button(circuit.getByRole("navigation", { name: "회로 경로" }), "회로").click();
   await block.click();
   const variable = field("Rload");
+  await canvas.press("Enter");
   await expect(variable).toHaveAttribute("placeholder", "기본값 1k");
   await submit(variable, "4");
+  await expect(panel).toBeHidden();
+  await canvas.press("Enter");
   await expect(variable).toHaveValue("4");
   await submit(variable, "");
+  await expect(panel).toBeHidden();
+  await canvas.press("Enter");
   await expect(variable).toHaveValue("");
   await expect(variable).not.toHaveAttribute("data-circuit-draft");
   await expect(variable).toHaveAttribute("placeholder", "기본값 1k");
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await shot("block");
   await undo.click();
+  await expect(panel).toBeHidden();
+  await canvas.press("Enter");
   await expect(variable, "되돌린 블록 값").toHaveValue("4");
   await submit(variable, "");
+  await expect(panel).toBeHidden();
+  await canvas.press("Enter");
   await expect(variable).toHaveValue("");
   await button(circuit, "실행").click();
   await waitForRun(circuit);
