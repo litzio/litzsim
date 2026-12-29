@@ -2244,11 +2244,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     beginWire(wireSource(sheet.layout, { pin: id }), event);
   }
 
+  function selectPart(id) {
+    if (selected.parts.includes(id)) return selected.parts;
+    const ids = [id];
+    setSelected({ ...EMPTY_SELECTION, parts: ids });
+    return ids;
+  }
+
   function onSymbolDown(id, event) {
-    if (space.current || (event.button !== 0 && event.button !== 2)) return;
+    if (space.current || event.button !== 0) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
-    if (event.button === 0) symbolClick.current.down = id;
+    symbolClick.current.down = id;
     clearWire();
     setSuggestion(null);
     setHoverSegment(null);
@@ -2256,29 +2263,31 @@ export function Editor({ ui, adapter, fileOpen }) {
       setSelected(current => ({ ...current, parts: toggle(current.parts, id) }));
       return;
     }
-    const keep = selected.parts.includes(id);
-    const ids = keep ? selected.parts : [id];
-    if (!keep) setSelected({ ...EMPTY_SELECTION, parts: ids });
-    if (event.button !== 0 || busy || activePartEdit.current) return;
+    const ids = selectPart(id);
+    if (busy || activePartEdit.current) return;
     const start = sceneFromClient(event.clientX, event.clientY);
     if (!start) return;
     drag.current = { id, ids, start, revision: sheet.revision, moved: false, dx: 0, dy: 0 };
     svgRef.current.setPointerCapture(event.pointerId);
   }
 
+  function selectWire(wire) {
+    setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
+  }
+
   function onSegmentDown(event) {
-    if (space.current || (event.button !== 0 && event.button !== 2)) return;
+    if (space.current || event.button !== 0) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
     const at = sceneFromClient(event.clientX, event.clientY);
     const { source, wire } = at ? wireSelectionAt(sheet.layout, at, zoom) : {};
     const add = additive(event);
-    const handle = at && event.button === 0 && !add && !busy && !activePartEdit.current && !contextNet
+    const handle = at && !add && !busy && !activePartEdit.current && !contextNet
       && handleAt(handles, at, zoom);
     if (add) {
       if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
     } else {
-      setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
+      selectWire(wire);
     }
     clearWire();
     setSuggestion(null);
@@ -2287,7 +2296,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (handle) {
       drag.current = { handle, start: at, sheet, branchTie: source?.branchTie };
       svgRef.current.setPointerCapture(event.pointerId);
-    } else if (source && event.button === 0 && !add) {
+    } else if (source && !add) {
       beginWire({ ...source, selected: handles.length > 0 && selected.wires[0].netId === source.netId }, event);
     } else if (source?.branchTie) setError(branchTieNotice);
   }
@@ -2300,18 +2309,43 @@ export function Editor({ ui, adapter, fileOpen }) {
       setHoverSegment(null);
       return;
     }
-    if (event.button !== 0 && event.button !== 2) return;
+    if (event.button !== 0) return;
     setSelected(EMPTY_SELECTION);
     clearWire();
     setSuggestion(null);
     setHoverSegment(null);
-    if (event.button === 0) {
-      event.preventDefault();
-      const start = sceneFromClient(event.clientX, event.clientY);
-      if (!start) return;
-      area.current = { start, background: event.target.hasAttribute("data-background") && !additive(event) };
-      svgRef.current.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    const start = sceneFromClient(event.clientX, event.clientY);
+    if (!start) return;
+    area.current = { start, background: event.target.hasAttribute("data-background") && !additive(event) };
+    svgRef.current.setPointerCapture(event.pointerId);
+  }
+
+  function onDrawingMenu(event) {
+    const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
+    const part = event.target.closest("[data-part]")?.dataset.part;
+    const data = event.target.dataset;
+    // An open menu takes the next pointerdown, but contextmenu still reaches the drawing.
+    // The keyboard trigger sends a contextmenu with coordinates but no right button.
+    const rightClick = event.button === 2;
+    let targetWire = wire;
+    if (rightClick) {
+      const hit = scene && (data.segment !== undefined || data.handle !== undefined)
+        ? wireSelectionAt(sheet.layout, scene, zoom) : null;
+      targetWire = hit?.wire;
+      clearWire();
+      setSuggestion(null);
+      setHoverSegment(targetWire ? hit.source.segment : null);
+      if (part) selectPart(part);
+      else selectWire(targetWire);
+      if (hit?.source?.branchTie) setError(branchTieNotice);
     }
+    menuGrid.current = scene ? gridOf(scene) : undefined;
+    extractAnchor.current = part;
+    mapMenu.check(part);
+    acDrawing.menuTarget(targetWire ? { net: targetWire.netId } : data);
+    loadWaveMenu(rightClick ? part : part ?? selectedId);
+    setMenuWire(targetWire);
   }
 
   function onPointerMove(event) {
@@ -3102,15 +3136,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
-              onContextMenuCapture={event => {
-                const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
-                menuGrid.current = scene ? gridOf(scene) : undefined;
-                extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
-                mapMenu.check(extractAnchor.current);
-                acDrawing.menuTarget(wire ? { net: wire.netId } : event.target.dataset);
-                loadWaveMenu(extractAnchor.current ?? selectedId);
-                setMenuWire(wire);
-              }}
+              onContextMenuCapture={onDrawingMenu}
               onScroll={event => {
                 const last = shown.current;
                 if (last && last.scrollLeft !== event.currentTarget.scrollLeft) {
