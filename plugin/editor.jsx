@@ -1285,11 +1285,17 @@ export function Editor({ ui, adapter, fileOpen }) {
           fileLevel: true, replacedDefinitions: prepared.replaced,
         });
         if (result) {
-          if (!session.replace) firstPlacements.current.delete(name);
-          if (prepared.firstParameters) {
-            firstPlacements.current.set(name, {
-              receipt: latest.current.history.at(-1).receipt, parameters: prepared.firstParameters,
-            });
+          if (!session.replace) {
+            // An identical import has no undo entry. Keep the original import's
+            // identity even when the latest file supplies no overrides.
+            const { receipt } = result;
+            const original = receipt.beforeRevision === receipt.afterRevision
+              ? firstPlacements.current.get(name)?.receipt : receipt;
+            if (original) {
+              firstPlacements.current.set(name, { receipt: original, parameters: prepared.firstParameters });
+            } else if (prepared.firstParameters) {
+              setExtractNotice({ sheet: latest.current.sheet, message: "이미 있는 서브회로라 파일에 지정된 값은 쓰지 않습니다." });
+            }
           }
           setImportSubcircuit(null);
           updatePanels(view => ({ collapsedGroups: view.collapsedGroups.filter(id => id !== "subcircuits") }));
@@ -1586,7 +1592,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename }) {
-    const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
+    const result = { ...next, receipt, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
     const session = activePartEdit.current;
@@ -2357,7 +2363,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   async function placeBlock(add) {
     const { definition } = add;
     const first = firstPlacements.current.get(definition);
-    if (!first) return applyNow([add], { kind: "add" });
+    if (!first?.parameters) return applyNow([add], { kind: "add" });
     const { sheet: before, history } = latest.current;
     const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
     if (subcircuits[definition].hasBlocks) return applyNow([add], { kind: "add" });

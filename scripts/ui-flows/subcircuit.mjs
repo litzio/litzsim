@@ -253,9 +253,15 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
   bridge.parts.X1.parameters.Rcr = 0.77;
   writeFileSync(file("PFC"), JSON.stringify(pfc));
   writeFileSync(file("Bridge"), JSON.stringify(bridge));
+  const later = structuredClone(pfc);
+  later.parts.X1.parameters = { Lphase: 0.0006 };
+  writeFileSync(file("larger"), JSON.stringify(later));
+  later.parts.X1.parameters = {};
+  writeFileSync(file("defaults"), JSON.stringify(later));
   const saved = {};
+  const repeat = ["twice", "later", "noValues", "afterUndo", "reopened"];
   const cases = ["resistor", "undoPlacement", "redoImport", "twoImports",
-    "invalidOverride", "same", "changed", "undoChange", "replacePlaced"];
+    "invalidOverride", "same", "changed", "undoChange", "replacePlaced", ...repeat];
   for (const name of cases) {
     await button(previous, "새 회로…").click();
     await submit(page.getByRole("textbox", { name: "새 파일 이름" }), name);
@@ -263,10 +269,12 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
     const canvas = panel.getByRole("application", { name: "회로도 편집 영역" });
     const tile = key => panel.locator('[data-library][data-definition="' + key + '"]');
     const first = canvas.locator('[data-part="X1"]');
-    async function bring(key) {
+    async function bring(key, source = key) {
       await button(panel, "가져오기…").click();
-      await chooseFile(page, file(key));
-      await button(page.getByRole("dialog", { name: "서브회로 가져오기" }), "가져오기").click();
+      await chooseFile(page, file(source));
+      const dialog = page.getByRole("dialog", { name: "서브회로 가져오기" });
+      await button(dialog, "가져오기").click();
+      await dialog.waitFor({ state: "hidden" });
       await tile(key).waitFor();
     }
     const remove = async block => {
@@ -289,6 +297,32 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       await button(panel, "다시 실행").click();
     } else if (name === "twoImports") {
       await bring("Bridge");
+    } else if (repeat.includes(name)) {
+      const tab = page.getByRole("tab", { name: name + ".litzsim", exact: true });
+      const resistor = canvas.locator('[data-part="R1"]');
+      if (name === "afterUndo") {
+        await panel.locator('[data-library="resistor"]').click();
+        await resistor.waitFor();
+      }
+      await button(panel, "저장").click();
+      await tab.waitFor();
+      if (name === "reopened") {
+        await button(page, name + ".litzsim 닫기").click();
+        await panel.waitFor({ state: "detached" });
+        await button(previous, "열기…").click();
+        await chooseFile(page, file(name));
+        await tile("PFC").waitFor();
+      }
+      await bring("PFC", name === "later" ? "larger" : name === "noValues" ? "defaults" : "PFC");
+      await expect(tab).toBeVisible();
+      if (name === "reopened") {
+        await expect(button(panel, "되돌리기")).toBeDisabled();
+        await expect(panel.locator("footer [data-hint]")).toHaveText("이미 있는 서브회로라 파일에 지정된 값은 쓰지 않습니다.");
+      }
+      if (name === "afterUndo") {
+        await button(panel, "되돌리기").click();
+        await expect(resistor).toHaveCount(0);
+      }
     } else if (name === "invalidOverride") {
       await tile("PFC").click();
       await first.waitFor();
@@ -328,7 +362,11 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
     const notice = panel.getByText(defaults
       ? "정의가 바뀌어 파일에 지정된 값 없이 놓았습니다."
       : "파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다.", { exact: true });
-    await expect(notice).toBeVisible();
+    if (name === "noValues" || name === "reopened") {
+      await expect(panel.locator("footer [data-hint]")).not.toContainText("지정된 값");
+    } else {
+      await expect(notice).toBeVisible();
+    }
     if (name === "twoImports") {
       await first.dblclick();
       await button(panel.getByRole("navigation", { name: "회로 경로" }), "회로").click();
@@ -347,6 +385,7 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
   expect(saved).toEqual({
     resistor: specified, undoPlacement: specified, redoImport: specified, twoImports: specified, bridge: { Rcr: 0.77 },
     invalidOverride: {}, same: specified, changed: {}, undoChange: specified, replacePlaced: {},
+    twice: specified, later: { Lphase: 0.0006 }, noValues: {}, afterUndo: specified, reopened: {},
   });
   return previous;
 }

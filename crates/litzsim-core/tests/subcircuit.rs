@@ -1266,6 +1266,16 @@ fn export_subcircuit_keeps_local_overrides_separate_from_file_intervals() {
     );
     assert!(blank.first_block_parameters(&outer, "Stage").is_none());
     assert!(original.first_block_parameters(&outer, "Drive").is_none());
+    // Keeping the definitions alone allows a new source for Drive, but Stage
+    // is still used by a block inside the unplaced Drive definition.
+    let mut unused = json!(&blank);
+    unused["subcircuits"] = stored["subcircuits"].clone();
+    let unused = document(&unused);
+    assert_eq!(
+        json!(unused.first_block_parameters(&outer, "Drive")),
+        json!({"kb":4.0})
+    );
+    assert!(unused.first_block_parameters(&inner, "Stage").is_none());
     assert!(blank.first_block_parameters(&original, "Drive").is_none());
     let tile = original
         .export_subcircuit("Drive", None, None)

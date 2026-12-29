@@ -192,7 +192,12 @@ impl Document {
         source: &Document,
         name: &str,
     ) -> Option<BTreeMap<String, serde_json::Value>> {
-        if self.0.subcircuits.contains_key(name) || source.0.parts.len() != 1 {
+        if source.0.parts.len() != 1
+            || self
+                .0
+                .block_references()
+                .any(|(_, _, target)| target == name)
+        {
             return None;
         }
         let (id, part) = source.0.parts.first_key_value()?;
