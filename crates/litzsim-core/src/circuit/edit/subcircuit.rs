@@ -1559,7 +1559,39 @@ fn expanded_layout(
     Ok((layout, bends, pieces))
 }
 
-fn bundle_names<'a>(
+impl Subcircuit {
+    pub(super) fn prepare_import(&mut self) -> Result<(), Error> {
+        for value in self.variables.values_mut() {
+            variables::normalize_variable_source(value);
+        }
+        for (id, part) in &mut self.parts {
+            if part.kind.definition().is_none() {
+                return Err(Error::invalid(
+                    id,
+                    format!("unsupported part type: {}", part.kind),
+                ));
+            }
+            part.normalize_parameters();
+            part.block = None;
+        }
+        for position in self.layout.values_mut() {
+            position.normalize_orientation();
+        }
+        self.source = None;
+        Ok(())
+    }
+
+    pub(super) fn matches_import(&self, incoming: &Self) -> bool {
+        let mut body = self.clone();
+        body.source = None;
+        for part in body.parts.values_mut() {
+            part.block = None;
+        }
+        body == *incoming
+    }
+}
+
+pub(super) fn bundle_names<'a>(
     definitions: &'a BTreeMap<String, Subcircuit>,
     root: &'a str,
 ) -> Result<BTreeSet<&'a str>, Error> {
@@ -1586,7 +1618,7 @@ fn bundle_names<'a>(
 }
 
 impl Circuit {
-    fn definitions_mut(&mut self) -> &mut BTreeMap<String, Subcircuit> {
+    pub(super) fn definitions_mut(&mut self) -> &mut BTreeMap<String, Subcircuit> {
         match &mut self.scope {
             Some(scope) => Arc::make_mut(&mut Arc::make_mut(scope).definitions),
             None => &mut self.subcircuits,
@@ -1852,30 +1884,9 @@ impl Circuit {
         let mut changed = Vec::new();
         for name in names {
             let mut incoming = bundle.0[name].clone();
-            for value in incoming.variables.values_mut() {
-                variables::normalize_variable_source(value);
-            }
-            for (id, part) in &mut incoming.parts {
-                if part.kind.definition().is_none() {
-                    return Err(Error::invalid(
-                        id,
-                        format!("unsupported part type: {}", part.kind),
-                    ));
-                }
-                part.normalize_parameters();
-                part.block = None;
-            }
-            for position in incoming.layout.values_mut() {
-                position.normalize_orientation();
-            }
-            incoming.source = None;
+            incoming.prepare_import()?;
             if let Some(existing) = self.subcircuits.get(name) {
-                let mut body = existing.clone();
-                body.source = None;
-                for part in body.parts.values_mut() {
-                    part.block = None;
-                }
-                if body == incoming {
+                if existing.matches_import(&incoming) {
                     let shared_source = existing
                         .source
                         .as_ref()

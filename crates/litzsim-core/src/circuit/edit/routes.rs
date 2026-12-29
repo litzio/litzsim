@@ -127,6 +127,67 @@ fn missing(net: &str, location: String) -> Error {
     Error::invalid(net, format!("No file net {net} in this scope")).at("unknownNet", location)
 }
 
+// The new sheet already contains exactly the desired electrical connections.
+// Only the drawing can yield. Report new undrawn pairs, not pre-existing ones.
+pub(super) fn route_paste(
+    before: &Document,
+    after: &mut Document,
+    operation: usize,
+) -> Result<Vec<super::Notice>, Error> {
+    use super::{
+        Notice,
+        dependencies::{DependencyNotice, automatic},
+    };
+    let mut notices = Vec::new();
+    if !after.0.routes.is_empty() {
+        let mut yielded = Yielded::default();
+        route_edit(
+            before,
+            after,
+            RouteEdit::Other,
+            Routing::Yield(&mut yielded),
+            &mut BTreeSet::new(),
+            |_, _, _| Ok(()),
+            |e, _| e,
+        )?;
+        notices.extend(
+            yielded
+                .0
+                .into_iter()
+                .map(|(_, net)| automatic(operation, net)),
+        );
+    }
+    let drawing = layout::layout(after)?;
+    let mut failed = drawing
+        .issues
+        .iter()
+        .filter(|issue| issue.code == "routeFailed")
+        .peekable();
+    if failed.peek().is_some() {
+        let old = layout::layout(before)?;
+        for issue in failed {
+            if old
+                .issues
+                .iter()
+                .any(|i| i.code == issue.code && i.targets == issue.targets)
+            {
+                continue;
+            }
+            let [a, b] = &issue.targets;
+            notices.push(Notice {
+                operation,
+                target_id: a.id.clone(),
+                message: format!(
+                    "Could not draw the connection between {} and {}",
+                    a.id, b.id
+                ),
+                dependency: Some(DependencyNotice::PasteRouteFailed { peer: b.id.clone() }),
+            });
+        }
+    }
+    Ok(notices)
+}
+
 // A port can move an unconnected pin or resize the block onto a fixed
 // wire even when none of the instance's pins belong to the fixed tree.
 pub(super) fn check_instances(

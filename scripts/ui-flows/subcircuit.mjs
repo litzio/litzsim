@@ -1,4 +1,4 @@
-import { button, checkTrace, cursorAverage, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, cursorAverage, pageClipboard, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "서브회로 만들기와 내부 편집";
 export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 정의의 변수로 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
@@ -60,9 +60,20 @@ export async function run(page, work, log, expect) {
   await variables.locator('[data-variable-row="Rin"]').click();
   await expect(button(variables, "R1 · 저항"), "정의 안의 사용처").toBeVisible();
   await expect(canvas.getByText("4 Ω", { exact: true }), "내부 도면의 저항값").toBeVisible();
+  await pageClipboard(page);
+  await part("R1").click();
+  await canvas.press("Control+c");
   await button(path, "회로").click();
   await expect(path).toBeHidden();
   await expect(part("V1"), "바깥 도면").toBeVisible();
+
+  await canvas.click({ position: { x: 80, y: 80 } });
+  await canvas.press("Control+v");
+  await expect(canvas.getByText("4 Ω", { exact: true }), "안쪽 변수를 함께 붙인 저항").toBeVisible();
+  await expect(variables.locator('[data-variable-row="Rin"]')).toBeVisible();
+  await canvas.press("Control+z");
+  await expect(variables.locator('[data-variable-row="Rin"]')).toHaveCount(0);
+  await expect(part("R1")).toHaveCount(0);
 
   await button(circuit, "실행").click();
   await waitForRun(circuit);

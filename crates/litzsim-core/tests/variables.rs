@@ -1777,3 +1777,60 @@ fn replace_routed_definition_keeps_constant_interval_formulas() {
         Some(1.)
     );
 }
+
+#[test]
+fn paste_keeps_formulas_and_reports_evaluated_changes_and_legacy_errors() {
+    let mut data: Value = serde_json::from_slice(RC).unwrap();
+    data["variables"] = json!({"base":"1m","scale":2,"Rload":"base * scale","unused":99});
+    data["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("Rload");
+    let source = read(&data).unwrap();
+    let fragment = json!(circuit::copy(&source, &["R1".into()]).unwrap());
+    assert!(fragment["variables"].get("unused").is_none());
+    let mut target = blank();
+    target["variables"] = json!({"base":0.001,"scale":3});
+    let paste = |target: &Value, f: &Value| {
+        edit(&read(target).unwrap(), json!([{"op":"paste","fragment":f}]))
+    };
+    let done = paste(&target, &fragment).unwrap();
+    assert_eq!(
+        json!(&done.document)["variables"],
+        json!({"base":0.001,"scale":3,"Rload":"base * scale"})
+    );
+    let n = json!(&done.receipt.notices);
+    assert_eq!(n.as_array().unwrap().len(), 2);
+    assert_eq!(n[0]["targetId"], "Rload");
+    assert_eq!(n[0]["created"], true);
+    assert_eq!(n[0]["value"]["value"], 0.003);
+    assert_eq!(n[0]["copiedValue"]["value"], 0.002);
+    assert_eq!(n[1]["targetId"], "scale");
+    assert_eq!(n[1]["created"], false);
+    target["variables"] = json!({"Rload":"1/(s+1)"});
+    assert!(paste(&target, &fragment).is_err());
+    let mut old = fragment.clone();
+    old["version"] = json!(5);
+    old.as_object_mut().unwrap().remove("variables");
+    assert_eq!(paste(&blank(), &old).unwrap_err().reason, Some("undefined"));
+    assert!(paste(&data, &old).unwrap().receipt.notices.is_empty());
+}
+
+#[test]
+fn paste_compares_normalized_transfer_coefficients() {
+    let mut data = blank();
+    data["variables"] = json!({"Filter":"1/(s+1)"});
+    data["parts"]["TF1"] = json!({"type":"transferFunction","parameters":{"expression":"Filter"}});
+    data["layout"]["TF1"] = json!({"x":0,"y":0});
+    let fragment = circuit::copy(&read(&data).unwrap(), &["TF1".into()]).unwrap();
+    let mut target = blank();
+    let mut notices = |expression: &str| {
+        target["variables"] = json!({"Filter":expression});
+        edit(
+            &read(&target).unwrap(),
+            json!([{"op":"paste","fragment":fragment}]),
+        )
+        .unwrap()
+        .receipt
+        .notices
+    };
+    assert!(notices("2/(2*s+2)").is_empty());
+    assert_eq!(notices("2/(s+1)").len(), 1);
+}

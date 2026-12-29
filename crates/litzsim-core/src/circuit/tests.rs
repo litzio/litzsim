@@ -3983,7 +3983,7 @@ fn fixed_fragment_uses_local_indices_and_only_keeps_whole_trees() {
     };
     let paste = |f: &Value| route_batch(&d, json!([{"op":"paste","fragment":f,"grid":[30,10]}]));
     let mut full = fragment(&["C1", "V1", "D1", "GND", "VC", "R1"]);
-    assert_eq!(full["version"], 5);
+    assert_eq!(full["version"], 6);
     let pasted = paste(&full);
     let net = &pasted.receipt.route_changes[0].net_id;
     let tree = &pasted.document.0.routes[net];

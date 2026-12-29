@@ -203,5 +203,21 @@ export async function run(page, work, log, expect) {
   await sheet.locator('[data-part="STEP1"]').waitFor();
   await sheet.locator('[data-part="STEP1"]').dblclick();
   await expect(page.getByRole("combobox", { name: "기준 PWM" }), "붙여넣은 소자의 PWM").toHaveValue("PWM1");
+  // Cancelling the clock choice for a whole block must leave no imports.
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
+  await page.getByRole("tab", { name: /^buck-dual-loop\.litzsim/ }).click();
+  await part("X1").click();
+  await canvas.press("Control+c");
+  await page.getByRole("tab", { name: /^circuit\.litzsim/ }).click();
+  await sheet.click({ position: { x: 200, y: 150 } });
+  await page.keyboard.press("Control+v");
+  await expect(pasting).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(pasting).toBeHidden();
+  await button(other, "저장").click();
+  const stored = () => JSON.parse(readFileSync(join(work, "circuit.litzsim"), "utf8"));
+  await expect.poll(() => Object.keys(stored().parts).sort()).toEqual(["PWM1", "STEP1"]);
+  expect(stored().variables ?? {}).toEqual({});
+  expect(stored().subcircuits ?? {}).toEqual({});
   return `Largest difference from the unfolded run ${worst}`;
 }
