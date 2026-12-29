@@ -25,7 +25,7 @@ const REASONS = {
   tooDeep: () => "괄호나 함수가 너무 깊게 겹쳤습니다.",
 };
 
-function instanceProblem(problem) {
+export function instanceProblem(problem) {
   const message = expressionProblem(problem);
   if (!problem.targetId?.includes("/")) return { message };
   const paths = [...new Set([problem.targetId, ...(problem.relatedIds ?? [])].filter(id => id.includes("/")))];

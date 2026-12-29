@@ -579,7 +579,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
   // A click can select the very same field while the popover is still submitting it.
   function open(current) {
     const key = draftKey(current);
-    const pending = current.nextInputs?.pending;
+    const pending = current.info?.inline && current.nextInputs?.pending;
     const source = pending ? pending.get(key) ?? { key, draft: null } : store.open(key);
     source.view = { publish, clear: fieldCommit.clear };
     return source;
@@ -592,8 +592,18 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
       const source = sourceField;
       source.info = confirmed.info;
       source.inlineSubmit = inlineSubmit;
-      if (confirmed.nextInputs?.pending) confirmed.nextInputs.pending.set(source.key, source);
-      else store.hold(source);
+      const pending = confirmed.nextInputs?.pending;
+      if (pending && confirmed.info.inline) pending.set(source.key, source);
+      else {
+        // Typing back in the popover supersedes only the earlier input for this field.
+        const earlier = pending?.get(source.key);
+        if (earlier) {
+          pending.delete(source.key);
+          earlier.draft = null;
+          earlier.view?.publish(null, null);
+        }
+        store.hold(source);
+      }
     }
     publish(sourceField.draft, null);
     fieldCommit.clear();
@@ -610,7 +620,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
       sourceField = next;
       publish(sourceField.draft, sourceField.feedback);
       fieldCommit.clear();
-    } else if (!current.nextInputs && !keepValueDraft(previous, current, sourceField.applied === document)) change(null);
+    } else if (!(current.info?.inline && current.nextInputs) && !keepValueDraft(previous, current, sourceField.applied === document)) change(null);
   }
 
   function submit(editValue, operations) {
@@ -618,7 +628,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
     const { info } = confirmed;
     const requested = source.draft;
     if (!requested) return;
-    if (confirmed.nextInputs?.pending) {
+    if (info?.inline && confirmed.nextInputs?.pending) {
       source.submitOnClose = true;
       return;
     }

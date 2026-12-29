@@ -309,7 +309,7 @@ function PartValuePopover({ session, fields, setTyping, save }) {
   React.useEffect(() => {
     if (moved) return;
     const frame = requestAnimationFrame(() => {
-      if (!form.current?.contains(document.activeElement) || session.initialFocus?.name) focus(session.initialFocus);
+      if (!session.leave && (!form.current?.contains(document.activeElement) || session.initialFocus?.name)) focus(session.initialFocus);
     });
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting || !anchor.isConnected || !form.current) return;
@@ -335,7 +335,11 @@ function PartValuePopover({ session, fields, setTyping, save }) {
     <span ref={mark} aria-hidden="true" style={{ position: "fixed", pointerEvents: "none", width: 1, height: 1 }} />
     <ui.Popover anchor={moved ? mark.current : anchor} open side={moved || id ? "right" : "bottom"} align="start" compact
       label={id ? `${id} 값 편집` : title}
-      onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
+      onOpenChange={(open, reason) => {
+        // During handoff Esc belongs to the queued list input, not the popover snapshot.
+        if (reason === "escape" && session.nextInputs.pending?.size && document.activeElement?.closest("[data-left-view='variables']")) return;
+        if (!open) void dismiss(reason);
+      }}>
       <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
         onFocusCapture={event => {
           if (event.target.matches("input:not([type=checkbox]), select")) lastField.current = event.target;
@@ -369,7 +373,7 @@ function PartValuePopover({ session, fields, setTyping, save }) {
         </div>
         <FieldCommits.Provider value={commits}>
           <PartValueDrafts.Provider value={drafts}>
-            {id ? <PartValueFields {...fields} selectedId={id} /> : <SimulationFields {...fields} />}
+            {id ? <PartValueFields {...fields} selectedId={id} nextInputs={session.nextInputs} /> : <SimulationFields {...fields} />}
           </PartValueDrafts.Provider>
         </FieldCommits.Provider>
       </form>
@@ -599,6 +603,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Keep the current circuit's list in place while its new exclusion states are queried.
   const configuredRecordings = hasDefinitions && inspection?.file === file ? inspection.data.configuredRecordings : null;
   const [history, setHistory] = useState([]);
+  const scopeHistory = useMemo(() => sheet && inScope(sheet, history), [sheet, history]);
   const [redoHistory, setRedoHistory] = useState([]);
   const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelection] = useState(EMPTY_SELECTION);
@@ -1477,6 +1482,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function keepSelection(next, createdId, renamed) {
+    if (renamed) setVariableSelection(current => {
+      if (!current?.includes("/")) return current;
+      const [id, key] = current.split("/");
+      const [name] = renamedIds([id], renamed);
+      return name + "/" + key;
+    });
     setSelected(current => createdId ? { ...EMPTY_SELECTION, parts: [createdId] } : {
       parts: renamedIds(current.parts, renamed).filter(id => next.document.parts[id]),
       wires: current.wires.map(wire => next.layout.segments[selectedSegmentIndex(next.layout, wire)]).filter(Boolean),
@@ -3103,7 +3114,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
   const chattering = chatteringParts(run).filter(id => id !== errorPart).slice(0, 3);
   const resolved = sheet.layout.resolvedSimulation ?? currentInspection?.resolvedSimulation;
-  const scopeHistory = inScope(sheet, history);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";

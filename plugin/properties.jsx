@@ -9,6 +9,7 @@ import {
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields } from "./value-fields.js";
 import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
+import { instanceProblem } from "./formula.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
@@ -51,6 +52,11 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} />
   {["settings", "clock"].includes(name) && <circle cx={12} cy={12} r={name === "settings" ? 3 : 10} />}</svg>;
 
+function valueProblem(failure, block, setting) {
+  if (block) return instanceProblem(failure).message;
+  return setting ? settingProblem(failure) : expressionProblem(failure);
+}
+
 /** `owners` are the parts the value belongs to, none for a circuit setting. `label` names it when a run stops here. */
 function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, block, inline, nextInputs }) {
   const fieldCommit = useFieldCommit();
@@ -69,7 +75,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
     field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename, nextInputs }, document);
   }, [confirmedValue, owner, restoreVersion, document, variableRename, nextInputs]);
   const failure = feedback?.problem;
-  const problem = failure ? (owners ? expressionProblem : settingProblem)(failure) : null;
+  const problem = failure ? valueProblem(failure, block, !owners) : null;
   return {
     onKeyDown: fieldKeys(submit),
     draft: draft?.text ?? shown, change: inline ? text => change(text, undefined, submit) : change,
@@ -110,7 +116,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     ? typeof parameter === "string" || (name === "outputStep_s" && Number.isFinite(parameter))
     : parameter !== undefined;
   const preview = useEditPreview(context, draft !== shown && draft.trim() && canPreview ? ops() : null);
-  const error = problem ?? (preview?.error && (simulation ? settingProblem : expressionProblem)(preview.error));
+  const error = problem ?? (preview?.error && valueProblem(preview.error, clearing.optional, simulation));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
   // An empty draft has no formula of its own; a block default shows in the placeholder.
@@ -359,7 +365,7 @@ function ArrayField({ ui, name, value, scope, disabled }) {
   </ValueField>;
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit, nextInputs }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
@@ -393,7 +399,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {sineAmplitudeField(false, field)}
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
-          : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
+          : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner, nextInputs }}
             disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
     </>}
     {blockClocks.length > 0 && <BlockClocks key={fieldOwner} ui={ui} fields={blockClocks} scope={scope} disabled={busy} />}

@@ -402,7 +402,7 @@ function GroupToggle({ ui, kind, count, open, searching, updatePanels }) {
 
 // The layout already contains the numeric keys and evaluated values for each instance.
 // A closed block needs only a count. Build fields only for the row being edited.
-function blockGroups(sheet, query, expanded) {
+function blockGroups(sheet, query, expanded, history) {
   const lower = query.trim().toLowerCase();
   const matches = text => text.toLowerCase().includes(lower);
   const groups = [];
@@ -413,13 +413,15 @@ function blockGroups(sheet, query, expanded) {
     const whole = !lower || [id, part.definition].some(text => lower.length > 1 ? matches(text) : text.toLowerCase() === lower);
     const found = whole ? names : names.filter(matches);
     if (!found.length) continue;
-    const open = !!lower || expanded.includes(id);
+    // The scoped edit history gives the same identity through rename, undo and redo.
+    const owner = partFieldOwner(id, history);
+    const open = !!lower || expanded.includes(owner);
     const rows = open ? found.sort((a, b) => a.localeCompare(b, "en")).map(name => {
       const assigned = Object.hasOwn(part.parameters, name);
       const source = assigned ? part.parameters[name] : sheet.rootDocument.subcircuits[part.definition].variables[name];
       return { name, row: id + "/" + name, block: id, kind: "number", assigned, source, value: resolved[name] };
     }) : [];
-    groups.push({ id, part, resolved, open, count: found.length, assigned: Object.keys(part.parameters).length, rows });
+    groups.push({ id, owner, part, resolved, open, count: found.length, assigned: Object.keys(part.parameters).length, rows });
   }
   return groups.sort((a, b) => a.id.localeCompare(b.id, "en"));
 }
@@ -446,9 +448,8 @@ function BlockToggle({ ui, group, current, searching, toggle, wide }) {
 }
 
 function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled, blockFields, leave, exit }) {
-  const { id, part, resolved } = group;
-  const { history, restoreVersion, editValue, partEdit, save, restoreEdit } = blockFields;
-  const owner = partFieldOwner(id, history);
+  const { id, owner, part, resolved } = group;
+  const { restoreVersion, editValue, partEdit, save, restoreEdit } = blockFields;
   const field = React.useMemo(() => shownFields(sheet, id).find(field => field.name === name), [sheet, id, name]);
   const assigned = field.value !== undefined;
   // A default formula can depend on other values overridden in this very block.
@@ -460,7 +461,8 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
     variableRename: sheet.variableRename, editValue: (ops, applied) => editValue(id, ops, applied), nextInputs: partEdit?.nextInputs };
   const [focused, setFocused] = React.useState(false);
   const store = React.useContext(RefusedDrafts);
-  const mirror = React.useSyncExternalStore(store.subscribe, () => partEdit && store.blockText(owner, name));
+  // Don't briefly clear a selected refusal while the inline editor takes over.
+  const mirror = React.useSyncExternalStore(store.subscribe, () => store.blockText(owner, name));
   const label = id + " " + name + " 값";
   const props = { compact: true, size: 1, "aria-label": label, "data-variable-field": "value",
     placeholder: assigned ? undefined : defaultValue, style: { textAlign: wide ? "start" : "end", paddingInline: "var(--space-1)",
@@ -469,7 +471,7 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
   const expanded = !wide && isFormula(variable);
   const render = ({ input, draft, shown, change, submit, error, resultText, hasDraft }) => <>
     <div role="gridcell" style={expanded ? below : { minWidth: 0, gridColumn: 2, gridRow: 1 }}>
-      <ui.Input {...props} ref={input} value={partEdit && !hasDraft ? mirror ?? shown : draft}
+      <ui.Input {...props} ref={input} value={hasDraft ? draft : mirror ?? shown}
           readOnly={disabled || (!!partEdit && !focused)} aria-invalid={!!error}
           data-circuit-draft={draft !== shown || undefined} title={resultText || undefined}
           onChange={event => change(event.target.value)}
@@ -518,11 +520,16 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const root = React.useRef(null);
   const list = React.useRef(null);
+  const focusedField = React.useRef(null);
   const press = React.useRef(null);
   const keys = React.useMemo(() => variableRowKeys(history, sheet.scope), [history, sheet.scope]);
   const [catalog, setCatalog] = React.useState(null);
   const [query, setQuery] = React.useState("");
-  const [expanded, setExpanded] = React.useState(() => block ? [block] : []);
+  const [expanded, setExpanded] = React.useState(() => block ? [partFieldOwner(block, blockFields.history)] : []);
+  function expand(id) {
+    const owner = partFieldOwner(id, blockFields.history);
+    setExpanded(current => current.includes(owner) ? current : [...current, owner]);
+  }
   const [added, setAdded] = React.useState([]);
   // The row that took the focus of a deleted one, without being selected.
   const [neighbor, setNeighbor] = React.useState(undefined);
@@ -533,7 +540,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   const [target, setTarget] = React.useState({ row: name, focus: name ? "value" : "name" });
   const related = React.useMemo(() => name && !block ? relatedVariables(variables, name) : new Map(), [variables, name, block]);
   const groups = React.useMemo(() => variableGroups(variables, query), [variables, query]);
-  const blocks = React.useMemo(() => blockGroups(sheet, query, expanded), [sheet, query, expanded]);
+  const blocks = React.useMemo(() => blockGroups(sheet, query, expanded, blockFields.history), [sheet, query, expanded, blockFields.history]);
   const searching = !!query.trim();
   const grouped = Object.values(variables).some(({ kind }) => kind === "transfer");
   const isOpen = kind => searching || !grouped || !panels.collapsedVariables.includes(kind);
@@ -548,7 +555,22 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   React.useLayoutEffect(() => {
     // A refused save or run asks for its field ahead of anything the panel wanted.
     const next = returning ? { row: returning.name, focus: returning.field, caret: true } : target;
-    if (!next) return;
+    if (!next) {
+      // A row can move or disappear even on a disk refresh, outside the command queue.
+      // Keep typing off the drawing without redirecting it to another value or search.
+      const field = focusedField.current;
+      if (field && document.activeElement === document.body) {
+        // The search may still match the old block name. Reveal the same value, if it exists.
+        if (block && searching && !visible.includes(name)
+          && ownEntry(ownEntry(sheet.layout.resolvedParameters, block), name.split("/")[1]) !== undefined) {
+          setQuery("");
+          setTarget({ row: name, focus: "value" });
+          return;
+        }
+        (field.isConnected ? field : list.current).focus({ preventScroll: true });
+      }
+      return;
+    }
     const { focus, top, caret, ifLost } = next;
     // A renamed row is still the selected one.
     const at = next.selected ? name : next.row;
@@ -556,7 +578,7 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
       const [id, key] = at.split("/");
       if (ownEntry(ownEntry(sheet.layout.resolvedParameters, id), key) !== undefined) {
         setQuery("");
-        setExpanded(current => current.includes(id) ? current : [...current, id]);
+        expand(id);
         return;
       }
     }
@@ -576,14 +598,11 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     const field = focus === "row" ? row : focus === "review" ? root.current.querySelector("[data-variable-review]")
       : focus && (at === undefined ? root.current.querySelector("[data-variable-add]") : row)?.querySelector(`[data-variable-field="${focus}"]`);
     field?.focus({ preventScroll: !wide });
-    if (!caret) field?.select?.();
+    if (!caret || at?.includes("/")) field?.select?.();
   }, [target, returning, visible]);
 
   const select = useLatest((next, focus = "value", top) => {
-    if (next?.includes("/")) {
-      const [id] = next.split("/");
-      setExpanded(current => current.includes(id) ? current : [...current, id]);
-    }
+    if (next?.includes("/")) expand(next.split("/")[0]);
     setSelection(next);
     setTarget({ row: next, focus, top });
   });
@@ -655,10 +674,10 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
   function renderBlock(group) {
     const { id } = group;
     const stop = group.rows.find(variable => variable.row === tabbable) ?? group.rows[0];
-    return <React.Fragment key={id}>
+    return <React.Fragment key={group.owner}>
       <BlockToggle {...{ ui, group, wide, searching }} current={blockFields.selectedId === id} toggle={() => {
         if (block === id) setSelection(undefined);
-        setExpanded(current => toggleGroup(current, id));
+        setExpanded(current => toggleGroup(current, group.owner));
       }} />
       {group.rows.map(variable => <VariableRow key={variable.name} {...{ ui, wide, variable }} name={variable.name} tabbable={variable === stop}
         editor={variable.row === name ? <BlockEditor {...{ ui, sheet, context, group, variable, wide, disabled, blockFields }}
@@ -699,7 +718,9 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
     <VariableEditor {...editing} focusField={focus => setTarget({ focus })} />
     {pasted && <PasteReview {...{ ui, context, variables, disabled }} rows={pasted} apply={applyPaste}
       close={() => { setPasted(null); setTarget({ focus: "name" }); }} />}
-    <div ref={list} role="grid" aria-label="회로 변수" onClick={onListClick} onKeyDown={onListKey}
+    <div ref={list} role="grid" tabIndex={-1} aria-label="회로 변수" onClick={onListClick} onKeyDown={onListKey}
+      onFocusCapture={event => { focusedField.current = event.target.matches("[data-variable-field]") ? event.target : null; }}
+      onBlurCapture={event => { if (event.relatedTarget) focusedField.current = null; }}
       style={{ flex: 1, minHeight: "4rem", overflow: "auto", border, borderRadius: "var(--id-radius-sm)" }}>
       {wide && <div role="row" style={{ display: "grid", gridTemplateColumns: WIDE_COLUMNS, columnGap: "var(--space-2)", position: "sticky", top: 0, zIndex: 2,
         padding: "var(--space-1) var(--space-2)", borderBottom: border, background: "var(--id-color-surface-subtle)", fontSize: "var(--font-size-sm)", fontWeight: "bold" }}>
