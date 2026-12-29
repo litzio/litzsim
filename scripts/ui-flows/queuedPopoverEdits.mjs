@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { button, holdOperation, settings, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "응답을 기다리는 동안 팝업에서 누른 단추와 체크";
-export const expected = "권장 간격이 저장과 실행에 쓰이고, 두 표시를 연달아 끄고 도면을 눌러도 둘 다 꺼진다";
+export const expected = "권장 간격이 저장과 실행에 쓰이고, 두 표시를 연달아 끄면 둘 다 꺼지며, 값 적용 중에 더블클릭과 부품 배치가 이어진다";
 export const files = ["plugin/editor.jsx", "plugin/properties.jsx", "plugin/rules.js"];
 
 export async function run(page, work, log, expect) {
@@ -26,6 +26,31 @@ export async function run(page, work, log, expect) {
   await save.click();
   await expect(saved).toBeVisible();
   const { showName, showValue } = read().parts.L1;
+
+  // A second dismissal must join the edit and then carry out the drawing action.
+  await settings(circuit);
+  const closingSettings = await holdOperation(page, "apply", expect);
+  await submit(form.locator('[data-parameter="timeStep_s"]'), "800n");
+  await closingSettings(() => part("L1").dblclick());
+  const inductance = form.locator('[data-parameter="inductance_H"]');
+  await expect(inductance, "설정 적용 뒤 더블클릭한 L1 열기").toBeVisible();
+  const original = await inductance.inputValue();
+  const closingPart = await holdOperation(page, "apply", expect);
+  await submit(inductance, "217u");
+  await closingPart(() => button(circuit, "저항 R").press("Enter"));
+  await expect(part("R2"), "L1 적용 뒤 R2 배치").toBeVisible();
+  await save.click();
+  await expect(saved).toBeVisible();
+  expect(read().simulation.timeStep_s).toBe(8e-7);
+  expect(read().parts.L1.parameters.inductance_H).toBe("217u");
+  const undo = button(circuit, "되돌리기");
+  await undo.click();
+  await expect(part("R2")).toHaveCount(0);
+  await undo.click();
+  await part("L1").dblclick();
+  await expect(inductance, "배치와 값 편집을 한 번씩 되돌림").toHaveValue(original);
+  await inductance.press("Escape");
+  await expect(form).toBeHidden();
 
   const started = [];
   page.on("request", request => {

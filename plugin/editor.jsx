@@ -228,14 +228,54 @@ function NamePopover({ ui, anchor, drawing, type, value, side, part, count, chec
   </ui.Popover>;
 }
 
-function PartValuePopover({ session, fields, close, restore, setTyping, save }) {
-  const { id, commits } = session;
+// A sibling can move focus before this popover's layout effects run, even on
+// updates. Own the draft registry and pending close for the whole edit session.
+function partValueSession(options, close, restore) {
+  const form = { current: null };
+  const lastField = { current: null };
+  const drafts = new Map();
+  const requestDismiss = partDismissals();
+  const session = { ...options, form, lastField, drafts, dismiss };
+  return session;
+
+  function dismiss(reason) {
+    // Selects submit on change. Revisiting a rejected choice must not apply it on close.
+    const submit = () => {
+      if (lastField.current?.matches("input")) drafts.get(lastField.current)?.submit();
+    };
+    const settle = () => dismissPartValues(reason, () => session.commits.accepted(), () => restore(session));
+    return requestDismiss(reason, submit, settle, accepted => {
+      if (accepted && reason === "escape") {
+        for (const draft of drafts.values()) draft.change(null);
+      }
+      // A reopened refusal belongs to the shared store even before this session has submitted it.
+      const remaining = [...drafts.values()].filter(draft => draft.hasDraft());
+      if (session.leave && reason !== "escape" && remaining.length
+        && remaining.every(draft => draft.refused())) {
+        close(session);
+        return false;
+      }
+      if (accepted && (reason === "escape" || !remaining.length)) {
+        const outsideField = reason !== "enter" && reason !== "escape"
+          ? form.current?.ownerDocument.activeElement : null;
+        close(session, outsideField);
+        return true;
+      }
+      requestAnimationFrame(() => {
+        const root = form.current;
+        const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
+        const field = invalid ?? (root?.contains(lastField.current) ? lastField.current : null);
+        field?.focus({ preventScroll: true });
+      });
+      return false;
+    });
+  }
+}
+
+function PartValuePopover({ session, fields, setTyping, save }) {
+  const { id, commits, form, lastField, drafts, dismiss } = session;
   const [anchor, setAnchor] = React.useState(session.anchor);
   const { ui, sheet } = fields;
-  const form = React.useRef(null);
-  const lastField = React.useRef(null);
-  const [requestDismiss] = React.useState(partDismissals);
-  const [drafts] = React.useState(() => new Map());
   const part = id && sheet.document.parts[id];
   const title = id ?? "실행 설정";
   const subtitle = part ? [partLabel(part.type), part.definition].filter(Boolean).join(" · ") : sheet.scope && "회로 전체";
@@ -283,46 +323,12 @@ function PartValuePopover({ session, fields, close, restore, setTyping, save }) 
     };
   }, [session, anchor, moved]);
 
-  function dismiss(reason) {
-    // Selects submit on change. Revisiting a rejected choice must not apply it on close.
-    const submit = () => {
-      if (lastField.current?.matches("input")) drafts.get(lastField.current)?.submit();
-    };
-    const settle = () => dismissPartValues(reason, () => commits.accepted(), restore);
-    return requestDismiss(reason, submit, settle, accepted => {
-      if (accepted && reason === "escape") {
-        for (const draft of drafts.values()) draft.change(null);
-      }
-      // A reopened refusal belongs to the shared store even before this session has submitted it.
-      const remaining = [...drafts.values()].filter(draft => draft.hasDraft());
-      if (session.leave && reason !== "escape" && remaining.length
-        && remaining.every(draft => draft.refused())) {
-        close();
-        return false;
-      }
-      if (accepted && (reason === "escape" || !remaining.length)) {
-        const outsideField = reason !== "enter" && reason !== "escape"
-          ? form.current?.ownerDocument.activeElement : null;
-        close(outsideField);
-        return true;
-      }
-      requestAnimationFrame(() => {
-        const root = form.current;
-        const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
-        const field = invalid ?? (root?.contains(lastField.current) ? lastField.current : null);
-        field?.focus({ preventScroll: true });
-      });
-      return false;
-    });
-  }
   React.useLayoutEffect(() => {
     if (id && !anchor.isConnected) {
       const renamed = session.partAnchor(id);
       if (renamed) setAnchor(renamed);
     }
-    session.dismiss = dismiss;
     session.focus = focus;
-    return () => { session.dismiss = null; };
   });
 
   return <>
@@ -931,7 +937,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function afterPartValues(task) {
     const session = activePartEdit.current;
     if (!session) return task();
-    return session.dismiss?.("other").then(accepted => accepted ? task() : undefined);
+    return session.dismiss("other").then(accepted => accepted ? task() : undefined);
   }
 
   // Selection, placement and variable editing can leave a refused draft behind.
@@ -2676,7 +2682,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!anchor) return;
     // A preceding edit or redo can still be in flight. Esc must keep that result,
     // while discarding only edits submitted after this popover opened.
-    const session = { id, anchor, partAnchor, initialFocus: focus, commits: fieldCommits(countEdit) };
+    const session = partValueSession({ id, anchor, partAnchor, initialFocus: focus, commits: fieldCommits(countEdit) },
+      closePartEdit, restorePartEdit);
     session.baseline = queue.current.then(() => {
       const { sheet, history, redoHistory } = latest.current;
       return { sheet, history, redoHistory, id: session.id };
@@ -3461,7 +3468,6 @@ export function Editor({ ui, adapter, fileOpen }) {
       info={helpInfo(helpOpen.type)} preview={previews[helpOpen.tile ?? helpOpen.type]}
       onClose={() => setHelpOpen(null)} />}
     {partEdit && <PartValuePopover session={partEdit} setTyping={setTyping} save={save}
-      close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
       fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter, catalog,
         instances: currentInspection?.instances, onNewInput: startClockInput, stepGuidance: currentInspection?.stepGuidance, resolved,
         rename: (id, text) => rename(id, text, [], partEdit),
