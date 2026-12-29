@@ -220,7 +220,9 @@ export function collect() {
 
 if (import.meta.main) {
   if (spawnSync('cargo', ['clippy', '--version'], { stdio: ['ignore', 'ignore', 'inherit'] }).status !== 0) {
-    console.error('Clippy를 실행할 수 없습니다. 현재 툴체인에 `rustup component add clippy`로 설치하세요.');
+    console.error('Clippy를 실행할 수 없습니다. 먼저 `RUSTUP_TOOLCHAIN`이 `stable-x86_64-pc-windows-gnu`인지 확인하세요.\n' +
+      '공유 PC에서는 설치하지 말고 관리자에게 알리세요.\n' +
+      '개인 PC에서는 `rustup component add clippy`로 설치하세요.');
     process.exit(1);
   }
   const errors = compare(JSON.parse(read(baseline)), collect());

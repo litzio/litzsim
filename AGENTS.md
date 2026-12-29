@@ -19,7 +19,7 @@
 
 ## Windows 빌드와 시험
 
-PowerShell에서 [`.node-version`](.node-version)의 Node.js와 아래 툴체인을 쓴다. 공유 PC에서는 린트가 설치를 권해도 `rustup`으로 설치하거나 갱신하지 않는다. 다른 작업의 빌드와 전후 비교가 깨진다. 없는 구성 요소가 있으면 멈추고 관리자에게 알린다([툴체인 안내](README.md#windows-툴체인-선택)).
+PowerShell에서 [`.node-version`](.node-version)의 Node.js와 아래 툴체인을 쓴다. 공유 PC에서는 `rustup`으로 설치하거나 갱신하지 않는다. 다른 작업의 빌드와 전후 비교가 깨진다. 없는 구성 요소가 있으면 멈추고 관리자에게 알린다([툴체인 안내](README.md#windows-툴체인-선택)).
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
