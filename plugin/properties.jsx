@@ -9,6 +9,7 @@ import {
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields } from "./value-fields.js";
 import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edits.js";
+import { instanceProblem } from "./formula.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
@@ -51,12 +52,17 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} />
   {["settings", "clock"].includes(name) && <circle cx={12} cy={12} r={name === "settings" ? 3 : 10} />}</svg>;
 
+function valueProblem(failure, block, setting) {
+  if (block) return instanceProblem(failure).message;
+  return setting ? settingProblem(failure) : expressionProblem(failure);
+}
+
 /** `owners` are the parts the value belongs to, none for a circuit setting. `label` names it when a run stops here. */
-function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown }) {
+function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, block, inline, nextInputs }) {
   const fieldCommit = useFieldCommit();
   const refused = React.useContext(RefusedDrafts);
-  const info = { owners, name, label, confirm };
-  const [field] = React.useState(() => valueDraft({ owner, info, value: confirmedValue, restoreVersion }, fieldCommit,
+  const info = { owners, name, label, confirm, block, inline };
+  const [field] = React.useState(() => valueDraft({ owner, info, value: confirmedValue, restoreVersion, nextInputs }, fieldCommit,
     (draft, feedback) => {
       setDraft(draft);
       setFeedback(feedback);
@@ -66,13 +72,14 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
   const { change, hasDraft } = field;
   const submit = () => field.submit(editValue, operations);
   React.useLayoutEffect(() => {
-    field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename }, document);
-  }, [confirmedValue, owner, restoreVersion, document, variableRename]);
+    field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename, nextInputs }, document);
+  }, [confirmedValue, owner, restoreVersion, document, variableRename, nextInputs]);
   const failure = feedback?.problem;
-  const problem = failure ? (owners ? expressionProblem : settingProblem)(failure) : null;
+  const problem = failure ? valueProblem(failure, block, !owners) : null;
   return {
     onKeyDown: fieldKeys(submit),
-    draft: draft?.text ?? shown, change, submit, hasDraft, refused: field.refused, blank: Boolean(failure?.blank),
+    draft: draft?.text ?? shown, change: inline ? text => change(text, undefined, submit) : change,
+    submit, hasDraft, refused: field.refused, blank: Boolean(failure?.blank),
     problem,
     notice: feedback?.notices?.join(" "),
   };
@@ -80,7 +87,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
   editValue, document, owners, read = values => values[name], confirm = ([{ values }]) => JSON.stringify(read(values)),
-  operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText,
+  operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText, inline, nextInputs,
   context, resolved, simulation, guidance, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
@@ -88,7 +95,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const parse = text => simulation ? settingInput(name, text) : textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
   const convert = value => typeof value === "string" ? value : toParameter(value);
   const submission = useValueDraft({ shown, document, owner: fieldOwner, owners, name, label: text, confirm,
-    restoreVersion, variableRename, editValue, confirmedValue,
+    restoreVersion, variableRename, editValue, confirmedValue, block: !!owners && clearing.optional, inline: !!inline, nextInputs,
     operations: (text, values, id, given) => {
       if (given !== undefined) return operations(given, values, id);
       const current = display(read(values));
@@ -109,7 +116,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     ? typeof parameter === "string" || (name === "outputStep_s" && Number.isFinite(parameter))
     : parameter !== undefined;
   const preview = useEditPreview(context, draft !== shown && draft.trim() && canPreview ? ops() : null);
-  const error = problem ?? (preview?.error && (simulation ? settingProblem : expressionProblem)(preview.error));
+  const error = problem ?? (preview?.error && valueProblem(preview.error, clearing.optional, simulation));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
   // An empty draft has no formula of its own; a block default shows in the placeholder.
@@ -121,6 +128,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     : result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
   const suffix = result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
+  if (inline) return inline({ input, draft, shown, change, submit, error, resultText, hasDraft: submission.hasDraft() });
   const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (simulation && resultText)) && <>
     {simulation && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
@@ -242,13 +250,13 @@ const SIMULATION = [
   ["outputStep_s", INTERVAL_LABELS.outputStep_s, "s", "모든 스텝"],
 ];
 
-function ParameterField({ ui, field, scope, disabled, context, resolved, intercept, previewOperations }) {
+export function ParameterField({ ui, field, scope, disabled, context, resolved, intercept, previewOperations, inline }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, placeholder, confirmedValue,
     confirm, toParameter, invalidMessage } = field;
   if (options) return <ValueSelect ui={ui} name={name} scope={{ ...scope, confirmedValue }} label={label} confirm={confirm}
     value={value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     intercept={intercept} />;
-  return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
+  return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value} inline={inline}
     confirmedValue={confirmedValue} confirm={confirm} clearing={field} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     scalar={scalar} textExpression={textExpression} context={context} resolved={resolved} previewOperations={previewOperations}
     format={field.parent && !unit ? String : formatSI}
@@ -357,7 +365,7 @@ function ArrayField({ ui, name, value, scope, disabled }) {
   </ValueField>;
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit, nextInputs }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
@@ -391,7 +399,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {sineAmplitudeField(false, field)}
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
-          : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
+          : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner, nextInputs }}
             disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
     </>}
     {blockClocks.length > 0 && <BlockClocks key={fieldOwner} ui={ui} fields={blockClocks} scope={scope} disabled={busy} />}

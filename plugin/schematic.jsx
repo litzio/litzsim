@@ -164,7 +164,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, tuningId, limitedIds, acMarkers, helpId, helpRef,
+  recordings, recordingHover, showRecording, showNames, showValues = true, diagnosticParts, selectedLabelId, variableBlock, tuningId, limitedIds, acMarkers, helpId, helpRef,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -303,6 +303,10 @@ export function Schematic({
       </g>;
     })}
     {ink}
+    {variableBlock && layout.symbols.filter(symbol => symbol.id === variableBlock).map(symbol =>
+      <g key={symbol.id} data-variable-block={symbol.id} transform={symbolTransform(symbol)} pointerEvents="none">
+        <polygon points={join(symbol.strokes[0].points)} fill={ACCENT} fillOpacity={0.07} stroke={ACCENT} strokeWidth={3} />
+      </g>)}
 
     {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
     {tuningId && layout.symbols.filter(s => s.id === tuningId).map(symbol => {
