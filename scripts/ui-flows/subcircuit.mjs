@@ -254,7 +254,9 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
   writeFileSync(file("PFC"), JSON.stringify(pfc));
   writeFileSync(file("Bridge"), JSON.stringify(bridge));
   const saved = {};
-  for (const name of ["resistor", "undoPlacement", "redoImport", "twoImports"]) {
+  const cases = ["resistor", "undoPlacement", "redoImport", "twoImports",
+    "invalidOverride", "same", "changed", "undoChange", "replacePlaced"];
+  for (const name of cases) {
     await button(previous, "새 회로…").click();
     await submit(page.getByRole("textbox", { name: "새 파일 이름" }), name);
     const panel = page.getByRole("tabpanel", { name: new RegExp("^" + name + "\\.litzsim") });
@@ -267,6 +269,11 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       await button(page.getByRole("dialog", { name: "서브회로 가져오기" }), "가져오기").click();
       await tile(key).waitFor();
     }
+    const remove = async block => {
+      await block.click();
+      await canvas.press("Delete");
+      await expect(block).toHaveCount(0);
+    };
     await bring("PFC");
     if (name === "resistor") {
       await panel.locator('[data-library="resistor"]').click();
@@ -280,12 +287,47 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       await button(panel, "되돌리기").click();
       await expect(tile("PFC")).toHaveCount(0);
       await button(panel, "다시 실행").click();
-    } else {
+    } else if (name === "twoImports") {
       await bring("Bridge");
+    } else if (name === "invalidOverride") {
+      await tile("PFC").click();
+      await first.waitFor();
+      await tile("PFC").click();
+      const second = canvas.locator('[data-part="X2"]');
+      await second.waitFor();
+      await remove(first);
+      await second.dblclick();
+      const path = panel.getByRole("navigation", { name: "회로 경로" });
+      await path.waitFor();
+      await button(panel, "변수").click();
+      await submit(panel.getByRole("textbox", { name: "새 변수 이름" }), "chk");
+      await submit(panel.getByRole("textbox", { name: "새 변수 수식 또는 값" }), "1/(Lphase-0.0005)");
+      await panel.locator('[data-variable-row="chk"]').waitFor();
+      await button(path, "회로").click();
+      await button(panel, "부품").click();
+      await remove(second);
+    } else {
+      if (name === "replacePlaced") {
+        await tile("PFC").click();
+        await first.waitFor();
+      }
+      const changed = structuredClone(pfc);
+      if (name !== "same") changed.subcircuits.PFC.variables.Lphase = "600uH";
+      writeFileSync(file("PFC"), JSON.stringify(changed));
+      await button(panel, "PFC 다시 가져오기").click();
+      const dialog = page.getByRole("dialog", { name: "서브회로 다시 가져오기" });
+      await button(dialog, "다시 가져오기").click();
+      await dialog.waitFor({ state: "hidden" });
+      writeFileSync(file("PFC"), JSON.stringify(pfc));
+      if (name === "undoChange") await button(panel, "되돌리기").click();
+      if (name === "replacePlaced") await remove(first);
     }
     await tile("PFC").click();
     await first.waitFor();
-    const notice = panel.getByText("파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다.");
+    const defaults = ["invalidOverride", "changed", "replacePlaced"].includes(name);
+    const notice = panel.getByText(defaults
+      ? "정의가 바뀌어 파일에 지정된 값 없이 놓았습니다."
+      : "파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다.", { exact: true });
     await expect(notice).toBeVisible();
     if (name === "twoImports") {
       await first.dblclick();
@@ -304,6 +346,7 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
   const specified = { Lphase: 0.0005 };
   expect(saved).toEqual({
     resistor: specified, undoPlacement: specified, redoImport: specified, twoImports: specified, bridge: { Rcr: 0.77 },
+    invalidOverride: {}, same: specified, changed: {}, undoChange: specified, replacePlaced: {},
   });
   return previous;
 }

@@ -1281,10 +1281,11 @@ export function Editor({ ui, adapter, fileOpen }) {
           setImportSubcircuit({ ...session, comparison: prepared, changed: true });
           return;
         }
-        const result = await applyNow([prepared.operation], { fileLevel: true });
+        const result = await applyNow([prepared.operation], {
+          fileLevel: true, replacedDefinitions: prepared.replaced,
+        });
         if (result) {
-          firstPlacements.current.delete(name);
-          for (const changed of prepared.replaced) firstPlacements.current.delete(changed);
+          if (!session.replace) firstPlacements.current.delete(name);
           if (prepared.firstParameters) {
             firstPlacements.current.set(name, {
               receipt: latest.current.history.at(-1).receipt, parameters: prepared.firstParameters,
@@ -1562,7 +1563,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyNow(resolved, options);
   }
 
-  async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
+  async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft, replacedDefinitions }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
@@ -1576,7 +1577,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       const next = await restoreSheet(response.document, before, response.layout, scope);
       if (hasDraft?.()) return;
       const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
-      return acceptEdit(before, next, response.receipt, undoable, { kind, scope, onApplied, variableRename });
+      // Keep the core's comparison on the undoable edit, including changed child definitions.
+      const receipt = replacedDefinitions?.length ? { ...response.receipt, replacedDefinitions } : response.receipt;
+      return acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename });
     } finally {
       countEdit(-1);
     }
@@ -2369,7 +2372,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         placed = await applyNow([add, ...values], { kind: "add" });
       } catch (failure) {
         // A local edit can make the original overrides invalid even with the same keys.
-        if (failure.code !== "invalidCircuit") throw failure;
+        if (failure.code !== "invalidCircuit" && failure.code !== "operationFailed") throw failure;
       }
     }
     const result = placed ?? await applyNow([add], { kind: "add" });

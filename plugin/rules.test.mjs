@@ -298,6 +298,9 @@ test("imported overrides follow the original definition and variable through und
   const restored = step({ variables: { Lphase: "500u" } });
   const canPlace = (...history) => canUseImportedValues(history, "PFC", first);
   assert.equal(canPlace(original, restored), true);
+  const reimport = { ...restored, receipt: { replacedDefinitions: ["PFC"] } };
+  assert.equal(canPlace(original, reimport), false);
+  assert.equal(canPlace(original, { ...restored, receipt: { replacedDefinitions: ["PfcControl"] } }), true);
   assert.equal(canPlace(restored), false);
   assert.equal(canPlace(original, step(), restored), false);
   assert.equal(canPlace(original, step({ variables: { Lnew: "400u" } }), restored), false);

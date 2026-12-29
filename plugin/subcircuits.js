@@ -9,6 +9,7 @@ export function canUseImportedValues(history, name, { receipt, parameters }) {
   if (start < 0) return false;
   const keys = Object.keys(parameters);
   for (let i = start; i < history.length; i++) {
+    if (history[i].receipt.replacedDefinitions?.includes(name)) return false;
     const body = ownEntry(history[i].next.subcircuits, name);
     if (!body || keys.some(key => !Object.hasOwn(body.variables ?? {}, key))) return false;
   }
