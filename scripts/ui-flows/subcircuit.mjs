@@ -21,7 +21,15 @@ export async function run(page, work, log, expect) {
   await expect(part("R1"), "묶은 소자는 바깥 도면에서 빠짐").toHaveCount(0);
 
   const path = circuit.getByRole("navigation", { name: "회로 경로" });
-  await canvas.locator('[data-part^="X"]').dblclick();
+  const block = canvas.locator('[data-part^="X"]');
+  const box = await block.boundingBox();
+  await part("VC").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /^회전/ })).toBeVisible();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+  await expect(page.getByRole("menuitem", { name: "내부 보기" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(block).toHaveAttribute("data-selected", "true");
+  await block.dblclick();
   await expect(path.getByText(/\(Load\)$/), "열린 정의").toBeVisible();
   await part("output").dblclick();
   const portEdit = page.getByRole("dialog", { name: "전기 포트 이름 변경" });
