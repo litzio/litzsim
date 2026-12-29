@@ -68,12 +68,14 @@ test('count reverse paths, including grouped imports and production code after t
   assert.deepEqual(rules(dependencies, root + 'other.rs', '#![cfg(test)]\n' + source), []);
 });
 
-test('an unavailable Clippy fails with the installation command', () => {
+test('an unavailable Clippy advises checking the toolchain and avoiding installation on shared PCs', () => {
   const result = spawnSync(process.execPath, ['scripts/lint.mjs'], {
     encoding: 'utf8', env: { ...process.env, PATH: '' },
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /rustup component add clippy/);
+  assert.match(result.stderr, /`RUSTUP_TOOLCHAIN`이 `stable-x86_64-pc-windows-gnu`인지 확인/);
+  assert.match(result.stderr, /공유 PC에서는 설치하지 말고 관리자에게 알리세요/);
+  assert.match(result.stderr, /개인 PC에서는 `rustup component add clippy`로 설치하세요/);
 });
 
 test('Clippy filters unrelated diagnostics and normalizes Windows input paths', () => {
