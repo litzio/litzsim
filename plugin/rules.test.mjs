@@ -23,7 +23,7 @@ import {
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
-import { commonValueFields, definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
 
 test("only yielded routes get a band and a scoped count in the status hint", () => {
   const clear = { scope: null, netId: "input", before: "fixed", after: "auto" };
@@ -1240,7 +1240,7 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.match(invalid.error.message, /^inputs /);
 });
 
-test("the operators of a product are refused in Korean and stay apart from the signs of a sum", async () => {
+test("the operators of a product are refused in Korean for invalid inputs", async () => {
   const sheet = await apply(await rc(), [
     { op: "add", type: "sum", grid: [6, 11] }, { op: "add", type: "multiply", grid: [12, 11] },
     { op: "add", type: "multiply", inputs: "*/", grid: [18, 11] },
@@ -1253,11 +1253,6 @@ test("the operators of a product are refused in Korean and stay apart from the s
     assert.equal(ok, false, value);
     assert.match(expressionProblem(error), /^입력 연산에는 \*, \/, \|와 양의 정수만 쓸 수 있습니다\./, value);
   }
-  const { parts } = await call("parts");
-  const catalog = Object.fromEntries(parts.map(part => [part.type, part]));
-  const common = ids => commonValueFields(sheet, ids, catalog).fields.map(field => [field.label, field.mixed]);
-  assert.deepEqual(common(["MUL1", "MUL2"]).sort(), [["모양", false], ["입력 연산", true]]);
-  assert.deepEqual(common(["SUM1", "MUL1"]), [["모양", true]]);
 });
 
 test("a product and a quotient keep their signal pins, symbols and connections after saving and reopening", async () => {
@@ -2592,7 +2587,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   assert.deepEqual(viewSettings(undefined), DEFAULT_VIEW);
   assert.deepEqual(viewSettings("broken"), DEFAULT_VIEW);
   assert.deepEqual(viewSettings({ libraryOpen: "no", propertiesOpen: false, collapsedGroups: ["control", 7, "control", null] }),
-    { ...DEFAULT_VIEW, propertiesOpen: false, collapsedGroups: ["control"] });
+    { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
   assert.equal(viewSettings({ libraryOpen: false }).leftView, null);
   assert.equal(viewSettings({ leftView: "unknown" }).leftView, "library");
   assert.equal(viewSettings({ leftView: ["library"] }).leftView, "library");
@@ -2601,7 +2596,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.deepEqual(await store.read(), { status: "none", view: null });
-  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
+  const view = { leftView: "variables", collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"],
     collapsedVariables: ["number"], showVariableNames: true, leftWidth: 280, variableListWidth: 300, variablesWidth: 510 };
   assert.deepEqual(viewSettings({ collapsedVariables: ["other"], showVariableNames: "yes" }), DEFAULT_VIEW);
   assert.equal(await store.save(view), true);
@@ -2616,9 +2611,9 @@ test("the remembered view falls back field by field, and a storage failure leave
   const writes = [];
   const slow = viewStore({
     get: async () => undefined,
-    set: (key, value) => new Promise(resolve => setTimeout(() => { writes.push(value.propertiesOpen); resolve(); }, value.propertiesOpen ? 20 : 0)),
+    set: (key, value) => new Promise(resolve => setTimeout(() => { writes.push(value.leftView === "library"); resolve(); }, value.leftView === "library" ? 20 : 0)),
   });
-  await Promise.all([slow.save({ ...view, propertiesOpen: true }), slow.save(view)]);
+  await Promise.all([slow.save({ ...view, leftView: "library" }), slow.save(view)]);
   assert.deepEqual(writes, [true, false]);
 
   const failing = viewStore({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
@@ -2638,10 +2633,10 @@ test("panel width respects both the content minimum and the space left by the dr
   assert.equal(clampPanelWidth(480, 440, 320), 440);
 });
 
-test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcuts", () => {
+test("Ctrl+[ toggles the library and is not part or clipboard shortcuts", () => {
   assert.equal(panelShortcut({ key: "[", ctrlKey: true }), "library");
-  assert.equal(panelShortcut({ key: "]", ctrlKey: true }), "properties");
-  assert.deepEqual(PANEL_SHORTCUTS, { library: "Ctrl+[", properties: "Ctrl+]" });
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true }), null);
+  assert.deepEqual(PANEL_SHORTCUTS, { library: "Ctrl+[" });
   assert.equal(panelShortcut({ key: "]" }), null);
   // Cmd+[ and Cmd+] stay the browser's Back and Forward on macOS.
   assert.equal(panelShortcut({ key: "[", metaKey: true }), null);
@@ -2665,7 +2660,6 @@ test("selecting another editor view replaces the previous one, and selecting it 
   }
   assert.equal(select("measurements").leftView, "measurements");
   assert.equal(select("variables").leftView, "variables");
-  assert.equal(session.view.propertiesOpen, true);
 });
 
 test("variable drafts and refused edits belong to the circuit's editor across view changes", () => {
@@ -2824,7 +2818,7 @@ test("variable edits preserve the source, preview SI values, and surface core re
 });
 
 test("a storage reply that arrives after the user started working does not rearrange the editor, and is not lost", async () => {
-  const remembered = { ...DEFAULT_VIEW, leftView: "measurements", propertiesOpen: false, collapsedGroups: ["meters"], leftWidth: 320 };
+  const remembered = { ...DEFAULT_VIEW, leftView: "measurements", collapsedGroups: ["meters"], leftWidth: 320 };
   /** Storage whose read stays pending until `reply()`, like a slow Host. */
   function slowStorage(read = () => remembered) {
     let reply;
@@ -2851,7 +2845,6 @@ test("a storage reply that arrives after the user started working does not rearr
   session.touch();
   typing.reply();
   assert.equal(await late, null);
-  assert.equal(session.view.propertiesOpen, true);
   assert.deepEqual(typing.writes, []);
   // The next change starts from what the user sees. It is saved over the remembered view, which a
   // press alone does not replace: the next editor opens with the remembered panels and this change.
@@ -2870,7 +2863,6 @@ test("a storage reply that arrives after the user started working does not rearr
   toggling.reply();
   assert.equal(await dropped, null);
   assert.equal(changed.view.leftView, null);
-  assert.equal(changed.view.propertiesOpen, true);
   await settle();
   assert.deepEqual(toggling.writes, [{ ...remembered, leftView: null }]);
 

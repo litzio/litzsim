@@ -15,7 +15,6 @@ export async function run(page, work, log, expect, evidence) {
   const result = key => join(work, "runs", key, "result.litzwave");
   const shot = name => page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
   await button(circuit, "부품").click();
-  await circuit.getByRole("button", { name: /^속성 패널 숨기기/ }).click();
   await button(circuit, "실행").click();
   await waitForRun(circuit);
   const missing = await id();

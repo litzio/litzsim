@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { start } from "../ui-actions.mjs";
+import { settings, start } from "../ui-actions.mjs";
 import { openCase } from "./limitReport.mjs";
 
 export const feature = "저장 간격이 null인 회로 열기";
@@ -14,8 +14,9 @@ export async function run(page, work, log, expect) {
   rc.simulation.outputStep_s = null;
   writeFileSync(join(work, "all-steps.litzsim"), JSON.stringify(rc));
   const numeric = await openCase(page, work, circuit, "all-steps");
-  const blank = numeric.locator('[data-parameter="outputStep_s"]');
+  await settings(numeric);
+  const blank = page.locator('[data-parameter="outputStep_s"]');
   await expect(blank).toHaveValue("");
   await expect(blank).toHaveAttribute("placeholder", "모든 스텝");
-  await expect(numeric.getByText(/계산 결과/)).toHaveCount(0);
+  await expect(page.locator("[data-edit-fields]").getByText(/계산 결과/)).toHaveCount(0);
 }

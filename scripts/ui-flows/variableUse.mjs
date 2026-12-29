@@ -13,6 +13,7 @@ export async function run(page, work, log, expect, evidence) {
   const panel = page.locator("[data-left-view='variables']");
   await submit(panel.getByRole("textbox", { name: "새 변수 이름" }), "loadR");
   await submit(panel.getByRole("textbox", { name: "새 변수 수식 또는 값" }), "2");
+  await part("R1").dblclick();
   await submit(page.getByRole("textbox", { name: /^저항 / }), "loadR");
   await part("C1").click();
   await part("R1").click({ modifiers: ["Control"] });
@@ -26,8 +27,10 @@ export async function run(page, work, log, expect, evidence) {
   await canvas.press("Control+v");
   const field = page.locator('[data-parameter="loadR"]');
   await part("X2").click();
+  await canvas.press("Enter");
   await expect(field).toHaveValue("loadR");
   await part("X1").click();
+  await canvas.press("Enter");
   await submit(field, "loadR+1");
   const row = panel.locator('[data-variable-row="loadR"]');
   await row.click();
@@ -42,12 +45,17 @@ export async function run(page, work, log, expect, evidence) {
   await page.screenshot({ path: join(evidence, "dark.png"), animations: "disabled" });
   await expect(alert).toContainText("X2/R1");
   await button(row, "X2 보기").click();
+  await canvas.press("Enter");
   await expect(field).toHaveValue("loadR");
   await expect(value).toHaveValue("0");
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
+  await expect(canvas).toBeFocused();
   await value.press("Escape");
   await expect(value).toHaveValue("2");
+  await canvas.press("Enter");
   await submit(field, "loadR+1");
   await part("X1").click();
+  await canvas.press("Enter");
   await submit(field, "loadR");
   await submit(value, "0");
   await expect(alert).toContainText("X1/R1");

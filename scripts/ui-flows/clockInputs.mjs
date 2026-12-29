@@ -36,7 +36,7 @@ export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "폐루프(이중루프) 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck-dual-loop\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const select = name => page.getByRole("combobox", { name, exact: true });
+  const select = name => page.getByRole("combobox", { name: name.startsWith("sync") ? "따르는 PWM " + name : name, exact: true });
   const options = locator => locator.locator("option").allTextContents();
   const saved = () => JSON.parse(readFileSync(join(work, "buck-dual-loop.litzsim"), "utf8"));
   await page.evaluate(() => {
@@ -73,39 +73,45 @@ export async function run(page, work, log, expect) {
   await fold("PWM", "Modulator");
 
   await part("X1").click();
+  await canvas.press("Enter");
   await expect(select("따르는 PWM"), "제어기 블록이 따르는 PWM").toHaveValue("X2/PWM");
-  await part("LOAD").click();
+  await part("LOAD").dblclick();
   await expect(select("기준 PWM"), "바깥 소자가 따르는 블록 안 PWM").toHaveValue("X2/PWM");
   expect(await options(select("기준 PWM"))).toContain("X2/PWM (X2 블록 안)");
 
   // A second modulator gives the controller something else to follow.
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await insert("Modulator", { x: 100, y: 60 });
   await part("X3").waitFor();
   await part("X1").click();
+  await canvas.press("Enter");
   await select("따르는 PWM").selectOption("X3/PWM");
   await expect(button(circuit, "되돌리기")).toBeEnabled();
   await expect(select("따르는 PWM"), "바꾼 PWM").toHaveValue("X3/PWM");
   await button(circuit, "되돌리기").click();
+  await canvas.press("Enter");
   await expect(select("따르는 PWM"), "되돌리기 한 번 뒤의 PWM").toHaveValue("X2/PWM");
 
   // Inside, the clock input reads as words and names the PWM each block follows.
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await part("X1").dblclick();
   const path = circuit.getByRole("navigation", { name: "회로 경로" });
   await expect(path.getByText(/\(Controller\)$/)).toBeVisible();
-  await part("ZOH_V").click();
+  await part("ZOH_V").dblclick();
   await expect(select("기준 PWM"), "안쪽 샘플러의 기준").toHaveValue("@sync");
   expect(await options(select("기준 PWM"))).toEqual(["블록의 시계 입력 sync", "새 시계 입력…"]);
   const followers = page.getByRole("region", { name: "블록마다 따르는 PWM" });
   await expect(followers.getByRole("listitem")).toHaveText(["X1 → X2/PWM"]);
   // The new input is asked for while the position is still being applied.
   const placed = await holdOperation(page, "apply", expect);
-  await submit(circuit.locator('[data-parameter="position"]'), "0.37");
+  await submit(page.locator('[data-parameter="position"]'), "0.37");
   await placed(() => select("기준 PWM").selectOption({ label: "새 시계 입력…" }));
   const choice = page.getByRole("dialog", { name: "새 시계 입력 sync2" });
   await expect(button(choice, "적용"), "PWM을 고르기 전").toBeDisabled();
   await choice.getByRole("combobox", { name: "X1 블록" }).selectOption("X3/PWM");
   await button(choice, "적용").click();
   await expect(choice).toBeHidden();
+  await part("ZOH_V").dblclick();
   await expect(select("기준 PWM"), "새 시계 입력").toHaveValue("@sync2");
   await expect(followers.getByRole("listitem")).toHaveText(["X1 → X3/PWM"]);
   await button(circuit, "저장").click();
@@ -113,6 +119,7 @@ export async function run(page, work, log, expect) {
     .toEqual({ mode: "pwm", pwm: "@sync2", position: 0.37 });
   await button(path, "회로").click();
   await part("X1").click();
+  await canvas.press("Enter");
   await expect(select("sync"), "입력이 둘인 블록").toHaveValue("X2/PWM");
   await expect(select("sync2")).toHaveValue("X3/PWM");
   // Two inputs and two values of one block, each changed while the one before is pending.
@@ -121,31 +128,35 @@ export async function run(page, work, log, expect) {
   await swapping(() => select("sync2").selectOption("X2/PWM"));
   await expect(button(circuit, "되돌리기")).toBeEnabled();
   const limiting = await holdOperation(page, "apply", expect);
-  await submit(circuit.locator('[data-parameter="Imax"]'), "5");
-  await limiting(() => submit(circuit.locator('[data-parameter="Imin"]'), "0.3"));
+  await submit(page.locator('[data-parameter="Imax"]'), "5");
+  await limiting(() => submit(page.locator('[data-parameter="Imin"]'), "0.3"));
   await button(circuit, "저장").click();
   await expect.poll(() => [saved().parts.X1?.clockInputs, saved().parts.X1?.parameters], { message: "이어서 바꾼 블록의 시계 입력과 값" })
     .toEqual([{ sync: "X3/PWM", sync2: "X2/PWM" }, { Imax: 5, Imin: 0.3 }]);
   for (const [field, value] of [['[data-parameter="Imin"]', "Imin"], ['[data-parameter="Imax"]', "Imax"]]) {
     await button(circuit, "되돌리기").click();
-    await expect(circuit.locator(field)).toHaveValue(value);
+    await canvas.press("Enter");
+    await expect(page.locator(field)).toHaveValue(value);
   }
   for (const [name, value] of [["sync2", "X3/PWM"], ["sync", "X2/PWM"]]) {
     await button(circuit, "되돌리기").click();
+    await canvas.press("Enter");
     await expect(select(name)).toHaveValue(value);
   }
   await button(circuit, "되돌리기").click();
+  await canvas.press("Enter");
   await expect(select("따르는 PWM"), "새 입력까지 한 번에 되돌린 블록").toHaveValue("X2/PWM");
   await expect(select("sync2")).toHaveCount(0);
   await button(circuit, "되돌리기").click();
   await expect(button(circuit, "되돌리기")).toBeEnabled();
 
   // Placing the definition again asks instead of failing.
-  await insert("Controller", { x: 300, y: 60 });
+  await insert("Controller", { x: 650, y: 60 });
   const placing = page.getByRole("dialog", { name: "Controller 블록이 따를 PWM" });
   await placing.getByRole("combobox", { name: "따르는 PWM" }).selectOption("X3/PWM");
   await button(placing, "배치").click();
   await part("X4").waitFor();
+  await canvas.press("Enter");
   await expect(select("따르는 PWM"), "배치한 블록의 PWM").toHaveValue("X3/PWM");
   await button(circuit, "되돌리기").click();
   await expect(part("X4")).toHaveCount(0);
@@ -154,8 +165,9 @@ export async function run(page, work, log, expect) {
   await expect(part("X3")).toHaveCount(0);
 
   // With one PWM left there is nothing to ask.
-  await insert("Controller", { x: 300, y: 60 });
+  await insert("Controller", { x: 650, y: 60 });
   await part("X3").waitFor();
+  await canvas.press("Enter");
   await expect(select("따르는 PWM"), "하나뿐인 PWM으로 배치한 블록").toHaveValue("X2/PWM");
   await button(circuit, "되돌리기").click();
   await expect(part("X3")).toHaveCount(0);
@@ -189,6 +201,7 @@ export async function run(page, work, log, expect) {
   await expect(pasting.getByRole("combobox", { name: "X2/PWM 대신" }), "하나뿐인 PWM").toHaveValue("PWM1");
   await button(pasting, "붙여넣기").click();
   await sheet.locator('[data-part="STEP1"]').waitFor();
-  await expect(other.getByRole("combobox", { name: "기준 PWM" }), "붙여넣은 소자의 PWM").toHaveValue("PWM1");
+  await sheet.locator('[data-part="STEP1"]').dblclick();
+  await expect(page.getByRole("combobox", { name: "기준 PWM" }), "붙여넣은 소자의 PWM").toHaveValue("PWM1");
   return `Largest difference from the unfolded run ${worst}`;
 }

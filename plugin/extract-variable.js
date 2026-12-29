@@ -1,5 +1,5 @@
 import { formatSI } from "./parts.js";
-import { numericTargets } from "./value-fields.js";
+import { numericTargets, shownFields } from "./value-fields.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Recognize a single core literal. The resolved value always comes from layout.
@@ -12,11 +12,16 @@ export function canRestoreExtractionFocus(form, canvas) {
   return activeElement === body || activeElement === canvas || form.contains(activeElement);
 }
 
-export function extractionTargets(sheet, selected, common) {
+export function extractionTargets(sheet, selected) {
   const ids = selected.filter(id => sheet.document.parts[id]?.type !== "label");
-  const part = ids.length === 1 && sheet.document.parts[ids[0]];
-  const fields = common || (part && part.type !== "transferFunction")
-    ? numericTargets(part, sheet.layout.symbols.find(symbol => symbol.id === ids[0]), common?.fields) : [];
+  const symbols = new Map(sheet.layout.symbols.map(symbol => [symbol.id, symbol]));
+  const [first = [], ...rest] = ids.map(id => {
+    const part = sheet.document.parts[id];
+    if (!part || part.type === "transferFunction") return [];
+    return numericTargets(part, symbols.get(id), ids.length > 1 ? shownFields(sheet, id) : undefined);
+  });
+  const fields = first.filter(field => rest.every(list =>
+    list.some(other => other.name === field.name && (other.coreUnit ?? other.unit) === (field.coreUnit ?? field.unit))));
   const values = fields.map(field => {
     const { name, label, unit } = field;
     const sources = ids.map(id => field.read(sheet.document.parts[id].parameters));

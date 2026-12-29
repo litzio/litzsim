@@ -10,7 +10,6 @@ export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
   const faded = canvas.locator("g[opacity]");
-  const state = circuit.getByRole("combobox", { name: "상태" });
   const choose = async (id, action) => {
     await button(circuit, "전체 보기").click();
     await canvas.locator(`[data-part="${id}"]`).click({ button: "right" });
@@ -18,7 +17,6 @@ export async function run(page, work, log, expect) {
   };
 
   await choose("R1", /^비활성/);
-  await expect(state, "R1 속성의 상태").toHaveValue("disabled");
   await expect(faded, "흐리게 그린 R1").toHaveCount(1);
   await button(circuit, "실행").click();
   await waitForRun(circuit);
@@ -30,10 +28,8 @@ export async function run(page, work, log, expect) {
   await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "부하를 비활성한 평균 전류" }).toBeCloseTo(0, 0);
 
   await choose("R1", /^활성으로 되돌리기/);
-  await expect(state).toHaveValue("active");
   await expect(faded, "다시 진하게 그린 R1").toHaveCount(0);
   await choose("L1", "통과");
-  await expect(state, "L1 속성의 상태").toHaveValue("bypassed");
   await expect(canvas.locator('[data-bypass-line="L1"]'), "L1 통과선").toHaveCount(1);
   await runAgain(circuit, wave);
   // Filtering at 41.7% duty gives 5 V. Without L1 the capacitor charges to 12 V each

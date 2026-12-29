@@ -29,9 +29,9 @@ export async function run(page, work, log, expect, evidence) {
   await expect(picker.getByText("선택할 값이 없습니다.")).toBeVisible();
   await page.keyboard.press("Escape");
   await button(circuit, "스윕").click();
-  await part.click();
-  await circuit.getByRole("combobox", { name: "샘플링 시점" }).selectOption("fixed");
-  const field = key => circuit.locator(`[data-parameter="${key}"]`);
+  await part.dblclick();
+  await page.getByRole("combobox", { name: "샘플링 시점" }).selectOption("fixed");
+  const field = key => page.locator(`[data-parameter="${key}"]`);
   await expect(field("frequency_Hz")).toHaveValue("100k");
   const theme = page.getByRole("button", { name: /^색상 모드/ });
   for (const [key, label, name] of [["frequency_Hz", "주파수", "sampleF"], ["phase_deg", "위상", "sampleP"]]) {
@@ -41,12 +41,14 @@ export async function run(page, work, log, expect, evidence) {
     await group.getByRole("button", { name: new RegExp("^" + label) }).click();
     await shot(key);
     await submit(page.getByRole("textbox", { name: "변수 이름", exact: true }), name);
+    await part.dblclick();
     await expect(field(key)).toHaveValue(name);
     if (key === "frequency_Hz") {
       await theme.click();
       await expect(theme).toHaveAccessibleName(/다크/);
     }
   }
+  await part.dblclick();
   await expect(field("frequency_Hz")).toHaveValue("sampleF");
   await shot("variables");
   await button(circuit, "변수").click();
@@ -89,9 +91,11 @@ export async function run(page, work, log, expect, evidence) {
   await button(panel, "90").click();
   await button(panel, "회로에 적용…").click();
   await button(page.getByRole("dialog", { name: "회로에 적용" }), "적용").click();
+  await part.dblclick();
   await expect(field("phase_deg")).toHaveValue("90");
   await expect(field("frequency_Hz")).toHaveValue("sampleF");
   await button(circuit, "되돌리기").click();
+  await part.dblclick();
   await expect(field("phase_deg")).toHaveValue("sampleP");
   await button(panel.getByRole("table", { name: "스윕 결과" }).getByRole("row").nth(2), "열기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck-ac-sweep.litzsim" });

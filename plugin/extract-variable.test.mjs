@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyVariableExtraction, extractionChanged, extractionTargets } from "./extract-variable.js";
 import { apply, call, root, send } from "./fixtures.mjs";
-import { commonValueFields } from "./value-fields.js";
 
 async function fixture() {
   const { document, revision } = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
@@ -15,7 +14,7 @@ async function fixture() {
   ]);
 }
 
-const targets = (sheet, ids) => extractionTargets(sheet, ids, commonValueFields(sheet, ids));
+const targets = extractionTargets;
 const inductance = ({ values }) => values.find(field => field.name === "inductance_H");
 
 test("extractable rows share the editor's numeric fields and explain blocked values", async () => {

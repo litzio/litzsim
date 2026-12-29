@@ -12,10 +12,10 @@ export async function run(page, work, log, expect) {
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
   const label = id => canvas.locator(`[data-label="${id}"]`);
   const values = canvas.locator('[data-label$=":value"]');
-  const valueBox = circuit.getByRole("checkbox", { name: "값 표시" });
+  const valueBox = page.getByRole("checkbox", { name: "값 표시" });
   const select = async id => {
     await button(circuit, "전체 보기").click();
-    await canvas.locator(`[data-part="${id}"]`).click();
+    await canvas.locator(`[data-part="${id}"]`).dblclick();
   };
   await button(circuit, "전체 보기").click();
   await expect(label("R1:value"), "R1 저항값").toBeVisible();
@@ -23,9 +23,14 @@ export async function run(page, work, log, expect) {
   log(`value labels ${all}`);
 
   await select("GND");
-  await expect(circuit.getByRole("checkbox", { name: "이름 표시" }), "접지의 이름 표시").toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "이름 표시" }), "접지는 열리지 않음").toHaveCount(0);
   await expect(valueBox, "값 라벨이 없는 접지").toHaveCount(0);
 
+  await select("VC");
+  await page.getByRole("checkbox", { name: "이름 표시" }).uncheck();
+  await expect(valueBox, "계측기는 값 라벨이 없음").toHaveCount(0);
+  await button(page.getByRole("dialog"), "적용").click();
+  await expect(label("VC:id")).toHaveCount(0);
   await select("R1");
   await expect(valueBox).toBeChecked();
   // The checkbox follows the document once the core applies the edit.
@@ -34,6 +39,7 @@ export async function run(page, work, log, expect) {
   await expect(label("R1:value"), "숨긴 R1 값").toHaveCount(0);
   await expect(label("R1:id"), "R1 이름은 그대로").toBeVisible();
   await expect(label("L1:value"), "다른 소자 값은 그대로").toBeVisible();
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await expect(values).toHaveCount(all - 1);
 
   // The sheet-wide view hides every value; turning it back on keeps R1 hidden.
@@ -47,6 +53,7 @@ export async function run(page, work, log, expect) {
   const file = join(work, "buck.litzsim");
   await expect.poll(() => JSON.parse(readFileSync(file, "utf8")).parts.R1.showValue,
     { message: "파일에 저장된 R1 값 표시" }).toBe(false);
+  expect(JSON.parse(readFileSync(file, "utf8")).parts.VC.showName).toBe(false);
   const tab = page.getByRole("tab", { name: "buck.litzsim", exact: true });
   await tab.waitFor();
   await button(page, "buck.litzsim 닫기").click();

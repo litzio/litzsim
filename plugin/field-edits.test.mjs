@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
 import { addVariableKeys, canEditPartValues, clearedValue, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
 import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
-import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
+import { clockFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
 import { intervalUse } from "./parts.js";
@@ -61,72 +61,15 @@ test("interval sweep, run changes and waveform use the recorded point", () => {
   assert.equal(integrationStepText(step, " 1 / f "), "요청 160 ns (1 / f) / 적용 160 ns");
 });
 
-test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
-  const sheet = {
-    document: { parts: {
-      L1: { type: "inductor", parameters: { inductance_H: 0.0001, initialCurrent_A: 0 } },
-      L2: { type: "inductor", parameters: { inductance_H: "100u", initialCurrent_A: 0 } },
-      L3: { type: "inductor", parameters: { inductance_H: "100u", initialCurrent_A: 2 } },
-      G: { type: "ground", parameters: {} },
-      LABEL: { type: "label", parameters: { text: "A" } },
-      S1: { type: "sampler", parameters: { soc: { mode: "fixed", frequency_Hz: 100, phase_deg: 0 } } },
-      S2: { type: "sampler", parameters: { soc: { mode: "fixed", frequency_Hz: 200, phase_deg: 0 } } },
-    } },
-    layout: { symbols: [
-      { id: "S1", clock: { key: "soc", required: true, modes: [{ mode: "fixed" }] } },
-      { id: "S2", clock: { key: "soc", required: true, modes: [{ mode: "fixed" }, { mode: "pwm" }] } },
-    ] },
-  };
-  const { fields, ids } = commonValueFields(sheet, ["L1", "LABEL", "L2", "L3"]);
-  assert.deepEqual(ids, ["L1", "L2", "L3"]);
-  assert.deepEqual(fields.map(({ name, value, mixed }) => [name, value, mixed]),
-    [["inductance_H", undefined, true], ["initialCurrent_A", undefined, true]]);
-  assert.equal(commonValueFields(sheet, ["L1", "G"]), null);
-  assert.deepEqual(commonValueFields(sheet, ["S1", "S2"]).fields.map(field => field.name), ["frequency_Hz", "phase_deg"]);
-  sheet.layout.symbols[1].clock = sheet.layout.symbols[0].clock;
-  assert.equal(commonValueFields(sheet, ["S1", "S2"]).fields[0].options[0].value, "fixed");
-});
-
-test("source gains use their core units for display and common field matching", async () => {
+test("source gains use their core units for display", async () => {
   const sheet = await apply(await call("new"), [
     { op: "add", type: "signalVoltage", grid: [0, 0] },
     { op: "add", type: "signalCurrent", grid: [5, 0] },
     { op: "add", type: "signalVoltage", grid: [10, 0] },
   ]);
-  assert.equal(commonValueFields(sheet, ["V1", "I1"]), null);
   const gain = id => parameterFields(sheet.document.parts[id], sheet.layout.symbols.find(symbol => symbol.id === id))[0];
   assert.equal(gain("V1").unit, "V/signal");
   assert.equal(gain("I1").unit, "A/signal");
-  assert.equal(commonValueFields(sheet, ["V1", "V2"]).fields[0].unit, "V/signal");
-});
-
-test("a common field sends one atomic apply, leaves other values alone and undoes once", async () => {
-  const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
-  const prepared = await apply(start, [{ op: "add", type: "sum", grid: [-9, 3] }]);
-  const common = commonValueFields(prepared, ["SUM1", "ERR_I"]);
-  const field = common.fields.find(field => field.name === "inputs");
-  const current = common.ids.map(id => prepared.document.parts[id].parameters);
-  const ops = field.operations("|+", current, common.ids);
-  assert.deepEqual(ops, common.ids.map(id => ({ op: "setParameter", id, key: "inputs", value: "|+" })));
-  const acceptedAlone = await apply(prepared, [ops[0]]);
-  assert.equal(acceptedAlone.document.parts.SUM1.parameters.inputs, "|+");
-  const refused = await send("apply", {
-    document: prepared.document, expectedRevision: prepared.revision,
-    ops,
-  });
-  assert.equal(refused.ok, false);
-  assert.equal(refused.error.targetId, "ERR_I");
-  assert.equal(refused.document, undefined);
-  const next = await apply(prepared, field.operations("|++", current, common.ids));
-  for (const id of common.ids) assert.deepEqual(next.document.parts[id].parameters, {
-    ...prepared.document.parts[id].parameters, inputs: "|++",
-  });
-  assert.deepEqual(next.document.nets, prepared.document.nets);
-  const restored = await call("undo", {
-    document: next.document, previous: prepared.document,
-    expectedAfter: next.revision, expectedBefore: prepared.revision,
-  });
-  assert.deepEqual(restored.document, prepared.document);
 });
 
 test("only labels, the three meters and the three subcircuit ports open a name popover on double-click", () => {
@@ -138,13 +81,14 @@ test("only labels, the three meters and the three subcircuit ports open a name p
   }
 });
 
-test("part values open for one selected part with fields when there is no connection suggestion", () => {
-  assert.equal(canEditPartValues("resistor", 1, null, true), true);
-  assert.equal(canEditPartValues("label", 1, null, true), false);
-  assert.equal(canEditPartValues("transferFunction", 1, null, true), false);
-  assert.equal(canEditPartValues("resistor", 2, null, true), false);
-  assert.equal(canEditPartValues("resistor", 1, {}, true), false);
-  assert.equal(canEditPartValues("ground", 1, null, false), false);
+test("part values open for one selected part including a comparator when there is no connection suggestion", () => {
+  assert.equal(canEditPartValues("resistor", 1, null), true);
+  assert.equal(canEditPartValues("label", 1, null), false);
+  assert.equal(canEditPartValues("transferFunction", 1, null), false);
+  assert.equal(canEditPartValues("resistor", 2, null), false);
+  assert.equal(canEditPartValues("resistor", 1, {}), false);
+  assert.equal(canEditPartValues("comparator", 1, null), true);
+  assert.equal(canEditPartValues("ground", 1, null), false);
   assert.equal(isComposing({ nativeEvent: { isComposing: true } }), true);
   assert.equal(isComposing({ nativeEvent: {}, keyCode: 229 }), true);
   assert.equal(isComposing({ nativeEvent: {}, keyCode: 13 }), false);
@@ -242,7 +186,7 @@ function draftField(value) {
   return { ...field, view, commits, initial };
 }
 
-test("a cleared value follows the core's part list, alone or shared by several parts", async () => {
+test("a cleared value follows the core's part list", async () => {
   const catalog = Object.fromEntries((await call("parts")).parts.map(part => [part.type, part]));
   const sheet = await apply(await call("new"), [
     { op: "add", type: "inductor", grid: [0, 0] }, { op: "add", type: "inductor", grid: [5, 0] },
@@ -255,9 +199,6 @@ test("a cleared value follows the core's part list, alone or shared by several p
   assert.equal(clearedValue(named(single("C1"), "esr_ohm")), 1e-6);
   assert.throws(() => clearedValue(named(single("L1"), "inductance_H")), blank);
   assert.equal(named(single("L1"), "inductance_H").default, 0.001);
-  const shared = commonValueFields(sheet, ["L1", "L2"], catalog).fields;
-  assert.equal(clearedValue(named(shared, "dcr_ohm")), 0);
-  assert.throws(() => clearedValue(named(shared, "inductance_H")), blank);
   const clock = clockFields({ key: "soc", clock: sheet.document.parts.ZOH1.parameters.soc, modes: [] }, catalog.sampler);
   assert.equal(clearedValue(named(clock, "phase_deg")), 0);
   assert.throws(() => clearedValue(named(clock, "frequency_Hz")), blank);

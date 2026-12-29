@@ -33,7 +33,8 @@ function core(work, action) {
 export async function run(page, work, log, expect, evidence) {
   await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
-  await submit(circuit.getByRole("textbox", { name: /^종료 시각/ }), "10");
+  await button(circuit, "실행 설정").click();
+  await submit(page.getByRole("textbox", { name: /^종료 시각/ }), "10");
   await expect(button(circuit, "되돌리기")).toBeEnabled();
   await button(circuit, "스윕").click();
   const panel = circuit.getByRole("region", { name: "스윕", exact: true });
@@ -54,7 +55,8 @@ export async function run(page, work, log, expect, evidence) {
   try {
     await expect(waiting, "응답이 늦는 동안의 표시").toBeVisible();
     log(await waiting.innerText());
-    await submit(circuit.getByRole("textbox", { name: /^종료 시각/ }), "11");
+    await button(circuit, "실행 설정").click();
+  await submit(page.getByRole("textbox", { name: /^종료 시각/ }), "11");
     await button(circuit, "저장").click();
     const saved = () => JSON.parse(readFileSync(resolve(work, "buck.litzsim"), "utf8")).simulation.stopTime_s;
     await expect.poll(saved, { message: "늦는 동안 편집과 저장" }).toBe(11);

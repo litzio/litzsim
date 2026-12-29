@@ -15,7 +15,7 @@ export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "PFC 서브회로 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^pfc-stage\.litzsim(?:,|$)/ });
   const path = circuit.getByRole("navigation", { name: "회로 경로" });
-  const panel = page.getByRole("complementary", { name: "속성" });
+  const panel = page.getByRole("dialog");
   const part = id => canvas.locator(`[data-part="${id}"]`);
   const label = id => canvas.locator(`[data-label="${id}"]`);
   const fill = locator => locator.evaluate(node => getComputedStyle(node).fill);
@@ -85,12 +85,14 @@ export async function run(page, work, log, expect, evidence) {
 
   // A part has its own name switch; a port has none.
   const nameSwitch = panel.getByRole("checkbox", { name: "이름 표시" });
-  await part("PI1").click();
+  await part("PI1").dblclick();
   await expect(nameSwitch, "PI 속성의 이름 표시").toBeVisible();
-  await part("CS1").click();
+  await page.keyboard.press("Escape");
+  await part("CS1").dblclick();
   await expect(panel.getByRole("combobox", { name: "단자 쪽" }), "포트 속성").toBeVisible();
   await expect(nameSwitch, "포트 속성의 이름 표시").toHaveCount(0);
   await shot("port-selected");
+  await page.keyboard.press("Escape");
 
   // Keyboard rename, as for a net label: the body grows with the name and the terminal stays.
   const issues = await canvas.locator("[data-issue]").count();
@@ -144,7 +146,8 @@ export async function run(page, work, log, expect, evidence) {
 
   // The help of a part draws the same symbol, and so do the tiles of the quick insert.
   await part("PI1").click();
-  await button(panel, "도움말").click();
+  await part("PI1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "도움말" }).click();
   await expect(page.locator("[data-part-help]"), "PI 도움말").toHaveAttribute("data-part-help", "pi");
   await shot("help");
   await page.keyboard.press("Escape");

@@ -111,7 +111,7 @@ export async function run(page, work, log, expect, evidence) {
   // The waveform screen still lists a block that the circuit no longer has, but does not go to it.
   await lineOf(waveOf("startup")).click();
   await button(list, "PI_V").click();
-  await expect(circuit.getByRole("textbox", { name: /^초기 적분/ }), "파형에서 고른 블록의 속성").toBeVisible();
+  await expect(circuit.locator('[data-part="PI_V"][data-selected]'), "이동한 도면의 PI_V 선택").toBeVisible();
   await expect(circuit.getByRole("application", { name: "회로도 편집 영역" }), "이동한 회로의 초점").toBeFocused();
   // The editor takes no edit while the move is still a pending command. The run button waits for it too.
   await expect(button(circuit, "실행")).toBeEnabled();
@@ -147,11 +147,11 @@ export async function run(page, work, log, expect, evidence) {
     ["X2/PI_V", "상한 4, 하한 250m", "6.65 ms부터 끝까지 2번, 그 전 3번", "9.81 ms · 82%"],
   ], ["X1", "X2"]);
   await button(list, "X1/PWM").click();
-  await expect(circuit.getByRole("textbox", { name: /^주파수/ }), "블록 안 PWM의 속성").toBeVisible();
+  await expect(circuit.locator('[data-part="PWM"][data-selected]'), "이동한 도면의 PWM 선택").toBeVisible();
   await marks(circuit, ["PWM"], "블록 안 PWM의 강조");
   await lineOf(circuit).click();
   await button(list, "X2/PI_V").click();
-  await expect(circuit.getByRole("textbox", { name: /^초기 적분/ }), "다른 블록 안 PI의 속성").toBeVisible();
+  await expect(circuit.locator('[data-part="PI_V"][data-selected]'), "이동한 도면의 PI_V 선택").toBeVisible();
   await marks(circuit, ["PI_V"], "다른 블록 안 PI의 강조");
   await shot("clocked-inside-1920");
 
@@ -169,13 +169,14 @@ export async function run(page, work, log, expect, evidence) {
   await expect(row, "키보드로 고른 블록").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(list).toHaveCount(0);
-  await expect(circuit.getByRole("textbox", { name: /^주파수/ }), "고른 블록의 속성").toBeVisible();
+  await expect(circuit.locator('[data-part="PWM"][data-selected]'), "이동한 도면의 PWM 선택").toBeVisible();
   await shot("held-selected-1920");
 
   // Any change of the circuit takes the line and the marks away together; undo brings back the line, not the list.
   await line.click();
   await circuit.locator('[data-part="V1"]').first().click({ force: true });
-  await submit(circuit.getByRole("textbox", { name: /^전압/ }), "12");
+  await circuit.getByRole("application").press("Enter");
+  await submit(page.getByRole("textbox", { name: /^전압/ }), "12");
   await expect(line, "고친 회로의 문구").toHaveCount(0);
   await marks(circuit, [], "고친 회로의 강조");
   await button(circuit, "되돌리기").click();
@@ -206,7 +207,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect.poll(rows, { message: "지난 실행의 목록" }).toEqual([["PWM", "듀티 1 초과", "1.8 ms부터 끝까지", "10.2 ms · 85%"]]);
   await shot("past-run-1920");
   await button(list, "PWM").click();
-  await expect(circuit.getByRole("textbox", { name: /^주파수/ }), "파형에서 고른 블록의 속성").toBeVisible();
+  await expect(circuit.locator('[data-part="PWM"][data-selected]'), "이동한 도면의 PWM 선택").toBeVisible();
 
   // A run without the record says so. It is not the same as a run that reached no limit.
   await chooseRun(wave, (await openRunIds(wave)).find(id => id !== limited));

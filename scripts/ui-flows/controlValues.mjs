@@ -27,12 +27,14 @@ export async function run(page, work, log, expect) {
   await editing(() => submit(signs, "|+-"));
   await expect(dialog).toBeHidden();
   expect(changes.map(ops => ops[0].value)).toEqual(["|++", "|+-"]);
+  await part("ERR_I").dblclick();
   await expect(page.locator('[data-parameter="inputs"]')).toHaveValue("|+-");
 
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await button(page, "PWM 신호 P").press("Enter");
   await part("PWM1").waitFor();
   await button(page, "전체 보기").click();
-  await part("ZOH_V").click();
+  await part("ZOH_V").dblclick();
   const position = page.getByRole("combobox", { name: "샘플링 위치" });
   const reference = page.getByRole("combobox", { name: "기준 PWM" });
   const moving = await holdOperation(page, "apply", expect);
@@ -54,7 +56,10 @@ export async function run(page, work, log, expect) {
     const before = changes.length;
     const extraction = await holdOperation(page, "apply", expect);
     await submit(name, variable);
-    await extraction(() => current.fill("12k"));
+    await extraction(async () => {
+      await part("L1").dblclick();
+      await current.fill("12k");
+    });
     if (variable === "pi") {
       await expect(page.getByText(/^Invalid or reserved variable name/)).toBeVisible();
       await expect(name).toBeVisible();
@@ -68,6 +73,7 @@ export async function run(page, work, log, expect) {
     await expect(current).toHaveValue("12k");
     expect(changes.length).toBe(before + 1);
     await current.press("Escape");
+    await part("L1").dblclick();
     await expect(current).toHaveValue("0");
   }
 }

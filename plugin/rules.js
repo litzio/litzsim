@@ -1094,7 +1094,7 @@ export function editorNotices(error, run, start) {
 export const VIEW_KEY = "editorView";
 export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수", sweep: "스윕", ac: "AC 스윕" };
 export const DEFAULT_VIEW = Object.freeze({
-  leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
+  leftView: "library", collapsedGroups: Object.freeze([]),
   collapsedExamples: Object.freeze([]), leftWidth: null, variableListWidth: null, variablesWidth: null,
   collapsedVariables: Object.freeze([]), showVariableNames: false,
 });
@@ -1118,7 +1118,6 @@ export function viewSettings(stored) {
   const width = value => Number.isSafeInteger(value) && value > 0 ? value : null;
   return {
     leftView,
-    propertiesOpen: typeof value.propertiesOpen === "boolean" ? value.propertiesOpen : DEFAULT_VIEW.propertiesOpen,
     collapsedGroups: collapsed(value.collapsedGroups),
     collapsedExamples: collapsed(value.collapsedExamples),
     collapsedVariables: collapsed(value.collapsedVariables).filter(id => id === "number" || id === "transfer"),
@@ -1224,16 +1223,15 @@ export function toggleAllGroups(categories, collapsedGroups) {
   return ids.every(id => collapsedGroups.includes(id)) ? [] : ids;
 }
 
-export const PANEL_SHORTCUTS = { library: "Ctrl+[", properties: "Ctrl+]" };
+export const PANEL_SHORTCUTS = { library: "Ctrl+[" };
 
 /**
- * Ctrl+[ and Ctrl+] toggle the left and right panels, also while a field has focus.
+ * Ctrl+[ toggles the library, also while a field has focus.
  * Only Ctrl: Cmd+[ and Cmd+] are the browser's Back and Forward on macOS.
  */
 export function panelShortcut(event) {
   if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
   if (event.key === "[") return "library";
-  if (event.key === "]") return "properties";
   return null;
 }
 

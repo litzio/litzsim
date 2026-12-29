@@ -13,10 +13,8 @@ export async function run(page, work, log, expect, evidence) {
   const library = button(rail, "부품");
   const symbol = canvas.locator('[data-part="L1"]');
   const left = editor.locator("[data-left-view]");
-  const right = editor.locator('[data-panel="properties"]');
-  const hide = right.getByRole("button", { name: /^속성 패널 숨기기/ });
   const shot = name => page.screenshot({ path: join(evidence, name + ".png") });
-  const key = side => canvas.press(side === "left" ? "Control+[" : "Control+]");
+  const key = () => canvas.press("Control+[");
   const overflow = () => rail.evaluate(nav => nav.parentElement.scrollWidth - nav.parentElement.clientWidth);
   await symbol.waitFor();
   await button(editor, "전체 보기").click();
@@ -25,7 +23,7 @@ export async function run(page, work, log, expect, evidence) {
   await rail.evaluate(nav => {
     const frame = nav.parentElement;
     frame.slides = () => document.getAnimations().filter(({ effect }) =>
-      frame.contains(effect.target) && effect.target.matches("[data-left-view], [data-panel], [inert], [data-left-panel-resize]"));
+      frame.contains(effect.target) && effect.target.matches("[data-left-view], [inert], [data-left-panel-resize]"));
     new MutationObserver(() => {
       for (const animation of frame.slides()) {
         if (animation.playState === "running") animation.pause();
@@ -61,7 +59,7 @@ export async function run(page, work, log, expect, evidence) {
     await expect(editor.locator("[inert]")).toHaveCount(0);
     await expect(canvas).toHaveCSS("margin-left", "0px");
     await expect(canvas).toHaveCSS("margin-right", "0px");
-    for (const panel of await editor.locator("[data-left-view], [data-panel]").all()) await expect(panel).toHaveCSS("transform", "none");
+    for (const panel of await editor.locator("[data-left-view]").all()) await expect(panel).toHaveCSS("transform", "none");
     await fixed(before);
   }
 
@@ -69,11 +67,10 @@ export async function run(page, work, log, expect, evidence) {
     const before = await symbol.boundingBox();
     await action();
     expect(await count(), side + (open ? " 열기" : " 닫기")).toBe(1);
-    const isLeft = side === "left";
-    const panel = isLeft ? left : right;
+    const panel = left;
     expect(await panel.count()).toBe(Number(open));
-    if (isLeft) expect(await library.getAttribute("aria-pressed")).toBe(String(open));
-    const visible = box => isLeft ? box.right - box.start : box.edge - box.left;
+    expect(await library.getAttribute("aria-pressed")).toBe(String(open));
+    const visible = box => box.right - box.start;
     const first = await seek(0);
     expect(Math.abs(visible(first) - (open ? 0 : first.width))).toBeLessThanOrEqual(1);
     await fixed(before);
@@ -83,14 +80,14 @@ export async function run(page, work, log, expect, evidence) {
     expect(mid.inert).toBe(!open);
     expect(mid.drawing, "패널이 지나가는 자리에서 도면 조작").toBe(true);
     if (!open) expect(mid.focused).toBe(false);
-    if (isLeft) expect(await editor.locator("[data-left-panel-resize][aria-controls]").count()).toBe(Number(open));
+    expect(await editor.locator("[data-left-panel-resize][aria-controls]").count()).toBe(Number(open));
     expect(first.overflow).toBe(normalOverflow);
     expect(mid.overflow).toBe(normalOverflow);
     await fixed(before);
     log(side + (open ? " open " : " close ") + JSON.stringify(mid));
     if (capture) await shot(capture);
     if (reverse) {
-      await key(side);
+      await key();
       const reversed = await seek(0);
       expect(Math.abs(visible(mid) - visible(reversed))).toBeLessThanOrEqual(1);
       expect(reversed.inert).toBe(open);
@@ -105,18 +102,9 @@ export async function run(page, work, log, expect, evidence) {
     if (mode === "dark") await page.getByRole("button", { name: /^색상 모드/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
     await slide("left", false, () => library.click());
-    await slide("left", true, () => key("left"), { capture: mode + "-left" });
-    await slide("right", false, () => hide.click(), { capture: mode + "-right" });
-    await slide("right", true, () => editor.locator("[data-properties-show]").click());
+    await slide("left", true, () => key(), { capture: mode + "-left" });
   }
-  const resistance = right.locator('[data-parameter="resistance_ohm"]');
-  await canvas.locator('[data-part="R1"]').click();
-  await resistance.fill("470");
-  await slide("right", false, () => resistance.press("Control+]"), { reverse: true });
-  await expect(resistance).toHaveValue("470");
-  await button(page, "되돌리기").click();
-  await expect(resistance).toHaveValue("Rload");
-  await slide("left", false, () => key("left"));
+  await slide("left", false, () => key());
   await slide("left", true, () => library.click(), { reverse: true });
 
   // Use physical pointer coordinates while the drawing extends under the sliding panel.
@@ -148,21 +136,16 @@ export async function run(page, work, log, expect, evidence) {
   await button(left, "넓게 보기").click();
   await button(rail, "스윕").click();
   expect(await count()).toBe(0);
-  await slide("right", false, () => key("right"));
   await page.setViewportSize({ width: 640, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   // At this width the minimum drawing and panel widths already require horizontal scroll.
-  await key("left");
+  await key();
   expect(await left.count()).toBe(1);
   expect(await count()).toBe(0);
   const normalOverflow = await overflow();
-  await key("left");
+  await key();
   expect(await left.count()).toBe(0);
   expect(await count()).toBe(0);
-  await key("right");
-  expect(await right.count()).toBe(1);
-  expect(await count()).toBe(0);
-  await key("right");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await button(editor, "전체 보기").click();
   await slide("left", true, () => library.click(), { capture: "narrow-left", normalOverflow });

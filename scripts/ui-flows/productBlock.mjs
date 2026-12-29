@@ -14,7 +14,7 @@ export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "분모가 0이 되는 나눗셈 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^divide\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const inputs = panel.getByRole("textbox", { name: "입력 연산" });
   const shape = panel.getByRole("combobox", { name: "모양" });
   const tile = id => circuit.locator(`[data-library="${id}"]`);
@@ -28,8 +28,10 @@ export async function run(page, work, log, expect, evidence) {
   await expect(tile("divide")).toContainText("나눗셈");
   await tile("divide").press("Enter");
   await part("MUL1").waitFor();
+  await part("MUL1").dblclick();
   await expect(inputs).toHaveValue("*/");
   await expect(shape).toHaveValue("rectangular");
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   const area = await canvas.boundingBox();
   const from = await tile("multiply").boundingBox();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -38,22 +40,25 @@ export async function run(page, work, log, expect, evidence) {
   await expect(canvas.locator("[data-ghost]")).toBeVisible();
   await page.mouse.up();
   await part("MUL2").waitFor();
+  await part("MUL2").dblclick();
   await expect(inputs).toHaveValue("**");
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   await page.mouse.dblclick(area.x + area.width * 0.75, area.y + area.height * 0.25);
   const search = page.getByRole("textbox", { name: "삽입할 소자 검색" });
   await search.fill("divide");
   await expect(page.getByRole("dialog", { name: "빠른 소자 삽입" }).locator("[data-quick-index]")).toHaveText(["나눗셈"]);
   await search.press("Enter");
   await part("MUL3").waitFor();
+  await part("MUL3").dblclick();
   await expect(inputs).toHaveValue("*/");
   await button(circuit, "전체 보기").click();
   await shot("placed");
   for (let i = 0; i < 3; i++) await undo.click();
   await expect(part("MUL1")).toHaveCount(0);
 
-  await part("DIV1").click();
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("*/");
-  await expect(panel.getByRole("heading", { name: "곱셈·나눗셈" })).toBeVisible();
+  await expect(panel.getByText("곱셈·나눗셈")).toBeVisible();
 
   // An invalid list is refused in Korean and stops a save.
   await submit(inputs, "+/");
@@ -63,6 +68,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(circuit.locator("[data-run-blocked]")).toHaveText("저장 안 함 · DIV1 입력 연산: 입력 오류");
   await shot("invalid");
   await inputs.press("Escape");
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("*/");
   // A connected input cannot disappear.
   await submit(inputs, "*");
@@ -70,30 +76,37 @@ export async function run(page, work, log, expect, evidence) {
   await inputs.press("Escape");
 
   // Leaving the field with a new list applies it before the action that took the focus.
+  await part("DIV1").dblclick();
   await inputs.fill("/*");
   await button(circuit, "실행").click();
   await waitForRun(circuit);
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("/*");
   await inputs.fill("//");
   await button(circuit, "저장").click();
   await expect.poll(() => stored("DIV1").inputs, { message: "저장한 입력 연산" }).toBe("//");
   // As in every value field, the first click on Undo only applies the new list.
+  await part("DIV1").dblclick();
   await inputs.fill("**");
   await undo.click();
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("**");
   await expect(inputs).not.toHaveAttribute("data-circuit-draft");
   await undo.click();
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("//");
   await inputs.fill("**/");
   await part("NUM").click();
   await expect(inputs).toHaveCount(0);
-  await part("DIV1").click();
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("**/");
   await button(circuit, "전체 보기").click();
   await shot("three-inputs");
   await undo.click();
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("//");
   await submit(inputs, "|*/");
+  await part("DIV1").dblclick();
   await expect(inputs).toHaveValue("|*/");
 
   // Changing the shape moves the terminals. Undo restores them, with every connection kept.
@@ -105,9 +118,11 @@ export async function run(page, work, log, expect, evidence) {
   await expect.poll(terminals).not.toEqual(before);
   await shot("round");
   await undo.click();
+  await part("DIV1").dblclick();
   await expect(shape).toHaveValue("rectangular");
   await expect.poll(terminals).toEqual(before);
   await button(circuit, "다시 실행").click();
+  await part("DIV1").dblclick();
   await expect(shape).toHaveValue("round");
   await button(circuit, "저장").click();
   await expect.poll(() => stored("DIV1")).toEqual({ inputs: "|*/", iconShape: "round" });

@@ -189,9 +189,22 @@ export async function composeHangul(input, expect, key = "Enter") {
   await session.detach();
 }
 
+export async function editPart(canvas, id) {
+  const part = canvas.locator(`[data-part="${id}"]`);
+  await part.click();
+  await canvas.press("Enter");
+  await canvas.page().locator("[data-edit-fields]").waitFor();
+}
+
+export async function settings(scope) {
+  await button(scope, "실행 설정").click();
+  await scope.page().getByRole("dialog", { name: "실행 설정" }).waitFor();
+}
+
 export async function placeResistor(page, work) {
-  await start(page, work, "새 회로…");
+  const canvas = await start(page, work, "새 회로…");
   await button(page, "저항 R").press("Enter");
+  await editPart(canvas, "R1");
   const resistance = page.getByRole("textbox", { name: /^저항 / });
   await resistance.waitFor();
   return resistance;

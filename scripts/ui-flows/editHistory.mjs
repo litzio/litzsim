@@ -12,6 +12,8 @@ export const files = [
 export async function run(page, work, log, expect) {
   const resistance = await placeResistor(page, work);
   await expect(resistance).toHaveValue("1k");
+  const drawing = page.getByRole("application", { name: "회로도 편집 영역" });
+  const part = drawing.locator('[data-part="R1"]');
   const name = page.locator('input[data-name="R1"]');
   let renames = 0;
   page.on("request", request => {
@@ -19,18 +21,19 @@ export async function run(page, work, log, expect) {
   });
   await composeHangul(name, expect);
   await name.press("Escape");
+  await expect(name).toBeHidden();
+  await expect(drawing).toBeFocused();
+  await part.dblclick();
   await expect(name).toHaveValue("R1");
   await submit(resistance, "470");
-  // Clicking Undo would also commit on blur. Check the drawing while the field still has focus.
-  const drawing = page.getByRole("application", { name: "회로도 편집 영역" });
+
   await expect(drawing.getByText("470 Ω", { exact: true }), "Enter로 도면에 저항값 적용").toBeVisible();
   expect(renames, "조합 중 이름 변경 요청").toBe(0);
   await button(page, "되돌리기").click();
+  await part.dblclick();
   await expect(resistance, "되돌린 저항").toHaveValue("1k");
-  const part = drawing.locator('[data-part="R1"]');
   const popup = page.getByRole("dialog", { name: "R1 값 편집" });
   const field = popup.getByRole("textbox", { name: /^저항 / });
-  await part.dblclick();
   const first = await holdOperation(page, "apply", expect);
   let restoring;
   await submit(field, "2200");
@@ -40,10 +43,23 @@ export async function run(page, work, log, expect) {
   });
   await restoring(() => submit(field, "3300"));
   await expect(popup).toBeHidden();
+  await part.dblclick();
   await expect(resistance).toHaveValue("1k");
   await expect(button(page, "다시 실행"), "Esc 전의 다시 실행 이력").toBeEnabled();
+  const redoing = await holdOperation(page, "redo", expect);
   await button(page, "다시 실행").click();
+  await redoing(async () => {
+    await part.dblclick();
+    await expect(resistance).toHaveValue("1k");
+  });
   await expect(resistance, "다시 실행한 저항").toHaveValue("470");
+  await name.fill("Load");
+  await name.press("Tab");
+  await expect(drawing.locator('[data-part="Load"]')).toBeVisible();
+  await expect(page.locator('input[data-name="Load"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(part).toHaveAttribute("data-selected", "true");
+  await expect(drawing).toBeFocused();
   const close = button(page, "circuit.litzsim 닫기");
   await expect(page.getByRole("tab", { name: /circuit\.litzsim, 저장하지 않은 변경 사항/ })).toBeVisible();
   await button(page, "저장").click();
@@ -57,17 +73,16 @@ export async function run(page, work, log, expect) {
   await tab.waitFor({ state: "detached" });
   await button(page, "최근").click();
   await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
-  await drawing.locator('[data-part="R1"]').click();
+  await part.dblclick();
   await expect(resistance, "다시 연 R1 저항").toHaveValue("470");
 
-  await part.dblclick();
   const pending = await holdOperation(page, "apply", expect);
   await submit(field, "2200");
   await pending(() => submit(field, "3300"));
   await expect(popup).toBeHidden();
+  await part.dblclick();
   await expect(resistance).toHaveValue("3.3k");
 
-  await part.dblclick();
   const applying = await holdOperation(page, "apply", expect);
   await submit(field, "2200");
   await applying(() => field.fill("4400"));
@@ -80,6 +95,7 @@ export async function run(page, work, log, expect) {
   await expect(field).toHaveValue("4400");
   await field.press("Enter");
   await expect(popup).toBeHidden();
+  await part.dblclick();
   await expect(resistance).toHaveValue("4.4k");
 
   // Closing an unsaved Host tab must invoke the editor's save callback.

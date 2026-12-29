@@ -176,4 +176,4 @@ Litzio 플러그인 화면은 코어가 산출한 배선 경로·단자 위치·
 
 라벨은 위 표의 `fontSize`와 `fontWeight`를 그대로 쓰고 `align`이 정한 자리에 놓는다. 글꼴은 코어가 폭을 잰 그 파일(`LitzSim Schematic Sans`, `plugin/vendor/litzsim-schematic-sans/font.js`)을 먼저, Litzio 본문 sans 글꼴 토큰(`--font-family-sans`)을 그다음에 쓴다. 둘 다 Pretendard이므로 글자 모양은 Litzio의 다른 화면과 같다. Litzio가 Pretendard를 나눠 읽는 조각에는 µ와 −가 없고, 서로 다른 조각에 든 글자(영문자와 `_` 등) 사이에는 간격 조정이 적용되지 않아 토큰만으로는 코어가 잰 폭과 최대 2.5단위 어긋난다. 한글처럼 이 파일에 없는 글자는 토큰의 글꼴로 그린다. 글자 간격과 글리프는 손대지 않고, 문맥 대체만 끈다(`font-variant-ligatures: no-contextual`). 확대·축소는 화면 표시 배율이며 장면 좌표와 라벨 치수를 바꾸지 않는다.
 
-신호 네트의 태그 테두리와 글자에는 신호 배선과 같은 파란색을 쓴다. `layout.labelWarnings`에 든 태그에는 경고색 토큰(`--id-color-warning`)을 우선 적용한다. 태그에 포인터를 올리면 ‘같은 이름의 라벨 없음’을 표시한다. 회로 속성 패널에서 짝 없는 라벨 글자를 누르면 해당 태그를 선택한다.
+신호 네트의 태그 테두리와 글자에는 신호 배선과 같은 파란색을 쓴다. `layout.labelWarnings`에 든 태그에는 경고색 토큰(`--id-color-warning`)을 우선 적용한다. 태그에 포인터를 올리면 ‘같은 이름의 라벨 없음’을 표시한다. 아래 상태 줄의 **짝 없는 라벨** 목록에서 라벨 글자를 누르면 태그를 선택해 화면 가운데로 옮긴다.
