@@ -973,6 +973,86 @@ fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
 }
 
 #[test]
+fn paste_relinks_nested_definitions_before_comparing_and_reuses_the_copy() {
+    let mut source = fixture("nested.litzsim");
+    for name in ["Drive", "Stage"] {
+        source["subcircuits"][name]["source"] = json!({"file":"private.litzsim","definition":name});
+    }
+    let original = document(&source);
+    let ids = source["parts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let fragment = copy(&original, &ids)
+        .unwrap()
+        .from_document(Some("a".into()));
+    assert!(!fragment.to_text().contains("private.litzsim"));
+    let paste = |id| json!([{"op":"paste","fragment":fragment,"documentId":id}]);
+    let mut blank = json!(&Document::new());
+    blank["simulation"] = source["simulation"].clone();
+    let restored = edit(&document(&blank), None, paste("a")).unwrap();
+    assert_same_waveforms(&restored, &original);
+
+    // Only the grandchild's gain differs. The unchanged parent must still fork.
+    blank["subcircuits"] = source["subcircuits"].clone();
+    blank["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"] = json!("k*3");
+    let target = document(&blank);
+    let done = apply(&target, &target.revision(), &ops(paste("b"))).unwrap();
+    assert_eq!(done.receipt.notices.len(), 3);
+    let pasted = Document::from_bytes(&done.document.to_bytes()).unwrap();
+    let stored = json!(&pasted);
+    assert_eq!(stored["parts"]["X1"]["definition"], "Drive_2");
+    assert_eq!(
+        stored["subcircuits"]["Drive_2"]["parts"]["S1"]["definition"],
+        "Stage_2"
+    );
+    assert_eq!(stored["variables"]["k_total"], 2);
+    assert_same_waveforms(&pasted, &original);
+    let again = apply(&pasted, &pasted.revision(), &ops(paste("b"))).unwrap();
+    assert!(again.receipt.notices.is_empty());
+    assert_eq!(
+        json!(&again.document)["parts"]["X2"]["definition"],
+        "Drive_2"
+    );
+    assert_eq!(json!(&again.document)["subcircuits"], stored["subcircuits"]);
+    let local = edit(&target, None, paste("a")).unwrap();
+    assert_eq!(json!(&local)["subcircuits"], json!(&target)["subcircuits"]);
+    let block = copy(&original, &["X1".into()])
+        .unwrap()
+        .from_document(Some("a".into()));
+    for name in ["Drive", "Stage"] {
+        let error = edit(
+            &original,
+            Some(name),
+            json!([{"op":"paste","fragment":block,"documentId":"a"}]),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Some("cycle"));
+    }
+}
+
+#[test]
+fn paste_between_definition_sheets_uses_only_local_variables() {
+    let original = document(&fixture("nested.litzsim"));
+    let fragment = copy(&original.scoped("Stage").unwrap(), &["G1".into()]).unwrap();
+    let pasted = edit(
+        &original,
+        Some("Drive"),
+        json!([{"op":"paste","fragment":fragment}]),
+    )
+    .unwrap();
+    let stored = json!(&pasted);
+    assert_eq!(
+        stored["subcircuits"]["Drive"]["variables"]["k"],
+        stored["subcircuits"]["Stage"]["variables"]["k"]
+    );
+    assert!(stored["variables"].get("k").is_none());
+    assert_eq!(Document::from_bytes(&pasted.to_bytes()).unwrap(), pasted);
+}
+
+#[test]
 fn imported_pfc_and_cllc_run_like_the_flat_system() {
     let mut system: Value =
         serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();

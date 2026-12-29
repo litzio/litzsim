@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod batch;
+mod dependencies;
 mod routes;
 mod subcircuit;
 pub use routes::RouteChange;
@@ -344,7 +345,19 @@ pub enum Operation {
 pub struct Fragment {
     format: FragmentFormat,
     version: u32,
-    /// Where parts that follow a PWM outside the fragment were copied.
+    #[serde(
+        default,
+        deserialize_with = "super::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    variables: BTreeMap<String, Value>,
+    #[serde(
+        default,
+        deserialize_with = "super::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    subcircuits: BTreeMap<String, super::subcircuit::Subcircuit>,
+    /// File and sheet for definition reuse and PWM references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<FragmentOrigin>,
     #[serde(deserialize_with = "super::unique_map")]
@@ -391,8 +404,8 @@ struct FragmentPart {
 impl Fragment {
     /// v4 numbers the inputs of multiply blocks. Earlier fragments can hold the
     /// separate multiply and divide blocks of a v27 circuit. v5 has the terminals
-    /// of a v29 circuit.
-    const VERSION: u32 = 5;
+    /// of a v29 circuit. v6 carries variable sources and definition bodies.
+    const VERSION: u32 = 6;
 
     /// Label the file the parts were copied from, so that pasting them in
     /// another file cannot follow an unrelated PWM of the same name.
@@ -421,11 +434,11 @@ impl Fragment {
         let supported = match self.version {
             1 => self.routes.is_empty() && self.partial_nets.is_empty() && self.origin.is_none(),
             2 => self.origin.is_none(),
-            3 | 4 => true,
+            3..=5 => true,
             Self::VERSION => return Ok(Cow::Borrowed(self)),
             _ => false,
         };
-        if !supported {
+        if !supported || !self.variables.is_empty() || !self.subcircuits.is_empty() {
             return Err(Error::invalid(
                 "fragment",
                 "unsupported circuit fragment version",
@@ -433,6 +446,9 @@ impl Fragment {
         }
         let mut fragment = self.clone();
         fragment.version = Self::VERSION;
+        if self.version == 5 {
+            return Ok(Cow::Owned(fragment));
+        }
         if self.version < 4 {
             let parts = fragment.parts.iter_mut();
             let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
@@ -510,12 +526,18 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
         format: FragmentFormat::Circuit,
         version: Fragment::VERSION,
         origin: None,
+        variables: BTreeMap::new(),
+        subcircuits: BTreeMap::new(),
         routes,
         partial_nets,
         parts,
         nets,
     };
-    if fragment.outside_clocks().next().is_some() {
+    fragment.collect_dependencies(circuit)?;
+    if !fragment.subcircuits.is_empty()
+        || !fragment.variables.is_empty()
+        || fragment.outside_clocks().next().is_some()
+    {
         fragment.origin = Some(FragmentOrigin {
             document_id: None,
             definition: circuit.scope.as_ref().map(|scope| scope.name.clone()),
@@ -832,6 +854,8 @@ pub struct Notice {
     /// One-based position in the operation batch.
     pub operation: usize,
     pub message: String,
+    #[serde(flatten)]
+    pub dependency: Option<dependencies::DependencyNotice>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1652,6 +1676,7 @@ impl EditPaths {
                 notices.push(Notice {
                     target_id: id.clone(),
                     operation: index + 1,
+                    dependency: None,
                     message: format!("initialState cleared: it had {length} values and the denominator now has order {order}"),
                 });
             }
@@ -2222,12 +2247,14 @@ impl Circuit {
             ]
         });
         self.check_pasted_clocks(fragment, clocks, document_id)?;
+        let names = self.paste_dependencies(fragment, document_id, index + 1, notices)?;
         for (old, entry) in &fragment.parts {
             if entry.part.kind.known() == Some(PartKind::Subcircuit) {
                 let name =
                     entry.part.definition.as_deref().ok_or_else(|| {
                         Error::invalid(old, "subcircuit part requires a definition")
                     })?;
+                let name = names.get(name).map_or(name, String::as_str);
                 self.require_definition(name).map_err(|mut error| {
                     error
                         .message
@@ -2249,7 +2276,13 @@ impl Circuit {
             let overflow = || Error::invalid(old, "paste position is outside the grid range");
             placement.x = i32::try_from(i64::from(placement.x) + dx).map_err(|_| overflow())?;
             placement.y = i32::try_from(i64::from(placement.y) + dy).map_err(|_| overflow())?;
-            self.parts.insert(id.clone(), entry.part.clone());
+            let mut part = entry.part.clone();
+            if let Some(name) = &mut part.definition
+                && let Some(mapped) = names.get(name)
+            {
+                name.clone_from(mapped);
+            }
+            self.parts.insert(id.clone(), part);
             self.layout.insert(id.clone(), placement);
             ids.insert(old.as_str(), id);
         }
@@ -2300,6 +2333,7 @@ impl Circuit {
             } else if partial.next_if_eq(&i).is_some() {
                 notices.push(Notice {
                     target_id: net_id.clone(),
+                    dependency: None,
                     operation: index + 1,
                     message: format!(
                         "Only part of a fixed net was copied. {net_id} uses automatic routing."
@@ -2343,8 +2377,7 @@ impl Circuit {
     ) -> Result<(), Error> {
         let origin = fragment.origin.clone().unwrap_or_default();
         // A fragment that does not say where it came from may be from any file.
-        let same_sheet = document_id.is_some()
-            && origin.document_id.as_deref() == document_id
+        let same_sheet = fragment.same_document(document_id)
             && origin.definition.as_deref() == self.scope.as_ref().map(|scope| scope.name.as_str());
         if !same_sheet {
             let missing: Vec<_> = fragment

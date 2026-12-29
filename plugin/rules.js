@@ -204,6 +204,38 @@ export function clipboardShortcut(event) {
   return null;
 }
 
+// Show changes in value first, then summarize additions in the same notification.
+export function pasteNotice(notices) {
+  const changes = [], definitions = [], added = [];
+  const short = text => text.length > 28 ? text.slice(0, 27) + "…" : text;
+  for (const { kind, targetId, copiedName, created, value, copiedValue, unit } of notices) {
+    if (kind === "pasteDefinition") {
+      definitions.push(copiedName === targetId ? short(targetId) : short(copiedName) + " → " + short(targetId));
+    }
+    if (kind !== "pasteVariable") continue;
+    const name = short(targetId);
+    const show = (v, exact = false) => {
+      if (v.kind === "transfer") return short("[" + v.numerator + "] / [" + v.denominator + "]");
+      if (!unit) return String(v.value);
+      const symbol = unit.toLowerCase() === "ohm" ? "Ω" : unit;
+      return exact ? v.value + " " + symbol : formatSI(v.value, { unit: symbol });
+    };
+    if (copiedValue) {
+      const exact = show(value) === show(copiedValue);
+      const action = created ? "추가 후 계산값 " : "이 회로의 값 ";
+      changes.push(name + " · " + action + show(value, exact) + " (복사한 곳은 " + show(copiedValue, exact) + ")");
+    } else if (created) {
+      added.push(name + " " + show(value));
+    }
+  }
+  const summary = (items, limit) => {
+    const shown = items.slice(0, limit);
+    return shown.join(", ") + (shown.length < items.length ? " 외 " + (items.length - shown.length) + "개" : "");
+  };
+  return [summary(changes, 2), definitions.length && "서브회로 가져옴 · " + summary(definitions, 2),
+    added.length && "변수 추가 · " + summary(added, changes.length || definitions.length ? 2 : 5)].filter(Boolean).join(" / ");
+}
+
 /** Resolves true once a circuit fragment has been pasted. */
 export async function pasteClipboard({ pending, systemText, localText }, applyPaste) {
   async function tryPaste(text) {

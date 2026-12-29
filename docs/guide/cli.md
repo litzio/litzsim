@@ -113,7 +113,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | --- | --- |
 | `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 블록은 `definition`과 시계 입력별 PWM `clockInputs`를 함께 적습니다. `multiply`에는 처음 입력 연산을 `inputs`로 적을 수 있습니다(생략하면 `**`, 나눗셈은 `*/`). 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
 | `move` | `id`, `grid: [x,y]` |
-| `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. 조각 밖의 PWM을 따르는 소자를 붙일 때는 선택 `documentId`와 `clocks`를 [회로 조각](#회로-조각)에 설명한 대로 적습니다. |
+| `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. 정의를 같은 파일에서 다시 쓰거나 조각 밖의 PWM을 따를 때는 선택 `documentId`와 `clocks`를 [회로 조각](#회로-조각)에 설명한 대로 적습니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |
 | `rotateGroup` | `ids` (소자 ID 배열, 하나 이상). 소자의 위치와 자세를 묶음 중심에서 시계 방향으로 90° 돌립니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
@@ -364,9 +364,14 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 ### 회로 조각
 
-클립보드에는 `format: "litzsim-fragment"`와 `version`을 가진 JSON 객체를 텍스트로 넣습니다. `parts`는 조각 안의 소자 ID를 키로 하고, 값의 `part`에는 회로 파일과 같은 소자 설정(`type`, `parameters`, 선택 `record`), `placement`에는 원래 `x`, `y`, 선택 `rotation`·`mirror`가 들어갑니다. `nets`에는 복사된 소자의 단자만 모은 배열을 네트별로 넣으며, 단자가 둘 이상 남는 네트만 보존합니다. 고정 경로 정보가 없으면 아래와 같이 v1으로 복사하고 붙인 위치에서 자동 배선합니다.
+클립보드에는 `format: "litzsim-fragment"`와 `version`을 가진 JSON 객체를 텍스트로 넣습니다. `parts`는 조각 안의 소자 ID를 키로 하고, 값의 `part`에는 회로 파일과 같은 소자 설정(`type`, `parameters`, 선택 `record`), `placement`에는 원래 `x`, `y`, 선택 `rotation`·`mirror`가 들어갑니다. `nets`에는 복사된 소자의 단자만 모은 배열을 네트별로 넣으며, 단자가 둘 이상 남는 네트만 보존합니다. 현재 복사하는 조각은 v6입니다. 아래처럼 고정 경로가 없는 v1 조각도 읽고 붙인 위치에서 자동 배선합니다.
 
-고정 네트를 복사한 v2 조각에서 `routes`의 키는 조각의 `nets` 배열에서 0부터 센 순번입니다. 모든 단자를 복사한 네트만 트리를 담습니다. 붙일 때 새 소자 ID로 단자 키를 바꾸고 소자와 같은 거리만큼 경로를 옮깁니다. 단자 일부만 복사해 두 개 이상 남은 고정 네트는 `partialNets`에 순번을 적습니다. 이 네트는 자동 배선하며 `receipt.notices`에 새 네트 ID와 이유를 표시합니다.
+v6의 선택 필드 `variables`는 선택한 소자와 블록에 지정한 식이 쓰는 변수의 원문을, `subcircuits`는 블록 정의와 그 하위 정의를 담습니다. 정의의 출처 파일 정보는 제외합니다. v1~v5 조각은 붙일 도면에 필요한 변수와 파일에 필요한 정의가 있어야 합니다.
+
+- 붙일 도면의 동명 변수를 우선하고, 없는 변수와 그 수식에 필요한 변수를 추가합니다. 수식이 달라도 계산값이 같으면 알리지 않습니다. 새 변수 또는 값 차이는 `receipt.notices`의 `kind: "pasteVariable"`에서 `targetId`, `created`, `value`와 값이 다를 때의 `copiedValue`로 확인합니다. 단위를 알면 `unit`도 있습니다.
+- 같은 `documentId`를 보내면 파일에 남아 있는 현재 정의를 씁니다. 다른 파일이거나 식별자가 없으면 배치와 하위 정의까지 비교합니다. 이름이 같고 내용이 다르면 `Load_2`처럼 이름을 바꿔 가져옵니다. 같은 사본은 다시 만드지 않습니다. 가져온 정의의 알림은 `kind: "pasteDefinition"`, 원래 이름은 `copiedName`, 붙인 이름은 `targetId`입니다. 조각 전체가 한 번에 적용되며 순환이나 쓸 수 없는 변수 등으로 거절되면 아무것도 바뀌지 않습니다.
+
+v2부터 고정 네트를 복사한 조각에서 `routes`의 키는 조각의 `nets` 배열에서 0부터 센 순번입니다. 모든 단자를 복사한 네트만 트리를 담습니다. 붙일 때 새 소자 ID로 단자 키를 바꾸고 소자와 같은 거리만큼 경로를 옮깁니다. 단자 일부만 복사해 두 개 이상 남은 고정 네트는 `partialNets`에 순번을 적습니다. 이 네트는 자동 배선하며 `receipt.notices`에 새 네트 ID와 이유를 표시합니다.
 
 ```json
 {
@@ -384,7 +389,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 붙여넣기는 `add`와 같은 번호 규칙으로 소자 ID를 만들고 조각 내부의 단자를 새 ID에 연결합니다. 네트 라벨의 `text`를 유지하므로 같은 이름으로 배선된 라벨과 해석 연결을 공유합니다. 샘플러나 PI가 따르는 PWM을 함께 복사하면 새 PWM ID를 사용합니다. PWM이 블록 안에 있으면 그 블록을 함께 복사했을 때 새 블록 ID를 사용합니다.
 
-PWM을 선택에서 뺀 조각은 v3이 되고, 복사한 자리를 `origin`(`documentId`, 정의 이름 `definition`)에 담습니다. 같은 도면에 붙이면 원래 PWM을 계속 따릅니다. 이때 `copy`와 `paste`에 같은 `documentId`를 보내야 같은 파일로 인정합니다. 다른 도면이나 다른 파일에 붙이거나 `documentId`를 모르면, 이름이 같은 PWM이 있어도 자동으로 잇지 않고 `reason: "clockPasteTarget"`으로 거절합니다. PWM도 함께 복사하거나 `"clocks":{"PWM1":"PWM2"}`처럼 이 도면에서 따를 PWM을 지정합니다.
+v3부터 선택 밖의 PWM을 따르는 조각은 복사한 자리를 `origin`(`documentId`, 정의 이름 `definition`)에 담습니다. v6에서는 변수나 정의가 있는 조각에도 이 정보를 넣습니다. 같은 도면에 붙이면 원래 PWM을 계속 따릅니다. 이때 `copy`와 `paste`에 같은 `documentId`를 보내야 같은 파일로 인정합니다. 다른 도면이나 다른 파일에 붙이거나 `documentId`를 모르면, 이름이 같은 PWM이 있어도 자동으로 잇지 않고 `reason: "clockPasteTarget"`으로 거절합니다. PWM도 함께 복사하거나 `"clocks":{"PWM1":"PWM2"}`처럼 이 도면에서 따를 PWM을 지정합니다.
 
 ## CLI로 회로 해석하기
 

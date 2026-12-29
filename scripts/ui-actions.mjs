@@ -172,6 +172,17 @@ export async function cursorAverage(wave, signal) {
   return parseSI(text.slice(0, -1));
 }
 
+export async function pageClipboard(page) {
+  // Keep a page clipboard instead of the desktop one. A denied read uses the copy kept on screen.
+  await page.evaluate(() => {
+    let text = "";
+    const define = (name, value) => Object.defineProperty(navigator.clipboard, name, { configurable: true, value });
+    define("writeText", async value => { text = value; });
+    define("readText", () => Promise.reject(new DOMException("Denied in the flow", "NotAllowedError")));
+    DataTransfer.prototype.getData = () => text;
+  });
+}
+
 export async function submit(input, value) {
   await input.fill(value);
   await input.press("Enter");
