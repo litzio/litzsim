@@ -776,6 +776,10 @@ fn subcircuit_import_detach_and_undo_keep_or_refuse_clock_contracts() {
         None,
         json!([{"op":"createSubcircuit","ids":["PA"],"name":"Clock"}]),
     );
+    for block in [None, Some("X1")] {
+        let error = shared.export_subcircuit("Hold", block, None).unwrap_err();
+        assert_eq!(error.reason, Some("exportClockRequired"));
+    }
     let import = |bundle: Value, name: &str| {
         json!({"op":"importSubcircuit","bundle":bundle,"replace":true,
                "source":{"file":"other.litzsim","definition":name}})

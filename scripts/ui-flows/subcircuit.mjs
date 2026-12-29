@@ -1,13 +1,15 @@
-import { button, checkTrace, cursorAverage, pageClipboard, start, submit, waitForRun } from "../ui-actions.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { button, checkTrace, chooseFile, cursorAverage, holdOperation, pageClipboard, shownFolder, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "서브회로 만들기와 내부 편집";
-export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 정의의 변수로 바꾸면 인덕터 전류가 바뀐 부하를 따른다";
+export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 정의의 변수로 바꾸면 인덕터 전류가 바뀐 부하를 따른다. 블록과 정의를 저장하고 첫 배치의 값과 다시 가져올 때 바뀔 하위 정의를 확인한다";
 export const files = [
   "plugin/editor.jsx", "plugin/field-edits.js", "plugin/value-fields.js", "plugin/parts.js", "plugin/subcircuit-view.jsx", "plugin/subcircuits.js", "plugin/schematic.jsx",
   "plugin/properties.jsx", "plugin/rules.js", "plugin/variable-panel.jsx", "plugin/formula.js",
 ];
 
-export async function run(page, work, log, expect) {
+export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
@@ -82,4 +84,162 @@ export async function run(page, work, log, expect) {
   await button(wave, "커서").click();
   // The 5 V output drives 2.5 A through the original 2 Ω load and 1.25 A through 4 Ω.
   await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "4 Ω 부하의 평균 전류" }).toBeCloseTo(1.25, 0);
+  await button(page, "파형 · buck.litzsim 닫기").click();
+  await button(circuit, "부품").click();
+  await button(circuit, "예제…").click();
+  await button(page, "PFC와 CLLC 충전 시스템 사본 만들기").click();
+  await button(page.getByRole("dialog"), "만들기").click();
+  await checkFiles(page, work, expect, evidence);
+}
+
+async function checkFiles(page, work, expect, evidence) {
+  const system = page.getByRole("tabpanel", { name: /^pfc-cllc-system\.litzsim/ });
+  const drawing = panel => panel.getByRole("application", { name: "회로도 편집 영역" });
+  const block = panel => drawing(panel).locator('[data-part="X1"]');
+  const tile = (panel, name) => panel.locator(`[data-library][data-definition="${name}"]`);
+  const menu = name => page.getByRole("menuitem", { name, exact: true });
+  const theme = page.getByRole("button", { name: /^색상 모드/ });
+  const read = name => JSON.parse(readFileSync(join(work, name + ".litzsim"), "utf8"));
+  const shot = name => page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
+  const save = async (target, name, stem, capture) => {
+    const box = capture?.startsWith("block-") && await target.boundingBox();
+    await target.click({ button: "right", position: box ? { x: box.width * 0.72, y: box.height / 2 } : undefined });
+    const item = menu("파일로 저장…");
+    await expect(item).toBeEnabled();
+    if (capture) await shot(capture);
+    await item.click();
+    const dialog = page.getByRole("dialog", { name: "서브회로 파일로 저장" });
+    const input = dialog.getByRole("textbox", { name: "새 파일 이름" });
+    await expect(input).toHaveValue(name);
+    await expect(shownFolder(dialog)).toHaveAttribute("title", work);
+    await submit(input, stem);
+    await expect(system.getByText(stem + ".litzsim 파일로 저장했습니다.")).toBeVisible();
+    await expect(page.getByRole("tab", { name: stem + ".litzsim", exact: true })).toHaveCount(0);
+    return read(stem);
+  };
+  await block(system).waitFor();
+  const original = read("pfc-cllc-system");
+  for (const mode of ["light", "dark"]) {
+    if (mode === "dark") await theme.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+    const file = await save(block(system), "PFC", "전력단 " + mode, "block-" + mode);
+    await shot("saved-" + mode);
+    expect(Object.keys(file.parts)).toEqual(["X1"]);
+    expect(file.simulation).toEqual(original.simulation);
+    expect(Object.keys(file.subcircuits)).toEqual(["PFC", "PfcControl"]);
+    for (const body of Object.values(file.subcircuits)) expect(body.source).toBeUndefined();
+    await save(tile(system, "PFC"), "PFC", "기본값 " + mode, "tile-" + mode);
+    await expect(button(system, "되돌리기")).toBeDisabled();
+    await expect(page.getByRole("tab", { name: "pfc-cllc-system.litzsim", exact: true })).toBeVisible();
+    expect(read("pfc-cllc-system")).toEqual(original);
+  }
+
+  await block(system).dblclick();
+  await system.getByRole("navigation", { name: "회로 경로" }).waitFor();
+  await save(block(system), "PfcControl", "제어기");
+  await button(system.getByRole("navigation", { name: "회로 경로" }), "회로").click();
+  await block(system).click();
+  await drawing(system).press("Enter");
+  const field = page.getByRole("textbox", { name: "Lphase" });
+  await field.fill("undefinedValue");
+  await field.press("Tab");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await tile(system, "PFC").click({ button: "right" });
+  await menu("파일로 저장…").click();
+  await expect(system.locator("[data-run-blocked]")).toContainText("저장 안 함");
+  await expect(field).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "서브회로 파일로 저장" })).toHaveCount(0);
+  await field.fill("500u");
+  const stem = "입력 필터";
+  const exported = await save(block(system), "PFC", stem);
+  expect(exported.parts.X1.parameters.Lphase).toBeDefined();
+  expect((await save(tile(system, "PFC"), "PFC", "기본 회로")).parts.X1.parameters).toEqual({});
+  await drawing(system).press("Control+z");
+  await expect(button(system, "되돌리기")).toBeDisabled();
+
+  const cllc = drawing(system).locator('[data-part="X2"]');
+  await cllc.click({ button: "right" });
+  await menu("링크 끊기…").click();
+  await submit(page.getByRole("textbox", { name: "새 정의 이름" }), "Bridge");
+  await tile(system, "Bridge").waitFor();
+  expect((await save(cllc, "Bridge", "브리지")).parts.X1.definition).toBe("Bridge");
+
+  const file = join(work, stem + ".litzsim");
+  await button(system, "열기…").click();
+  await chooseFile(page, file);
+  const standalone = page.getByRole("tabpanel", { name: /^입력 필터\.litzsim/ });
+  await expect(drawing(standalone).locator("[data-part]")).toHaveCount(1);
+  await button(standalone, "새 회로…").click();
+  await button(page.getByRole("dialog"), "만들기").click();
+  const target = page.getByRole("tabpanel", { name: /^circuit\.litzsim/ });
+  await button(target, "가져오기…").click();
+  await chooseFile(page, file);
+  await button(page.getByRole("dialog", { name: "서브회로 가져오기" }), "가져오기").click();
+  await tile(target, "PFC").click();
+  await block(target).waitFor();
+  await tile(target, "PFC").click();
+  await drawing(target).locator('[data-part="X2"]').waitFor();
+  await button(target, "저장").click();
+  await page.getByRole("tab", { name: "circuit.litzsim", exact: true }).waitFor();
+  const placed = read("circuit");
+  expect(placed.parts.X1.parameters).toEqual({ Lphase: 0.0005 });
+  expect(placed.parts.X2.parameters).toEqual({});
+  expect(placed.subcircuits.PFC.parts).toEqual(exported.subcircuits.PFC.parts);
+
+  const reopen = button(target, "PFC 다시 가져오기");
+  const dialog = page.getByRole("dialog", { name: "서브회로 다시 가져오기" });
+  const apply = button(dialog, "다시 가져오기");
+  const warning = dialog.getByText(/고친 내용이 사라집니다/);
+  const compare = await holdOperation(page, "prepareSubcircuitImport", expect);
+  await reopen.click();
+  await compare(async () => {
+    await expect(dialog.getByText("파일과 비교하는 중…")).toBeVisible();
+    await expect(apply).toBeDisabled();
+  });
+  await expect(apply).toBeEnabled();
+  await expect(warning).toHaveCount(0);
+  // A file that changed after the comparison needs another confirmation.
+  exported.subcircuits.PFC.variables.Lphase = "600uH";
+  writeFileSync(file, JSON.stringify(exported));
+  await apply.click();
+  await expect(warning).toBeVisible();
+  await expect(dialog.getByText(/다시 비교했습니다/)).toBeVisible();
+  await button(dialog, "파일 선택…").click();
+  await chooseFile(page, join(work, "브리지.litzsim"));
+  await expect(dialog.getByText(/파일과 비교할 수 없습니다/)).toBeVisible();
+  await expect(apply).toBeDisabled();
+  await button(dialog, "파일 선택…").click();
+  await chooseFile(page, join(work, "기본 회로.litzsim"));
+  await expect(apply).toBeEnabled();
+  await expect(warning).toHaveCount(0);
+  await button(dialog, "취소").click();
+  exported.subcircuits.PFC.variables.Lphase = placed.subcircuits.PFC.variables.Lphase;
+  writeFileSync(file, JSON.stringify(exported));
+
+  // Change only the child in the receiving circuit.
+  await block(target).dblclick();
+  const path = target.getByRole("navigation", { name: "회로 경로" });
+  await path.getByText(/\(PFC\)$/).waitFor();
+  await block(target).dblclick();
+  await path.getByText(/\(PfcControl\)$/).waitFor();
+  await button(target, "변수").click();
+  await target.locator('[data-variable-row="Kpi"]').click();
+  await submit(target.getByRole("textbox", { name: "Kpi 수식 또는 값" }), "0.02");
+  await button(path, "회로").click();
+  await button(target, "부품").click();
+  for (const mode of ["dark", "light"]) {
+    if (mode === "light") await theme.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+    await reopen.click();
+    await expect(warning).toBeVisible();
+    await expect(dialog.getByText("함께 바뀌는 서브회로: PfcControl")).toBeVisible();
+    await shot("warning-" + mode);
+    if (mode === "dark") await button(dialog, "취소").click();
+  }
+  await apply.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("tab", { name: "circuit.litzsim", exact: true })).toBeVisible();
+  await drawing(target).press("Control+z");
+  await button(target, "저장").click();
+  await expect.poll(() => read("circuit").subcircuits.PfcControl.variables.Kpi).toBe(0.02);
 }

@@ -37,6 +37,122 @@ impl Document {
         ))
     }
 
+    /// Build a standalone copy. No history or file metadata from the caller is changed.
+    pub fn export_subcircuit(
+        &self,
+        name: &str,
+        block: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Self, Error> {
+        let mut target = Document::new();
+        target.0.simulation = self.0.simulation.clone();
+        let intervals = self
+            .0
+            .interval_formulas()
+            .map(|(key, _)| format!("/simulation/{key}"));
+        let needed = self.0.references().dependencies(intervals);
+        target.0.variables = self
+            .0
+            .variables
+            .iter()
+            .filter(|(key, _)| needed.contains(*key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let operation = if let Some(id) = block {
+            let body = scope.map(|name| self.scoped(name)).transpose()?;
+            let sheet = body.as_ref().unwrap_or(self);
+            if sheet.0.require_part(id)?.definition.as_deref() != Some(name) {
+                return Err(Error::invalid(
+                    id,
+                    "Expected a block of the selected definition",
+                ));
+            }
+            let fragment = copy(sheet, &[id.to_owned()])?;
+            // A local name can shadow a file variable in the simulation settings.
+            // Keep the block expression intact and rename the file variable and its uses.
+            if scope.is_some() {
+                for key in fragment.variables.keys() {
+                    if target.0.variables.contains_key(key) {
+                        let free = (1..)
+                            .map(|i| format!("sim_{key}_{i}"))
+                            .find(|s| {
+                                !target.0.variables.contains_key(s)
+                                    && !fragment.variables.contains_key(s)
+                            })
+                            .expect("finite variable names");
+                        target.0.rename_variable(key, &free)?;
+                    }
+                }
+            }
+            super::Operation::Paste {
+                fragment,
+                grid: Some([0, 0]),
+                clocks: BTreeMap::new(),
+                document_id: None,
+            }
+        } else {
+            let mut definitions = self.subcircuit_bundle(name)?.0;
+            for body in definitions.values_mut() {
+                body.source = None;
+            }
+            target.0.subcircuits = definitions;
+            super::Operation::Add {
+                kind: "subcircuit".into(),
+                definition: Some(name.into()),
+                grid: Some([0, 0]),
+                inputs: None,
+                clock_inputs: BTreeMap::new(),
+            }
+        };
+        target.refresh_projection()?;
+        super::apply(&target, &target.revision(), &[operation])
+            .map(|result| result.document)
+            .map_err(|mut error| {
+                if matches!(error.reason, Some("clockPasteTarget" | "missingClockInput")) {
+                    error.reason = Some("exportClockRequired");
+                    error.message = format!(
+                        "{name} needs an external PWM and cannot be saved as a single block"
+                    );
+                }
+                error
+            })
+    }
+
+    /// Only definitions whose existing bodies will actually be replaced.
+    pub fn replaced_definitions(&self, bundle: &SubcircuitBundle) -> Result<Vec<String>, Error> {
+        let mut changed = Vec::new();
+        for (name, body) in &bundle.0 {
+            if let Some(existing) = self.0.subcircuits.get(name) {
+                let mut incoming = body.clone();
+                incoming.prepare_import()?;
+                if !existing.matches_import(&incoming) {
+                    changed.push(name.clone());
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// A first placement takes explicit overrides, evaluated in the source file.
+    pub fn first_block_parameters(
+        &self,
+        source: &Document,
+        name: &str,
+    ) -> Option<BTreeMap<String, serde_json::Value>> {
+        if self.0.subcircuits.contains_key(name) || source.0.parts.len() != 1 {
+            return None;
+        }
+        let (id, part) = source.0.parts.first_key_value()?;
+        if part.definition.as_deref() != Some(name) || part.parameters.is_empty() {
+            return None;
+        }
+        // The numeric projection also contains defaults. Only the original keys
+        // should continue overriding the definition after a future reimport.
+        let mut values = source.numeric().0.parts[id].parameters.clone();
+        values.retain(|key, _| part.parameters.contains_key(key));
+        Some(values)
+    }
+
     pub fn subcircuit_source(&self, name: &str) -> Result<Option<&SubcircuitSource>, Error> {
         Ok(self.0.require_definition(name)?.source.as_ref())
     }

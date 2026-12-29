@@ -330,6 +330,16 @@ PWM을 다시 고르면 되는 오류에는 그 도면에서 쓸 수 있는 값�
 
 정의 삭제와 펼치기는 파일 수준에서 실행합니다. 펼친 뒤에는 소자와 파형 채널 이름이 바뀝니다. v19 파일의 기록 시작 시각(`outputStart_s`)은 링크 끊기와 펼치기 뒤에도 유지됩니다.
 
+다음은 충전 시스템 예제에서 블록, 정의, 안쪽 블록을 각각 새 파일로 저장하는 명령입니다.
+
+```powershell
+litzsim export pfc-cllc-system.litzsim stage.litzsim --name PFC --block X1
+litzsim export pfc-cllc-system.litzsim defaults.litzsim --name PFC
+litzsim export pfc-cllc-system.litzsim control.litzsim --name PfcControl --block X1 --in PFC
+```
+
+`export`는 메인에 블록 하나를 놓고 필요한 하위 정의와 실행 설정을 복사합니다. `--block`은 그 블록의 지정값과 수식에 필요한 변수를 포함하고, 생략하면 정의 기본값을 씁니다. 안쪽 블록과 실행 설정이 서로 다른 동명 변수를 쓰면 사본에서 설정 쪽 변수 이름을 구분합니다. 정의의 출처 경로는 복사하지 않습니다. 기존 파일은 덮어쓰지 않으며 바깥 PWM이 필요해 블록 하나로 열 수 없으면 저장을 거절합니다.
+
 ```powershell
 litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
 litzsim import system.litzsim --expect REV --name PFC --replace

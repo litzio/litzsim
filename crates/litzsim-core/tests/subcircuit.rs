@@ -1232,6 +1232,45 @@ fn paste_between_definition_sheets_uses_only_local_variables() {
 }
 
 #[test]
+fn export_subcircuit_keeps_local_overrides_separate_from_file_intervals() {
+    let mut source = fixture("nested.litzsim");
+    source["variables"] = json!({"k_total":2,"unused":99,"ka":0.000005,"dt":"ka*2"});
+    source["simulation"]["timeStep_s"] = json!("dt");
+    source["simulation"]["outputStep_s"] = json!("dt*2");
+    let original = document(&source);
+    let inner = original
+        .export_subcircuit("Stage", Some("S1"), Some("Drive"))
+        .unwrap();
+    assert_eq!(Document::from_bytes(&inner.to_bytes()).unwrap(), inner);
+    let numeric = json!(inner.numeric());
+    assert_eq!(numeric["simulation"]["timeStep_s"], 0.00001);
+    assert_eq!(numeric["simulation"]["outputStep_s"], 0.00002);
+    assert_eq!(numeric["parts"]["X1"]["parameters"]["k"], 2.0);
+    assert_eq!(json!(&inner)["parts"]["X1"]["parameters"]["k"], "ka");
+    assert_eq!(json!(&inner)["subcircuits"].as_object().unwrap().len(), 1);
+
+    let outer = original
+        .export_subcircuit("Drive", Some("X1"), None)
+        .unwrap();
+    let stored = json!(&outer);
+    assert_eq!(stored["subcircuits"], json!(&original)["subcircuits"]);
+    assert_eq!(stored["simulation"], source["simulation"]);
+    assert!(stored["variables"].get("unused").is_none());
+    assert_eq!(stored["parts"]["X1"]["parameters"]["kb"], "k_total*2");
+    let blank = Document::new();
+    assert_eq!(
+        json!(blank.first_block_parameters(&outer, "Drive")),
+        json!({"kb":4.0})
+    );
+    assert!(blank.first_block_parameters(&outer, "Stage").is_none());
+    assert!(original.first_block_parameters(&outer, "Drive").is_none());
+    assert!(blank.first_block_parameters(&original, "Drive").is_none());
+    let tile = original.export_subcircuit("Drive", None, None).unwrap();
+    assert_eq!(json!(tile)["parts"]["X1"]["parameters"], json!({}));
+    assert!(json!(tile)["variables"].get("k_total").is_none());
+}
+
+#[test]
 fn imported_pfc_and_cllc_run_like_the_flat_system() {
     let mut system: Value =
         serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();

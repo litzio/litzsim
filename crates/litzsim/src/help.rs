@@ -142,6 +142,12 @@ Use --only to select top-level fields. A selected response always includes ok, r
 Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receipt",
     ),
     (
+        "export",
+        "FILE OUT.litzsim --name NAME [--block ID [--in DEFINITION]]",
+        "Save NAME and its dependencies as a new circuit with one block. Use --block for that
+instance's overrides, otherwise use the definition defaults. Requires a standalone block.",
+    ),
+    (
         "import",
         "FILE --expect REV [--from SOURCE] --name NAME [--replace]",
         "Import NAME and all its dependencies into FILE. Get REV from inspect.

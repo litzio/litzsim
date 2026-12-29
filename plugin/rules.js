@@ -888,6 +888,8 @@ function clockFailureText({ reason, targetId: id, relatedIds = [] }) {
       return `디지털 PWM과 일반 PWM은 같은 시계 입력을 함께 쓸 수 없습니다: ${id}, ${related}`;
     case "clockInUse":
       return `${id}에 샘플링을 맞춘 소자가 있어 지울 수 없습니다. 먼저 이 소자들의 샘플링 기준을 바꾸세요: ${related}`;
+    case "exportClockRequired":
+      return "바깥 PWM이 필요해 블록 하나만 파일로 저장할 수 없습니다.";
     case "clockPasteTarget":
       return `${id}의 샘플링 기준이 복사한 도면에만 있습니다. 이 도면에 대신 따를 PWM이 없으니 다음 PWM도 함께 복사하세요: ${related}`;
     case "missingClockInput":

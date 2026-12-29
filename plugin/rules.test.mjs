@@ -300,6 +300,12 @@ test("the editor prepares a relative import and reimports through the same core 
   const imported = await call("apply", { document, expectedRevision: revision, ops: [operation] });
   assert.deepEqual(Object.keys(imported.document.subcircuits), ["PFC", "PfcControl"]);
   const replacement = await call("prepareSubcircuitImport", { file, document: imported.document, name: "PFC", replace: true });
+  assert.deepEqual(replacement.replaced, []);
+  const local = structuredClone(imported.document);
+  local.subcircuits.PfcControl.variables.Kpi = 0.02;
+  const changed = await call("prepareSubcircuitImport", { file, document: local, name: "PFC", replace: true });
+  assert.deepEqual(changed.replaced, ["PfcControl"]);
+  assert.equal(changed.sourceRevision, replacement.sourceRevision);
   const replaced = await call("apply", { document: imported.document, expectedRevision: imported.layout.revision, ops: [replacement.operation] });
   assert.equal(replaced.layout.revision, imported.layout.revision);
 });

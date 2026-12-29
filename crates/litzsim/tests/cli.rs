@@ -2200,6 +2200,17 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
         true,
     );
 
+    let copy = "블록 사본.litzsim";
+    let export = ["export", file, copy, "--name", "Drive", "--block", "X1"];
+    let before = revision();
+    folder.run(&export, true);
+    assert_eq!(revision(), before);
+    assert_eq!(folder.run(&export, false)["error"]["code"], "fileExists");
+    let saved = &folder.run(&["inspect", copy, "--json"], true)["document"];
+    assert_eq!(saved["parts"]["X1"]["parameters"]["kb"], "k_total*2");
+    let normalized = folder.run(&["inspect", input, "--json"], true);
+    assert_eq!(saved["subcircuits"], normalized["document"]["subcircuits"]);
+
     source["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"] = json!("2*k");
     write(input, &source);
     let collision = import(Some(input), false, false);
