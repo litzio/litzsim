@@ -259,8 +259,8 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
   later.parts.X1.parameters = {};
   writeFileSync(file("defaults"), JSON.stringify(later));
   const saved = {};
-  const repeat = ["twice", "later", "noValues", "afterUndo", "reopened"];
-  const cases = ["resistor", "undoPlacement", "redoImport", "twoImports",
+  const repeat = ["twice", "later", "noValues", "afterUndo", "reopened", "reopenedPlaced"];
+  const cases = ["resistor", "undoPlacement", "importWhilePlaced", "redoImport", "twoImports",
     "invalidOverride", "same", "changed", "undoChange", "replacePlaced", ...repeat];
   for (const name of cases) {
     await button(previous, "새 회로…").click();
@@ -283,12 +283,14 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       await expect(block).toHaveCount(0);
     };
     await bring("PFC");
+    const reopen = name === "reopened" || name === "reopenedPlaced";
     if (name === "resistor") {
       await panel.locator('[data-library="resistor"]').click();
       await canvas.locator('[data-part="R1"]').waitFor();
-    } else if (name === "undoPlacement") {
+    } else if (name === "undoPlacement" || name === "importWhilePlaced") {
       await tile("PFC").click();
       await first.waitFor();
+      if (name === "importWhilePlaced") await bring("PFC", "larger");
       await canvas.press("Control+z");
       await expect(first).toHaveCount(0);
     } else if (name === "redoImport") {
@@ -303,10 +305,13 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       if (name === "afterUndo") {
         await panel.locator('[data-library="resistor"]').click();
         await resistor.waitFor();
+      } else if (name === "reopenedPlaced") {
+        await tile("PFC").click();
+        await first.waitFor();
       }
       await button(panel, "저장").click();
       await tab.waitFor();
-      if (name === "reopened") {
+      if (reopen) {
         await button(page, name + ".litzsim 닫기").click();
         await panel.waitFor({ state: "detached" });
         await button(previous, "열기…").click();
@@ -315,9 +320,10 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
       }
       await bring("PFC", name === "later" ? "larger" : name === "noValues" ? "defaults" : "PFC");
       await expect(tab).toBeVisible();
-      if (name === "reopened") {
+      if (reopen) {
         await expect(button(panel, "되돌리기")).toBeDisabled();
         await expect(panel.locator("footer [data-hint]")).toHaveText("이미 있는 서브회로라 파일에 지정된 값은 쓰지 않습니다.");
+        if (name === "reopenedPlaced") await remove(first);
       }
       if (name === "afterUndo") {
         await button(panel, "되돌리기").click();
@@ -362,7 +368,7 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
     const notice = panel.getByText(defaults
       ? "정의가 바뀌어 파일에 지정된 값 없이 놓았습니다."
       : "파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다.", { exact: true });
-    if (name === "noValues" || name === "reopened") {
+    if (name === "noValues" || reopen) {
       await expect(panel.locator("footer [data-hint]")).not.toContainText("지정된 값");
     } else {
       await expect(notice).toBeVisible();
@@ -386,6 +392,7 @@ async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
     resistor: specified, undoPlacement: specified, redoImport: specified, twoImports: specified, bridge: { Rcr: 0.77 },
     invalidOverride: {}, same: specified, changed: {}, undoChange: specified, replacePlaced: {},
     twice: specified, later: { Lphase: 0.0006 }, noValues: {}, afterUndo: specified, reopened: {},
+    importWhilePlaced: { Lphase: 0.0006 }, reopenedPlaced: {},
   });
   return previous;
 }
