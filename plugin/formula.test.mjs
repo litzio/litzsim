@@ -21,6 +21,9 @@ test("a refused formula names its line, column and range from the core's reply",
   assert.equal(problemText(korean, "2*pi*10k\n  + 이득 * 3"), "2줄 5번째 글자 · 수식에 쓸 수 없는 글자입니다: 이득");
   assert.match(problemText({ message: "", start: multiline.indexOf("이득") }, multiline), /^2줄 6번째/, "an emoji counts as one");
   assert.deepEqual(await refuse("w", "sqrtt(Ki)"), { message: "‘sqrtt’ 함수가 없습니다.", start: 0, end: 5 });
+  const missing = await refuse("w", "2*zz");
+  assert.equal(problemText(missing, "2*zz"), "정의되지 않은 변수: zz");
+  assert.equal("2*zz".slice(missing.start, missing.end), "zz");
   assert.deepEqual(await refuse("w", "(1 + Kp"), { message: "여는 괄호 (에 맞는 닫는 괄호 )가 없습니다.", start: 0, end: 1 });
   assert.match((await refuse("Kp", "2*Gc")).message, /^순환 참조입니다: .*Kp/);
   assert.equal("2*Gc".slice((await refuse("Kp", "2*Gc")).start), "Gc");
@@ -28,27 +31,29 @@ test("a refused formula names its line, column and range from the core's reply",
   assert.equal((await refuse("w", "1/0")).start, undefined);
 });
 
-test("variable refusal keeps the definition path and identifies the failing instance", async () => {
+test("the core keeps the definition path while the field identifies the failing instance", async () => {
   const variable = value => ({ op: "setVariable", name: "loadR", value });
   const block = (id, value) => ({ op: "setParameter", id, key: "loadR", value });
   let sheet = await call("inspect", { file: `${root}examples/buck.litzsim` });
-  const refused = async () => {
+  const refused = async path => {
     const { error } = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops: [variable(0)] });
+    assert.equal(error.path, path);
+    assert.equal(error.reason, "domain");
     return formulaProblem(error, "0", "loadR").message;
   };
   sheet = await apply(sheet, [variable(2), { op: "setParameter", id: "R1", key: "resistance_ohm", value: "loadR" }]);
-  const reason = "resistance_ohm must be positive · 원인: domain · 위치: ";
+  const reason = "resistance_ohm must be positive";
   const path = "/parts/R1/parameters/resistance_ohm";
-  assert.equal(await refused(), reason + path);
+  assert.equal(await refused(path), reason);
   sheet = await apply(sheet, [{ op: "createSubcircuit", ids: ["C1", "R1"], name: "Load" }]);
   sheet = await apply(sheet, [{ op: "add", type: "subcircuit", definition: "Load", grid: [50, 30] }]);
-  const detail = reason + "/subcircuits/Load" + path;
+  const detail = "/subcircuits/Load" + path;
   sheet = await apply(sheet, [block("X1", "loadR+1"), block("X2", "loadR")]);
-  assert.equal(await refused(), "X2/R1 · " + detail);
+  assert.equal(await refused(detail), "X2/R1 · " + reason);
   sheet = await apply(sheet, [block("X1", "loadR"), block("X2", "loadR+1")]);
-  assert.equal(await refused(), "X1/R1 · " + detail);
+  assert.equal(await refused(detail), "X1/R1 · " + reason);
   sheet = await apply(sheet, [{ op: "createSubcircuit", ids: ["X1", "X2"], name: "Outer" }]);
-  assert.equal(await refused(), "X3/X1/R1 · " + detail);
+  assert.equal(await refused(detail), "X3/X1/R1 · " + reason);
   const multiple = formulaProblem({
     targetId: "X1/R1", relatedIds: ["X2/R1", "X3/R1", "X4/R1", "X5/R1"], message: "invalid",
   }, "0", "loadR");
@@ -57,7 +62,7 @@ test("variable refusal keeps the definition path and identifies the failing inst
 
 test("an unknown reason keeps the core's text, and another formula's range is not used here", () => {
   const problem = { reason: "syntax", message: "New rule at byte 3", path: "/variables/a", expression: { reason: "futureReason", start: 2, end: 3 } };
-  assert.deepEqual(formulaProblem(problem, "1+x", "a"), { message: "New rule at byte 3 · 원인: syntax · 위치: /variables/a", start: 2, end: 3 });
+  assert.deepEqual(formulaProblem(problem, "1+x", "a"), { message: "New rule at byte 3", start: 2, end: 3 });
   assert.equal(formulaProblem({ ...problem, path: "/variables/b" }, "1+x", "a").start, undefined);
   assert.equal(formulaProblem({ ...problem, path: "/subcircuits/Stage/variables/a" }, "1+x", "a").start, 2);
 });

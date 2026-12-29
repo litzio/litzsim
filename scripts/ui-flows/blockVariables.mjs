@@ -21,7 +21,8 @@ export async function run(page, work, log, expect, evidence) {
   }
   writeFileSync(file, JSON.stringify(doc));
   const from = page.getByRole("tabpanel", { name: /^pfc-cllc-system/ });
-  const many = await checkMany(page, work, from, doc, log, expect);
+  const switching = await checkSwitch(page, work, from, doc, expect);
+  const many = await checkMany(page, work, switching, doc, log, expect);
   const circuit = await openCase(page, work, many, "blocks");
   if (!await circuit.locator("[data-left-view='variables']").count()) await button(circuit, "변수").click();
   await button(circuit, "전체 보기").click();
@@ -60,6 +61,10 @@ export async function run(page, work, log, expect, evidence) {
   await capture("open");
   await group("X2").press("Tab");
   await expect(row("X2/Coss")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(group("X3"), "Tab 한 번으로 펼친 묶음을 벗어남").toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(row("X2/Coss")).toBeFocused();
   for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
   await expect(row("X2/Lr")).toBeFocused();
   await page.keyboard.press("Enter");
@@ -67,6 +72,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(canvas.locator('[data-variable-block="X2"]')).toHaveCount(1);
   await submit(field, "zz");
   await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(row("X2/Lr").getByRole("alert")).toHaveText("정의되지 않은 변수: zz");
   await capture("refused", () => field.focus());
   await field.press("Escape");
   await expect(row("X2/Lr")).toBeFocused();
@@ -110,6 +116,19 @@ export async function run(page, work, log, expect, evidence) {
   expect(read().parts.X3.parameters).toEqual({});
   expect(read().subcircuits.CLLC.variables.Lr).toBe("10uH");
   await expect(row("X2/Lr")).toContainText("12 µ");
+  const columns = key => row(key).evaluate(node => [2, 3].map(index => {
+    const cell = node.querySelector(`[role=gridcell]:nth-child(${index})`);
+    const style = getComputedStyle(cell.querySelector("input") ?? cell);
+    return [style.color, style.fontWeight];
+  }));
+  await row("X2/Cr").click();
+  const assigned = await columns("X2/Lr");
+  const inherited = await columns("X3/Lr");
+  expect(assigned[0]).toEqual(assigned[1]);
+  expect(inherited[0]).toEqual(inherited[1]);
+  expect(assigned[0][0]).not.toBe(inherited[0][0]);
+  expect(Number(assigned[0][1])).toBeGreaterThan(Number(inherited[0][1]));
+  await row("X2/Lr").click();
   await capture("wide");
   await button(panel, "왼쪽에 보기").click();
   await field.fill("missing");
@@ -228,6 +247,92 @@ export async function run(page, work, log, expect, evidence) {
   expect(read().parts.X2.parameters.Lr).toBe("17u");
 }
 
+async function checkSwitch(page, work, from, doc, expect) {
+  const file = join(work, "switch.litzsim");
+  writeFileSync(file, JSON.stringify({ ...doc, variables: { ...doc.variables, Lr: "3u" } }));
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  const circuit = await openCase(page, work, from, "switch");
+  const panel = circuit.locator("[data-left-view='variables']");
+  await button(circuit, "변수").click();
+  await button(circuit, "전체 보기").click();
+  const canvas = circuit.getByRole("application");
+  const part = canvas.locator('[data-part="X2"]');
+  const row = id => panel.locator(`[data-variable-row="${id}/Lr"]`);
+  const input = id => panel.getByRole("textbox", { name: id + " Lr 값" });
+  const popup = page.locator('[data-edit-fields] [data-parameter="Lr"]');
+  const open = async value => {
+    await part.hover();
+    await button(canvas, "X2 속성 (Enter)").click();
+    await popup.fill(value);
+  };
+  const save = async () => {
+    await button(circuit, "저장").click();
+    await expect(page.getByRole("tab", { name: "switch.litzsim", exact: true })).toBeVisible();
+  };
+  const x2 = panel.getByRole("button", { name: /^X2 CLLC/ });
+  await x2.click();
+  await row("X2").click();
+  await input("X2").fill("13u");
+  await page.keyboard.press("Control+[");
+  await expect(panel).toHaveCount(0);
+  await part.click();
+  await canvas.press("Delete");
+  await expect(part).toHaveCount(0);
+  await save();
+  expect(read().parts.X2).toBeUndefined();
+  await canvas.press("Control+z");
+  await expect(part, "한 번에 삭제를 취소하고 초안은 되살리지 않음").toBeVisible();
+  await button(circuit, "변수").click();
+  if (!await row("X2").count()) await x2.click();
+  await expect(row("X2")).toContainText("10 µ");
+  await panel.getByRole("button", { name: /^X3 CLLC/ }).click();
+  await open("14u");
+  await row("X3").click();
+  // Never use fill or locator.press here: both would silently repair lost focus.
+  await page.keyboard.type("Lr*2");
+  await page.keyboard.press("Enter");
+  await save();
+  expect(Object.keys(read().parts).sort(), "입력한 L과 R을 도면 단축키로 처리하지 않음").toEqual(Object.keys(doc.parts).sort());
+  expect(read().parts.X2.parameters.Lr).toBe("14u");
+  expect(read().parts.X3.parameters.Lr).toBe("Lr*2");
+  await expect(input("X3")).toHaveValue("Lr*2");
+  const typeWhileClosing = async (id, text, wide) => {
+    const release = await holdOperation(page, "apply", expect);
+    if (wide) await button(panel, "넓게 보기").click();
+    await row(id).locator("[data-variable-head]").first().click();
+    const control = await input(id).elementHandle();
+    await release(async () => {
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+      await expect(input(id)).toHaveValue(text);
+    });
+    await expect(popup).toBeHidden();
+    expect(await control.evaluate(node => node === document.activeElement), "닫기 전의 입력 칸이 초점을 유지함").toBe(true);
+    await expect(input(id)).toBeFocused();
+    await expect(input(id)).toHaveValue(text);
+  };
+  await open("15u");
+  await typeWhileClosing("X2", "Lr*3", false);
+  await save();
+  expect(read().parts.X2.parameters.Lr).toBe("Lr*3");
+  await canvas.press("Control+z");
+  await expect(input("X2"), "목록 편집만 취소하고 먼저 제출한 팝업 값 유지").toHaveValue("15u");
+  await open("zz");
+  await typeWhileClosing("X3", "Lr*4", true);
+  await button(circuit, "저장").click();
+  await expect(circuit.locator("[data-run-blocked]")).toContainText("저장 안 함");
+  await expect(popup).toHaveValue("zz");
+  await expect(page.locator("[data-edit-fields]")).toContainText("정의되지 않은 변수: zz");
+  await typeWhileClosing("X2", "Lr*5", true);
+  await save();
+  expect(read().parts.X2.parameters.Lr).toBe("Lr*5");
+  expect(read().parts.X3.parameters.Lr).toBe("Lr*4");
+  expect(Object.keys(read().parts).sort()).toEqual(Object.keys(doc.parts).sort());
+  await button(panel, "왼쪽에 보기").click();
+  await button(circuit, "변수").click();
+  return circuit;
+}
+
 async function checkMany(page, work, from, { version, simulation }, log, expect) {
   const variables = Object.fromEntries(Array.from({ length: 80 }, (_, i) => ["p" + i, i]));
   variables.p78 = "2*p1";
@@ -251,6 +356,7 @@ async function checkMany(page, work, from, { version, simulation }, log, expect)
   await panel.getByRole("button", { name: /^X1 Many/ }).click();
   await expect(rows).toHaveCount(80);
   const opened = performance.now();
+  await expect(panel.locator('[data-variable-row][tabindex="0"]')).toHaveCount(1);
   await panel.getByRole("textbox", { name: "변수 찾기" }).fill("p79");
   await expect(rows).toHaveCount(24);
   log(`24 × 80, 펼치기 ${Math.round(opened - start)} ms, 찾기 ${Math.round(performance.now() - opened)} ms (Playwright 포함)`);

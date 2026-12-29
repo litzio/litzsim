@@ -5,7 +5,6 @@ import { duplicateVariableName, expressionProblem } from "./rules.js";
 // Korean text for the core's `expression.reason` codes (docs/guide/cli.md). A code that is
 // not listed keeps the core's own message, so a newer core still explains itself.
 const REASONS = {
-  undefinedVariable: text => `‘${text}’ 변수가 없습니다.`,
   unknownFunction: text => `‘${text}’ 함수가 없습니다.`,
   argumentCount: text => `함수의 인자 수가 맞지 않습니다: ${text}`,
   expectedCall: text => `‘${text}’ 뒤에 여는 괄호 (가 필요합니다.`,
@@ -52,6 +51,7 @@ export function formulaProblem(problem, source, name) {
   }
   if (!own || !expression) return instanceProblem(problem);
   const { start, end } = expression;
+  if (expression.reason === "undefinedVariable") return { message: expressionProblem(problem), start, end, showPosition: false };
   const message = Object.hasOwn(REASONS, expression.reason)
     ? REASONS[expression.reason](source.slice(start, end)) : expressionProblem(problem);
   return { message, start, end };
@@ -62,8 +62,8 @@ export function problemPosition(source, start) {
   return { line: before.length, column: [...before.at(-1)].length + 1 };
 }
 
-export function problemText({ message, start }, source) {
-  if (start === undefined) return message;
+export function problemText({ message, start, showPosition = true }, source) {
+  if (start === undefined || !showPosition) return message;
   const { line, column } = problemPosition(source, start);
   return `${line}줄 ${column}번째 글자 · ${message}`;
 }

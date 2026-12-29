@@ -235,7 +235,7 @@ function partValueSession(options, close, restore) {
   const lastField = { current: null };
   const drafts = new Map();
   const requestDismiss = partDismissals();
-  const session = { ...options, form, lastField, drafts, dismiss };
+  const session = { ...options, form, lastField, drafts, dismiss, nextInputs: { pending: new Map() } };
   return session;
 
   function dismiss(reason) {
@@ -2740,6 +2740,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function closePartEdit(session, outsideField) {
     if (activePartEdit.current !== session) return;
     activePartEdit.current = null;
+    valueDrafts.resumeInline(session.nextInputs);
     setPartEdit(null);
     setTyping(false);
     requestAnimationFrame(() => {

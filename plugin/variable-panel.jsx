@@ -358,11 +358,15 @@ function RowName({ name, variable, relation, state, selected }) {
   </span>;
 }
 
-const SourceText = ({ source, role }) => <span role={role} title={source} data-variable-head="" style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono }}>{source}</span>;
+const blockValueStyle = variable => variable?.block && (variable.assigned
+  ? { fontWeight: "var(--font-weight-semibold)" } : { color: muted.color });
+
+const SourceText = ({ source, role, variable }) => <span role={role} title={source} data-variable-head=""
+  style={{ gridColumn: 2, gridRow: 1, ...oneLine, ...mono, ...blockValueStyle(variable) }}>{source}</span>;
 
 const Result = ({ variable, wide, role }) => <span role={role} data-variable-head=""
   style={{ gridColumn: wide ? 3 : 2, gridRow: 1, textAlign: "end", ...oneLine, fontVariantNumeric: "tabular-nums",
-    ...(variable.block && (variable.assigned ? { fontWeight: "var(--font-weight-semibold)" } : { color: muted.color })) }}>{variableResult(variable)}</span>;
+    ...blockValueStyle(variable) }}>{variableResult(variable)}</span>;
 
 const WIDE_COLUMNS = "24% minmax(0, 1fr) 7.5rem 28%";
 
@@ -379,7 +383,7 @@ const VariableRow = React.memo(function VariableRow({ ui, wide, name, variable, 
       ...(added && { boxShadow: "inset var(--space-1) 0 0 var(--id-color-accent)" }) }}>
     {editor ?? <>
       <div role="gridcell" style={{ minWidth: 0 }}><RowName {...{ name, variable, relation, state }} /></div>
-      {wide && <SourceText source={String(variable.source)} role="gridcell" />}
+      {wide && <SourceText source={String(variable.source)} role="gridcell" variable={variable} />}
       <Result variable={variable} wide={wide} role="gridcell" />
       {wide && <div role="gridcell" style={block ? oneLine : { minWidth: 0 }}>{block ?? <VariableUses {...{ ui, jumpToPart, select }} paths={variable.uses} />}</div>}
     </>}
@@ -453,21 +457,24 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
   const defaultValue = !assigned ? variableResult(variable) : Number.isFinite(base) ? formatSI(base, { space: true })
     : sheet.rootDocument.subcircuits[part.definition].variables[name];
   const scope = { owner: id, fieldOwner: owner, owners: [owner], document: sheet.document, restoreVersion,
-    variableRename: sheet.variableRename, editValue: (ops, applied) => editValue(id, ops, applied) };
+    variableRename: sheet.variableRename, editValue: (ops, applied) => editValue(id, ops, applied), nextInputs: partEdit?.nextInputs };
+  const [focused, setFocused] = React.useState(false);
   const store = React.useContext(RefusedDrafts);
   const mirror = React.useSyncExternalStore(store.subscribe, () => partEdit && store.blockText(owner, name));
   const label = id + " " + name + " 값";
   const props = { compact: true, size: 1, "aria-label": label, "data-variable-field": "value",
-    placeholder: assigned ? undefined : defaultValue, style: { textAlign: wide ? "start" : "end", paddingInline: "var(--space-1)" } };
+    placeholder: assigned ? undefined : defaultValue, style: { textAlign: wide ? "start" : "end", paddingInline: "var(--space-1)",
+      ...(wide && blockValueStyle(variable)) } };
   const below = { gridColumn: "1 / -1", minWidth: 0 };
   const expanded = !wide && isFormula(variable);
-  const render = ({ input, draft, shown, change, submit, error, resultText }) => <>
+  const render = ({ input, draft, shown, change, submit, error, resultText, hasDraft }) => <>
     <div role="gridcell" style={expanded ? below : { minWidth: 0, gridColumn: 2, gridRow: 1 }}>
-      {partEdit ? <ui.Input {...props} readOnly value={mirror ?? shown} /> :
-        <ui.Input {...props} ref={input} value={draft} readOnly={disabled} aria-invalid={!!error}
+      <ui.Input {...props} ref={input} value={partEdit && !hasDraft ? mirror ?? shown : draft}
+          readOnly={disabled || (!!partEdit && !focused)} aria-invalid={!!error}
           data-circuit-draft={draft !== shown || undefined} title={resultText || undefined}
           onChange={event => change(event.target.value)}
-          onBlur={() => leave(submit)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => { setFocused(false); leave(submit); }}
           onKeyDown={event => {
             if (isComposing(event)) return;
             const modifier = event.ctrlKey || event.metaKey;
@@ -478,7 +485,7 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
               event.preventDefault();
               restoreEdit(event.shiftKey ? "redo" : "undo");
             } else fieldKeys(() => { submit(); input.current.select(); }, () => { change(null); exit(); })(event);
-          }} />}
+          }} />
     </div>
     {error && <span role="alert" style={{ ...below, ...errorStyle }}>{error}</span>}
     {reset?.error && <span role="alert" style={{ ...below, ...errorStyle }}>기본값 확인 실패 · {expressionProblem(reset.error)}</span>}
@@ -492,8 +499,7 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
     <div role="gridcell" style={{ minWidth: 0 }}><RowName name={name} variable={variable} selected /></div>
     {(wide || expanded) && <Result variable={variable} wide={wide} role="gridcell" />}
     {wide && <span role="gridcell" style={{ ...oneLine, gridColumn: 4, gridRow: 1 }}>{id}</span>}
-    {partEdit ? render({ shown: typeof field.value === "number" ? formatSI(field.value) : field.value ?? "" }) :
-      <ParameterField ui={ui} field={field} scope={scope} context={context} resolved={resolved[name]} inline={render} />}
+    <ParameterField ui={ui} field={field} scope={scope} context={context} resolved={resolved[name]} inline={render} />
   </>;
 }
 
@@ -648,12 +654,13 @@ export function VariablePanel({ ui, panels, updatePanels, sheet, history, adapte
 
   function renderBlock(group) {
     const { id } = group;
+    const stop = group.rows.find(variable => variable.row === tabbable) ?? group.rows[0];
     return <React.Fragment key={id}>
       <BlockToggle {...{ ui, group, wide, searching }} current={blockFields.selectedId === id} toggle={() => {
         if (block === id) setSelection(undefined);
         setExpanded(current => toggleGroup(current, id));
       }} />
-      {group.rows.map(variable => <VariableRow key={variable.name} {...{ ui, wide, variable }} name={variable.name} tabbable
+      {group.rows.map(variable => <VariableRow key={variable.name} {...{ ui, wide, variable }} name={variable.name} tabbable={variable === stop}
         editor={variable.row === name ? <BlockEditor {...{ ui, sheet, context, group, variable, wide, disabled, blockFields }}
           name={variable.name} leave={editing.leave} exit={() => select(variable.row, "row")} /> : undefined} />)}
     </React.Fragment>;

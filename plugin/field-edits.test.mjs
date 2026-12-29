@@ -208,6 +208,29 @@ test("a cleared value follows the core's part list", async () => {
   assert.throws(() => clearedValue(named(parameterFields(sheet.document.parts.L1), "dcr_ohm")), blank);
 });
 
+test("a block input survives closing before the next render and expires with its variable", () => {
+  const document = variables => ({
+    parts: { X2: { definition: "Stage", parameters: {} } }, subcircuits: { Stage: { variables } },
+  });
+  const info = { owners: ["X2"], block: true, inline: true, name: "Lr" };
+  for (const beforeClose of [true, false]) {
+    const store = refusedDrafts();
+    const nextInputs = { pending: new Map() };
+    const field = valueDraft({ owner: "X2", info, nextInputs }, { clear() {} }, () => {}, store);
+    if (!beforeClose) store.resumeInline(nextInputs);
+    field.change("L", undefined, assert.fail);
+    if (beforeClose) store.resumeInline(nextInputs);
+    field.sync({ owner: "X2", info }, document({ Lr: 1 }));
+    assert.equal(field.hasDraft(), true);
+    assert.equal(store.blockText("X2", "Lr"), "L");
+    store.prune(document({ Lr: 1 }), []);
+    assert.equal(store.hasInline(), true);
+    store.prune(document({}), []);
+    assert.equal(store.hasInline(), false);
+    assert.equal(field.hasDraft(), false);
+  }
+});
+
 test("a refused draft outlives its field and ends when undone, corrected or overtaken", async () => {
   const store = refusedDrafts();
   const document = { parts: { R1: { parameters: { r: 2 } }, R2: { parameters: { r: 3 } } } };

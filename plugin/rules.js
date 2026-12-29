@@ -975,6 +975,9 @@ export function settingProblem(failure) {
 export function expressionProblem(failure) {
   const problem = circuitProblem(failure) ?? clockFailureText(failure);
   if (problem) return problem;
+  if (failure.expression?.reason === "undefinedVariable") {
+    return failure.message.replace(/^Undefined variable: /, "정의되지 않은 변수: ");
+  }
   if (failure.reason === "inputOperators") {
     return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
   }
@@ -1003,8 +1006,7 @@ export function expressionProblem(failure) {
     }
     if (context !== "Exponent") return `${context}의 인자에는 s-수식(${name})을 쓸 수 없습니다.`;
   }
-  return [failure.message, failure.reason && `원인: ${failure.reason}`,
-    failure.path && `위치: ${failure.path}`,
+  return [failure.message,
     failure.chain?.length && `참조: ${failure.chain.join(" → ")}`].filter(Boolean).join(" · ");
 }
 

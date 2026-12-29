@@ -52,11 +52,11 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
   {["settings", "clock"].includes(name) && <circle cx={12} cy={12} r={name === "settings" ? 3 : 10} />}</svg>;
 
 /** `owners` are the parts the value belongs to, none for a circuit setting. `label` names it when a run stops here. */
-function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, block, inline }) {
+function useValueDraft({ shown, document, owner, owners, name, label, confirm, restoreVersion, variableRename, editValue, operations, confirmedValue = shown, block, inline, nextInputs }) {
   const fieldCommit = useFieldCommit();
   const refused = React.useContext(RefusedDrafts);
   const info = { owners, name, label, confirm, block, inline };
-  const [field] = React.useState(() => valueDraft({ owner, info, value: confirmedValue, restoreVersion }, fieldCommit,
+  const [field] = React.useState(() => valueDraft({ owner, info, value: confirmedValue, restoreVersion, nextInputs }, fieldCommit,
     (draft, feedback) => {
       setDraft(draft);
       setFeedback(feedback);
@@ -66,8 +66,8 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
   const { change, hasDraft } = field;
   const submit = () => field.submit(editValue, operations);
   React.useLayoutEffect(() => {
-    field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename }, document);
-  }, [confirmedValue, owner, restoreVersion, document, variableRename]);
+    field.sync({ owner, info, value: confirmedValue, restoreVersion, variableRename, nextInputs }, document);
+  }, [confirmedValue, owner, restoreVersion, document, variableRename, nextInputs]);
   const failure = feedback?.problem;
   const problem = failure ? (owners ? expressionProblem : settingProblem)(failure) : null;
   return {
@@ -81,7 +81,7 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRename, name, text, unit, value, placeholder, disabled,
   editValue, document, owners, read = values => values[name], confirm = ([{ values }]) => JSON.stringify(read(values)),
-  operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText, inline,
+  operations, previewOperations, format = formatSI, toParameter = Number, clearing = {}, defaultText, inline, nextInputs,
   context, resolved, simulation, guidance, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
@@ -89,7 +89,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const parse = text => simulation ? settingInput(name, text) : textExpression ? text : scalar ? scalarInput(text) : parseSI(text);
   const convert = value => typeof value === "string" ? value : toParameter(value);
   const submission = useValueDraft({ shown, document, owner: fieldOwner, owners, name, label: text, confirm,
-    restoreVersion, variableRename, editValue, confirmedValue, block: !!owners && clearing.optional, inline: !!inline,
+    restoreVersion, variableRename, editValue, confirmedValue, block: !!owners && clearing.optional, inline: !!inline, nextInputs,
     operations: (text, values, id, given) => {
       if (given !== undefined) return operations(given, values, id);
       const current = display(read(values));
@@ -122,7 +122,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     : result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
   const suffix = result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
-  if (inline) return inline({ input, draft, shown, change, submit, error, resultText });
+  if (inline) return inline({ input, draft, shown, change, submit, error, resultText, hasDraft: submission.hasDraft() });
   const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (simulation && resultText)) && <>
     {simulation && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
