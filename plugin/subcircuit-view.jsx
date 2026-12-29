@@ -108,6 +108,9 @@ export function DefinitionInUsePopover({ ui, problem, onClose }) {
 
 export function ImportSubcircuitDialog({ ui, session, onApply, onClose, onPick }) {
   const [name, setName] = React.useState(session.names[0] ?? "");
+  const replaced = session.comparison?.replaced ?? [];
+  const children = replaced.filter(item => item !== name);
+  const comparing = session.replace && !session.comparison && !session.problem;
   const [error, setError] = React.useState("");
   const [pending, setPending] = React.useState(false);
   const submitting = React.useRef(false);
@@ -115,6 +118,7 @@ export function ImportSubcircuitDialog({ ui, session, onApply, onClose, onPick }
     if (submitting.current) return;
     submitting.current = true;
     setPending(true);
+    setError("");
     try {
       const result = await task();
       if (result?.error) setError(result.error);
@@ -130,11 +134,19 @@ export function ImportSubcircuitDialog({ ui, session, onApply, onClose, onPick }
       {session.replace ? <strong>{name}</strong> : <ui.Select label="정의" value={name} disabled={pending}
         onValueChange={value => { setName(value); setError(""); }}
         options={session.names.map(value => ({ value, label: value }))} />}
+      {comparing && <div role="status" style={muted}>파일과 비교하는 중…</div>}
+      {session.problem && <div role="alert" style={{ ...muted, color: "var(--id-color-warning)" }}>
+        파일과 비교할 수 없습니다. {session.problem}</div>}
+      {session.changed && <div role="status" style={muted}>파일이나 회로가 바뀌어 다시 비교했습니다. 내용을 확인하세요.</div>}
+      {replaced.length > 0 && <div role="alert" style={{ ...grid, ...muted, color: "var(--id-color-warning)" }}>
+        <div>이 회로의 {name}와 파일의 내용이 다릅니다. 다시 가져오면 이 회로에서 고친 내용이 사라집니다.</div>
+        {children.length > 0 && <div>함께 바뀌는 서브회로: {children.join(", ")}</div>}
+      </div>}
       {error && <div role="alert" style={{ ...muted, color: "var(--id-color-warning)" }}>{error}</div>}
       <div style={{ ...row, justifyContent: "end" }}>
         {session.replace && <ui.Button disabled={pending} onClick={() => handle(onPick)}>파일 선택…</ui.Button>}
         <ui.Button variant="ghost" disabled={pending} onClick={onClose}>취소</ui.Button>
-        <ui.Button disabled={pending || !name} onClick={() => handle(() => onApply(name))}>{session.replace ? "다시 가져오기" : "가져오기"}</ui.Button>
+        <ui.Button disabled={pending || !name || (session.replace && !session.comparison)} onClick={() => handle(() => onApply(name))}>{session.replace ? "다시 가져오기" : "가져오기"}</ui.Button>
       </div>
     </div>
   </ui.Dialog>;

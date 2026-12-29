@@ -361,6 +361,21 @@ impl Circuit {
         }
     }
 
+    /// Direct references on every sheet, including definitions with no instance in main.
+    pub(super) fn block_references(&self) -> impl Iterator<Item = (Option<&str>, &str, &str)> {
+        std::iter::once((None, &self.parts))
+            .chain(
+                self.subcircuits
+                    .iter()
+                    .map(|(name, body)| (Some(name.as_str()), &body.parts)),
+            )
+            .flat_map(|(owner, parts)| {
+                parts.iter().filter_map(move |(id, part)| {
+                    Some((owner, id.as_str(), part.definition.as_deref()?))
+                })
+            })
+    }
+
     /// Check every definition body and the definitions' nesting.
     /// Drafts can leave clock references across a boundary to a later step.
     pub(super) fn validate_definitions(&self, pending_clocks: bool) -> Result<(), Error> {
@@ -813,6 +828,7 @@ impl Document {
     /// Ports, variables, uses and source of each definition.
     pub fn subcircuit_info(&self) -> BTreeMap<&str, SubcircuitInfo<'_>> {
         let instances = self.instance_info();
+        let referenced: BTreeSet<_> = self.0.block_references().map(|(_, _, name)| name).collect();
         let mut inputs = InputIndex::new(&self.0.subcircuits);
         self.0
             .subcircuits
@@ -853,6 +869,7 @@ impl Document {
                         .map(|(input, need)| (input.clone(), need.clone().into_info()))
                         .collect(),
                     variables,
+                    has_blocks: referenced.contains(name.as_str()),
                     used_by: instances
                         .iter()
                         .filter(|(_, instance)| instance.definition == name)
@@ -992,6 +1009,8 @@ pub struct SubcircuitInfo<'a> {
     pub clock_inputs: BTreeMap<String, ClockInputInfo>,
     /// Variable sources and their default values.
     pub variables: BTreeMap<&'a str, VariableInfo<'a>>,
+    /// Also true for a reference inside a definition not placed in main.
+    pub has_blocks: bool,
     /// Path IDs of the blocks that use this definition.
     pub used_by: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

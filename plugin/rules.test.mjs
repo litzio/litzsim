@@ -22,7 +22,7 @@ import {
   coreCall, exampleGroups, expressionProblem, settingProblem, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
-import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
 
 test("only yielded routes get a band and a scoped count in the status hint", () => {
@@ -291,6 +291,23 @@ test("a definition edit keeps the file revision across the editor's JSON round t
   assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1_out`), null);
 });
 
+test("imported overrides follow the original definition and variable through undo, not reused names", () => {
+  const step = body => ({ receipt: {}, next: { subcircuits: body && { PFC: body } } });
+  const original = step({ variables: { Lphase: "400u" } });
+  const first = { receipt: original.receipt, parameters: { Lphase: 0.0005 } };
+  const restored = step({ variables: { Lphase: "500u" } });
+  const canPlace = (...history) => canUseImportedValues(history, "PFC", first);
+  assert.equal(canPlace(original, restored), true);
+  const reimport = { ...restored, receipt: { replacedDefinitions: ["PFC"] } };
+  assert.equal(canPlace(original, reimport), false);
+  assert.equal(canPlace(original, { ...restored, receipt: { replacedDefinitions: ["PfcControl"] } }), true);
+  assert.equal(canPlace(restored), false);
+  assert.equal(canPlace(original, step(), restored), false);
+  assert.equal(canPlace(original, step({ variables: { Lnew: "400u" } }), restored), false);
+  assert.equal(canPlace(original, step({}), restored), false);
+  assert.equal(canPlace(original), true);
+});
+
 test("the editor prepares a relative import and reimports through the same core operation", async () => {
   const file = `${root}examples/pfc-cllc-system.litzsim`;
   const { document, revision } = await call("new");
@@ -300,6 +317,12 @@ test("the editor prepares a relative import and reimports through the same core 
   const imported = await call("apply", { document, expectedRevision: revision, ops: [operation] });
   assert.deepEqual(Object.keys(imported.document.subcircuits), ["PFC", "PfcControl"]);
   const replacement = await call("prepareSubcircuitImport", { file, document: imported.document, name: "PFC", replace: true });
+  assert.deepEqual(replacement.replaced, []);
+  const local = structuredClone(imported.document);
+  local.subcircuits.PfcControl.variables.Kpi = 0.02;
+  const changed = await call("prepareSubcircuitImport", { file, document: local, name: "PFC", replace: true });
+  assert.deepEqual(changed.replaced, ["PfcControl"]);
+  assert.equal(changed.sourceRevision, replacement.sourceRevision);
   const replaced = await call("apply", { document: imported.document, expectedRevision: imported.layout.revision, ops: [replacement.operation] });
   assert.equal(replaced.layout.revision, imported.layout.revision);
 });

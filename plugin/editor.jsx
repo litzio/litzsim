@@ -10,7 +10,7 @@ import { partHelp, tileTitle } from "./part-help.js";
 import { PartHelpPopover } from "./part-help.jsx";
 import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
-import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
@@ -591,6 +591,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [clockChoice, setClockChoice] = useState(null);
   const [clockMark, setClockMark] = useState(null);
   const [importSubcircuit, setImportSubcircuit] = useState(null);
+  const firstPlacements = useRef(new Map());
   const [definitionInUse, setDefinitionInUse] = useState(null);
   const cameras = useRef(new Map());
   const pendingCamera = useRef(null);
@@ -1023,6 +1024,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function reset(next, nextFile, nextDisk) {
     circuitSession.current += 1;
+    firstPlacements.current.clear();
     unsavedClipboardId.current = null;
     cameras.current.clear();
     pendingCamera.current = null;
@@ -1205,11 +1207,49 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (found) navigate(found.trail, found.id);
   }
 
+  function exportSubcircuit(name, blockId) {
+    const scope = blockId ? sheet.scope : undefined;
+    return withCommittedInputs(async () => {
+      const { sheet: current, storage } = latest.current;
+      const start = await pickerStart(adapter, storage.file, { name });
+      const file = await adapter.pickNewCircuit({
+        title: "서브회로 파일로 저장", defaultName: start.name || name, initialPath: start.directory,
+      });
+      if (!file) return;
+      const result = await adapter.call("exportSubcircuit", { document: current.rootDocument, file, name, blockId, in: scope });
+      const message = result.definitionOnly
+        ? `바깥 PWM이 필요해 ${fileName(file)}에 정의만 저장했습니다.${result.omittedParameters ? " 블록에 지정한 값은 빠졌습니다." : ""}`
+        : fileName(file) + " 파일로 저장했습니다.";
+      setRouteNotice(null);
+      setExtractNotice({ sheet: current, message });
+    }, "저장");
+  }
+
+  async function prepareImport(session, name) {
+    const { sheet: current, storage: { file } } = latest.current;
+    const result = await adapter.call("prepareSubcircuitImport", {
+      document: current.rootDocument, file, sourceFile: session.sourceFile, name, replace: session.replace,
+    });
+    return { ...result, revision: current.revision, file };
+  }
+
+  async function compareReplacement(session) {
+    const checking = { ...session, comparison: null, problem: null };
+    setImportSubcircuit(checking);
+    let update;
+    try {
+      update = { comparison: await prepareImport(session, session.names[0]) };
+    } catch (failure) {
+      update = { problem: failureText(failure) };
+    }
+    setImportSubcircuit(active => active === checking ? { ...checking, ...update } : active);
+  }
+
   function startImport(definition) {
     const current = latest.current.sheet;
     if (definition) {
       const source = ownEntry(current.rootDocument.subcircuits, definition)?.source;
-      if (source) setImportSubcircuit({ names: [source.definition], fileName: source.file, replace: true });
+      if (source) compareReplacement({ names: [source.definition], fileName: source.file, replace: true });
       return;
     }
     perform(async () => {
@@ -1225,7 +1265,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   async function pickReplacement() {
     try {
       const sourceFile = await adapter.pickCircuit((await pickerStart(adapter, latest.current.storage.file)).directory);
-      if (sourceFile) setImportSubcircuit(previous => previous && { ...previous, sourceFile, fileName: fileName(sourceFile) });
+      if (sourceFile) compareReplacement({ names: importSubcircuit.names, replace: true, sourceFile, fileName: fileName(sourceFile) });
     } catch (failure) {
       if (failure.name !== "AbortError") return { error: failureText(failure) };
     }
@@ -1234,12 +1274,29 @@ export function Editor({ ui, adapter, fileOpen }) {
   function confirmImport(session, name) {
     return afterPartValues(() => perform(async () => {
       try {
-        const { sheet: current, storage: { file } } = latest.current;
-        const { operation } = await adapter.call("prepareSubcircuitImport", {
-          document: current.rootDocument, file, sourceFile: session.sourceFile, name, replace: session.replace,
+        const prepared = await prepareImport(session, name);
+        const previous = session.comparison;
+        if (session.replace && (previous.sourceRevision !== prepared.sourceRevision
+          || previous.revision !== prepared.revision || previous.file !== prepared.file)) {
+          setImportSubcircuit({ ...session, comparison: prepared, changed: true });
+          return;
+        }
+        const result = await applyNow([prepared.operation], {
+          fileLevel: true, replacedDefinitions: prepared.replaced,
         });
-        const result = await applyNow([operation], { fileLevel: true });
         if (result) {
+          if (!session.replace) {
+            // An identical import has no undo entry. Keep the original import's
+            // identity even when the latest file supplies no overrides.
+            const { receipt } = result;
+            const original = receipt.beforeRevision === receipt.afterRevision
+              ? firstPlacements.current.get(name)?.receipt : receipt;
+            if (original) {
+              firstPlacements.current.set(name, { receipt: original, parameters: prepared.firstParameters });
+            } else if (prepared.firstParameters) {
+              setExtractNotice({ sheet: latest.current.sheet, message: "이미 있는 서브회로라 파일에 지정된 값은 쓰지 않습니다." });
+            }
+          }
           setImportSubcircuit(null);
           updatePanels(view => ({ collapsedGroups: view.collapsedGroups.filter(id => id !== "subcircuits") }));
         }
@@ -1369,7 +1426,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       rows: inputs.map(([key, { consumers }]) => ({ key, label: inputs.length > 1 ? key : "따르는 PWM", detail: `쓰는 소자 ${consumers.join(", ")}` })),
       send: clockInputs => tryEdit(before, withClocks(clockInputs)),
       submit: async clockInputs => {
-        const next = await applyNow(withClocks(clockInputs), { kind: "add" });
+        const next = await placeBlock({ ...add, clockInputs });
         if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
         return next;
       },
@@ -1512,7 +1569,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyNow(resolved, options);
   }
 
-  async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
+  async function applyEdit(operation, input, { kind, review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft, replacedDefinitions }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
@@ -1526,14 +1583,16 @@ export function Editor({ ui, adapter, fileOpen }) {
       const next = await restoreSheet(response.document, before, response.layout, scope);
       if (hasDraft?.()) return;
       const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
-      return acceptEdit(before, next, response.receipt, undoable, { kind, scope, onApplied, variableRename });
+      // Keep the core's comparison on the undoable edit, including changed child definitions.
+      const receipt = replacedDefinitions?.length ? { ...response.receipt, replacedDefinitions } : response.receipt;
+      return acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename });
     } finally {
       countEdit(-1);
     }
   }
 
   function acceptEdit(before, next, receipt, undoable, { kind, scope, onApplied, variableRename }) {
-    const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
+    const result = { ...next, receipt, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
     const session = activePartEdit.current;
@@ -1852,6 +1911,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (hasDraft?.()) return false;
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
         || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
+    firstPlacements.current.clear();
     if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, [], []);
     else commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
@@ -2300,6 +2360,35 @@ export function Editor({ ui, adapter, fileOpen }) {
     return gridOf(sceneFromClient(box.left + box.width / 2, box.top + box.height / 2) ?? [0, 0]);
   }
 
+  async function placeBlock(add) {
+    const { definition } = add;
+    const first = firstPlacements.current.get(definition);
+    if (!first?.parameters) return applyNow([add], { kind: "add" });
+    const { sheet: before, history } = latest.current;
+    const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
+    if (subcircuits[definition].hasBlocks) return applyNow([add], { kind: "add" });
+
+    let placed;
+    if (canUseImportedValues(history, definition, first)) {
+      // Resolve the new ID and verify that the default block alone is valid.
+      const { receipt } = await tryEdit(before, [add]);
+      const values = Object.entries(first.parameters).map(([key, value]) =>
+        ({ op: "setParameter", id: receipt.created[0], key, value }));
+      try {
+        placed = await applyNow([add, ...values], { kind: "add" });
+      } catch (failure) {
+        // A local edit can make the original overrides invalid even with the same keys.
+        if (failure.code !== "invalidCircuit" && failure.code !== "operationFailed") throw failure;
+      }
+    }
+    const result = placed ?? await applyNow([add], { kind: "add" });
+    const message = placed
+      ? "파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다."
+      : "정의가 바뀌어 파일에 지정된 값 없이 놓았습니다.";
+    setExtractNotice({ sheet: latest.current.sheet, message });
+    return result;
+  }
+
   async function place({ type, definition, inputs }, grid) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
@@ -2310,7 +2399,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const next = await perform(async () => {
       try {
-        return await applyNow([add], { kind: "add" });
+        return await placeBlock(add);
       } catch (failure) {
         if (failure.reason !== "missingClockInput") throw failure;
         await placeWithClocks(add);
@@ -3125,6 +3214,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
       onClick={event => { if (event.detail === 0) place(part, freeSpot(sheet.layout, visibleCenter())); }} />;
     const actions = part.definition ? [
+      { id: "export-definition", label: "파일로 저장…", icon: null, disabled: commandPending || switchingCircuit,
+        run: () => exportSubcircuit(part.definition) },
       { id: "remove-definition", label: "정의 삭제", icon: null, danger: true, disabled: busy,
         run: () => removeDefinition(part.definition) },
     ] : helpInfo(part.type) ? [
@@ -3194,6 +3285,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const expandReason = block ? expandBlockReason(sheet, selection) : undefined;
   const blockActions = block ? [
     { id: "enter-block", label: "내부 보기", icon: null, group: "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
+    { id: "export-block", label: "파일로 저장…", icon: null, group: "subcircuit", disabled: commandPending || switchingCircuit,
+      run: () => exportSubcircuit(selection.definition, selectedId) },
     { id: "detach-block", label: "링크 끊기…", icon: null, group: "subcircuit", disabled: busy,
       run: () => openSubcircuitName({ op: "detachSubcircuit", id: selectedId }, selectedId) },
     { id: "expand-block", label: "펼치기", icon: null, group: "subcircuit", disabled: busy || Boolean(expandReason), disabledReason: expandReason,

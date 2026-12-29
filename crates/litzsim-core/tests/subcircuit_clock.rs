@@ -770,11 +770,62 @@ fn subcircuit_clock_copies_only_keep_a_pwm_they_can_name() {
 }
 
 #[test]
+fn subcircuit_export_does_not_hide_invalid_instances_behind_a_missing_pwm() {
+    let mut file = json!(
+        shared_hold()
+            .export_subcircuit("Hold", None, None)
+            .unwrap()
+            .document
+    );
+    file["subcircuits"]["Load"] = json!({
+        "variables":{"Rx":1},
+        "parts":{"R1":{"type":"resistor","parameters":{"resistance_ohm":"Rx"}}},
+        "nets":{}, "layout":{}
+    });
+    file["subcircuits"]["Hold"]["parts"]["X1"] =
+        json!({"type":"subcircuit","definition":"Load","parameters":{"Rx":-1}});
+    let unused = document(&file);
+    let info = unused.subcircuit_info();
+    assert!(!info["Hold"].has_blocks);
+    assert!(info["Load"].has_blocks && info["Load"].used_by.is_empty());
+    let error = unused.export_subcircuit("Hold", None, None).unwrap_err();
+    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/subcircuits/Load/parts/R1/parameters/resistance_ohm")
+    );
+}
+
+#[test]
 fn subcircuit_import_detach_and_undo_keep_or_refuse_clock_contracts() {
     let shared = edit(
         &shared_hold(),
         None,
         json!([{"op":"createSubcircuit","ids":["PA"],"name":"Clock"}]),
+    );
+    for block in [None, Some("X1")] {
+        let saved = shared.export_subcircuit("Hold", block, None).unwrap();
+        assert!(saved.definition_only && !saved.omitted_parameters);
+        let reopened = Document::from_bytes(&saved.document.to_bytes()).unwrap();
+        assert_eq!(json!(&reopened)["parts"], json!({}));
+        assert_eq!(
+            json!(&reopened)["subcircuits"]["Hold"],
+            json!(&shared)["subcircuits"]["Hold"]
+        );
+        assert!(
+            Document::new()
+                .first_block_parameters(&reopened, "Hold")
+                .is_none()
+        );
+    }
+    assert!(shared.export_subcircuit("Clock", Some("X1"), None).is_err());
+    // A child with a clock input still fits when its PWM is inside the exported parent.
+    let nested = fold(&shared, &["X1", "X3"], "Complete");
+    let saved = nested.export_subcircuit("Complete", None, None).unwrap();
+    assert!(!saved.definition_only);
+    assert_eq!(
+        json!(saved.document)["parts"]["X1"]["definition"],
+        "Complete"
     );
     let import = |bundle: Value, name: &str| {
         json!({"op":"importSubcircuit","bundle":bundle,"replace":true,

@@ -808,6 +808,9 @@ export async function activate({ storage } = {}) {
       layout: payload => respond(interactive.invoke("layout", payload)),
       librarySymbols: payload => respond(interactive.invoke("librarySymbols", payload)),
       copy: payload => respond(interactive.invoke("copy", payload)),
+      exportSubcircuit: payload => respond(circuits.listOpenCircuits().circuits.some(tab => sameFile(tab.path, payload.file))
+        ? { ok: false, error: { code: "circuitOpen", message: "열려 있는 회로입니다. 다른 이름을 입력하세요." } }
+        : interactive.invoke("exportSubcircuit", payload)),
       prepareSubcircuitImport: payload => respond(interactive.invoke("prepareSubcircuitImport", payload)),
       paste: payload => respond(interactive.invoke("paste", payload)),
       sourcePreview: payload => respond(interactive.invoke("sourcePreview", payload)),

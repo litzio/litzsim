@@ -222,7 +222,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 - [아날로그 PI 폐루프 벅](examples/buck-analog-pi.litzsim)은 출력 전압 센서를 합산 블록에 직결하고, PI 출력으로 비교기를 구동해 5 V를 추종합니다. 10 ms에 5 Ω이 병렬 연결됩니다. `litzsim run examples/buck-analog-pi.litzsim buck-analog-pi.litzwave`로 실행하고 `VC_V`와 `L1_A`에서 부하 계단 응답을 확인할 수 있습니다. 예제는 인덕터 전류 0 A에서 시작합니다. [PLECS 비교 기록](docs/reviews/plecs-comparison.md)을 재현하려면 `L1`의 초기 전류를 1.85 A로 지정하세요.
 
 - [2상 인터리브드 토템폴 PFC](examples/pfc.litzsim)는 링크 전압 PI 출력과 계통 전압을 곱해 두 상의 전류 지령을 만듭니다. 40 ms에 부하를 50%에서 100%로 올립니다. `Lphase`로 두 상의 인덕턴스를, `fsw`로 두 캐리어의 주파수를 함께 바꾸고 링크 전압과 상전류를 비교해 보세요. [전류·전압 제어 검증 기록](docs/reviews/totem-pole-current-control.md)
-- [PFC 서브회로](examples/pfc-stage.litzsim)는 제어부를 안쪽 정의에 둡니다. [CLLC 서브회로](examples/cllc-stage.litzsim)는 별도 DC 전원에서 배터리를 충전합니다. [PFC–CLLC 시스템](examples/pfc-cllc-system.litzsim)은 두 정의를 가져와 DC 링크 커패시터로 연결하고 처음 2 ms를 해석합니다. 정상상태를 확인하려면 해석 종료 시각을 늘리세요. [서브회로 만들기와 가져오기](docs/guide/cli.md#서브회로-조회와-편집)
+- [PFC 서브회로](examples/pfc-stage.litzsim)는 제어부를 안쪽 정의에 둡니다. [CLLC 서브회로](examples/cllc-stage.litzsim)는 별도 DC 전원에서 배터리를 충전합니다. [PFC–CLLC 시스템](examples/pfc-cllc-system.litzsim)은 두 정의를 가져와 DC 링크 커패시터로 연결하고 처음 2 ms를 해석합니다. 정상상태를 확인하려면 해석 종료 시각을 늘리세요. [서브회로 만들기·파일로 저장·가져오기](docs/guide/cli.md#서브회로-조회와-편집)
 - PFC–CLLC 시스템 예제에서 한 단계를 비활성으로 두고 대체 전원이나 부하를 켜 나머지 단계를 해석할 수 있습니다. 지원되는 제어 블록은 입력을 출력에 직접 연결해 통과시킬 수 있습니다. [CLI에서 소자 비활성과 통과](docs/guide/cli.md#소자-비활성과-통과)
 
 [나눗셈 예제](examples/divide.litzsim)에서는 50 µs에 분모가 0이 될 때의 출력과 [실행 경고](docs/guide/runs.md)를 확인할 수 있습니다.

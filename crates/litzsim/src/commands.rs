@@ -516,6 +516,22 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, flag] if cmd == "apply" && flag == "--schema" => {
             return Ok(json!({ "ok": true, "schema": circuit::operation_schema() }));
         }
+        [cmd, file, out, flag, name, options @ ..] if cmd == "export" && flag == "--name" => {
+            let (scope, options) = scope_option(options)?;
+            let block = match options.as_slice() {
+                [] if scope.is_none() => None,
+                [flag, id] if flag == "--block" => Some(text_arg(id)?),
+                _ => return Err(usage()),
+            };
+            let opened = circuit::open(Path::new(file)).map_err(core_error)?;
+            return export_subcircuit(
+                Path::new(out),
+                &opened.document,
+                text_arg(name)?,
+                block,
+                scope,
+            );
+        }
         [cmd, file, expect, revision, options @ ..] if cmd == "import" && expect == "--expect" => {
             return import_subcircuit(Path::new(file), text_arg(revision)?, options);
         }
@@ -603,6 +619,25 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     }))
 }
 
+fn export_subcircuit(
+    out: &Path,
+    document: &Document,
+    name: &str,
+    block: Option<&str>,
+    scope: Option<&str>,
+) -> Result<Value, Value> {
+    check_extension(out, "litzsim")?;
+    let copy = document
+        .export_subcircuit(name, block, scope)
+        .map_err(core_error)?;
+    let disk_revision = circuit::save(out, &copy.document, SaveMode::New).map_err(core_error)?;
+    Ok(json!({
+        "ok": true, "diskRevision": disk_revision, "definitionOnly": copy.definition_only,
+        "omittedParameters": copy.omitted_parameters,
+        "reason": copy.definition_only.then_some("externalPwmRequired"),
+    }))
+}
+
 fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Result<Value, Value> {
     let (mut name, mut from, mut replace) = (None, None, false);
     let mut options = options.iter();
@@ -623,7 +658,8 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
         return Err(usage());
     }
     let opened = circuit::open(path).map_err(core_error)?;
-    let operation = prepare_subcircuit_import(path, &opened.document, from, name, replace)?;
+    let operation =
+        prepare_subcircuit_import(path, &opened.document, from, name, replace)?.operation;
     let result = circuit::apply(&opened.document, revision, &[operation]).map_err(core_error)?;
     let disk_revision = circuit::save(
         path,
@@ -639,13 +675,23 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
     )
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparedImport {
+    operation: Operation,
+    source_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_parameters: Option<BTreeMap<String, Value>>,
+    replaced: Vec<String>,
+}
+
 fn prepare_subcircuit_import(
     path: &Path,
     document: &Document,
     from: Option<&Path>,
     name: &str,
     replace: bool,
-) -> Result<Operation, Value> {
+) -> Result<PreparedImport, Value> {
     let target = path
         .canonicalize()
         .map_err(|error| request_error(error.to_string()))?;
@@ -697,13 +743,24 @@ fn prepare_subcircuit_import(
     let file = relative
         .to_str()
         .ok_or_else(|| request_error("Source path must be valid Unicode"))?;
-    Ok(Operation::ImportSubcircuit {
-        bundle,
-        source: SubcircuitSource {
-            file: file.replace(std::path::MAIN_SEPARATOR, "/"),
-            definition: name.into(),
+    let replaced = document.replaced_definitions(&bundle).map_err(core_error)?;
+    let first_parameters = if replace {
+        None
+    } else {
+        document.first_block_parameters(&source.document, name)
+    };
+    Ok(PreparedImport {
+        source_revision: source.disk_revision,
+        first_parameters,
+        replaced,
+        operation: Operation::ImportSubcircuit {
+            bundle,
+            source: SubcircuitSource {
+                file: file.replace(std::path::MAIN_SEPARATOR, "/"),
+                definition: name.into(),
+            },
+            replace,
         },
-        replace,
     })
 }
 
@@ -1117,6 +1174,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 | "preview"
                 | "tuningPreview"
                 | "copy"
+                | "exportSubcircuit"
                 | "paste"
                 | "labelRenameMerges"
                 | "sourcePreview"
@@ -1184,6 +1242,17 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let bundle = document.subcircuit_bundle(name).map_err(core_error)?;
             Ok(json!({"ok": true, "bundle": bundle}))
         }
+        "exportSubcircuit" => {
+            let file = required(request.file, "file")?;
+            let doc = document(required(request.document, "document")?)?;
+            export_subcircuit(
+                &file,
+                &doc,
+                required(request.name, "name")?,
+                request.block_id,
+                scope,
+            )
+        }
         "prepareSubcircuitImport" => {
             let file = required(request.file, "file")?;
             let source = request.source_file.as_deref();
@@ -1193,8 +1262,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             if source.is_none() && !replace {
                 return Err(request_error("sourceFile is required for a new import"));
             }
-            let operation = prepare_subcircuit_import(&file, &document, source, name, replace)?;
-            Ok(json!({ "ok": true, "operation": operation }))
+            let prepared = prepare_subcircuit_import(&file, &document, source, name, replace)?;
+            Ok(success(prepared))
         }
         "paste" => {
             let text = required(request.text, "text")?;

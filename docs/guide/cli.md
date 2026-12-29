@@ -269,7 +269,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 ### 서브회로 조회와 편집
 
-[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
+[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 메인에 배치되지 않은 다른 정의 안까지 포함한 블록 유무(`hasBlocks`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
 
 `inspect --json --only configuredRecordings`는 기록이 켜진 소자와 기록이 고정된 계측기를 경로별로 반환합니다. 값은 상태로 인한 제외가 없으면 `null`, 소자나 상위 블록이 비활성이면 `"disabled"`, 소자가 통과 상태면 `"bypassed"`입니다. 배선이 끝나기 전에도 조회할 수 있습니다. 이 필드는 명시적으로 요청할 때 응답에 추가됩니다.
 
@@ -329,6 +329,18 @@ PWM을 다시 고르면 되는 오류에는 그 도면에서 쓸 수 있는 값�
 | 정의 삭제 | `{"op":"removeSubcircuit","name":"Stage"}` | 파일의 최상위나 다른 정의 안에 사용처가 있을 때는 `reason: "inUse"`와 `uses` 목록을 반환합니다. 사용처가 모두 사라지면 삭제합니다. |
 
 정의 삭제와 펼치기는 파일 수준에서 실행합니다. 펼친 뒤에는 소자와 파형 채널 이름이 바뀝니다. v19 파일의 기록 시작 시각(`outputStart_s`)은 링크 끊기와 펼치기 뒤에도 유지됩니다.
+
+다음은 충전 시스템 예제에서 블록, 정의, 안쪽 블록을 각각 새 파일로 저장하는 명령입니다.
+
+```powershell
+litzsim export pfc-cllc-system.litzsim stage.litzsim --name PFC --block X1
+litzsim export pfc-cllc-system.litzsim defaults.litzsim --name PFC
+litzsim export pfc-cllc-system.litzsim control.litzsim --name PfcControl --block X1 --in PFC
+```
+
+`export`는 메인에 블록 하나를 놓고 필요한 하위 정의와 실행 설정을 복사합니다. `--block`은 그 블록의 지정값과 수식에 필요한 변수를 포함하고, 생략하면 정의 기본값을 씁니다. 안쪽 블록과 실행 설정이 서로 다른 동명 변수를 쓰면 사본에서 설정 쪽 변수 이름을 구분합니다. 정의의 출처 경로는 복사하지 않습니다. 기존 파일은 덮어쓰지 않습니다.
+
+바깥 PWM이 필요해 블록 하나로 열 수 없을 때만 메인을 비우고 정의와 하위 정의를 저장합니다. 응답의 `definitionOnly`가 `true`이고 `reason`은 `externalPwmRequired`입니다. 블록에 지정한 값이 빠졌을 때만 `omittedParameters`가 `true`입니다. 가져와 배치하면 정의 기본값을 쓰고 대상 회로에서 PWM을 정합니다.
 
 ```powershell
 litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
