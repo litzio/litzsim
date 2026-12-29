@@ -11,7 +11,6 @@ export async function run(page, work, log, expect) {
   await start(page, work, "개루프 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: "buck.litzsim", exact: true });
   await button(circuit, "부품").click();
-  await circuit.getByRole("button", { name: /^속성 패널 숨기기/ }).click();
   await button(circuit, "실행").click();
   await waitForRun(circuit);
   await button(circuit, "파형 보기").click();

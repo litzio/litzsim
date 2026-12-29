@@ -47,7 +47,7 @@ export async function run(page, work, log, expect, evidence) {
   const part = id => canvas.locator(`[data-part="${id}"]`);
   const pin = name => canvas.locator(`[data-pin="${name}"]`);
   const pins = id => canvas.locator(`[data-pin^="${id}."]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const count = panel.getByRole("textbox", { name: "입력 개수" });
   const alert = panel.getByRole("alert");
   const tile = type => circuit.locator(`[data-library="${type}"]`);
@@ -105,10 +105,13 @@ export async function run(page, work, log, expect, evidence) {
   };
   await drop("and", 13, 5);
   await part("AND1").waitFor();
+  await part("AND1").dblclick();
   await expect(count).toHaveValue("2");
-  await expect(panel.getByRole("heading", { name: "AND 게이트" })).toBeVisible();
+  await expect(panel.getByText("AND 게이트")).toBeVisible();
   await expect(pins("AND1")).toHaveCount(3);
-  await button(panel, "도움말").click();
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
+  await part("AND1").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "도움말" }).click();
   const help = page.locator('[data-part-help="and"]');
   await expect(help).toContainText("모든 입력이 0이 아니면 1");
   await shot("help");
@@ -129,6 +132,7 @@ export async function run(page, work, log, expect, evidence) {
     { message: "저장한 연결" }).toEqual([["AND1.in1", "PWM.out"], ["AND1.in2", "EN.out"], ["AND1.out", "Q1.g"]]);
 
   // Only whole numbers from 2 to 8 are accepted, and a refused value stops a save.
+  await part("AND1").dblclick();
   for (const refused of ["1", "9", "2.5"]) {
     await submit(count, refused);
     await expect(count, refused).toHaveAttribute("aria-invalid", "true");
@@ -141,6 +145,7 @@ export async function run(page, work, log, expect, evidence) {
       await shot("refused");
     }
     await count.press("Escape");
+    await part("AND1").dblclick();
     await expect(count).toHaveValue("2");
   }
 
@@ -150,12 +155,14 @@ export async function run(page, work, log, expect, evidence) {
   await expect.poll(() => stored().parts.AND1.parameters.inputCount, { message: "저장한 입력 개수" }).toBe(3);
   await expect(pins("AND1")).toHaveCount(4);
   await connect("PWM.out", "AND1.in3");
-  await part("AND1").click();
+  await part("AND1").dblclick();
   await count.fill("4");
   await undo.click();
+  await part("AND1").dblclick();
   await expect(count).toHaveValue("4");
   await expect(count).not.toHaveAttribute("data-circuit-draft");
   await undo.click();
+  await part("AND1").dblclick();
   await expect(count).toHaveValue("3");
   await expect(pins("AND1")).toHaveCount(4);
   // A connected input cannot disappear.
@@ -163,14 +170,16 @@ export async function run(page, work, log, expect, evidence) {
   await expect(alert).toContainText("AND1.in3");
   await shot("connected-input");
   await count.press("Escape");
+  await part("AND1").dblclick();
   await count.fill("8");
   await part("EN").click();
   await expect(count).toHaveCount(0);
-  await part("AND1").click();
+  await part("AND1").dblclick();
   await expect(count).toHaveValue("8");
   await expect(pins("AND1")).toHaveCount(9);
   await undo.click();
   await expect(pins("AND1")).toHaveCount(4);
+  await part("AND1").dblclick();
   await count.fill("3");
   await execute.click();
   await waitForRun(circuit);
@@ -192,10 +201,12 @@ export async function run(page, work, log, expect, evidence) {
   // OR and XOR, with more inputs than the body is tall, upright and turned.
   await drop("or", 11, 13);
   await part("OR1").waitFor();
+  await part("OR1").dblclick();
   await submit(count, "5");
   await expect(pins("OR1")).toHaveCount(6);
   await drop("xor", 18, 13);
   await part("XOR1").waitFor();
+  await part("XOR1").dblclick();
   await submit(count, "3");
   await expect(pins("XOR1")).toHaveCount(4);
   await button(circuit, "전체 보기").click();
@@ -210,10 +221,11 @@ export async function run(page, work, log, expect, evidence) {
   await shot("symbols-turned");
   for (let i = 0; i < 3; i++) await undo.click();
 
+  await part("XOR1").dblclick();
   await expect(count).toHaveValue("3");
 
   // Closing the tab while a count is being typed offers to save, and saving includes that count.
-  await part("XOR1").click();
+  await part("XOR1").dblclick();
   await count.fill("4");
   await button(page, "circuit.litzsim 닫기").click();
   await button(page.getByRole("dialog"), "저장").click();

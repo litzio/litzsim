@@ -43,7 +43,9 @@ export async function run(page, work, log, expect) {
   await portName.press("Enter");
   await expect(portEdit).toBeHidden();
   await expect(part("Vout"), "이름을 바꾼 포트").toBeVisible();
-  await expect(circuit.getByRole("combobox", { name: "단자 쪽" }), "속성의 단자 쪽").toHaveValue("bottom");
+  await part("Vout").dblclick();
+  await expect(side, "다시 연 단자 쪽").toHaveValue("bottom");
+  await portName.press("Escape");
   await part("R1").click();
   // The definition's own variables, with an error located in the definition.
   await button(circuit, "변수").click();
@@ -53,7 +55,8 @@ export async function run(page, work, log, expect) {
   await submit(value, "8/이득");
   await expect(variables.getByRole("alert"), "정의 안 수식의 오류 자리").toHaveText("1줄 3번째 글자 · 수식에 쓸 수 없는 글자입니다: 이득");
   await submit(value, "8/2");
-  await submit(circuit.getByRole("textbox", { name: /^저항 / }), "Rin");
+  await part("R1").dblclick();
+  await submit(page.getByRole("textbox", { name: /^저항 / }), "Rin");
   await variables.locator('[data-variable-row="Rin"]').click();
   await expect(button(variables, "R1 · 저항"), "정의 안의 사용처").toBeVisible();
   await expect(canvas.getByText("4 Ω", { exact: true }), "내부 도면의 저항값").toBeVisible();

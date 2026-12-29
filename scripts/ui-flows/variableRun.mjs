@@ -53,7 +53,7 @@ export async function run(page, work, log, expect) {
   await row("Gnew").click();
   await expect(panel.getByRole("img", { name: "조판된 s-수식" })).toBeVisible();
   await panel.getByRole("list", { name: "직접 사용처" }).getByRole("button", { name: /^TF1/ }).click();
-  await expect(circuit.locator('input[data-name="TF1"]'), "사용하는 블록을 도면에서 고름").toBeVisible();
+  await expect(circuit.locator('[data-part="TF1"][data-selected]'), "사용하는 블록을 도면에서 고름").toBeVisible();
 
   // A wrong value keeps blocking the run after another variable is selected.
   await submit(source("Gnew"), "Kp + 이득/s");

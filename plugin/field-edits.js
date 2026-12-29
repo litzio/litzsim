@@ -335,8 +335,8 @@ export function opensNamePopover(type) {
   return ["label", "voltageProbe", "voltmeter", "ammeter", ...PORT_TYPES].includes(type);
 }
 
-export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
-  return selectionCount === 1 && !suggestion && hasValues && type !== "label" && type !== "transferFunction";
+export function canEditPartValues(type, selectionCount, suggestion) {
+  return selectionCount === 1 && !suggestion && type && type !== "ground" && !opensNamePopover(type) && type !== "transferFunction";
 }
 
 // A second Enter submits the latest field even when it shares the first close
@@ -571,7 +571,7 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
       let submitted = requested;
       const result = await editValue((values, id, part) => {
         submitted = source.draft;
-        if (info?.confirm) source.seen = info.confirm(Array.isArray(id) ? id.map((id, index) => ({ id, values: values[index], part: part?.[index] })) : [{ id, values, part }]);
+        if (info?.confirm) source.seen = info.confirm([{ id, values, part }]);
         return submitted ? operations(submitted.text, values, id, submitted.value) : [];
       }, document => { source.applied = document; });
       if (submitted && source.draft === submitted) {
@@ -584,5 +584,6 @@ export function valueDraft(confirmed, fieldCommit, publish, store = refusedDraft
       return !result?.problem;
     }, info);
   }
-  return { change, submit, sync, hasDraft: () => sourceField.draft !== null, initial: sourceField };
+  return { change, submit, sync, hasDraft: () => sourceField.draft !== null,
+    refused: () => store.refused(sourceField), initial: sourceField };
 }

@@ -12,6 +12,20 @@ $cli = '{{pluginDirectory}}/bin/litzsim.exe'
 
 대화 중 플러그인이 업데이트되어 실행 파일을 찾지 못하면 이 SKILL.md를 다시 읽어 새 경로를 확인한다. 설치 폴더의 파일은 읽거나 실행만 한다. 예제는 작업 폴더에 복사한 뒤 사본을 고치고 결과도 작업 폴더에 저장한다.
 
+빈 작업 폴더에서 동봉된 벅 회로를 복사해 출력 전압을 1~1.2 ms 구간에서 측정한다. `run`의 출력 확장자는 소문자 `.litzwave`로 쓰고, 채널 이름은 응답의 `channels`에서 읽는다.
+
+```powershell
+Copy-Item '{{pluginDirectory}}/examples/buck.litzsim' .
+& $cli inspect buck.litzsim --json --only revision
+$run = & $cli run buck.litzsim buck.litzwave | ConvertFrom-Json
+$channel = $run.channels.name | Where-Object { $_ -eq 'VC_V' }
+& $cli measure buck.litzwave --channel $channel --from 0.001 --to 0.0012
+& $cli schematic buck.litzsim circuit.svg
+& $cli plot buck.litzwave wave.svg --panel $channel --from 0.001 --to 0.0012
+```
+
+`plot`에 파형 파일을 주면 파일 이름이, 실행 폴더를 주면 회로 이름과 실행 ID가 그림 제목에 표시되고 뒤에 시간 구간이 붙는다.
+
 저장된 `.litzsim` 파일을 CLI로 읽어 소자·단자·revision을 확인하고, 필요한 편집을 CLI 연산으로 적용한 뒤 실행하고 파형을 측정한다. 열린 편집기의 미저장 변경은 다룰 수 없다. 회로 파일을 직접 수정하지 말고 CLI 편집 연산을 사용한다.
 
 경로를 모르면 Litzio 비서 도구 `invoke_plugin_operation`으로 `local.litzsim.list-open-circuits`를 빈 입력 `{}`으로 호출한다. 결과는 최근 조작 순이다. 대상이 여러 개라 식별하기 어렵거나 목록이 비어 있으면 사용자에게 대상을 확인한다. 대상의 `dirty`가 참이면 사용자에게 저장을 요청한 뒤 진행한다.
@@ -42,7 +56,7 @@ NMOS의 바디 다이오드는 기본으로 0 V부터 도통한다. 데드타임
 
 PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency_Hz`와 `phase_deg`에 숫자 대신 회로 변수나 수식(`"fsw"`, `"360/4"`)을 적을 수 있다. `sampleClock`에는 숫자만 적는다. 샘플러의 **샘플링 시점**이 **고정 주파수**일 때만 **값을 변수로 만들기…**와 **스윕 → 바꿀 값**에서 **주파수**(Hz)와 **위상**(°)을 고를 수 있다. 편집과 스윕에서 한 값만 바꾸려면 `setParameter`의 `key`에 `soc.frequency_Hz` 또는 `soc.phase_deg`를 쓴다.
 
-샘플러의 `soc`와 PI·적분기·계단·램프의 `sampleClock`이 따르는 PWM은 서브회로 경계를 넘을 수 있다. `pwm`에는 같은 도면의 `DPWM1`, 블록 안의 `X2/DPWM1`, 정의 안에서만 쓰는 시계 입력 `@sync` 중 하나를 적는다. `createSubcircuit`은 이 값을 알아서 맞추므로 제어기만 묶거나 PWM만 묶어도 된다. 화면에서는 `@sync`가 **블록의 시계 입력 sync**로, 블록의 `clockInputs`가 블록 속성의 **따르는 PWM**으로 보이므로 사용자에게는 이 이름으로 설명한다. 블록이 따르는 PWM은 `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}`로 바꾸고, `inspect`의 `subcircuits.이름.clockInputs`와 `instances`의 `clockInputs`에서 확인한다. 거절되면 `error.reason`과 `validClockTargets`(고를 수 있는 PWM)를 읽고 고친다. 거절을 피하려고 `sampleClock`을 지우거나 고정 주파수로 바꾸면 표본 시각이 달라지므로 사용자에게 먼저 확인한다.
+샘플러의 `soc`와 PI·적분기·계단·램프의 `sampleClock`이 따르는 PWM은 서브회로 경계를 넘을 수 있다. `pwm`에는 같은 도면의 `DPWM1`, 블록 안의 `X2/DPWM1`, 정의 안에서만 쓰는 시계 입력 `@sync` 중 하나를 적는다. `createSubcircuit`은 이 값을 알아서 맞추므로 제어기만 묶거나 PWM만 묶어도 된다. 화면에서는 `@sync`가 **블록의 시계 입력 sync**로, 블록의 `clockInputs`가 블록의 톱니 또는 `Enter`로 여는 팝업의 **따르는 PWM**으로 보이므로 사용자에게는 이 이름으로 설명한다. 블록이 따르는 PWM은 `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}`로 바꾸고, `inspect`의 `subcircuits.이름.clockInputs`와 `instances`의 `clockInputs`에서 확인한다. 거절되면 `error.reason`과 `validClockTargets`(고를 수 있는 PWM)를 읽고 고친다. 거절을 피하려고 `sampleClock`을 지우거나 고정 주파수로 바꾸면 표본 시각이 달라지므로 사용자에게 먼저 확인한다.
 
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
 
@@ -54,7 +68,7 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. `runs FILE`에서 `resultError`가 있는 기록은 `rows`·`timeRange`·`channels`가 없고 그 실행의 파형을 읽을 수 없으므로 다시 실행하거나 다른 실행을 쓴다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 지우면 다시 정리 대상이 된다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
 
-실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 해석 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.
+실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 실행 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.
 
 실행 뒤에는 `run` 응답이나 `status RUN_DIR`의 `limits.blocks`에서 한계에 걸린 블록을 확인한다. `untilEnd`가 있는 블록은 끝까지 제한돼 제어가 목표를 따르지 못한 것일 수 있으므로 사용자에게 알리고, `quantity`와 `min`·`max`를 보고 제어기 한계나 운전 범위를 점검한다. 기동 때만 걸린 것은 흔하다. `limits`가 없는 기록은 걸리지 않은 것이 아니라 알 수 없는 것이다. 같은 응답의 `recording`은 기록 방식이다. 있으면 같은 시각의 두 행은 사건 직전 값과 직후 값이다. `recording.keptChannels`의 채널은 왼쪽 행에 바로 앞 계산의 값이 남아 있을 수 있으므로 그 차이를 계단으로 설명하지 않는다. `recording`이 없는 이전 실행의 제어 신호는 모두 그렇다. 화면에서는 아래 상태 줄의 **한계에 걸림**을 누르면 같은 목록이 열린다.
 
@@ -64,51 +78,4 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 이상 직류 입력의 연속 도통 벅은 `average-buck FILE OUT`으로 새 평균 사본을 만든다. `comparison`의 주기별 최대 오차와 `warnings`를 알리고 리플·정밀 과도 응답은 원본에서 확인한다.
 
-## AC 스윕
-
-사용자가 방법을 물으면 화면 이름으로 답한다. 도면에서 PI나 신호선을 우클릭 → **AC 스윕** → 교란 위치와 식 확인 → **AC 스윕 실행** → **보드선도** 탭.
-
-`ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. `PI`는 실제 블록 ID(서브회로는 예를 들어 `X1/PI`)로 바꾼다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 실행 사본에 교란을 넣으므로 주입 블록이 없어도 되고 원본은 바뀌지 않는다.
-
-위상천이 PWM은 `--pin PWM.phase3`처럼 위상 입력(`phase`, `phase3`–`phase6`)마다 잴 수 있고 그 레그만 교란된다. 두 레그를 함께 교란하려면 공통 지령을 내보내는 단자를 `--pin`에 준다. PI가 셋째 이후 위상을 둘 이상 움직여 `ambiguousCommand`로 거절되면 전력단은 PI의 출력 단자(`--pin PI.out`)에서 잰다. 루프 이득은 귀환 신호에 AC 주입 블록 INJ를 넣고 `--inject INJ --loop`로 잰다.
-
-화면 기본값은 전체 21점이다. CLI에서 `--points`를 생략하면 기본은 주파수 10배마다 10점이라 이득 여유가 달라질 수 있다. 화면과 값이 다르면 측정점 수와 주파수 범위부터 비교한다.
-
-| 화면 | CLI 옵션·결과 |
-| --- | --- |
-| 응답 종류 | `selection.selected.kind`는 루프 이득 `loopGain`, 전력단 `plant`, 보상기 `compensator`, 출력 응답 `output`, 직접 선택 `custom` |
-| 출력 · 기준 | `selection.signals`의 채널을 `--output` · `--reference`로 지정한다. 식은 `sign × output ÷ reference` |
-| 교란 위치 | `selection.site`를 확인한다. 위치를 바꿀 때만 `--inject-at PART.PIN`을 쓴다. 루프 이득은 −교란 직전(`before`) ÷ 교란 직후(`after`) |
-| 지령 고정 | 이중 루프 안쪽 PI는 `selection.heldCommand` 위치에서 바깥 지령을 기동 후 측정한 `operatingPoint.value`로 고정한다 |
-| 시작 주파수 · 끝 주파수 · 측정점 수 | `--from-hz` · `--to-hz` · `--points`(양 끝 포함, 로그 간격) |
-| 고급 설정 → 교란 피크 · 기동 대기 (ms) · 최소 정착 (ms) | `--peak` · `--warmup-s` · `--min-settle-s`. 시간은 화면 값의 1/1000을 초(s)로 입력한다. 자동 피크·자동 정착은 해당 옵션을 생략한다 |
-| 정착 주기 수 · 측정 주기 수 · 동시 실행 수 | `--settle-cycles` · `--cycles` · `--jobs` |
-| 0 dB 교차 · 위상 여유 · 이득 여유 | `summary`의 `gainCrossover_Hz` · `phaseMargin_deg` · `gainMargin_dB`. 안정 여유는 루프 이득에서만 읽는다 |
-
-한 번 잰 뒤 `selection.responses`에서 원하는 식의 `output`과 `reference`를 골라 `ac-response FILE --sweep ID --output OUT --reference REF`에 넣는다. ID는 `sweepId`이고 결과는 `sweep`에 있다. 기존 주입 블록 INJ가 있을 때만 `ac-sweep FILE --inject INJ --loop`를 쓴다. 이 방식은 루프 이득 하나만 남는다.
-
-경고는 `rows[].warnings`, 오류는 `error.code`와 `error.reason`에서 확인한다.
-
-| 화면 경고·오류 | 코드와 대처 |
-| --- | --- |
-| 기준 신호 약함 | `weakReference` 기준 기본파가 없거나 너무 작다. 기준을 확인하고 조작량이 약하면 그 위치에 직접 교란한다 |
-| 조작량 신호 약함 | `weakCommand` 주파수·위상 지령의 기본파가 없거나 잔차 대비 13 dB 미만이다. 피크를 바꿔 다시 잰다 |
-| 연속 지령 사용 · PWM이 읽은 값과 위상이 다를 수 있음 | `continuousCommand` 연속값으로 계산했다. `sampleAt`이 가리키는 단자에서 지령을 읽는 시점을 확인한다 |
-| 정착 부족 | `unsettled` 측정 앞뒤 절반의 차이가 0.2 dB 또는 2°를 넘었다. 정착 시간을 늘린다 |
-| 표본 간격이 큼 | `sparseSamples` 기록 공백이 반주기 이상이다. 해석 간격을 줄인다 |
-| 대역 초과 | `aboveRecommendedBand` 끝 주파수를 권장 상한(`selection.recommendedMax_Hz`) 이하로 낮춘다 |
-| 한계 닿음 | `clipped` 교란 경로의 신호가 한계에 닿았다. 피크를 줄인다 |
-| 응답 약함 | `weakResponse` 응답이 작거나 표본이 드물거나 앞뒤 비교가 불안정하다(1 dB 또는 5° 초과 등). 해석 간격을 줄이거나 정착·측정 주기 수를 늘린다 |
-| 자동 피크를 정할 수 없습니다. | `peakRequired` 기동 대기를 늘리거나 `--peak`을 직접 지정한다 |
-| 기준과 출력 사이에 교란이 있습니다. | `injectionBetween` **교란 직후를 기준으로**를 누르거나 `error.expected`를 `--reference`로 준다 |
-
-## 루프 보상기 조정
-
-- 센서에서 교란을 거쳐 매 PWM 주기의 고정 위치에서 한 번 읽고 상수 지령과 비교해 같은 주기의 PI와 듀티 PWM으로 이어지는 단일 경로에서, `sampledFeedback`이 있는 리플 측정은 PI 직접 입력 예상을 보정한다.
-- 목표로 구하기와 켜짐·꺼짐 가운데 표본은 보정하지 않는다.
-- `summary.incomplete`이면 빈 값은 교차가 없다는 뜻이 아니다. 측정 주기 수를 16 이상 짝수로 늘려 다시 측정한다.
-- 실측·목표 설계·계수 직접 입력 모두 0 dB에서 약 ±3.09 × 10⁻¹⁴ dB 이내인 점은 교차로 센다. 양 끝과 단일 측정점에도 적용하며, 연속으로 닿으면 첫 점만 센다. 목표를 측정할 수 없는 경우(`unmeasuredGoal`)와 계산한 루프 응답에 교차가 없는 경우(`phaseMarginStatus: "none"`)를 구분한다.
-
-1. `ac-sweep FILE --block PI --points 21`로 루프 이득을 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
-2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.
-3. 결과는 추정값이다. 최소 여유와 경고·안내, 편집 대상을 검토한다. 적용할 때는 반환된 `ops` 배열을 파일에 저장해 `apply FILE --expect REV --ops OPS.json`에 넘긴다. 응답의 `in`이 정의 이름이면 `--in NAME`을 붙인다. 같은 조건으로 다시 측정해 목표를 확인한다.
+AC 스윕으로 주파수 응답을 측정하거나 보드선도를 해석하거나 루프 보상기를 조정할 때는 [AC 스윕과 루프 보상기 조정](ac-sweep.md)을 읽는다.

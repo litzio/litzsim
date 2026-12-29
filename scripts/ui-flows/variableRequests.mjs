@@ -12,7 +12,7 @@ export async function run(page, work, log, expect) {
   const panel = circuit.locator("[data-left-view='variables']");
   const tab = page.getByRole("tab", { name: /^buck-s-variables\.litzsim/ });
   const unsaved = page.getByRole("tab", { name: "buck-s-variables.litzsim, 저장하지 않은 변경 사항", exact: true });
-  const dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog").filter({ hasNot: page.locator("[data-edit-fields]") });
   const alert = panel.getByRole("alert");
   const newName = panel.getByRole("textbox", { name: "새 변수 이름" });
   const newValue = panel.getByRole("textbox", { name: "새 변수 수식 또는 값" });
@@ -213,8 +213,8 @@ export async function run(page, work, log, expect) {
   // A part's field waits in the same place as a variable.
   for (const [choice, resistance] of [["저장 안 함", 2.5], ["저장", 47]]) await check(`속성 칸 적용 전 닫기 → ${choice}`, async () => {
     if (!await tab.count()) await reopen();
-    await canvas.locator('[data-part="R1"]').click();
-    const field = circuit.locator('[data-panel="properties"]').getByRole("textbox", { name: /^저항/ });
+    await canvas.locator('[data-part="R1"]').dblclick();
+    const field = page.locator('[data-edit-fields]').getByRole("textbox", { name: /^저항/ });
     await field.fill("47");
     const held = await holdApply();
     await field.press("Enter");
@@ -229,13 +229,13 @@ export async function run(page, work, log, expect) {
     expect(JSON.parse(readFileSync(join(work, "buck-s-variables.litzsim"), "utf8")).parts.R1.parameters.resistance_ohm).toBe(resistance);
   });
 
-  const resistance = circuit.locator('[data-panel="properties"] [data-parameter="resistance_ohm"]');
+  const resistance = page.locator('[data-edit-fields] [data-parameter="resistance_ohm"]');
   await check("거절된 속성 값이 남은 탭 닫기", async () => {
     if (!await tab.count()) await reopen();
-    await canvas.locator('[data-part="R1"]').click();
+    await canvas.locator('[data-part="R1"]').dblclick();
     await resistance.fill("47abcXYZ");
     await resistance.press("Enter");
-    await expect(circuit.locator('[data-panel="properties"]').getByRole("alert")).toBeVisible();
+    await expect(page.locator('[data-edit-fields]').getByRole("alert")).toBeVisible();
     await canvas.locator('[data-part="C1"]').click();
     await expect(resistance).toHaveCount(0);
     await expect(unsaved, "거절된 값의 미저장 표시").toBeVisible();
@@ -269,7 +269,7 @@ export async function run(page, work, log, expect) {
     if (action === "AC 스윕") await prepareAc();
     else await prepareSweep();
     sent.length = 0;
-    await canvas.locator('[data-part="R1"]').click();
+    await canvas.locator('[data-part="R1"]').dblclick();
     await resistance.fill("");
     await actions[action]();
     await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
@@ -300,8 +300,8 @@ export async function run(page, work, log, expect) {
   // The carrier decides where the sweep ends, so Kp changes the previewed points or makes them impossible.
   const acCircuit = async () => {
     if (!await tab.count()) await reopen();
-    await canvas.locator('[data-part="CAR1"]').click();
-    await submit(circuit.locator('[data-panel="properties"] [data-parameter="frequency_Hz"]'), "Kp*5000000");
+    await canvas.locator('[data-part="CAR1"]').dblclick();
+    await submit(page.locator('[data-edit-fields] [data-parameter="frequency_Hz"]'), "Kp*5000000");
     await show("변수");
     await pick("Kp");
     await submit(value("Kp"), "0.02");

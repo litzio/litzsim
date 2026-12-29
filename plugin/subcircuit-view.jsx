@@ -1,11 +1,9 @@
 import React from "react";
 import { clockTargetOptions } from "./clock-inputs.js";
-import { Icon } from "./properties.jsx";
 
 const row = { display: "flex", alignItems: "center", gap: "var(--space-1)", flexWrap: "wrap" };
 const grid = { display: "grid", gap: "var(--space-2)" };
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-sm)", overflowWrap: "anywhere" };
-export const PORT_LABELS = { port: "전기 포트", inputPort: "신호 입력 포트", outputPort: "신호 출력 포트" };
 
 export function CircuitPath({ ui, trail, onNavigate }) {
   return <nav aria-label="회로 경로" style={{ ...row, flex: "none", padding: "var(--space-1) var(--space-2)",
@@ -17,26 +15,6 @@ export function CircuitPath({ ui, trail, onNavigate }) {
         : <ui.Button variant="ghost" size="sm" onClick={() => onNavigate(trail.slice(0, index + 1))}>{id} ({definition})</ui.Button>}
     </React.Fragment>)}
   </nav>;
-}
-
-export function DefinitionSummary({ ui, name, info, onHide, onUse }) {
-  return <>
-    <div style={{ ...row, justifyContent: "space-between" }}>
-      <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{name}</h3>
-      <ui.Button variant="ghost" size="sm" onClick={onHide} aria-label="속성 패널 숨기기"><Icon name="hide" size={16} /></ui.Button>
-    </div>
-    {info && <section style={grid} aria-label="정의 요약">
-      <strong>포트 {info.ports.length}개</strong>
-      {info.ports.map(port => <div key={port.name} style={{ ...row, justifyContent: "space-between" }}>
-        <span>{port.name}</span><span style={muted}>{PORT_LABELS[port.type]}</span>
-      </div>)}
-      <strong>사용처</strong>
-      {info.usedBy.length ? <div style={row}>{info.usedBy.map(path =>
-        <ui.Button key={path} variant="ghost" size="sm" onClick={() => onUse(path)}>{path}</ui.Button>)}</div> : <span style={muted}>없음</span>}
-      <strong>출처</strong>
-      <span style={muted}>{info.source ? `${info.source.file} · ${info.source.definition}` : "이 파일"}</span>
-    </section>}
-  </>;
 }
 
 export function SubcircuitNamePopover({ ui, session, onClose, onApply }) {

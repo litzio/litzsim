@@ -15,10 +15,11 @@ export async function run(page, work, log, expect, evidence) {
     const circuit = page.getByRole("tabpanel", { name: new RegExp(`^${name}\\.litzsim(?:,|$)`) });
     const part = id => circuit.locator(`[data-part="${id}"]`);
     async function shows(id, text, capture) {
-      await part(id).click();
-      await expect(circuit.getByText(text, { exact: true }), `${name} ${id}`).toBeVisible();
-      await expect(circuit.getByText(text === FEEDBACK ? CHECK_WIRING : FEEDBACK, { exact: true })).toHaveCount(0);
+      await part(id).dblclick();
+      await expect(page.getByText(text, { exact: true }), `${name} ${id}`).toBeVisible();
+      await expect(page.getByText(text === FEEDBACK ? CHECK_WIRING : FEEDBACK, { exact: true })).toHaveCount(0);
       await page.screenshot({ path: join(evidence, capture + ".png") });
+      await page.keyboard.press("Escape");
     }
     return { circuit, part, shows };
   }
@@ -37,11 +38,13 @@ export async function run(page, work, log, expect, evidence) {
   await oscillator.shows("Velocity", FEEDBACK, "oscillator-restored");
 
   // A bypassed integrator is not in the run. The other one still holds the loop.
-  await oscillator.part("Velocity").click();
-  await oscillator.circuit.getByRole("combobox", { name: "상태", exact: true }).selectOption("bypassed");
-  await expect(oscillator.circuit.getByText(FEEDBACK, { exact: true })).toHaveCount(0);
-  await expect(oscillator.circuit.getByText(CHECK_WIRING, { exact: true })).toHaveCount(0);
+  await oscillator.part("Velocity").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^통과/ }).click();
+  await oscillator.part("Velocity").dblclick();
+  await expect(page.getByText(FEEDBACK, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(CHECK_WIRING, { exact: true })).toHaveCount(0);
   await page.screenshot({ path: join(evidence, "oscillator-bypassed.png") });
+  await page.keyboard.press("Escape");
   await oscillator.shows("Position", FEEDBACK, "oscillator-other");
 
   await button(oscillator.circuit, "예제…").click();
@@ -59,8 +62,8 @@ export async function run(page, work, log, expect, evidence) {
   await button(pll.circuit, "되돌리기").click();
   await expect(pll.part("U")).toHaveCount(1);
   await pll.shows("V1", FEEDBACK, "pll-restored");
-  await pll.part("U").click();
-  await pll.circuit.getByRole("combobox", { name: "상태", exact: true }).selectOption("disabled");
+  await pll.part("U").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^비활성/ }).click();
   await pll.shows("V1", "U 블록이 ERR.in1 단자에 신호를 보내지 않습니다. U 블록의 상태를 활성으로 바꾸세요.", "pll-disabled-sensor");
 
   const loop = {

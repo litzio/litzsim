@@ -255,7 +255,7 @@ v36에서는 해석 설정의 `integrationMethod`를 없앴습니다. 모든 회
 | `dutyPwm` | `PWM` | — | `duty` | `out` | 양의 `frequency_Hz`를 지정합니다. 주기 시작에 듀티를 반영하며 0/1을 출력합니다. |
 | `phaseShiftPwm` | `PSPWM` | — | `frequency` (Hz), `phase` (°), `legs`가 3 이상이면 `phase3`부터 `phase6`까지 (°) | `gateA`, `gateB`, `gateC`, `gateD`, `legs`가 3 이상이면 `gateE`부터 `gateL`까지 | 레그 2~6개의 50% 상보 PWM입니다. 선택 파라미터 `legs`(2~6의 정수, 생략하면 2)가 레그 수입니다. 값이 2이면 저장할 때 생략합니다. k번째 레그는 `phase<k>`와 게이트 한 쌍을 쓰며, 예를 들어 셋째 레그는 `phase3`과 `gateE`·`gateF`입니다. `minFrequency_Hz`(기본 50 kHz), `maxFrequency_Hz`(기본 200 kHz), `deadTime_s`(기본 0, 0 이상이며 최고 주파수의 반주기 미만)를 지정합니다. 동작은 [가변 주파수·위상천이 PWM](control.md#가변-주파수위상천이-pwm)을 참고합니다. |
 | `digitalPwm` | `DPWM` | — | `duty` | `gateA`, `gateB` | 대칭 PWM 한 레그입니다. `frequency_Hz`(기본 100 kHz), `socEvent`(`zero`/`prd`), `isrDelay_s`(0 이상 주기 미만), `shadowLoad`(`zero`/`prd`/`both`), `deadTime_s`(0 이상 반주기 미만), `initialDuty`(0–1)를 지정합니다. [디지털 PWM](digital-pwm.md#디지털-pwm)을 참고합니다. |
-| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase_deg`는 [0°, 360°) 범위의 도 단위이며 양수이면 파형이 앞당겨집니다. 파일에는 위상이 0°일 때도 `phase_deg`를 반드시 적습니다. 새 반송파의 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
+| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase_deg`는 [0°, 360°) 범위의 도 단위이며 양수이면 파형이 앞당겨집니다. 파일에는 위상이 0°일 때도 `phase_deg`를 반드시 적습니다. 새 반송파의 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 속성 팝업에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
 | `comparator` | `CMP` | — | `plus`, `minus` | `out` | 일반 비교에서 `plus > minus`이면 1을 출력합니다. 사건 경계의 출력은 오른쪽 구간에서 정합니다. 도면에서 두 입력을 +와 −로 표시합니다. |
 | `not` | `NOT` | — | `in` | `out` | 입력이 정확히 0(−0 포함)이면 1, 그 밖의 값이면 0을 출력합니다. 파라미터는 비어 있습니다. [NOT 게이트](control.md#not-게이트)를 참고합니다. |
 | `and`, `or`, `xor` | `AND`, `OR`, `XOR` | — | `in1`…`inN` | `out` | `inputCount`는 2–8의 정수(기본 2)입니다. 0이 아닌 입력을 참으로 보고 논리값 0 또는 1을 출력합니다. `xor`는 참인 입력이 홀수 개이면 1입니다. [AND OR XOR 게이트](control.md#and-or-xor-게이트)를 참고합니다. |
@@ -317,7 +317,7 @@ s-수식은 사칙연산과 음수를 포함한 정수 지수를 지원합니다
 
 ## 샘플러와 갱신 시계
 
-회로 속성에서 해석 간격, 종료 시각, 선택 저장 간격을 지정합니다. 시계가 없는 제어 블록은 시각 0과 각 수락 스텝에서 계산합니다. 샘플러의 `parameters.soc`는 다음 중 하나입니다.
+**실행** 왼쪽의 **실행 설정**에서 해석 간격, 종료 시각, 기록 시작, 저장 간격을 지정합니다. 시계가 없는 제어 블록은 시각 0과 각 수락 스텝에서 계산합니다. 샘플러의 `parameters.soc`는 다음 중 하나입니다.
 
 ```json
 {"mode":"fixed","frequency_Hz":100000,"phase_deg":0}

@@ -44,19 +44,22 @@ export async function run(page, work, log, expect) {
   await expect(panel.locator("[data-variable-added]"), "방금 추가한 행 표시").toHaveCount(1);
 
   // The part that uses a variable follows its value and its name.
+  const part = page.getByRole("application", { name: "회로도 편집 영역" }).locator('[data-part="R1"]');
+  await part.dblclick();
   await submit(resistance, "2*Load");
-  await page.getByText("계산 결과 240 Ω", { exact: true }).waitFor();
+  await part.dblclick();
+  await expect(resistance).toHaveAttribute("title", "계산 결과 240 Ω");
   await row("Load").click();
   await expect(source("Load"), "행을 고르면 값 칸").toBeFocused();
   expect(await selection(source("Load")), "값 전체 선택").toBe("120");
   await expect(row("Iout"), "Load를 쓰는 변수").toContainText("사용");
   await type("150");
   await press("Enter");
-  await expect(page.getByText("계산 결과 300 Ω", { exact: true }), "변경된 R1 계산 결과").toBeVisible();
+  await part.dblclick();
+  await expect(resistance, "변경된 R1 계산 결과").toHaveAttribute("title", "계산 결과 300 Ω");
   await expect(resistance).toHaveValue("2*Load");
   await button(panel, "Load 이름 바꾸기").click();
   await submit(panel.getByRole("textbox", { name: "Load 이름", exact: true }), "Rload");
-  await expect(resistance, "이름 변경이 소자 값에 반영").toHaveValue("2*Rload");
   await expect(source("Rload"), "이름을 바꾼 변수가 골라진 채 남음").toHaveValue("150");
   await expect(source("Rload"), "이름을 바꾼 뒤 값 칸").toBeFocused();
   await expect(button(panel, "Iout"), "접힌 사용처 목록").toHaveCount(0);
@@ -72,7 +75,10 @@ export async function run(page, work, log, expect) {
   await row("Rload").click();
   await button(panel, "사용처 2").click();
   await button(panel, "R1 · 저항").click();
-  await expect(page.locator('input[data-name="R1"]'), "사용처의 소자를 도면에서 고름").toBeVisible();
+  await expect(part, "사용처의 소자를 도면에서 고름").toHaveAttribute("data-selected", "true");
+  await part.dblclick();
+  await expect(resistance, "이름 변경이 소자 값에 반영").toHaveValue("2*Rload");
+  await resistance.press("Escape");
 
   // Typing goes on while the core applies the previous variable.
   await newName.click();
@@ -190,4 +196,21 @@ export async function run(page, work, log, expect) {
   await submit(source("Gc"), "5");
   await expect(source("Gc"), "종류가 바뀐 변수의 값 칸에 초점").toBeFocused();
   await expect(button(panel, "s-수식 접기"), "마지막 s-수식이 숫자가 됨").toHaveCount(0);
+
+  // A missing variable can be defined without discarding the expression that needs it.
+  await button(page, "변수").click();
+  await button(page, "실행 설정").click();
+  const step = page.locator('[data-parameter="timeStep_s"]');
+  await submit(step, "Tnew");
+  await expect(step).toHaveAttribute("aria-invalid", "true");
+  await button(page, "변수").click();
+  await newName.fill("Tnew");
+  await submit(newValue, "20n");
+  await expect(row("Tnew")).toBeVisible();
+  await expect(step).toBeHidden();
+  await button(page, "실행 설정").click();
+  await expect(step).toHaveValue("Tnew");
+  await step.press("Enter");
+  await expect(step).toBeHidden();
+  await expect(button(page, "실행 설정")).toContainText("20 ns");
 }

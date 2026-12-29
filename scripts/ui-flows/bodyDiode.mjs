@@ -11,17 +11,18 @@ export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "동기 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^synchronous-buck\.litzsim(?:,|$)/ });
   const part = id => canvas.locator(`[data-part="${id}"]`);
-  const panel = circuit.getByRole("complementary", { name: "속성" });
+  const panel = page.locator("[data-edit-fields]");
   const drop = panel.locator('[data-parameter="bodyDiodeForwardVoltage_V"]');
   const undo = button(circuit, "되돌리기");
   const key = "bodyDiodeForwardVoltage_V";
   const stored = () => JSON.parse(readFileSync(join(work, "synchronous-buck.litzsim"), "utf8")).parts.Q2.parameters;
   const shot = name => page.screenshot({ path: join(evidence, `${name}.png`) });
 
-  await part("Q2").click();
+  await part("Q2").dblclick();
   await expect(panel.getByText("바디 다이오드 순방향 전압")).toBeVisible();
   await expect(drop).toHaveValue("0");
   await submit(drop, "0.7");
+  await part("Q2").dblclick();
   await expect(drop).not.toHaveAttribute("data-circuit-draft");
   await shot("value");
   log("ok value");
@@ -37,40 +38,49 @@ export async function run(page, work, log, expect, evidence) {
   log("ok refused");
 
   // Leaving the field with a new value applies it before the action that took the focus.
+  await part("Q2").dblclick();
   await drop.fill("0.8");
   await button(circuit, "저장").click();
   await expect.poll(() => stored()[key], { message: "저장한 순방향 전압" }).toBe(0.8);
+  await part("Q2").dblclick();
   await drop.fill("0.9");
   await undo.click();
+  await part("Q2").dblclick();
   await expect(drop).toHaveValue(/^900 ?m|^0\.9$/);
   await undo.click();
+  await part("Q2").dblclick();
   await expect(drop).toHaveValue(/^800 ?m|^0\.8$/);
   await drop.fill("2*duty");
   await part("L1").click();
   await expect(drop).toHaveCount(0);
-  await part("Q2").click();
+  await part("Q2").dblclick();
   await expect(drop).toHaveValue("2*duty");
   await button(circuit, "저장").click();
   await expect.poll(() => stored()[key], { message: "저장한 수식" }).toBe("2*duty");
   await shot("formula");
   log("ok drafts");
 
+  await part("Q2").dblclick();
   await drop.fill("0.7");
   await button(circuit, "실행").click();
   await waitForRun(circuit);
+  await part("Q2").dblclick();
   await expect(drop).toHaveValue(/^700 ?m|^0\.7$/);
   await shot("run");
-  await button(panel, "도움말").click();
+  await part("Q2").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "도움말" }).click();
   await expect(page.locator("[data-part-help]")).toHaveAttribute("data-part-help", "nmos");
   await shot("help");
   await page.keyboard.press("Escape");
 
   // Zero is the default, so the file has no value again.
+  await part("Q2").dblclick();
   await submit(drop, "0");
   await button(circuit, "저장").click();
   await expect.poll(() => key in stored(), { message: "기본값은 저장하지 않음" }).toBe(false);
 
   // The recorded switch voltage of a run with the drop reaches the waveform.
+  await part("Q2").dblclick();
   await submit(drop, "0.7");
   await button(circuit, "측정 신호").click();
   const voltage = circuit.getByRole("group", { name: "Q2 기록" }).getByRole("checkbox", { name: "전압" });

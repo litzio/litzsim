@@ -59,9 +59,8 @@ export function parameterFields(part, symbol, info) {
         ...(part.type === "subcircuit" ? { optional: true } : clearing(ownEntry(info?.parameters, name))),
       };
       if (part.type === "sum" || part.type === "multiply") {
-        // Signs and operators are not one common value of a mixed selection.
         if (name === "inputs") return part.type === "sum" ? { ...field, label: "입력 부호", textExpression: true }
-          : { ...field, label: "입력 연산", textExpression: true, match: "inputOperators" };
+          : { ...field, label: "입력 연산", textExpression: true };
         if (name === "iconShape") return { ...field, label: "모양", options: [
           { value: "round", label: "원형" }, { value: "rectangular", label: "사각형" },
         ] };
@@ -109,7 +108,7 @@ export function clockFields(property, info, newInput = false) {
     return clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
   };
   const item = (name, label, value, read, operations, extra) => ({
-    name, label, value, read, operations, ...extra, match: JSON.stringify([key, name]),
+    name, label, value, read, operations, ...extra,
   });
   // The core takes expressions in the numbers of a sampler's fixed clock only.
   const scalar = key === "soc" && mode === "fixed";
@@ -138,12 +137,12 @@ export function clockFields(property, info, newInput = false) {
 }
 
 // Variable extraction and sweeps use the same scalar keys as setParameter.
-export function numericTargets(part, symbol, common) {
+export function numericTargets(part, symbol, parameters) {
   const clock = part && clockProperty(part, symbol);
-  const fields = common ?? [...parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
+  const fields = [...parameters ?? parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
   return fields.filter(field => field.scalar && !field.textExpression && !field.options)
-    .map(({ name, parent, label, unit, value }) => ({
-      name: parent ? parent + "." + name : name, value,
+    .map(({ name, parent, label, unit, coreUnit, value }) => ({
+      name: parent ? parent + "." + name : name, value, coreUnit,
       // The clock input embeds degrees in its caption. Targets display units with the number.
       ...(parent === "soc" && name === "phase_deg" ? { label: "위상", unit: "°" } : { label, unit }),
       read: parameters => ownEntry(parent ? ownEntry(parameters, parent) : parameters, name),
@@ -158,47 +157,4 @@ export function shownFields(sheet, id, info) {
   return parameterFields({ ...part, parameters: valueParameters(sheet.document, part, resolved) },
     sheet.layout.symbols.find(symbol => symbol.id === id), info)
     .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
-}
-
-export function commonValueFields(sheet, selectedIds, catalog) {
-  if (!sheet) return null;
-  const ids = selectedIds.filter(id => sheet.document.parts[id]?.type !== "label");
-  if (ids.length < 2) return null;
-  const symbols = new Map(sheet.layout.symbols.map(symbol => [symbol.id, symbol]));
-  const fieldsByPart = ids.map(id => {
-    const part = sheet.document.parts[id];
-    if (!part || part.type === "transferFunction") return [];
-    const symbol = symbols.get(id);
-    const clock = clockProperty(part, symbol);
-    const info = ownEntry(catalog, part.type);
-    return [...shownFields(sheet, id, info), ...(clock ? clockFields(clock, info) : [])];
-  });
-  const signature = field => JSON.stringify([
-    field.match ?? field.name, field.coreUnit ?? field.unit ?? "", field.options ?? null, !!field.textExpression,
-  ]);
-  const [first, ...rest] = fieldsByPart.map(fields => new Map(fields.map(field => [signature(field), field])));
-  const fields = [];
-  for (const [key, field] of first) {
-    const matching = [field, ...rest.map(fields => fields.get(key))];
-    if (matching.includes(undefined)) continue;
-    const same = key => matching.every(other => Object.is(other[key], field[key]));
-    const mixed = !same("value");
-    fields.push({
-      ...field, key, mixed, value: mixed ? undefined : field.value,
-      default: same("default") ? field.default : undefined,
-      auxiliary: matching.every(({ auxiliary }) => auxiliary), optional: matching.every(({ optional }) => optional),
-      placeholder: same("placeholder") ? field.placeholder : undefined,
-      confirmedValue: JSON.stringify(matching.map(field => field.value)),
-      confirm: parts => JSON.stringify(matching.map((item, index) => item.read(parts[index].values))),
-      read: values => {
-        const firstValue = field.read(values[0]);
-        return matching.every((item, index) => Object.is(item.read(values[index]), firstValue)) ? firstValue : undefined;
-      },
-      operations: (next, values, targets) => matching.flatMap((item, index) =>
-        Object.is(next, item.read(values[index])) ? [] : item.operations(next, values[index], targets[index])),
-    });
-  }
-  if (!fields.length) return null;
-  const type = sheet.document.parts[ids[0]].type;
-  return { ids, fields, type: ids.every(id => sheet.document.parts[id].type === type) ? type : undefined };
 }

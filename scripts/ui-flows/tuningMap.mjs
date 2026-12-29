@@ -11,7 +11,7 @@ export async function run(page, work, log, expect) {
   const drawing = await start(page, work, "폐루프 벅의 AC 스윕 사본 만들기");
   await button(page, "전체 보기").click();
   const pi = drawing.locator('[data-part="PI"]');
-  await pi.click();
+  await pi.dblclick();
   const kp = page.getByRole("textbox", { name: /^비례 이득/ });
   const ki = page.getByRole("textbox", { name: /^적분 이득/ });
   const before = [await kp.inputValue(), await ki.inputValue()];
@@ -26,11 +26,11 @@ export async function run(page, work, log, expect) {
   await button(map, "회로에 적용").click();
   await map.getByText(/^적용됨|^적용 전 지도/).waitFor();
   await button(map, "회로").click();
-  await pi.click();
+  await pi.dblclick();
   await expect(kp, "응답 지도 적용 후 Kp").not.toHaveValue(before[0]);
   await expect(ki, "응답 지도 적용 후 Ki").not.toHaveValue(before[1]);
   await button(page, "되돌리기").click();
-  await pi.click();
+  await pi.dblclick();
   await expect(kp).toHaveValue(before[0]);
   await expect(ki).toHaveValue(before[1]);
 }

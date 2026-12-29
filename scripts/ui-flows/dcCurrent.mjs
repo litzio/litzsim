@@ -52,17 +52,19 @@ export async function run(page, work, log, expect, evidence) {
     await pin(a).click();
     await change(() => pin(b).click());
   }
-  const panel = circuit.getByRole("complementary", { name: "속성" });
   for (const [id, label] of [["R1", "전압"], ["I1", "전압"], ["I1", "전류"]]) {
-    await part(id).click();
-    const box = panel.getByRole("checkbox", { name: label + " 기록" });
-    if (!await box.isChecked()) await change(() => box.click());
+    await part(id).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "기록", exact: true }).press("ArrowRight");
+    const box = page.getByRole("menuitemcheckbox", { name: label, exact: true });
+    if (!await box.isChecked()) await box.press("Space");
     await expect(box).toBeChecked();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
   }
-  await part("I1").click();
-  const field = circuit.getByRole("textbox", { name: /^전류 / });
+  await part("I1").dblclick();
+  const field = page.getByRole("textbox", { name: /^전류 / });
   await change(() => submit(field, "0.002"));
-  await expect(field).not.toHaveAttribute("data-circuit-draft");
+  await expect(field).toBeHidden();
   await arrow();
   const theme = page.getByRole("button", { name: /^색상 모드: / });
   for (const [mode, file] of [["라이트", "light"], ["다크", "dark"]]) {
@@ -72,21 +74,25 @@ export async function run(page, work, log, expect, evidence) {
     }).toPass();
     await circuit.screenshot({ path: join(evidence, file + ".png") });
   }
+  await part("I1").dblclick();
   await submit(field, "1/0");
   await expect(field).toHaveAttribute("aria-invalid", "true");
   await button(circuit, "저장").click();
   await expect(circuit.locator("[data-run-blocked]")).toContainText("저장 안 함");
   await field.press("Escape");
+  await part("I1").dblclick();
   await field.fill("3m");
   await part("R1").click();
   await expect(field).toHaveCount(0);
-  await part("I1").click();
+  await part("I1").dblclick();
   await expect(field).toHaveValue("3m");
   await field.fill("4m");
   await button(circuit, "되돌리기").click();
+  await part("I1").dblclick();
   await expect(field).toHaveValue("4m");
   await expect(field).not.toHaveAttribute("data-circuit-draft");
   await button(circuit, "되돌리기").click();
+  await part("I1").dblclick();
   await expect(field).toHaveValue("3m");
   await field.fill("0.002");
   await button(circuit, "실행").click();
@@ -107,19 +113,22 @@ export async function run(page, work, log, expect, evidence) {
   await button(page, "최근").click();
   await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
   await button(circuit, "전체 보기").click();
-  await part("I1").click();
+  await part("I1").dblclick();
   await expect(field).toHaveValue("2m");
   await arrow();
+  await button(page.locator("[data-edit-fields]"), "닫기").click();
   for (const key of ["Shift+r", "f"]) {
     await change(() => canvas.press(key));
     await arrow();
   }
   await change(() => button(circuit, "되돌리기").click());
   await arrow();
+  await part("I1").dblclick();
   await expect(field).toHaveValue("2m");
   await field.fill("0.005");
   await button(circuit, "저장").click();
   await expect.poll(() => saved().parts.I1.parameters.current_A).toBe(0.005);
+  await part("I1").dblclick();
   await field.fill("0.006");
   await button(page, "circuit.litzsim 닫기").click();
   await button(page.getByRole("dialog"), "저장").click();
