@@ -18,6 +18,8 @@ async function paste(input, text) {
 const selection = input => input.evaluate(node => node.value.slice(node.selectionStart, node.selectionEnd));
 
 export async function run(page, work, log, expect) {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
   const resistance = await placeResistor(page, work);
   await button(page, "변수").click();
   const panel = page.locator("[data-left-view='variables']");
@@ -213,4 +215,5 @@ export async function run(page, work, log, expect) {
   await step.press("Enter");
   await expect(step).toBeHidden();
   await expect(button(page, "실행 설정")).toContainText("20 ns");
+  expect(errors, "변수와 실행 설정 사이에서 초점을 옮길 때 예외가 없어야 함").toEqual([]);
 }
