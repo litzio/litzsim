@@ -104,7 +104,7 @@ fn build_cli(root: &Path, profile: &str, flags: &[String]) -> Result<String, Box
         .ok_or("Cargo did not report a LitzSim executable.")?)
 }
 
-const PLUGIN_SKILL: &str = "skills/cli/SKILL.md";
+const PLUGIN_SKILL: &[&str] = &["skills/cli/SKILL.md", "skills/cli/ac-sweep.md"];
 
 fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
@@ -153,7 +153,6 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "litzio-intro.json",
         "intro/editor.webp",
         "intro/waveform.webp",
-        PLUGIN_SKILL,
         "host.mjs",
         "circuit-state.js",
         "recent-circuits.mjs",
@@ -212,7 +211,10 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "wave-image.js",
         "waveform-screen.jsx",
         "plot.js",
-    ] {
+    ]
+    .into_iter()
+    .chain(PLUGIN_SKILL.iter().copied())
+    {
         fs::copy(source.join(file), output.join(file))?;
         files.push(file.to_owned());
     }
@@ -280,8 +282,16 @@ mod tests {
             .unwrap();
         let directory = cli["directory"].as_str().unwrap();
         assert_eq!(directory, "skills/cli");
-        assert_eq!(PLUGIN_SKILL, format!("{directory}/SKILL.md"));
-        let skill = fs::read_to_string(source.join(PLUGIN_SKILL)).unwrap();
+        let entry = format!("{directory}/SKILL.md");
+        let reference = format!("{directory}/ac-sweep.md");
+        assert!(PLUGIN_SKILL.contains(&entry.as_str()));
+        assert!(PLUGIN_SKILL.contains(&reference.as_str()));
+        let skill = fs::read_to_string(source.join(entry)).unwrap();
+        assert!(skill.contains("](ac-sweep.md)"));
+        let guide = fs::read_to_string(source.join(reference)).unwrap();
+        assert!(guide.contains("## AC 스윕"));
+        assert!(guide.contains("## 루프 보상기 조정"));
+        assert!(!guide.contains("{{pluginDirectory}}"));
         assert!(skill.contains("{{pluginDirectory}}/bin/litzsim.exe"));
         assert!(skill.contains("{{pluginDirectory}}/examples/"));
     }
