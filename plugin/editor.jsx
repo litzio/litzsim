@@ -400,19 +400,28 @@ function ConnectionWarnings({ ui, layout, parts, jump }) {
   </>;
 }
 
+// After dragging, the button is outside the popover. Its pointerdown can dismiss
+// the popover before the click, which must then leave it closed.
+function usePopoverToggle(open, toggle) {
+  const closing = React.useRef(false);
+  return {
+    "aria-expanded": open,
+    onPointerDown: () => { closing.current = open; },
+    onClick: event => { if (!event.detail || !closing.current || open) toggle(); },
+  };
+}
+
 // The first stroke of a block is the body rectangle. The symbol bounds include its terminal leads.
 function BlockGear({ symbol, scaled, view, visible, open, toggle, enter, leave }) {
   const [x, y] = symbol.strokes[0].points[0].map(Math.abs);
   const [width, height] = symbol.rotation % 180 ? [y, x] : [x, y];
-  const closing = React.useRef(false);
-  return <button type="button" title="속성 (Enter)" aria-label={symbol.id + " 속성 (Enter)"} aria-haspopup="dialog" aria-expanded={open}
+  const trigger = usePopoverToggle(open, toggle);
+  return <button type="button" title="속성 (Enter)" aria-label={symbol.id + " 속성 (Enter)"} aria-haspopup="dialog" {...trigger}
     style={{ ...styles.iconButton, position: "absolute", width: 26, height: 26, border,
       visibility: visible ? "visible" : "hidden", transition: visible ? "none" : "visibility 0s 140ms", boxShadow: "var(--shadow-overlay)",
       background: open ? "var(--id-color-interaction)" : "var(--id-color-surface)", color: open ? "var(--id-color-surface)" : "var(--id-color-text)",
       left: scaled(symbol.center[0] + width - view.x) - 17, top: scaled(symbol.center[1] - height - view.y) - 9 }}
-    onPointerEnter={enter} onPointerLeave={leave}
-    onPointerDown={() => { closing.current = open; }}
-    onClick={event => { if (!event.detail || !closing.current || open) toggle(); }}>
+    onPointerEnter={enter} onPointerLeave={leave}>
     <Icon name="settings" size={16} />
   </button>;
 }
@@ -843,6 +852,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function toggleView(id, direct = true) {
+    if (id === "variables") void leavePartValues();
     const focused = document.activeElement;
     if (focused?.closest("[data-left-view]:not([data-left-view='variables'])")) focused.blur();
     if (direct && !variablesCoverCanvas && (!leftView || leftView === id)) leftSlide.request(frameRef.current, leftPanelRef.current);
@@ -919,6 +929,15 @@ export function Editor({ ui, adapter, fileOpen }) {
     const session = activePartEdit.current;
     if (!session) return task();
     return session.dismiss?.("other").then(accepted => accepted ? task() : undefined);
+  }
+
+  // Selection, placement and variable editing can leave a refused draft behind.
+  // Commands such as Save still require acceptance of every field.
+  function leavePartValues() {
+    const session = activePartEdit.current;
+    if (!session) return;
+    session.leave = true;
+    return session.dismiss("other");
   }
 
   function perform(task, { clearError = true, switchCircuit = false } = {}) {
@@ -1560,12 +1579,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  // Buttons and variable edits report errors separately from the field registry.
+  // Use the queued promise as a unique key so even consecutive clicks are awaited.
+  function trackAction(commits, outcome) {
+    commits.run(outcome, () => outcome.then(() => true));
+  }
+
   // The outcome stays with the draft, so a toolbar command only waits for it here.
   const variableEdits = variableSubmissions({
     store: { get: () => latest.current.variableDrafts, update: setVariableDrafts },
     snapshot: () => ({ sheet: latest.current.sheet, history: latest.current.history }),
     apply: editDraft,
-    track: outcome => { inputCommits.run(outcome, () => outcome.then(() => true)); },
+    track: outcome => trackAction(inputCommits, outcome),
   });
 
   function editExtraction(session, field, name) {
@@ -1618,10 +1643,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   async function restoreEdit(operation) {
-    const session = activePartEdit.current;
-    if (session) {
-      session.leave = true;
-      await session.dismiss("other");
+    if (activePartEdit.current) {
+      await leavePartValues();
       if (activePartEdit.current) return;
     }
     perform(async () => {
@@ -2246,14 +2269,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
     const add = { op: "add", type, grid: at, definition, inputs };
-    const next = await afterPartValues(() => perform(async () => {
+    if (activePartEdit.current) {
+      await leavePartValues();
+      if (activePartEdit.current) return;
+    }
+    const next = await perform(async () => {
       try {
         return await applyNow([add], { kind: "add" });
       } catch (failure) {
         if (failure.reason !== "missingClockInput") throw failure;
         await placeWithClocks(add);
       }
-    }));
+    });
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
@@ -2963,6 +2990,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return edit([{ op: "mirrorGroup", ids: selected.parts, axis }]);
   }
 
+  const settingsTrigger = usePopoverToggle(!!partEdit && !partEdit.id, () => toggleEdit());
   const circuitActionPending = switchingCircuit || (busy && !partEdit);
   const circuitActions = <>
     <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
@@ -3159,11 +3187,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button disabled={(busy && !partEdit) || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
       <div style={{ display: "flex", alignItems: "center" }}>
-        <ui.Button ref={settingsButton} aria-label="실행 설정" aria-haspopup="dialog" aria-expanded={!!partEdit && !partEdit.id}
+        <ui.Button ref={settingsButton} aria-label="실행 설정" aria-haspopup="dialog" {...settingsTrigger}
           title={currentInspection?.stepGuidance?.coarse ? "해석 간격이 큽니다" : "해석 간격 · 종료 시각"}
           style={{ borderStartEndRadius: 0, borderEndEndRadius: 0, fontVariantNumeric: "tabular-nums",
-            ...(currentInspection?.stepGuidance?.coarse && { color: "var(--id-color-warning)", borderColor: "currentColor" }) }}
-          onClick={() => toggleEdit()}>
+            ...(currentInspection?.stepGuidance?.coarse && { color: "var(--id-color-warning)", borderColor: "currentColor" }) }}>
           <Icon name="clock" size={15} />
           {resolved ? ["timeStep_s", "stopTime_s"].map(key => formatSI(resolved[key], { unit: "s" })).join(" · ") : "실행 설정"}
         </ui.Button>
@@ -3255,6 +3282,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
+            onFocusCapture={leavePartValues}
             style={{ ...leftPanelStyle, ...(variablesWide && { minWidth: variableWidth, flex: 1, borderRight: "none" }) }}>
             <VariablePanel key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
@@ -3286,11 +3314,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
-                const session = activePartEdit.current;
-                if (session) {
-                  session.leave = true;
-                  void session.dismiss("other");
-                }
+                void leavePartValues();
                 const scene = event.clientX || event.clientY ? sceneFromClient(event.clientX, event.clientY) : null;
                 menuGrid.current = scene ? gridOf(scene) : undefined;
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
@@ -3426,7 +3450,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter, catalog,
         instances: currentInspection?.instances, onNewInput: startClockInput, stepGuidance: currentInspection?.stepGuidance, resolved,
         rename: (id, text) => rename(id, text, [], partEdit),
-        edit: ops => perform(() => applyField(ops, { partSession: partEdit, fileLevel: !partEdit.id })),
+        edit: ops => trackAction(partEdit.commits, perform(() =>
+          applyField(ops, { partSession: partEdit, fileLevel: !partEdit.id }))),
         editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
       }} />}
   </ui.ScreenLayout></RefusedDrafts.Provider></FieldCommits.Provider>;

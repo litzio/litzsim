@@ -12,10 +12,14 @@ export async function run(page, work, log, expect, evidence) {
   const panel = page.locator("[data-edit-fields]");
   const showHelp = async () => {
     await canvas.press("Shift+F10");
-    await menuHelp.click();
+    await openHelp();
   };
   const help = page.locator("[data-part-help]");
   const menuHelp = page.getByRole("menuitem", { name: "도움말", exact: true });
+  const openHelp = async () => {
+    await expect(menuHelp.locator("svg path")).toHaveAttribute("d", /.+/);
+    await menuHelp.click();
+  };
   const place = async (name, id) => {
     // Enter would accept the connection suggested for the part placed before.
     await button(page, name).click();
@@ -36,7 +40,7 @@ export async function run(page, work, log, expect, evidence) {
   const sinTile = button(page, "사인 (sin)");
   await expect(sinTile).toHaveAttribute("title", /입력 각도의 사인을 출력합니다\.\n입력 in: 각도 \[rad\]\n.*배치$/);
   await sinTile.click({ button: "right" });
-  await menuHelp.click();
+  await openHelp();
   await expect(help, "놓기 전 타일의 도움말").toHaveAttribute("data-part-help", "sin");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect.poll(async () => {
@@ -77,7 +81,7 @@ export async function run(page, work, log, expect, evidence) {
   log("ok selection");
 
   await part("SIN1").click({ button: "right" });
-  await menuHelp.click();
+  await openHelp();
   await expect(help, "우클릭 메뉴").toHaveAttribute("data-part-help", "sin");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect.poll(async () => {

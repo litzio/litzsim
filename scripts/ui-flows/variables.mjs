@@ -196,4 +196,21 @@ export async function run(page, work, log, expect) {
   await submit(source("Gc"), "5");
   await expect(source("Gc"), "종류가 바뀐 변수의 값 칸에 초점").toBeFocused();
   await expect(button(panel, "s-수식 접기"), "마지막 s-수식이 숫자가 됨").toHaveCount(0);
+
+  // A missing variable can be defined without discarding the expression that needs it.
+  await button(page, "변수").click();
+  await button(page, "실행 설정").click();
+  const step = page.locator('[data-parameter="timeStep_s"]');
+  await submit(step, "Tnew");
+  await expect(step).toHaveAttribute("aria-invalid", "true");
+  await button(page, "변수").click();
+  await newName.fill("Tnew");
+  await submit(newValue, "20n");
+  await expect(row("Tnew")).toBeVisible();
+  await expect(step).toBeHidden();
+  await button(page, "실행 설정").click();
+  await expect(step).toHaveValue("Tnew");
+  await step.press("Enter");
+  await expect(step).toBeHidden();
+  await expect(button(page, "실행 설정")).toContainText("20 ns");
 }

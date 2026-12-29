@@ -59,12 +59,15 @@ export async function run(page, work, log, expect, evidence) {
   await canvas.press("Enter");
   await expect(form.locator('[data-parameter="Coss"]')).toBeFocused();
   const title = form.locator("[data-edit-title]");
-  const box = await title.boundingBox();
-  await page.mouse.move(box.x + 30, box.y + 10);
-  await page.mouse.down();
-  await page.mouse.move(box.x - 170, box.y + 90, { steps: 8 });
-  await page.mouse.up();
-  await expect.poll(async () => (await title.boundingBox()).x).toBeCloseTo(box.x - 200, -1);
+  const drag = async () => {
+    const box = await title.boundingBox();
+    await page.mouse.move(box.x + 30, box.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 170, box.y + 90, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await title.boundingBox()).x).toBeCloseTo(box.x - 200, -1);
+  };
+  await drag();
   const pane = await canvas.boundingBox();
   await page.mouse.move(pane.x + 40, pane.y + 60);
   await page.mouse.wheel(0, 200);
@@ -100,6 +103,10 @@ export async function run(page, work, log, expect, evidence) {
     await expect(form).toContainText("회로 전체");
     await expect(form.getByText("해석 25회마다", { exact: true })).toBeVisible();
   });
+  await drag();
+  await runSettings.click();
+  await expect(form).toBeHidden();
+  await settings(circuit);
   await submit(step, "1u");
   await expect(runSettings).toHaveAttribute("title", "해석 간격이 큽니다");
   await shots("coarse", async () => {

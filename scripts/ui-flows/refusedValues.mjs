@@ -199,6 +199,19 @@ export async function run(page, work, log, expect, evidence) {
     expect(read().simulation.stopTime_s).toBe(0.004);
   });
 
+  await check("소자 값 거절 → 부품 배치", async () => {
+    await refuse();
+    await button(circuit, "저항 R").click();
+    await expect(part("R1")).toBeVisible();
+    await expect(panel).toBeHidden();
+    await stays(refusedPosition);
+    await expect(position).toHaveValue("1.37");
+    await position.press("Escape");
+    await expect(panel).toBeHidden();
+    await undo.click();
+    await expect(part("R1")).toHaveCount(0);
+  });
+
   await check("변수 초안", async () => {
     await part("ZOH_V").click();
     await button(circuit, "변수").click();
