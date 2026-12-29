@@ -630,8 +630,12 @@ fn export_subcircuit(
     let copy = document
         .export_subcircuit(name, block, scope)
         .map_err(core_error)?;
-    let disk_revision = circuit::save(out, &copy, SaveMode::New).map_err(core_error)?;
-    Ok(json!({"ok":true, "diskRevision":disk_revision}))
+    let disk_revision = circuit::save(out, &copy.document, SaveMode::New).map_err(core_error)?;
+    Ok(json!({
+        "ok": true, "diskRevision": disk_revision, "definitionOnly": copy.definition_only,
+        "omittedParameters": copy.omitted_parameters,
+        "reason": copy.definition_only.then_some("externalPwmRequired"),
+    }))
 }
 
 fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Result<Value, Value> {

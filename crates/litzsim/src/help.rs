@@ -145,7 +145,8 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
         "export",
         "FILE OUT.litzsim --name NAME [--block ID [--in DEFINITION]]",
         "Save NAME and its dependencies as a new circuit with one block. Use --block for that
-instance's overrides, otherwise use the definition defaults. Requires a standalone block.",
+instance's overrides, otherwise use the definition defaults. When an external PWM is required,
+only definitions are saved (definitionOnly). omittedParameters reports lost block overrides.",
     ),
     (
         "import",

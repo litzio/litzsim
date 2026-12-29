@@ -242,4 +242,80 @@ async function checkFiles(page, work, expect, evidence) {
   await drawing(target).press("Control+z");
   await button(target, "저장").click();
   await expect.poll(() => read("circuit").subcircuits.PfcControl.variables.Kpi).toBe(0.02);
+  await checkClockFiles(page, work, expect, evidence, target);
+}
+
+// A sampler with an external clock can travel as a definition. Its use in the
+// destination must follow the destination's PWM, with no instance overrides.
+async function checkClockFiles(page, work, expect, evidence, previous) {
+  const panel = name => page.getByRole("tabpanel", { name: new RegExp("^" + name + "\\.litzsim(?:,|$)") });
+  const canvas = owner => owner.getByRole("application", { name: "회로도 편집 영역" });
+  const tile = owner => owner.locator('[data-library][data-definition="Sampler"]');
+  const name = "digital-pwm-buck";
+  const menu = label => page.getByRole("menuitem", { name: label, exact: true });
+  const read = stem => JSON.parse(readFileSync(join(work, stem + ".litzsim"), "utf8"));
+  async function example(from, suffix) {
+    await button(from, "예제…").click();
+    await button(page, "디지털 PWM 동기 벅 컨버터 사본 만들기").click();
+    await button(page.getByRole("dialog"), "만들기").click();
+    const result = panel(name + suffix);
+    await canvas(result).waitFor();
+    return result;
+  }
+  const source = await example(previous, "");
+  const drawing = canvas(source);
+  await drawing.locator('[data-part="ZOH_V"]').click({ button: "right" });
+  await menu("서브회로로 만들기…").click();
+  await submit(page.getByRole("textbox", { name: "정의 이름" }), "Sampler");
+  const block = drawing.locator('[data-part="X1"]');
+  await block.dblclick();
+  const path = source.getByRole("navigation", { name: "회로 경로" });
+  await path.waitFor();
+  await button(source, "변수").click();
+  await submit(source.getByRole("textbox", { name: "새 변수 이름" }), "Scale");
+  await submit(source.getByRole("textbox", { name: "새 변수 수식 또는 값" }), "2");
+  await source.locator('[data-variable-row="Scale"]').waitFor();
+  await button(path, "회로").click();
+  await button(source, "부품").click();
+
+  const cases = ["기본 블록", "지정 블록", "정의 타일"];
+  for (const [index, stem] of cases.entries()) {
+    if (index === 1) {
+      await block.click();
+      await drawing.press("Enter");
+      await submit(page.getByRole("textbox", { name: "Scale" }), "3");
+    }
+    await (index === 2 ? tile(source) : block).click({ button: "right" });
+    await menu("파일로 저장…").click();
+    await submit(page.getByRole("textbox", { name: "새 파일 이름" }), stem);
+    const message = `바깥 PWM이 필요해 ${stem}.litzsim에 정의만 저장했습니다.`
+      + (index === 1 ? " 블록에 지정한 값은 빠졌습니다." : "");
+    await expect(source.getByText(message, { exact: true })).toBeVisible();
+    await page.screenshot({ path: join(evidence, "clock-" + index + ".png"), animations: "disabled" });
+    const saved = read(stem);
+    expect(saved.parts).toEqual({});
+    expect(saved.subcircuits.Sampler.source).toBeUndefined();
+    expect(saved.subcircuits.Sampler.variables.Scale).toBe(2);
+  }
+  let current = source;
+  for (const [index, stem] of cases.entries()) {
+    const file = join(work, stem + ".litzsim");
+    await button(current, "열기…").click();
+    await chooseFile(page, file);
+    const standalone = panel(stem);
+    await tile(standalone).waitFor();
+    await expect(canvas(standalone).locator("[data-part]")).toHaveCount(0);
+    const suffix = "-" + (index + 2);
+    current = await example(standalone, suffix);
+    await button(current, "가져오기…").click();
+    await chooseFile(page, file);
+    await button(page.getByRole("dialog", { name: "서브회로 가져오기" }), "가져오기").click();
+    await tile(current).dragTo(canvas(current), { targetPosition: { x: 85, y: 80 } });
+    await canvas(current).locator('[data-part="X1"]').waitFor();
+    await button(current, "저장").click();
+    await expect.poll(() => read(name + suffix).parts.X1).toMatchObject({
+      definition: "Sampler", clockInputs: { sync: "DPWM1" },
+    });
+    expect(read(name + suffix).parts.X1.parameters).toEqual({});
+  }
 }

@@ -27,9 +27,9 @@ pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
     Attachment, EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt,
-    RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitSource, apply, apply_in, batch,
-    check_revision, copy, is_parameter_value, is_simulation_value, is_variable_value,
-    operation_schema, preview, preview_in, redo, undo,
+    RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitExport, SubcircuitSource, apply,
+    apply_in, batch, check_revision, copy, is_parameter_value, is_simulation_value,
+    is_variable_value, operation_schema, preview, preview_in, redo, undo,
 };
 pub use expression::{Detail as ExpressionDetail, catalog as expression_catalog};
 pub(crate) use expression::{Motion, ScalarEvaluator};

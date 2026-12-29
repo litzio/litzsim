@@ -1240,7 +1240,8 @@ fn export_subcircuit_keeps_local_overrides_separate_from_file_intervals() {
     let original = document(&source);
     let inner = original
         .export_subcircuit("Stage", Some("S1"), Some("Drive"))
-        .unwrap();
+        .unwrap()
+        .document;
     assert_eq!(Document::from_bytes(&inner.to_bytes()).unwrap(), inner);
     let numeric = json!(inner.numeric());
     assert_eq!(numeric["simulation"]["timeStep_s"], 0.00001);
@@ -1251,7 +1252,8 @@ fn export_subcircuit_keeps_local_overrides_separate_from_file_intervals() {
 
     let outer = original
         .export_subcircuit("Drive", Some("X1"), None)
-        .unwrap();
+        .unwrap()
+        .document;
     let stored = json!(&outer);
     assert_eq!(stored["subcircuits"], json!(&original)["subcircuits"]);
     assert_eq!(stored["simulation"], source["simulation"]);
@@ -1265,7 +1267,10 @@ fn export_subcircuit_keeps_local_overrides_separate_from_file_intervals() {
     assert!(blank.first_block_parameters(&outer, "Stage").is_none());
     assert!(original.first_block_parameters(&outer, "Drive").is_none());
     assert!(blank.first_block_parameters(&original, "Drive").is_none());
-    let tile = original.export_subcircuit("Drive", None, None).unwrap();
+    let tile = original
+        .export_subcircuit("Drive", None, None)
+        .unwrap()
+        .document;
     assert_eq!(json!(tile)["parts"]["X1"]["parameters"], json!({}));
     assert!(json!(tile)["variables"].get("k_total").is_none());
 }

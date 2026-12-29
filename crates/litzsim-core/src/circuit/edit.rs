@@ -20,7 +20,7 @@ mod dependencies;
 mod routes;
 mod subcircuit;
 pub use routes::RouteChange;
-pub use subcircuit::{SubcircuitBundle, SubcircuitSource};
+pub use subcircuit::{SubcircuitBundle, SubcircuitExport, SubcircuitSource};
 
 /// Copy these fields from a current layout segment (scene coordinates).
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]

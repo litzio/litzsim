@@ -25,6 +25,14 @@ pub struct SubcircuitBundle(
     #[serde(deserialize_with = "crate::circuit::unique_map")] BTreeMap<String, Subcircuit>,
 );
 
+#[derive(Debug)]
+pub struct SubcircuitExport {
+    pub document: Document,
+    /// An external PWM was required to place the block.
+    pub definition_only: bool,
+    pub omitted_parameters: bool,
+}
+
 impl Document {
     pub fn subcircuit_bundle(&self, name: &str) -> Result<SubcircuitBundle, Error> {
         let definitions = self.0.definitions();
@@ -37,13 +45,7 @@ impl Document {
         ))
     }
 
-    /// Build a standalone copy. No history or file metadata from the caller is changed.
-    pub fn export_subcircuit(
-        &self,
-        name: &str,
-        block: Option<&str>,
-        scope: Option<&str>,
-    ) -> Result<Self, Error> {
+    fn export_settings(&self) -> Self {
         let mut target = Document::new();
         target.0.simulation = self.0.simulation.clone();
         let intervals = self
@@ -58,10 +60,35 @@ impl Document {
             .filter(|(key, _)| needed.contains(*key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        target
+    }
+
+    fn definition_copy(&self, name: &str) -> Result<Self, Error> {
+        let mut target = self.export_settings();
+        target.0.subcircuits = self.subcircuit_bundle(name)?.0;
+        for body in target.0.subcircuits.values_mut() {
+            body.source = None;
+        }
+        // Also validate the file without a block before it can be published.
+        Document::from_bytes(&target.to_bytes())
+    }
+
+    /// Build a standalone copy. No history or file metadata from the caller is changed.
+    pub fn export_subcircuit(
+        &self,
+        name: &str,
+        block: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<SubcircuitExport, Error> {
+        let mut target;
+        let mut has_parameters = false;
         let operation = if let Some(id) = block {
+            target = self.export_settings();
             let body = scope.map(|name| self.scoped(name)).transpose()?;
             let sheet = body.as_ref().unwrap_or(self);
-            if sheet.0.require_part(id)?.definition.as_deref() != Some(name) {
+            let part = sheet.0.require_part(id)?;
+            has_parameters = !part.parameters.is_empty();
+            if part.definition.as_deref() != Some(name) {
                 return Err(Error::invalid(
                     id,
                     "Expected a block of the selected definition",
@@ -91,11 +118,7 @@ impl Document {
                 document_id: None,
             }
         } else {
-            let mut definitions = self.subcircuit_bundle(name)?.0;
-            for body in definitions.values_mut() {
-                body.source = None;
-            }
-            target.0.subcircuits = definitions;
+            target = self.definition_copy(name)?;
             super::Operation::Add {
                 kind: "subcircuit".into(),
                 definition: Some(name.into()),
@@ -105,17 +128,26 @@ impl Document {
             }
         };
         target.refresh_projection()?;
-        super::apply(&target, &target.revision(), &[operation])
-            .map(|result| result.document)
-            .map_err(|mut error| {
-                if matches!(error.reason, Some("clockPasteTarget" | "missingClockInput")) {
-                    error.reason = Some("exportClockRequired");
-                    error.message = format!(
-                        "{name} needs an external PWM and cannot be saved as a single block"
-                    );
-                }
-                error
-            })
+        match super::apply(&target, &target.revision(), &[operation]) {
+            Ok(result) => Ok(SubcircuitExport {
+                document: result.document,
+                definition_only: false,
+                omitted_parameters: false,
+            }),
+            Err(error)
+                if matches!(
+                    (block, error.reason),
+                    (Some(_), Some("clockPasteTarget")) | (None, Some("missingClockInput"))
+                ) =>
+            {
+                Ok(SubcircuitExport {
+                    document: self.definition_copy(name)?,
+                    definition_only: true,
+                    omitted_parameters: has_parameters,
+                })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Only definitions whose existing bodies will actually be replaced.

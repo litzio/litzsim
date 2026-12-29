@@ -338,7 +338,9 @@ litzsim export pfc-cllc-system.litzsim defaults.litzsim --name PFC
 litzsim export pfc-cllc-system.litzsim control.litzsim --name PfcControl --block X1 --in PFC
 ```
 
-`export`는 메인에 블록 하나를 놓고 필요한 하위 정의와 실행 설정을 복사합니다. `--block`은 그 블록의 지정값과 수식에 필요한 변수를 포함하고, 생략하면 정의 기본값을 씁니다. 안쪽 블록과 실행 설정이 서로 다른 동명 변수를 쓰면 사본에서 설정 쪽 변수 이름을 구분합니다. 정의의 출처 경로는 복사하지 않습니다. 기존 파일은 덮어쓰지 않으며 바깥 PWM이 필요해 블록 하나로 열 수 없으면 저장을 거절합니다.
+`export`는 메인에 블록 하나를 놓고 필요한 하위 정의와 실행 설정을 복사합니다. `--block`은 그 블록의 지정값과 수식에 필요한 변수를 포함하고, 생략하면 정의 기본값을 씁니다. 안쪽 블록과 실행 설정이 서로 다른 동명 변수를 쓰면 사본에서 설정 쪽 변수 이름을 구분합니다. 정의의 출처 경로는 복사하지 않습니다. 기존 파일은 덮어쓰지 않습니다.
+
+바깥 PWM이 필요해 블록 하나로 열 수 없을 때만 메인을 비우고 정의와 하위 정의를 저장합니다. 응답의 `definitionOnly`가 `true`이고 `reason`은 `externalPwmRequired`입니다. 블록에 지정한 값이 빠졌을 때만 `omittedParameters`가 `true`입니다. 가져와 배치하면 정의 기본값을 쓰고 대상 회로에서 PWM을 정합니다.
 
 ```powershell
 litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC

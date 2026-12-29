@@ -777,9 +777,29 @@ fn subcircuit_import_detach_and_undo_keep_or_refuse_clock_contracts() {
         json!([{"op":"createSubcircuit","ids":["PA"],"name":"Clock"}]),
     );
     for block in [None, Some("X1")] {
-        let error = shared.export_subcircuit("Hold", block, None).unwrap_err();
-        assert_eq!(error.reason, Some("exportClockRequired"));
+        let saved = shared.export_subcircuit("Hold", block, None).unwrap();
+        assert!(saved.definition_only && !saved.omitted_parameters);
+        let reopened = Document::from_bytes(&saved.document.to_bytes()).unwrap();
+        assert_eq!(json!(&reopened)["parts"], json!({}));
+        assert_eq!(
+            json!(&reopened)["subcircuits"]["Hold"],
+            json!(&shared)["subcircuits"]["Hold"]
+        );
+        assert!(
+            Document::new()
+                .first_block_parameters(&reopened, "Hold")
+                .is_none()
+        );
     }
+    assert!(shared.export_subcircuit("Clock", Some("X1"), None).is_err());
+    // A child with a clock input still fits when its PWM is inside the exported parent.
+    let nested = fold(&shared, &["X1", "X3"], "Complete");
+    let saved = nested.export_subcircuit("Complete", None, None).unwrap();
+    assert!(!saved.definition_only);
+    assert_eq!(
+        json!(saved.document)["parts"]["X1"]["definition"],
+        "Complete"
+    );
     let import = |bundle: Value, name: &str| {
         json!({"op":"importSubcircuit","bundle":bundle,"replace":true,
                "source":{"file":"other.litzsim","definition":name}})

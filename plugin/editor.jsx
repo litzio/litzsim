@@ -1202,9 +1202,12 @@ export function Editor({ ui, adapter, fileOpen }) {
         title: "서브회로 파일로 저장", defaultName: start.name || name, initialPath: start.directory,
       });
       if (!file) return;
-      await adapter.call("exportSubcircuit", { document: current.rootDocument, file, name, blockId, in: scope });
+      const result = await adapter.call("exportSubcircuit", { document: current.rootDocument, file, name, blockId, in: scope });
+      const message = result.definitionOnly
+        ? `바깥 PWM이 필요해 ${fileName(file)}에 정의만 저장했습니다.${result.omittedParameters ? " 블록에 지정한 값은 빠졌습니다." : ""}`
+        : fileName(file) + " 파일로 저장했습니다.";
       setRouteNotice(null);
-      setExtractNotice({ sheet: current, message: fileName(file) + " 파일로 저장했습니다." });
+      setExtractNotice({ sheet: current, message });
     }, "저장");
   }
 
