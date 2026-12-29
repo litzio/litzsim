@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, holdOperation, pageClipboard, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, chooseFile, holdOperation, pageClipboard, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "소자 잘라내기·복사·붙여넣기";
 export const expected = "Ctrl+X로 자른 소자는 되돌리기 한 번에 돌아오고, 우클릭한 자리와 서브회로 밖에 붙여넣을 수 있으며 다른 탭에서는 참조 변수와 정의를 함께 가져오고 동명 변수는 대상 값을 쓴다";
@@ -94,7 +95,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(conflict.panel.locator('[data-variable-row="Rload"]')).toBeVisible();
   await conflict.drawing.focus();
   await press("v");
-  await capture("local", /Rload .*이 회로의 값 7 Ω .*복사한 곳은 2 Ω/);
+  await capture("local", /Rload · 이 회로의 값 7 Ω 사용 \(복사한 곳은 2 Ω\)/);
   await press("z");
   await expect.poll(() => ids(conflict.drawing)).toEqual([]);
   await expect(conflict.panel.locator('[data-variable-row="Rload"]')).toContainText("7");
@@ -129,6 +130,62 @@ export async function run(page, work, log, expect, evidence) {
   await expect(part("C1"), "자른 C1").toHaveCount(0);
   await button(circuit, "되돌리기").click();
   await expect.poll(() => ids(canvas), { message: "되돌리기 한 번 뒤의 소자" }).toEqual(original);
+
+  // A wider imported child moves the end of a fixed wire inside Power.
+  async function fold(name, [first, ...rest]) {
+    await part(first).click();
+    for (const id of rest) await part(id).click({ modifiers: ["Control"] });
+    await part(first).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
+    const dialog = page.getByRole("dialog", { name: "서브회로로 만들기" });
+    await submit(dialog.getByRole("textbox", { name: "정의 이름" }), name);
+    await dialog.waitFor({ state: "hidden" });
+  }
+  await fold("LoadStage", ["C1", "R1"]);
+  await fold("Power", ["X1", "D1", "GND", "V1", "Q1"]);
+  await button(circuit, "저장").click();
+  await page.getByRole("tab", { name: "buck.litzsim", exact: true }).waitFor();
+  const { version, simulation, subcircuits: { LoadStage, Power } } = JSON.parse(readFileSync(join(work, "buck.litzsim"), "utf8"));
+  expect(Power.routes.ground.pins).toHaveProperty(["X1.ground"]);
+  LoadStage.parts.R1.parameters.resistance_ohm = 9;
+  const file = join(work, "stage.litzsim");
+  writeFileSync(file, JSON.stringify({ version, simulation, subcircuits: { LoadStage }, parts: {}, layout: {}, nets: {} }));
+  await part("X2").click();
+  await press("c");
+  await button(page, "열기…").click();
+  await chooseFile(page, file);
+  const stage = page.getByRole("tabpanel", { name: /^stage\.litzsim/ });
+  const target = stage.getByRole("application", { name: "회로도 편집 영역" });
+  await target.click({ position: { x: 120, y: 120 } });
+  await press("v");
+  await capture("power", /LoadStage → LoadStage_2.*자동 배선으로 변경한 네트 1개/);
+  await press("s");
+  const savedPower = () => JSON.parse(readFileSync(file, "utf8")).subcircuits.Power;
+  await expect.poll(() => savedPower()?.parts.X1.definition).toBe("LoadStage_2");
+  expect(savedPower().routes).toEqual({ input: Power.routes.input });
+  await press("z");
+  await expect.poll(() => ids(target)).toEqual([]);
+  await press("s");
+  await expect.poll(savedPower).toBeUndefined();
+  // Include the external drive and load connections for a runnable circuit.
+  await buck();
+  await canvas.click({ position: { x: 80, y: 80 } });
+  for (const id of ["X2", "L1", "PWM", "VC"]) await part(id).click({ modifiers: ["Control"] });
+  await press("c");
+  await page.getByRole("tab", { name: /^stage\.litzsim/ }).click();
+  await target.focus();
+  await press("v");
+  await expect.poll(() => ids(target)).toEqual(["L1", "PWM1", "VM1", "X1"]);
+  await press("s");
+  await expect.poll(() => savedPower()?.parts.X1.definition).toBe("LoadStage_2");
+  await button(stage, "실행").click();
+  await waitForRun(stage);
+  await button(page, "파형 · stage.litzsim 닫기").click();
+  await buck();
+  await button(circuit, "되돌리기").click();
+  await part("X1").waitFor();
+  await button(circuit, "되돌리기").click();
+  await expect.poll(() => ids(canvas)).toEqual(original);
 
   await part("R1").click({ button: "right" });
   await page.getByRole("menuitem", { name: "복사 (Ctrl+C)" }).click();
@@ -173,7 +230,7 @@ export async function run(page, work, log, expect, evidence) {
   await x1.waitFor();
   await blocks.drawing.click({ position: { x: 250, y: 170 } });
   await press("v");
-  await capture("renamed", /Load → Load_2/);
+  await capture("renamed", /서브회로 가져옴 · Load → Load_2 \(같은 이름의 다른 서브회로가 있음\)/);
   await press("z");
   await expect.poll(() => ids(blocks.drawing)).toEqual(["X1"]);
   await press("v");
@@ -221,5 +278,26 @@ export async function run(page, work, log, expect, evidence) {
   await press("v");
   await expect.poll(() => ids(cut.drawing)).toEqual(["R1"]);
   await cut.reopen(["R1"]);
+  // Use the page clipboard for the full 61-part example. The target is
+  // identical except for one definition, so GateDrive_2 is wider.
+  const obc = JSON.parse(readFileSync("examples/obc-single-stage-primitive.litzsim", "utf8"));
+  const input = { op: "copy", document: obc, partIds: Object.keys(obc.parts) };
+  const copy = JSON.parse(execFileSync("target/plugin/litzsim/bin/litzsim.exe", ["serve"], { input: JSON.stringify(input) + "\n" }));
+  expect(copy.ok).toBe(true);
+  await page.evaluate(text => navigator.clipboard.writeText(text), copy.text);
+  const bridge = join(work, "bridge.litzsim");
+  obc.subcircuits.GateDrive.variables = { ...obc.subcircuits.GateDrive.variables, different: 42 };
+  writeFileSync(bridge, JSON.stringify({ version, simulation: obc.simulation, subcircuits: obc.subcircuits, parts: {}, layout: {}, nets: {} }));
+  await button(page, "열기…").click();
+  await chooseFile(page, bridge);
+  const bridgePanel = page.getByRole("tabpanel", { name: /^bridge\.litzsim/ });
+  await bridgePanel.getByRole("application", { name: "회로도 편집 영역" }).focus();
+  await press("v");
+  await capture("undrawn", /GateDrive → GateDrive_2.*배선을 그리지 못한 연결 1개 · 블록을 옮겨 정리하세요/);
+  await expect(bridgePanel.getByText(/배선 실패 1/).first()).toBeVisible();
+  await press("s");
+  await expect.poll(() => JSON.parse(readFileSync(bridge, "utf8")).nets.net7).toEqual(["X5.gateH", "X8.b"]);
+  await press("z");
+  await expect.poll(() => ids(bridgePanel)).toEqual([]);
   return `Pasted R2 ${Math.round(Math.hypot(pasted.x - at.x, pasted.y - at.y))} px from the right click.`;
 }

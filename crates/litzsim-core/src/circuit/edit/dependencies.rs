@@ -1,6 +1,6 @@
-use super::{Circuit, Document, Error, Fragment, Notice, subcircuit::bundle_names};
+use super::{Circuit, Document, Error, Fragment, Notice, Part, routes, subcircuit::bundle_names};
 use crate::circuit::{
-    VariableValue, expression::Expression, parameter_unit, subcircuit::Subcircuit, variables,
+    Block, VariableValue, expression::Expression, parameter_unit, subcircuit::Subcircuit, variables,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,9 +20,73 @@ pub enum DependencyNotice {
         #[serde(skip_serializing_if = "Option::is_none")]
         unit: Option<String>,
     },
+    PasteRoute {},
+    PasteRouteFailed {
+        peer: String,
+    },
     PasteDefinition {
         copied_name: String,
     },
+}
+
+// Compare the copied terminals to the actual destination (including a
+// definition edited since copy). A wider body can obstruct a wire even
+// when its own terminals did not move.
+#[derive(Default)]
+pub(super) struct PasteRoutes {
+    pub changed: bool,
+    moved: BTreeSet<String>,
+}
+
+impl PasteRoutes {
+    pub fn compare<'a>(
+        circuit: &Circuit,
+        fragment: &Fragment,
+        names: &BTreeMap<String, String>,
+        parts: impl Iterator<Item = (&'a String, &'a Part)>,
+    ) -> Result<Self, Error> {
+        let mut result = Self::default();
+        for (id, part) in parts {
+            let Some(name) = &part.definition else {
+                continue;
+            };
+            let Some(target) = names.get(name) else {
+                continue;
+            };
+            let Some(body) = fragment.subcircuits.get(name) else {
+                continue;
+            };
+            let old = Block::new(name, body);
+            let new = circuit.block(target)?;
+            let moved = old.pins.len() != new.pins.len()
+                || old
+                    .pins
+                    .iter()
+                    .zip(&new.pins)
+                    .any(|(a, b)| a.name != b.name || a.offset != b.offset);
+            result.changed |= moved || old.half != new.half;
+            if moved {
+                result.moved.insert(id.clone());
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn touches(&self, pins: &[String]) -> bool {
+        pins.iter().any(|pin| {
+            pin.split_once('.')
+                .is_some_and(|(id, _)| self.moved.contains(id))
+        })
+    }
+}
+
+pub(super) fn automatic(operation: usize, target_id: String) -> Notice {
+    Notice {
+        operation,
+        message: format!("Block geometry changed. {target_id} uses automatic routing."),
+        target_id,
+        dependency: Some(DependencyNotice::PasteRoute {}),
+    }
 }
 
 impl Fragment {
@@ -135,14 +199,53 @@ impl Circuit {
             visiting.remove(name);
             let mut incoming = body.clone();
             incoming.prepare_import()?;
+            let routes = PasteRoutes::compare(self, fragment, &names, incoming.parts.iter())?;
             for part in incoming.parts.values_mut() {
                 if let Some(child) = &mut part.definition {
                     child.clone_from(&names[child.as_str()]);
                 }
             }
+            // Finalize the route trees before comparing the parent with
+            // previous imports. Never change a definition already in use.
+            let mut changes = Vec::new();
+            if routes.changed {
+                incoming.routes.retain(|net, _| {
+                    if incoming
+                        .nets
+                        .get(net)
+                        .is_some_and(|pins| routes.touches(pins))
+                    {
+                        changes.push(automatic(operation, net.clone()));
+                        return false;
+                    }
+                    true
+                });
+                let mut draft = Document::new();
+                draft.0.subcircuits = self.definitions().clone();
+                draft
+                    .0
+                    .subcircuits
+                    .insert(name.to_owned(), incoming.clone());
+                let mut sheet = Document(draft.0.body(name)?, None);
+                sheet.refresh_projection()?;
+                sheet.numeric().0.validate_batch_state(true)?;
+                sheet
+                    .0
+                    .normalize_sheet()
+                    .map_err(|e| super::in_definition(e, name))?;
+                changes.extend(
+                    routes::route_paste(&Document::new(), &mut sheet, operation)
+                        .map_err(|e| super::in_definition(e, name))?,
+                );
+                incoming.routes = sheet.0.routes;
+            }
             let target = self.paste_name(name, &incoming, fragment);
             if !self.definitions().contains_key(&target) {
                 self.definitions_mut().insert(target.clone(), incoming);
+                for mut change in changes {
+                    change.target_id = format!("{target}/{}", change.target_id);
+                    notices.push(change);
+                }
                 notices.push(Notice {
                     operation,
                     target_id: target.clone(),

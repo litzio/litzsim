@@ -206,12 +206,16 @@ export function clipboardShortcut(event) {
 
 // Show changes in value first, then summarize additions in the same notification.
 export function pasteNotice(notices) {
-  const changes = [], definitions = [], added = [];
+  const changes = [], definitions = [], renamed = [], added = [];
+  let automatic = 0, failed = 0;
   const short = text => text.length > 28 ? text.slice(0, 27) + "…" : text;
   for (const { kind, targetId, copiedName, created, value, copiedValue, unit } of notices) {
     if (kind === "pasteDefinition") {
-      definitions.push(copiedName === targetId ? short(targetId) : short(copiedName) + " → " + short(targetId));
+      if (copiedName === targetId) definitions.push(short(targetId));
+      else renamed.push(short(copiedName) + " → " + short(targetId));
     }
+    if (kind === "pasteRoute") automatic++;
+    if (kind === "pasteRouteFailed") failed++;
     if (kind !== "pasteVariable") continue;
     const name = short(targetId);
     const show = (v, exact = false) => {
@@ -223,7 +227,7 @@ export function pasteNotice(notices) {
     if (copiedValue) {
       const exact = show(value) === show(copiedValue);
       const action = created ? "추가 후 계산값 " : "이 회로의 값 ";
-      changes.push(name + " · " + action + show(value, exact) + " (복사한 곳은 " + show(copiedValue, exact) + ")");
+      changes.push(name + " · " + action + show(value, exact) + (created ? "" : " 사용") + " (복사한 곳은 " + show(copiedValue, exact) + ")");
     } else if (created) {
       added.push(name + " " + show(value));
     }
@@ -232,8 +236,14 @@ export function pasteNotice(notices) {
     const shown = items.slice(0, limit);
     return shown.join(", ") + (shown.length < items.length ? " 외 " + (items.length - shown.length) + "개" : "");
   };
-  return [summary(changes, 2), definitions.length && "서브회로 가져옴 · " + summary(definitions, 2),
-    added.length && "변수 추가 · " + summary(added, changes.length || definitions.length ? 2 : 5)].filter(Boolean).join(" / ");
+  const imported = [...renamed, ...definitions];
+  return [
+    summary(changes, 2),
+    imported.length && "서브회로 가져옴 · " + summary(imported, 2) + (renamed.length ? " (같은 이름의 다른 서브회로가 있음)" : ""),
+    added.length && "변수 추가 · " + summary(added, changes.length || imported.length ? 2 : 5),
+    automatic && "자동 배선으로 변경한 네트 " + automatic + "개",
+    failed && "배선을 그리지 못한 연결 " + failed + "개 · 블록을 옮겨 정리하세요",
+  ].filter(Boolean).join(" / ");
 }
 
 /** Resolves true once a circuit fragment has been pasted. */

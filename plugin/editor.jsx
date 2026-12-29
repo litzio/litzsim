@@ -1526,7 +1526,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (kind === "paste") {
       const message = pasteNotice(result.notices);
       if (message) {
-        const conflict = result.notices.some(n => n.copiedValue || (n.kind === "pasteDefinition" && n.copiedName !== n.targetId));
+        const conflict = result.notices.some(n => n.copiedValue || n.kind === "pasteRouteFailed" || (n.kind === "pasteDefinition" && n.copiedName !== n.targetId));
         setPasteInfo({ id: "paste-" + receipt.afterRevision, severity: conflict ? "warning" : "info", message });
       }
       setSelected({ ...EMPTY_SELECTION, parts: receipt.created });

@@ -931,11 +931,14 @@ fn apply_batch(
                 Operation::ImportSubcircuit { .. }
                 | Operation::ExpandSubcircuit { .. }
                 | Operation::CreateSubcircuit { .. } => true,
-                Operation::Paste { fragment, .. } => !fragment.routes.is_empty(),
+                Operation::Paste { fragment, .. } => {
+                    !fragment.routes.is_empty() || !fragment.subcircuits.is_empty()
+                }
                 _ => false,
             })
         .then(|| routing_view(&next, document, &origins));
         let mut last = index;
+        let mut changed_blocks = false;
         let mut expanded = Vec::new();
         let mut fold = subcircuit::Fold::default();
         let result = match op {
@@ -1015,7 +1018,8 @@ fn apply_batch(
                     index,
                     &mut notices,
                 )
-                .map(|ids| {
+                .map(|(ids, changed)| {
+                    changed_blocks = changed;
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
@@ -1245,6 +1249,19 @@ fn apply_batch(
             next.0.routes = view.0.routes;
             continue;
         }
+        if changed_blocks {
+            let mut view = routing_view(&next, document, &origins);
+            notices.extend(
+                routes::route_paste(
+                    previous.as_ref().expect("paste with definitions"),
+                    &mut view,
+                    index + 1,
+                )
+                .map_err(|e| operation_failed(e, index))?,
+            );
+            next.0.routes = view.0.routes;
+            continue;
+        }
         if let Some(previous) = previous
             && routed
         {
@@ -1317,10 +1334,20 @@ pub fn apply_in(
     scope: Option<&str>,
 ) -> Result<EditResult, Error> {
     let mut edits = EditPaths::default();
-    match scope {
+    let result = match scope {
         Some(name) => apply_definition(document, expected_revision, ops, name, &mut edits),
         None => apply_batch(document, expected_revision, ops, &mut edits),
+    }?;
+    // Validate the complete file, including imported and enclosing definitions,
+    // at the same boundary as save/reopen, before publishing the batch.
+    if let Some(index) = ops
+        .iter()
+        .rposition(|op| matches!(op, Operation::Paste { .. }))
+    {
+        Document::from_bytes(&result.document.to_bytes())
+            .map_err(|e| operation_failed(e, index))?;
     }
+    Ok(result)
 }
 
 fn apply_definition(
@@ -2232,7 +2259,7 @@ impl Circuit {
         document_id: Option<&str>,
         index: usize,
         notices: &mut Vec<Notice>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<(Vec<String>, bool), Error> {
         let fragment = &*fragment.upgraded()?;
         let left = fragment.parts.values().map(|part| part.placement.x).min();
         let top = fragment.parts.values().map(|part| part.placement.y).min();
@@ -2248,6 +2275,12 @@ impl Circuit {
         });
         self.check_pasted_clocks(fragment, clocks, document_id)?;
         let names = self.paste_dependencies(fragment, document_id, index + 1, notices)?;
+        let changed = dependencies::PasteRoutes::compare(
+            self,
+            fragment,
+            &names,
+            fragment.parts.iter().map(|(id, entry)| (id, &entry.part)),
+        )?;
         for (old, entry) in &fragment.parts {
             if entry.part.kind.known() == Some(PartKind::Subcircuit) {
                 let name =
@@ -2317,6 +2350,11 @@ impl Circuit {
                 .collect::<Result<Vec<_>, _>>()?;
             let net_id = next_id("net", &self.nets);
             if let Some(mut tree) = routes.remove(&i.to_string()) {
+                if changed.touches(net) {
+                    notices.push(dependencies::automatic(index + 1, net_id.clone()));
+                    self.nets.insert(net_id, pins);
+                    continue;
+                }
                 tree.pins = tree
                     .pins
                     .into_iter()
@@ -2364,7 +2402,7 @@ impl Circuit {
         if !fragment.routes.is_empty() {
             self.normalize_sheet()?;
         }
-        Ok(ids.into_values().collect())
+        Ok((ids.into_values().collect(), changed.changed))
     }
 
     /// A fragment keeps following the PWMs outside it only on the sheet it

@@ -581,9 +581,12 @@ test("paste notices show both inductances and keep large selections together", a
     ops: [{ op: "setVariable", name: "Lr", value: "40u" }] });
   const pasted = await call("paste", { document: local, expectedRevision: receipt.afterRevision, text });
   const notices = pasted.receipt.notices;
-  assert.equal(pasteNotice(notices), "Lr · 이 회로의 값 40 µH (복사한 곳은 25 µH)");
+  assert.equal(pasteNotice(notices), "Lr · 이 회로의 값 40 µH 사용 (복사한 곳은 25 µH)");
   const added = Array.from({ length: 12 }, (_, i) => ({ kind: "pasteVariable", created: true, targetId: "k" + i, value: { kind: "number", value: 0.002 } }));
   const summary = pasteNotice([...added, ...notices, { kind: "pasteDefinition", targetId: "Load_2", copiedName: "Load" }]);
+  const blocks = ["Load", "Power"].map(copiedName => ({ kind: "pasteDefinition", copiedName, targetId: copiedName + "_2" }));
+  assert.equal(pasteNotice([...blocks, { kind: "pasteRouteFailed" }, { kind: "pasteRouteFailed" }]),
+    "서브회로 가져옴 · Load → Load_2, Power → Power_2 (같은 이름의 다른 서브회로가 있음) / 배선을 그리지 못한 연결 2개 · 블록을 옮겨 정리하세요");
   assert.match(summary, /^Lr .*40 µH .*25 µH.*Load → Load_2.*k0 0.002.*외 10개$/);
 });
 

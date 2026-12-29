@@ -1033,6 +1033,185 @@ fn paste_relinks_nested_definitions_before_comparing_and_reuses_the_copy() {
     }
 }
 
+fn paste_all(source: &Document, same: bool) -> Value {
+    let ids = json!(source)["parts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let fragment = copy(source, &ids)
+        .unwrap()
+        .from_document(Some("source".into()));
+    json!([{"op":"paste","fragment":fragment,"documentId":if same {"source"} else {"other"}}])
+}
+
+fn reopen_and_undo(before: &Document, after: &Document) -> Document {
+    let saved = after.to_bytes();
+    let reopened = Document::from_bytes(&saved).unwrap();
+    assert_eq!(reopened.to_bytes(), saved);
+    let undone =
+        litzsim_core::circuit::undo(&reopened, &after.revision(), &before.revision(), before)
+            .unwrap();
+    assert_eq!(undone.document.to_bytes(), before.to_bytes());
+    reopened
+}
+
+#[test]
+fn paste_moved_block_pins_release_only_the_attached_tree_before_parent_comparison() {
+    let buck: Value = serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    let load = fold(&buck, 1e-4, &["C1", "R1"], "LoadStage");
+    let power = fold(
+        &json!(&load),
+        1e-4,
+        &["X1", "D1", "GND", "V1", "Q1"],
+        "Power",
+    );
+    let mut blank = json!(Document::new());
+    blank["simulation"] = json!(&load)["simulation"].clone();
+    for (source, same) in [(&load, false), (&power, false), (&power, true)] {
+        let mut destination = blank.clone();
+        destination["subcircuits"] = json!(&load)["subcircuits"].clone();
+        let parts = &mut destination["subcircuits"]["LoadStage"]["parts"];
+        if same {
+            parts["ground"]["parameters"]["side"] = json!("bottom");
+        } else {
+            parts["R1"]["parameters"]["resistance_ohm"] = json!(9);
+        }
+        let before = document(&destination);
+        let mut batch = paste_all(source, same);
+        // The empty destination assigns the same fresh part and net IDs.
+        let reference = edit(&document(&blank), None, batch.clone()).unwrap();
+        let done = apply(&before, &before.revision(), &ops(batch.clone())).unwrap();
+        let pasted = reopen_and_undo(&before, &done.document);
+        assert_eq!(pasted.flat_json().unwrap(), reference.flat_json().unwrap());
+        let stored = json!(&pasted);
+        let nested = stored["subcircuits"].get("Power").is_some();
+        let (sheet, fixed, released) = if nested {
+            (&stored["subcircuits"]["Power"], "input", "Power/ground")
+        } else {
+            (&stored, "net3", "net2")
+        };
+        assert_eq!(
+            sheet["parts"]["X1"]["definition"],
+            if same { "LoadStage" } else { "LoadStage_2" }
+        );
+        assert_eq!(sheet["routes"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            sheet["routes"][fixed],
+            if nested {
+                json!(&power)["subcircuits"]["Power"]["routes"]["input"].clone()
+            } else {
+                json!(&reference)["routes"][fixed].clone()
+            }
+        );
+        assert!(done.receipt.notices.iter().any(|n| n.target_id == released));
+        batch[0]["grid"] = json!([100, 100]);
+        let again = edit(&pasted, None, batch).unwrap();
+        assert_eq!(json!(&again)["subcircuits"], stored["subcircuits"]);
+        reopen_and_undo(&pasted, &again);
+    }
+    // Even with no geometry change, a corrupt internal tree must fail atomically.
+    let mut corrupt = paste_all(&power, false);
+    corrupt[0]["fragment"]["subcircuits"]["Power"]["routes"]["input"]["pins"]["Q1.d"] = json!(99);
+    let original = document(&blank);
+    let err = edit(&original, None, corrupt).unwrap_err();
+    assert_eq!(err.reason, Some("invalidRoute"));
+    assert_eq!(err.path.as_deref(), Some("/subcircuits/Power/routes/input"));
+    assert_eq!(original.to_bytes(), document(&blank).to_bytes());
+}
+
+#[test]
+fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
+    let mut obc: Value = serde_json::from_str(include_str!(
+        "../../../examples/obc-single-stage-primitive.litzsim"
+    ))
+    .unwrap();
+    obc["simulation"]["stopTime_s"] = json!(1e-4);
+    let mut blank = json!(Document::new());
+    blank["simulation"] = obc["simulation"].clone();
+    let batch = paste_all(&document(&obc), false);
+    let reference = edit(&document(&blank), None, batch.clone()).unwrap();
+    for name in ["GateSwap", "GateDrive"] {
+        let mut destination = blank.clone();
+        destination["subcircuits"] = obc["subcircuits"].clone();
+        destination["subcircuits"][name]["variables"]["different"] = json!(42);
+        let before = document(&destination);
+        let done = apply(&before, &before.revision(), &ops(batch.clone())).unwrap();
+        let pasted = reopen_and_undo(&before, &done.document);
+        let stored = json!(&pasted);
+        assert!(stored["subcircuits"].get(format!("{name}_2")).is_some());
+        for field in ["layout", "routes", "nets"] {
+            assert_eq!(stored[field], json!(&reference)[field]);
+        }
+        assert_eq!(pasted.flat_json().unwrap(), reference.flat_json().unwrap());
+        assert_same_waveforms(&pasted, &reference);
+        let issues = litzsim_core::layout::layout(&pasted).unwrap().issues;
+        let failed: Vec<_> = issues.iter().filter(|i| i.code == "routeFailed").collect();
+        assert_eq!(failed.len(), 1);
+        let pair = &failed[0].targets;
+        assert_eq!(stored["nets"]["net7"], json!([pair[1].id, pair[0].id]));
+        let notices = json!(done.receipt.notices);
+        assert_eq!(
+            notices
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["kind"] == "pasteRouteFailed")
+                .count(),
+            1
+        );
+        // The label outputs cannot be duplicated. Keep the definitions and
+        // remove the first group before pasting the same complete drawing.
+        let remove: Vec<_> = done
+            .receipt
+            .created
+            .iter()
+            .rev() // Remove obstructing blocks before deleting their neighbours.
+            .map(|id| json!({"op":"delete","id":id}))
+            .collect();
+        let cleared = edit(&pasted, None, json!(remove)).unwrap();
+        let again = edit(&cleared, None, batch.clone()).unwrap();
+        assert_eq!(json!(&again), stored);
+        reopen_and_undo(&cleared, &again);
+    }
+
+    // The same drawing inside a new parent must contribute to the notice
+    // count even though the outer sheet has no wires of its own.
+    let mut wrapped = blank.clone();
+    let drawing = json!(&reference);
+    wrapped["subcircuits"] = drawing["subcircuits"].clone();
+    for key in ["parts", "layout", "routes", "nets", "variables"] {
+        wrapped["subcircuits"]["Bridge"][key] = drawing[key].clone();
+    }
+    wrapped["parts"]["X1"] = json!({"type":"subcircuit","definition":"Bridge","parameters":{}});
+    wrapped["layout"]["X1"] = json!({"x":0,"y":0});
+    blank["subcircuits"] = drawing["subcircuits"].clone();
+    blank["subcircuits"]["GateDrive"]["variables"]["different"] = json!(42);
+    let before = document(&blank);
+    let batch = ops(paste_all(&document(&wrapped), false));
+    let done = apply(&before, &before.revision(), &batch).unwrap();
+    let pasted = reopen_and_undo(&before, &done.document);
+    let notices = json!(done.receipt.notices);
+    assert!(
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "pasteRouteFailed" && n["targetId"] == "Bridge/X8.b")
+    );
+    assert_eq!(
+        json!(&pasted)["subcircuits"]["Bridge"]["routes"],
+        drawing["routes"]
+    );
+    let again = apply(&pasted, &pasted.revision(), &batch).unwrap();
+    assert!(again.receipt.notices.is_empty());
+    assert_eq!(
+        json!(&again.document)["subcircuits"],
+        json!(&pasted)["subcircuits"]
+    );
+}
+
 #[test]
 fn paste_between_definition_sheets_uses_only_local_variables() {
     let original = document(&fixture("nested.litzsim"));
