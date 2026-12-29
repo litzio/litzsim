@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { openRuns, chooseRun, runPicker, button, checkTrace, cursorAverage, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
+import { openRuns, chooseRun, runPicker, button, checkTrace, cursorAverage, editPart, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
 import { parseSI } from "../../plugin/parts.js";
 
 export const feature = "파형 커서와 이전 실행 결과";
@@ -62,8 +62,9 @@ export async function run(page, work, log, expect, evidence) {
   await graph.evaluate(pixelsChangedSince, true);
   const changed = () => graph.evaluate(pixelsChangedSince);
   const firstAverage = await cursorAverage(wave, "L1_A");
-  await canvas.locator('[data-part="R1"]').click();
-  await submit(circuit.getByRole("textbox", { name: /^저항 / }), "4");
+  await editPart(canvas, "R1");
+  const properties = page.getByRole("dialog", { name: "R1 값 편집" });
+  await submit(properties.getByRole("textbox", { name: /^저항 / }), "4");
   await expect(canvas.getByText("4 Ω", { exact: true })).toBeVisible();
   await runAgain(circuit, wave);
   await expect.poll(() => cursorAverage(wave, "L1_A"), { message: "새 실행의 평균 전류" }).toBeLessThan(firstAverage - 0.5);

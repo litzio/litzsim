@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, start } from "../ui-actions.mjs";
+import { button, settings as openSettings, start } from "../ui-actions.mjs";
 import { openCase } from "./limitReport.mjs";
 import { runResistanceSweep } from "./sweep.mjs";
 
@@ -23,7 +23,12 @@ export async function run(page, work, log, expect, evidence) {
     if (name === "source") doc.parts.V1 = { type: "sine", parameters: { amplitude_V: 10, frequency_Hz: 100000 } };
     writeFileSync(join(work, name + ".litzsim"), JSON.stringify(doc));
     circuit = await openCase(page, work, circuit, name);
-    if (name === "source") await expect(circuit.getByText("전원 · 100 ns 이하")).toBeVisible();
+    if (name === "source") {
+      await openSettings(circuit);
+      const dialog = page.getByRole("dialog", { name: "실행 설정" });
+      await expect(dialog.getByText("전원 · 100 ns 이하")).toBeVisible();
+      await button(circuit, "실행 설정").click();
+    }
     const { panel, table, cell } = await runResistanceSweep(page, circuit, expect, values, "0",
       name === "mixed" ? "1개 실패" : "스윕 완료");
     const count = name === "coarse" || name === "source" ? 2 : 1;
