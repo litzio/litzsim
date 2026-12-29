@@ -520,7 +520,7 @@ fn resolve_transfer(
 
 pub(super) type VariableValues = BTreeMap<String, VariableValue>;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum VariableValue {
     Number {
@@ -580,6 +580,16 @@ impl References {
             .map(|(path, _)| path.clone());
         let names = self.dependencies(paths);
         changed.iter().any(|name| names.contains(name))
+    }
+
+    pub(super) fn for_parts<'a>(&self, ids: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+        self.dependencies(ids.flat_map(|id| {
+            let prefix = format!("/parts/{}/parameters/", pointer_token(id));
+            self.0
+                .range(prefix.clone()..)
+                .take_while(move |(path, _)| path.starts_with(&prefix))
+                .map(|(path, _)| path.clone())
+        }))
     }
 
     /// Follow the definitions needed to evaluate any of the source paths.

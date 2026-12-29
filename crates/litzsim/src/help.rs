@@ -14,6 +14,8 @@ file still returns {"ok":true,"unchanged":true}.
 For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does.
 Request {"op":"subcircuitBundle","file":"stage.litzsim","name":"Stage"} to get a definition
 and its dependencies. Pass the bundle to apply importSubcircuit with its source and replace flag.
+Copy includes referenced variables and nested definitions. Paste keeps local variable values, imports
+missing dependencies and renames conflicting definitions from another file. See receipt.notices.
 Give copy and paste the same "documentId" (any label for the file) to paste a sampler or PI beside the PWM
 it follows. On another sheet, copy the PWM too or name one: "clocks":{"PWM1":"PWM2"}."#,
     ),

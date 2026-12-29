@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod batch;
+mod dependencies;
 mod routes;
 mod subcircuit;
 pub use routes::RouteChange;
@@ -344,7 +345,19 @@ pub enum Operation {
 pub struct Fragment {
     format: FragmentFormat,
     version: u32,
-    /// Where parts that follow a PWM outside the fragment were copied.
+    #[serde(
+        default,
+        deserialize_with = "super::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    variables: BTreeMap<String, Value>,
+    #[serde(
+        default,
+        deserialize_with = "super::unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    subcircuits: BTreeMap<String, super::subcircuit::Subcircuit>,
+    /// File and sheet for definition reuse and PWM references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<FragmentOrigin>,
     #[serde(deserialize_with = "super::unique_map")]
@@ -391,8 +404,8 @@ struct FragmentPart {
 impl Fragment {
     /// v4 numbers the inputs of multiply blocks. Earlier fragments can hold the
     /// separate multiply and divide blocks of a v27 circuit. v5 has the terminals
-    /// of a v29 circuit.
-    const VERSION: u32 = 5;
+    /// of a v29 circuit. v6 carries variable sources and definition bodies.
+    const VERSION: u32 = 6;
 
     /// Label the file the parts were copied from, so that pasting them in
     /// another file cannot follow an unrelated PWM of the same name.
@@ -421,11 +434,11 @@ impl Fragment {
         let supported = match self.version {
             1 => self.routes.is_empty() && self.partial_nets.is_empty() && self.origin.is_none(),
             2 => self.origin.is_none(),
-            3 | 4 => true,
+            3..=5 => true,
             Self::VERSION => return Ok(Cow::Borrowed(self)),
             _ => false,
         };
-        if !supported {
+        if !supported || !self.variables.is_empty() || !self.subcircuits.is_empty() {
             return Err(Error::invalid(
                 "fragment",
                 "unsupported circuit fragment version",
@@ -433,6 +446,9 @@ impl Fragment {
         }
         let mut fragment = self.clone();
         fragment.version = Self::VERSION;
+        if self.version == 5 {
+            return Ok(Cow::Owned(fragment));
+        }
         if self.version < 4 {
             let parts = fragment.parts.iter_mut();
             let old = OldProducts::merge(parts.map(|(id, entry)| (id, &mut entry.part)))?;
@@ -510,12 +526,18 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
         format: FragmentFormat::Circuit,
         version: Fragment::VERSION,
         origin: None,
+        variables: BTreeMap::new(),
+        subcircuits: BTreeMap::new(),
         routes,
         partial_nets,
         parts,
         nets,
     };
-    if fragment.outside_clocks().next().is_some() {
+    fragment.collect_dependencies(circuit)?;
+    if !fragment.subcircuits.is_empty()
+        || !fragment.variables.is_empty()
+        || fragment.outside_clocks().next().is_some()
+    {
         fragment.origin = Some(FragmentOrigin {
             document_id: None,
             definition: circuit.scope.as_ref().map(|scope| scope.name.clone()),
@@ -832,6 +854,8 @@ pub struct Notice {
     /// One-based position in the operation batch.
     pub operation: usize,
     pub message: String,
+    #[serde(flatten)]
+    pub dependency: Option<dependencies::DependencyNotice>,
 }
 
 #[derive(Debug, Serialize)]
@@ -907,11 +931,14 @@ fn apply_batch(
                 Operation::ImportSubcircuit { .. }
                 | Operation::ExpandSubcircuit { .. }
                 | Operation::CreateSubcircuit { .. } => true,
-                Operation::Paste { fragment, .. } => !fragment.routes.is_empty(),
+                Operation::Paste { fragment, .. } => {
+                    !fragment.routes.is_empty() || !fragment.subcircuits.is_empty()
+                }
                 _ => false,
             })
         .then(|| routing_view(&next, document, &origins));
         let mut last = index;
+        let mut changed_blocks = false;
         let mut expanded = Vec::new();
         let mut fold = subcircuit::Fold::default();
         let result = match op {
@@ -991,7 +1018,8 @@ fn apply_batch(
                     index,
                     &mut notices,
                 )
-                .map(|ids| {
+                .map(|(ids, changed)| {
+                    changed_blocks = changed;
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
@@ -1221,6 +1249,19 @@ fn apply_batch(
             next.0.routes = view.0.routes;
             continue;
         }
+        if changed_blocks {
+            let mut view = routing_view(&next, document, &origins);
+            notices.extend(
+                routes::route_paste(
+                    previous.as_ref().expect("paste with definitions"),
+                    &mut view,
+                    index + 1,
+                )
+                .map_err(|e| operation_failed(e, index))?,
+            );
+            next.0.routes = view.0.routes;
+            continue;
+        }
         if let Some(previous) = previous
             && routed
         {
@@ -1293,10 +1334,20 @@ pub fn apply_in(
     scope: Option<&str>,
 ) -> Result<EditResult, Error> {
     let mut edits = EditPaths::default();
-    match scope {
+    let result = match scope {
         Some(name) => apply_definition(document, expected_revision, ops, name, &mut edits),
         None => apply_batch(document, expected_revision, ops, &mut edits),
+    }?;
+    // Validate the complete file, including imported and enclosing definitions,
+    // at the same boundary as save/reopen, before publishing the batch.
+    if let Some(index) = ops
+        .iter()
+        .rposition(|op| matches!(op, Operation::Paste { .. }))
+    {
+        Document::from_bytes(&result.document.to_bytes())
+            .map_err(|e| operation_failed(e, index))?;
     }
+    Ok(result)
 }
 
 fn apply_definition(
@@ -1652,6 +1703,7 @@ impl EditPaths {
                 notices.push(Notice {
                     target_id: id.clone(),
                     operation: index + 1,
+                    dependency: None,
                     message: format!("initialState cleared: it had {length} values and the denominator now has order {order}"),
                 });
             }
@@ -2207,7 +2259,7 @@ impl Circuit {
         document_id: Option<&str>,
         index: usize,
         notices: &mut Vec<Notice>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<(Vec<String>, bool), Error> {
         let fragment = &*fragment.upgraded()?;
         let left = fragment.parts.values().map(|part| part.placement.x).min();
         let top = fragment.parts.values().map(|part| part.placement.y).min();
@@ -2222,12 +2274,20 @@ impl Circuit {
             ]
         });
         self.check_pasted_clocks(fragment, clocks, document_id)?;
+        let names = self.paste_dependencies(fragment, document_id, index + 1, notices)?;
+        let changed = dependencies::PasteRoutes::compare(
+            self,
+            fragment,
+            &names,
+            fragment.parts.iter().map(|(id, entry)| (id, &entry.part)),
+        )?;
         for (old, entry) in &fragment.parts {
             if entry.part.kind.known() == Some(PartKind::Subcircuit) {
                 let name =
                     entry.part.definition.as_deref().ok_or_else(|| {
                         Error::invalid(old, "subcircuit part requires a definition")
                     })?;
+                let name = names.get(name).map_or(name, String::as_str);
                 self.require_definition(name).map_err(|mut error| {
                     error
                         .message
@@ -2249,7 +2309,13 @@ impl Circuit {
             let overflow = || Error::invalid(old, "paste position is outside the grid range");
             placement.x = i32::try_from(i64::from(placement.x) + dx).map_err(|_| overflow())?;
             placement.y = i32::try_from(i64::from(placement.y) + dy).map_err(|_| overflow())?;
-            self.parts.insert(id.clone(), entry.part.clone());
+            let mut part = entry.part.clone();
+            if let Some(name) = &mut part.definition
+                && let Some(mapped) = names.get(name)
+            {
+                name.clone_from(mapped);
+            }
+            self.parts.insert(id.clone(), part);
             self.layout.insert(id.clone(), placement);
             ids.insert(old.as_str(), id);
         }
@@ -2284,6 +2350,11 @@ impl Circuit {
                 .collect::<Result<Vec<_>, _>>()?;
             let net_id = next_id("net", &self.nets);
             if let Some(mut tree) = routes.remove(&i.to_string()) {
+                if changed.touches(net) {
+                    notices.push(dependencies::automatic(index + 1, net_id.clone()));
+                    self.nets.insert(net_id, pins);
+                    continue;
+                }
                 tree.pins = tree
                     .pins
                     .into_iter()
@@ -2300,6 +2371,7 @@ impl Circuit {
             } else if partial.next_if_eq(&i).is_some() {
                 notices.push(Notice {
                     target_id: net_id.clone(),
+                    dependency: None,
                     operation: index + 1,
                     message: format!(
                         "Only part of a fixed net was copied. {net_id} uses automatic routing."
@@ -2330,7 +2402,7 @@ impl Circuit {
         if !fragment.routes.is_empty() {
             self.normalize_sheet()?;
         }
-        Ok(ids.into_values().collect())
+        Ok((ids.into_values().collect(), changed.changed))
     }
 
     /// A fragment keeps following the PWMs outside it only on the sheet it
@@ -2343,8 +2415,7 @@ impl Circuit {
     ) -> Result<(), Error> {
         let origin = fragment.origin.clone().unwrap_or_default();
         // A fragment that does not say where it came from may be from any file.
-        let same_sheet = document_id.is_some()
-            && origin.document_id.as_deref() == document_id
+        let same_sheet = fragment.same_document(document_id)
             && origin.definition.as_deref() == self.scope.as_ref().map(|scope| scope.name.as_str());
         if !same_sheet {
             let missing: Vec<_> = fragment

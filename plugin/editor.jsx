@@ -15,7 +15,7 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
-  panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
+  panelShortcut, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, ownedParts, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
@@ -720,6 +720,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [quickInsert, setQuickInsert] = useState(null);
   const [nameEdit, setNameEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
+  const [pasteInfo, setPasteInfo] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
   const [hoverBlock, setHoverBlock] = useState(null);
   const submittingUndo = useRef(false);
@@ -774,6 +775,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [commandPending, setCommandPending] = useState(false);
   const circuitSwitches = useRef(0);
   const circuitSession = useRef(0);
+  const unsavedClipboardId = useRef(null);
   const [switchingCircuit, setSwitchingCircuit] = useState(false);
   // View controls are screen state only.
   const [zoom, setZoom] = useState(1);
@@ -977,6 +979,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function commit(next, history, redoHistory = [], edit) {
+    setPasteInfo(null);
     if (!edit) setRestoreVersion(version => version + 1);
     const session = activePartEdit.current;
     if (session?.id && !Object.hasOwn(next.document.parts, session.id)) closePartEdit(session);
@@ -1006,6 +1009,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function reset(next, nextFile, nextDisk) {
     circuitSession.current += 1;
+    unsavedClipboardId.current = null;
     cameras.current.clear();
     pendingCamera.current = null;
     setSubcircuitNameEdit(null);
@@ -1520,6 +1524,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
+      const message = pasteNotice(result.notices);
+      if (message) {
+        const conflict = result.notices.some(n => n.copiedValue || n.kind === "pasteRouteFailed" || (n.kind === "pasteDefinition" && n.copiedName !== n.targetId));
+        setPasteInfo({ id: "paste-" + receipt.afterRevision, severity: conflict ? "warning" : "info", message });
+      }
       setSelected({ ...EMPTY_SELECTION, parts: receipt.created });
       clearWire();
       setSuggestion(null);
@@ -2842,7 +2851,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   // key goes to the system clipboard, so it does not spell out the path.
   function clipboardFile() {
     const { file } = latest.current.storage;
-    return file ? circuitStorageKey("circuit", file) : undefined;
+    if (file) return circuitStorageKey("circuit", file);
+    return unsavedClipboardId.current ??= "draft:" + crypto.randomUUID();
   }
 
   function copySelection(partIds, cut = false) {
@@ -3243,7 +3253,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={[...editorNotices(error, run, start), ...[transferNotice, movedNotice].filter(Boolean)]} />
+    <ui.Notifications items={[...editorNotices(error, run, start), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
     {pendingDisk && <ui.InPlaceStatus>
       <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>

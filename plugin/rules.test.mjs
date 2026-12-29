@@ -15,7 +15,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, partShortcuts, readShortcuts, scalarInput, shortcutOf, shortcutProblem, tileId, writeShortcuts } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText, sweepWarningText,
+  hasUnsavedWork, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, renameOps, stepLimitText, sweepWarningText,
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runFailureText, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -568,6 +568,26 @@ test("clipboard text and an apply batch produce the same edit and once-only undo
     expectedBefore: pasted.receipt.beforeRevision, previous: target.document,
   });
   assert.deepEqual(restored.document, target.document);
+});
+
+test("paste notices show both inductances and keep large selections together", async () => {
+  const { document } = await rc();
+  document.variables = { Lr: "25u" };
+  document.parts.L1 = { type: "inductor", parameters: { inductance_H: "Lr", initialCurrent_A: 0 } };
+  document.layout.L1 = { x: 20, y: 20 };
+  const { text } = await call("copy", { document, partIds: ["L1"] });
+  const target = await call("new");
+  const { document: local, receipt } = await call("apply", { document: target.document, expectedRevision: target.revision,
+    ops: [{ op: "setVariable", name: "Lr", value: "40u" }] });
+  const pasted = await call("paste", { document: local, expectedRevision: receipt.afterRevision, text });
+  const notices = pasted.receipt.notices;
+  assert.equal(pasteNotice(notices), "Lr · 이 회로의 값 40 µH 사용 (복사한 곳은 25 µH)");
+  const added = Array.from({ length: 12 }, (_, i) => ({ kind: "pasteVariable", created: true, targetId: "k" + i, value: { kind: "number", value: 0.002 } }));
+  const summary = pasteNotice([...added, ...notices, { kind: "pasteDefinition", targetId: "Load_2", copiedName: "Load" }]);
+  const blocks = ["Load", "Power"].map(copiedName => ({ kind: "pasteDefinition", copiedName, targetId: copiedName + "_2" }));
+  assert.equal(pasteNotice([...blocks, { kind: "pasteRouteFailed" }, { kind: "pasteRouteFailed" }]),
+    "서브회로 가져옴 · Load → Load_2, Power → Power_2 (같은 이름의 다른 서브회로가 있음) / 배선을 그리지 못한 연결 2개 · 블록을 옮겨 정리하세요");
+  assert.match(summary, /^Lr .*40 µH .*25 µH.*Load → Load_2.*k0 0.002.*외 10개$/);
 });
 
 test("system circuit text takes precedence over the copy saved after a denied write", async () => {
