@@ -104,7 +104,9 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const next = parse(draft);
   const parameter = convert(next);
   const ops = () => previewOperations ? previewOperations(parameter) : [{ op: "setParameter", id: owner, key: name, value: parameter }];
-  const canPreview = simulation ? typeof parameter === "string" : parameter !== undefined;
+  const canPreview = simulation
+    ? typeof parameter === "string" || (name === "outputStep_s" && Number.isFinite(parameter))
+    : parameter !== undefined;
   const preview = useEditPreview(context, draft !== shown && draft.trim() && canPreview ? ops() : null);
   const error = problem ?? (preview?.error && (simulation ? settingProblem : expressionProblem)(preview.error));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
@@ -441,12 +443,12 @@ function StepGuidance({ ui, guidance, edit, busy, value }) {
     : `저장 간격을 유지하도록 ${formatSI(applyStep_s, { unit: "s" })} 적용`;
   return <div style={{ gridColumn: "1 / -1" }}>
     {typeof value === "string" && <span style={formulaMuted}>적용하면 수식이 숫자로 바뀝니다.</span>}
-    <div style={{ ...styles.fact, flexWrap: "nowrap", gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
+    <div style={{ ...styles.fact, gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
       <span title={`${basis} ${frequency} · ${limit} 이하`} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
       <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
         style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>{stepAction(value)}</ui.Button>
+        onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>{stepAction(value, applyStep_s)}</ui.Button>
     </div>
   </div>;
 }

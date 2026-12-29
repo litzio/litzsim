@@ -78,6 +78,16 @@ export async function run(page, work, log, expect, evidence) {
   await shots("block", async () => {
     await gear.click();
     await expect(form).toContainText("CLLC");
+    const clipped = await form.locator("input[placeholder]").evaluateAll(inputs => {
+      const context = document.createElement("canvas").getContext("2d");
+      return inputs.filter(input => {
+        const style = getComputedStyle(input);
+        context.font = getComputedStyle(input, "::placeholder").font;
+        const available = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return context.measureText(input.placeholder).width > available;
+      }).map(input => input.placeholder);
+    });
+    expect(clipped, "블록 기본값을 끝까지 표시").toEqual([]);
   });
   await page.setViewportSize({ width: 760, height: 720 });
   await expect(form.locator('[data-parameter="Coss"]')).toBeInViewport();
@@ -88,15 +98,17 @@ export async function run(page, work, log, expect, evidence) {
   await shots("settings", async () => {
     await settings(circuit);
     await expect(form).toContainText("회로 전체");
+    await expect(form.getByText("해석 25회마다", { exact: true })).toBeVisible();
   });
   await submit(step, "1u");
   await expect(runSettings).toHaveAttribute("title", "해석 간격이 큽니다");
   await shots("coarse", async () => {
     await settings(circuit);
-    await expect(button(form, "권장값 적용")).toBeVisible();
+    await expect(button(form, "20.4082 ns 적용")).toBeVisible();
   });
-  await button(form, "권장값 적용").click();
-  await expect(step).not.toHaveValue("1µ");
+  await button(form, "20.4082 ns 적용").click();
+  await expect(step).toHaveValue("20.4082n");
+  await expect(form.getByText("해석 49회마다", { exact: true })).toBeVisible();
   await close();
   await button(circuit, "되돌리기").click();
   await expect(runSettings).toHaveText("1 µs · 2 ms");
@@ -111,6 +123,7 @@ export async function run(page, work, log, expect, evidence) {
   await shots("pi", async () => {
     await part("PI").dblclick();
     await expect(form.locator("[data-name]")).toHaveValue("PI");
+    await expect(circuit.locator("[data-hint]")).toContainText("PI 선택 · 더블클릭 또는 Enter 속성");
   });
   await close();
   await top();

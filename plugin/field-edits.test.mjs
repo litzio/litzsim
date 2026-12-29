@@ -24,6 +24,8 @@ test("interval drafts retain source and use only the current core projection", a
   assert.equal(intervalResult(key, text, layout.resolvedSimulation), "계산 결과 160n s");
   assert.equal(intervalResult(output, document.simulation[output], layout.resolvedSimulation), "계산 결과 800n s · 해석 5회마다");
   assert.equal(intervalResult(key, 1e-7, layout.resolvedSimulation), null);
+  assert.equal(intervalResult(output, 1e-6, { timeStep_s: 4e-8, outputStep_s: 1e-6 }), "해석 25회마다");
+  assert.equal(intervalResult(output, 1e-6, undefined), null);
   assert.deepEqual(layout.variables.fsw.uses.map(intervalUse).sort(), ["해석 설정 · 저장 간격", "해석 설정 · 해석 간격"]);
   const preview = await call("preview", { document, expectedRevision: revision, ops: [op(key, "1/(200*fsw)")] });
   assert.equal(intervalResult(key, "1/(200*fsw)", preview.resolvedSimulation), "계산 결과 80n s");
@@ -42,10 +44,10 @@ test("interval drafts retain source and use only the current core projection", a
   field.change(null);
   assert.equal(await field.commits.accepted(), true);
   const next = await apply(sheet, [op(key, "80n")]);
-  assert.equal(stepAction(next.document.simulation[key]), "권장값 적용");
+  assert.equal(stepAction(next.document.simulation[key], 2e-8), "20 ns 적용");
   const restored = await call("undo", { document: next.document, previous: document, expectedAfter: next.revision, expectedBefore: revision });
   assert.equal(restored.document.simulation[key], text);
-  assert.equal(stepAction(text), "숫자로 바꿔 적용");
+  assert.equal(stepAction(text, 8e-7), "숫자로 바꿔 적용 (800 ns)");
 });
 
 test("interval sweep, run changes and waveform use the recorded point", () => {

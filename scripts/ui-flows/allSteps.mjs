@@ -18,5 +18,11 @@ export async function run(page, work, log, expect) {
   const blank = page.locator('[data-parameter="outputStep_s"]');
   await expect(blank).toHaveValue("");
   await expect(blank).toHaveAttribute("placeholder", "모든 스텝");
-  await expect(page.locator("[data-edit-fields]").getByText(/계산 결과/)).toHaveCount(0);
+  const form = page.locator("[data-edit-fields]");
+  await expect(form.getByText(/계산 결과/)).toHaveCount(0);
+  await expect(form.getByText(/회마다/)).toHaveCount(0);
+  await blank.fill("20u");
+  await expect(form.getByText("해석 2회마다", { exact: true })).toBeVisible();
+  await blank.fill("");
+  await expect(form.getByText(/회마다/)).toHaveCount(0);
 }

@@ -102,7 +102,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(circuit, "실행 설정").click();
   await commit(output, "");
   await commit(time, "1/(16*fsw)");
-  const convert = button(properties, "숫자로 바꿔 적용");
+  const convert = button(properties, "숫자로 바꿔 적용 (800 ns)");
   await expect(convert).toBeVisible();
   await shot(properties, "recommendation");
   await convert.click();

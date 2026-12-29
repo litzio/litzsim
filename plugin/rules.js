@@ -925,13 +925,18 @@ export function settingInput(name, text) {
 }
 
 export function intervalResult(name, value, simulation) {
-  if (typeof value !== "string" || !Number.isFinite(simulation?.[name])) return null;
-  const every = name === "outputStep_s" ? " · 해석 " + Math.round(simulation[name] / simulation.timeStep_s) + "회마다" : "";
-  return "계산 결과 " + formatSI(simulation[name]) + " s" + every;
+  if (!Number.isFinite(simulation?.[name])) return null;
+  const result = typeof value === "string" ? "계산 결과 " + formatSI(simulation[name]) + " s" : null;
+  if (name !== "outputStep_s" || value == null) return result;
+  const count = Math.round(simulation[name] / simulation.timeStep_s);
+  if (!Number.isSafeInteger(count) || count < 1) return result;
+  return (result ? result + " · " : "") + `해석 ${count}회마다`;
 }
 
-export function stepAction(value) {
-  return typeof value === "string" ? "숫자로 바꿔 적용" : "권장값 적용";
+export function stepAction(value, applyStep_s) {
+  if (applyStep_s == null) return "적용 불가";
+  const step = formatSI(applyStep_s, { unit: "s" });
+  return typeof value === "string" ? `숫자로 바꿔 적용 (${step})` : `${step} 적용`;
 }
 
 export function sweepIntervals(simulation) {

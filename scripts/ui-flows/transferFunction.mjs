@@ -16,6 +16,7 @@ export async function run(page, work, log, expect) {
   const apply = button(dialog, "적용");
   await button(page, "전체 보기").click();
   await block.dblclick();
+  await expect(page.locator("[data-hint]")).toContainText("TF1 선택 · 더블클릭 또는 Enter 전달함수 편집");
   await expect(gain).toHaveValue("1");
   await expect(apply, "바꾼 값이 없는 대화상자").toBeDisabled();
   await gain.fill("2.5");

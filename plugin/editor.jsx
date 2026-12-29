@@ -330,7 +330,7 @@ function PartValuePopover({ session, fields, close, restore, setTyping, save }) 
     <ui.Popover anchor={moved ? mark.current : anchor} open side={moved || id ? "right" : "bottom"} align="start" compact
       label={id ? `${id} 값 편집` : title}
       onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
-      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: "16rem", maxWidth: "26rem" }}
+      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
         onFocusCapture={event => {
           if (event.target.matches("input:not([type=checkbox]), select")) lastField.current = event.target;
         }}
@@ -3065,7 +3065,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const pendingYield = preview && check?.ok ? yieldNotice(check.response.receipt, true) : null;
   const notice = pendingYield ?? (routeNotice?.sheet === sheet && routeNotice.selection === selectionVersion.current ? routeNotice : null);
   const resistorKey = shortcuts.byId.get("resistor").key;
+  const editHint = opensNamePopover(selection?.type) ? "이름 변경"
+    : selection?.type === "transferFunction" ? "전달함수 편집" : selection?.type === "ground" ? null : "속성";
   const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
+  const partHint = editHint ? ` · 더블클릭 또는 Enter ${editHint}` : "";
+  const placementHint = editHint && canvasSize[0] < 600 ? "" : ` · ${transformHint} · Delete 삭제 · 끌어서 이동`;
   const hint = contextNet ? `${contextNet} 전체 · 자동 배선은 연결 유지 · 도선 삭제는 선택한 가지만`
     : preview && check && !check.ok ? (check.reason === "routeConflict" ? `${check.targetId} 배선과 충돌 · 이동할 수 없습니다`
       : check.reason === "routeFailed" ? `${check.targetId} 배선에 연결할 수 없습니다 · 다른 위치로 옮기세요` : check.message)
@@ -3077,7 +3081,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · 원은 분기점, 사각형은 선분 이동 · 선을 끌면 새 가지 · Delete 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택${canTransform ? ` · ${transformHint}` : ""} · Delete 삭제 · Esc 해제`
             : selection?.type === "subcircuit" ? `${selectionName} 선택 · 더블클릭 안으로 · Enter 속성`
-            : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
+            : selection ? `${selectionName} 선택${partHint}${placementHint}`
               : `빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동${resistorKey ? ` · ${resistorKey} 저항` : ""} · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기`;
 
   const block = selection?.type === "subcircuit";

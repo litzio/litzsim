@@ -22,11 +22,15 @@ export async function run(page, work, log, expect) {
   const all = await values.count();
   log(`value labels ${all}`);
 
+  const hint = circuit.locator("[data-hint]");
   await select("GND");
+  await expect(hint).toContainText("GND 선택");
+  await expect(hint).not.toContainText("더블클릭");
   await expect(page.getByRole("checkbox", { name: "이름 표시" }), "접지는 열리지 않음").toHaveCount(0);
   await expect(valueBox, "값 라벨이 없는 접지").toHaveCount(0);
 
   await select("VC");
+  await expect(hint).toContainText("VC 선택 · 더블클릭 또는 Enter 이름 변경");
   await page.getByRole("checkbox", { name: "이름 표시" }).uncheck();
   await expect(valueBox, "계측기는 값 라벨이 없음").toHaveCount(0);
   await button(page.getByRole("dialog"), "적용").click();
