@@ -269,7 +269,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 ### 서브회로 조회와 편집
 
-[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
+[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 메인에 배치되지 않은 다른 정의 안까지 포함한 블록 유무(`hasBlocks`), 출처, [시계 입력](file-format.md#서브회로-경계를-넘는-샘플링)(`clockInputs`: PWM 종류 `type`과 그 입력을 쓰는 소자 `consumers`)을 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 숫자 값 `variables`와 s-수식 계수 `transferVariables`, 시계 입력마다 실제로 따르는 PWM의 경로 ID `clockInputs`를 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
 
 `inspect --json --only configuredRecordings`는 기록이 켜진 소자와 기록이 고정된 계측기를 경로별로 반환합니다. 값은 상태로 인한 제외가 없으면 `null`, 소자나 상위 블록이 비활성이면 `"disabled"`, 소자가 통과 상태면 `"bypassed"`입니다. 배선이 끝나기 전에도 조회할 수 있습니다. 이 필드는 명시적으로 요청할 때 응답에 추가됩니다.
 

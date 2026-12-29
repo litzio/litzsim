@@ -10,7 +10,7 @@ import { partHelp, tileTitle } from "./part-help.js";
 import { PartHelpPopover } from "./part-help.jsx";
 import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput } from "./clock-inputs.js";
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
-import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
@@ -591,7 +591,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [clockChoice, setClockChoice] = useState(null);
   const [clockMark, setClockMark] = useState(null);
   const [importSubcircuit, setImportSubcircuit] = useState(null);
-  const firstPlacement = useRef(null);
+  const firstPlacements = useRef(new Map());
   const [definitionInUse, setDefinitionInUse] = useState(null);
   const cameras = useRef(new Map());
   const pendingCamera = useRef(null);
@@ -995,7 +995,6 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function commit(next, history, redoHistory = [], edit) {
     setPasteInfo(null);
-    firstPlacement.current = null;
     if (!edit) setRestoreVersion(version => version + 1);
     const session = activePartEdit.current;
     if (session?.id && !Object.hasOwn(next.document.parts, session.id)) closePartEdit(session);
@@ -1025,6 +1024,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function reset(next, nextFile, nextDisk) {
     circuitSession.current += 1;
+    firstPlacements.current.clear();
     unsavedClipboardId.current = null;
     cameras.current.clear();
     pendingCamera.current = null;
@@ -1283,7 +1283,13 @@ export function Editor({ ui, adapter, fileOpen }) {
         }
         const result = await applyNow([prepared.operation], { fileLevel: true });
         if (result) {
-          if (prepared.firstParameters) firstPlacement.current = { name, parameters: prepared.firstParameters };
+          firstPlacements.current.delete(name);
+          for (const changed of prepared.replaced) firstPlacements.current.delete(changed);
+          if (prepared.firstParameters) {
+            firstPlacements.current.set(name, {
+              receipt: latest.current.history.at(-1).receipt, parameters: prepared.firstParameters,
+            });
+          }
           setImportSubcircuit(null);
           updatePanels(view => ({ collapsedGroups: view.collapsedGroups.filter(id => id !== "subcircuits") }));
         }
@@ -1413,7 +1419,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       rows: inputs.map(([key, { consumers }]) => ({ key, label: inputs.length > 1 ? key : "따르는 PWM", detail: `쓰는 소자 ${consumers.join(", ")}` })),
       send: clockInputs => tryEdit(before, withClocks(clockInputs)),
       submit: async clockInputs => {
-        const next = await applyNow(withClocks(clockInputs), { kind: "add" });
+        const next = await placeBlock({ ...add, clockInputs });
         if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
         return next;
       },
@@ -1896,6 +1902,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (hasDraft?.()) return false;
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
         || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
+    firstPlacements.current.clear();
     if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, [], []);
     else commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
@@ -2344,6 +2351,35 @@ export function Editor({ ui, adapter, fileOpen }) {
     return gridOf(sceneFromClient(box.left + box.width / 2, box.top + box.height / 2) ?? [0, 0]);
   }
 
+  async function placeBlock(add) {
+    const { definition } = add;
+    const first = firstPlacements.current.get(definition);
+    if (!first) return applyNow([add], { kind: "add" });
+    const { sheet: before, history } = latest.current;
+    const { subcircuits } = await adapter.call("inspect", { document: before.rootDocument, only: "subcircuits" });
+    if (subcircuits[definition].hasBlocks) return applyNow([add], { kind: "add" });
+
+    let placed;
+    if (canUseImportedValues(history, definition, first)) {
+      // Resolve the new ID and verify that the default block alone is valid.
+      const { receipt } = await tryEdit(before, [add]);
+      const values = Object.entries(first.parameters).map(([key, value]) =>
+        ({ op: "setParameter", id: receipt.created[0], key, value }));
+      try {
+        placed = await applyNow([add, ...values], { kind: "add" });
+      } catch (failure) {
+        // A local edit can make the original overrides invalid even with the same keys.
+        if (failure.code !== "invalidCircuit") throw failure;
+      }
+    }
+    const result = placed ?? await applyNow([add], { kind: "add" });
+    const message = placed
+      ? "파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다."
+      : "정의가 바뀌어 파일에 지정된 값 없이 놓았습니다.";
+    setExtractNotice({ sheet: latest.current.sheet, message });
+    return result;
+  }
+
   async function place({ type, definition, inputs }, grid) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
@@ -2354,15 +2390,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const next = await perform(async () => {
       try {
-        const first = firstPlacement.current;
-        if (first && first.name === definition) {
-          // Let the core allocate the ID. Place and set only explicit values in one undo step.
-          const { receipt } = await tryEdit(latest.current.sheet, [add]);
-          const values = Object.entries(first.parameters).map(([key, value]) =>
-            ({ op: "setParameter", id: receipt.created[0], key, value }));
-          return await applyNow([add, ...values], { kind: "add" });
-        }
-        return await applyNow([add], { kind: "add" });
+        return await placeBlock(add);
       } catch (failure) {
         if (failure.reason !== "missingClockInput") throw failure;
         await placeWithClocks(add);

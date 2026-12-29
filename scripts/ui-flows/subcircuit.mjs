@@ -242,7 +242,70 @@ async function checkFiles(page, work, expect, evidence) {
   await drawing(target).press("Control+z");
   await button(target, "저장").click();
   await expect.poll(() => read("circuit").subcircuits.PfcControl.variables.Kpi).toBe(0.02);
-  await checkClockFiles(page, work, expect, evidence, target);
+  const last = await checkFirstPlacements(page, work, expect, target, read(stem), read("브리지"));
+  await checkClockFiles(page, work, expect, evidence, last);
+}
+
+async function checkFirstPlacements(page, work, expect, previous, pfc, bridge) {
+  const file = name => join(work, name + ".litzsim");
+  pfc.variables = { ...pfc.variables, Lx: 0.00025 };
+  pfc.parts.X1.parameters.Lphase = "Lx*2";
+  bridge.parts.X1.parameters.Rcr = 0.77;
+  writeFileSync(file("PFC"), JSON.stringify(pfc));
+  writeFileSync(file("Bridge"), JSON.stringify(bridge));
+  const saved = {};
+  for (const name of ["resistor", "undoPlacement", "redoImport", "twoImports"]) {
+    await button(previous, "새 회로…").click();
+    await submit(page.getByRole("textbox", { name: "새 파일 이름" }), name);
+    const panel = page.getByRole("tabpanel", { name: new RegExp("^" + name + "\\.litzsim") });
+    const canvas = panel.getByRole("application", { name: "회로도 편집 영역" });
+    const tile = key => panel.locator('[data-library][data-definition="' + key + '"]');
+    const first = canvas.locator('[data-part="X1"]');
+    async function bring(key) {
+      await button(panel, "가져오기…").click();
+      await chooseFile(page, file(key));
+      await button(page.getByRole("dialog", { name: "서브회로 가져오기" }), "가져오기").click();
+      await tile(key).waitFor();
+    }
+    await bring("PFC");
+    if (name === "resistor") {
+      await panel.locator('[data-library="resistor"]').click();
+      await canvas.locator('[data-part="R1"]').waitFor();
+    } else if (name === "undoPlacement") {
+      await tile("PFC").click();
+      await first.waitFor();
+      await canvas.press("Control+z");
+      await expect(first).toHaveCount(0);
+    } else if (name === "redoImport") {
+      await button(panel, "되돌리기").click();
+      await expect(tile("PFC")).toHaveCount(0);
+      await button(panel, "다시 실행").click();
+    } else {
+      await bring("Bridge");
+    }
+    await tile("PFC").click();
+    await first.waitFor();
+    const notice = panel.getByText("파일에 지정된 값으로 놓았습니다. 다음 블록은 기본값을 씁니다.");
+    await expect(notice).toBeVisible();
+    if (name === "twoImports") {
+      await first.dblclick();
+      await button(panel.getByRole("navigation", { name: "회로 경로" }), "회로").click();
+      await tile("Bridge").click();
+      await canvas.locator('[data-part="X2"]').waitFor();
+      await expect(notice).toBeVisible();
+    }
+    await button(panel, "저장").click();
+    await page.getByRole("tab", { name: name + ".litzsim", exact: true }).waitFor();
+    const { X1, X2 } = JSON.parse(readFileSync(file(name), "utf8")).parts;
+    saved[name] = X1.parameters;
+    if (name === "twoImports") saved.bridge = X2.parameters;
+    previous = panel;
+  }
+  const specified = { Lphase: 0.0005 };
+  expect(saved).toEqual({
+    resistor: specified, undoPlacement: specified, redoImport: specified, twoImports: specified, bridge: { Rcr: 0.77 },
+  });
+  return previous;
 }
 
 // A sampler with an external clock can travel as a definition. Its use in the

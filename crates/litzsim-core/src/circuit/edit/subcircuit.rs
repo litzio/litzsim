@@ -81,18 +81,28 @@ impl Document {
         scope: Option<&str>,
     ) -> Result<SubcircuitExport, Error> {
         let mut target;
-        let mut has_parameters = false;
+        let add = || super::Operation::Add {
+            kind: "subcircuit".into(),
+            definition: Some(name.into()),
+            grid: Some([0, 0]),
+            inputs: None,
+            clock_inputs: BTreeMap::new(),
+        };
+        let mut overrides = None;
         let operation = if let Some(id) = block {
             target = self.export_settings();
             let body = scope.map(|name| self.scoped(name)).transpose()?;
             let sheet = body.as_ref().unwrap_or(self);
             let part = sheet.0.require_part(id)?;
-            has_parameters = !part.parameters.is_empty();
+
             if part.definition.as_deref() != Some(name) {
                 return Err(Error::invalid(
                     id,
                     "Expected a block of the selected definition",
                 ));
+            }
+            if !part.parameters.is_empty() {
+                overrides = Some(sheet.numeric().0.require_part(id)?.parameters.clone());
             }
             let fragment = copy(sheet, &[id.to_owned()])?;
             // A local name can shadow a file variable in the simulation settings.
@@ -119,13 +129,7 @@ impl Document {
             }
         } else {
             target = self.definition_copy(name)?;
-            super::Operation::Add {
-                kind: "subcircuit".into(),
-                definition: Some(name.into()),
-                grid: Some([0, 0]),
-                inputs: None,
-                clock_inputs: BTreeMap::new(),
-            }
+            add()
         };
         target.refresh_projection()?;
         match super::apply(&target, &target.revision(), &[operation]) {
@@ -140,10 +144,27 @@ impl Document {
                     (Some(_), Some("clockPasteTarget")) | (None, Some("missingClockInput"))
                 ) =>
             {
+                let document = self.definition_copy(name)?;
+                // Missing clocks stop an edit before it checks nested instance values.
+                // Check the default block that will be placed, and any omitted overrides,
+                // without requiring a clock assignment on the temporary top-level block.
+                let mut trial = document.0.clone();
+                trial.apply(&add())?;
+                trial.validate_definitions(false)?;
+                let omitted_parameters = overrides.is_some();
+                if let Some(values) = overrides {
+                    trial
+                        .parts
+                        .values_mut()
+                        .next()
+                        .expect("added block")
+                        .parameters = values;
+                    trial.validate_definitions(false)?;
+                }
                 Ok(SubcircuitExport {
-                    document: self.definition_copy(name)?,
+                    document,
                     definition_only: true,
-                    omitted_parameters: has_parameters,
+                    omitted_parameters,
                 })
             }
             Err(error) => Err(error),
@@ -1806,16 +1827,14 @@ impl Circuit {
             ));
         }
         self.require_definition(name)?;
-        let mut uses = Vec::new();
-        let mut collect = |prefix: &str, parts: &BTreeMap<String, Part>| {
-            uses.extend(parts.iter().filter_map(|(id, part)| {
-                (part.definition.as_deref() == Some(name)).then(|| format!("{prefix}/parts/{id}"))
-            }));
-        };
-        collect("", &self.parts);
-        for (owner, definition) in &self.subcircuits {
-            collect(&definition_path(owner), &definition.parts);
-        }
+        let uses: Vec<_> = self
+            .block_references()
+            .filter(|(_, _, target)| *target == name)
+            .map(|(owner, id, _)| {
+                let prefix = owner.map(definition_path).unwrap_or_default();
+                format!("{prefix}/parts/{id}")
+            })
+            .collect();
         if !uses.is_empty() {
             let mut error = Error::invalid(name, format!("Definition {name} is still in use"))
                 .at("inUse", definition_path(name));

@@ -2,6 +2,19 @@ export function ownEntry(map, key) {
   return typeof key === "string" && map && Object.hasOwn(map, key) ? map[key] : undefined;
 }
 
+// Undo/Redo keeps the same import receipt. Follow the active history only:
+// a removed definition or variable can later acquire an unrelated namesake.
+export function canUseImportedValues(history, name, { receipt, parameters }) {
+  const start = history.findLastIndex(entry => entry.receipt === receipt);
+  if (start < 0) return false;
+  const keys = Object.keys(parameters);
+  for (let i = start; i < history.length; i++) {
+    const body = ownEntry(history[i].next.subcircuits, name);
+    if (!body || keys.some(key => !Object.hasOwn(body.variables ?? {}, key))) return false;
+  }
+  return true;
+}
+
 export function subcircuitTrail(document, ids) {
   const trail = [];
   let body = document;

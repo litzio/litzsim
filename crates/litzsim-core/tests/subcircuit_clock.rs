@@ -770,6 +770,33 @@ fn subcircuit_clock_copies_only_keep_a_pwm_they_can_name() {
 }
 
 #[test]
+fn subcircuit_export_does_not_hide_invalid_instances_behind_a_missing_pwm() {
+    let mut file = json!(
+        shared_hold()
+            .export_subcircuit("Hold", None, None)
+            .unwrap()
+            .document
+    );
+    file["subcircuits"]["Load"] = json!({
+        "variables":{"Rx":1},
+        "parts":{"R1":{"type":"resistor","parameters":{"resistance_ohm":"Rx"}}},
+        "nets":{}, "layout":{}
+    });
+    file["subcircuits"]["Hold"]["parts"]["X1"] =
+        json!({"type":"subcircuit","definition":"Load","parameters":{"Rx":-1}});
+    let unused = document(&file);
+    let info = unused.subcircuit_info();
+    assert!(!info["Hold"].has_blocks);
+    assert!(info["Load"].has_blocks && info["Load"].used_by.is_empty());
+    let error = unused.export_subcircuit("Hold", None, None).unwrap_err();
+    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/subcircuits/Load/parts/R1/parameters/resistance_ohm")
+    );
+}
+
+#[test]
 fn subcircuit_import_detach_and_undo_keep_or_refuse_clock_contracts() {
     let shared = edit(
         &shared_hold(),
