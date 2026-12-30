@@ -835,6 +835,14 @@ impl RunGroup {
         }
 
         fs::create_dir_all(&root).map_err(io_error)?;
+        // Reject a folder the supervisor would refuse before admission can prune.
+        let resolved = root.canonicalize().map_err(io_error)?;
+        if !matches_circuit_folder(&resolved, &circuit) {
+            return Err(error(
+                "runFolderMismatch",
+                "회로의 결과 폴더가 이름이 다른 폴더에 연결되어 있습니다. 대신 runs 폴더 전체를 연결하세요.",
+            ));
+        }
         let _admission = admission_lock(&root)?;
         let _active = active_lock(&root, &circuit)?;
         check_reservation(&root, &circuit)?;
@@ -918,6 +926,11 @@ fn circuit_folder(name: &str) -> String {
         return stem.to_owned();
     }
     format!("~{name}~")
+}
+
+// Check the resolved directory, not the name of a junction pointing to it.
+fn matches_circuit_folder(resolved_root: &Path, circuit: &str) -> bool {
+    same_entry(resolved_root, &circuit_folder(circuit))
 }
 
 // Let the file system resolve case differences. Never interpret a recorded
@@ -2358,7 +2371,7 @@ fn managed_status(path: &Path) -> Result<Status, Value> {
     let status = read_status(&path)?;
     if !valid_run_id(&status.run_id)
         || path.file_name() != Some(OsStr::new(&status.run_id))
-        || !same_entry(root, &circuit_folder(&status.circuit))
+        || !matches_circuit_folder(root, &status.circuit)
     {
         return Err(unknown());
     }

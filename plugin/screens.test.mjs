@@ -1,6 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -964,6 +964,42 @@ test("a runs junction can store a run and still identify its circuit from the wa
   } finally {
     unlinkSync(link);
     assert.ok(existsSync(disk));
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a misnamed circuit junction rejects starts before pruning any completed run", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-retention-"));
+  const file = path.join(folder, "buck.litzsim");
+  const link = path.join(folder, "runs", "buck");
+  const store = path.join(folder, "store");
+  const snapshot = () => readdirSync(store, { recursive: true }).sort().map(name => {
+    const pathOnDisk = path.join(store, name);
+    const info = statSync(pathOnDisk, { bigint: true });
+    return [name, info.mtimeNs, info.isFile() ? readFileSync(pathOnDisk) : null];
+  });
+  try {
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const { document, revision } = await call("inspect", { file });
+    const request = { file, document, expectedRevision: revision };
+    for (let i = 0; i < 10; i++) {
+      const { runId } = await call("start", request);
+      assert.equal((await finished(file, runId)).state, "completed");
+    }
+    assert.equal((await call("runs", { file })).runs.length, 10);
+    renameSync(link, store);
+    symlinkSync(store, link, "junction");
+    try {
+      const before = snapshot();
+      for (let i = 0; i < 4; i++) {
+        const reply = await send("start", request);
+        assert.equal(reply.error?.code, "runFolderMismatch");
+        assert.deepEqual(snapshot(), before);
+      }
+    } finally {
+      unlinkSync(link);
+    }
+  } finally {
     rmSync(folder, { recursive: true, force: true });
   }
 });
