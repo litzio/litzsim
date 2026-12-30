@@ -4,11 +4,12 @@ import { ResponseCompensator } from "./response-compensator.jsx";
 import { tunable } from "./response.js";
 import { Chevron, Choices, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
+import { responseRange, ViewButtons } from "./response-zoom.jsx";
 import { StepCharts } from "./response-step-chart.jsx";
 import { failureText } from "./rules.js";
 import { RunButton, readableRun, useRunDisplay, useRunList } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
-import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepRanges, stepSelection, stepSettings, stepStale } from "./step-response.js";
 
 const warning = "var(--id-color-warning)";
 const danger = "var(--id-color-danger)";
@@ -79,12 +80,14 @@ function useStepCatalog(adapter, file, revision, request) {
 }
 
 /** The output after a step of the command or the load. It needs no AC sweep and no PI. */
-export function ResponseStep({ ui, adapter, file, request, revision, sweep, form, setForm, frame }) {
+export function ResponseStep({ zoom, ui, adapter, file, request, revision, sweep, form, setForm, frame }) {
   const run = useStepRun(adapter, file);
   const current = useStepCatalog(adapter, file, revision, request);
   const [conditions, setConditions] = useState(null);
   const { session } = run;
   const step = session?.step;
+  const completed = step?.rows.filter(r => r.status === "completed" && r.averages?.length) ?? [];
+  const range = responseRange(zoom, stepRanges(step, completed));
   useEffect(() => {
     if (!current?.defaults || !session) return;
     setForm(old => restoreStep(current, old ?? session.snapshot?.form));
@@ -145,7 +148,7 @@ export function ResponseStep({ ui, adapter, file, request, revision, sweep, form
       {conditions && loop && <Conditions {...{ ui, form, change, loop, stimulus, problem, disabled, execute, button }} />}
     </ui.Popover>
     {loop && (loop.compensators.length > 0 || draft) && <ResponseCompensator {...{ ui, adapter, file, revision, tuning }} />}
-    <StepMetrics {...{ step, form, stimulus }} />
+    <StepMetrics {...{ ui, range, step, form, stimulus }} />
     <div className="litzsim-response-row litzsim-response-trust" role="status">
       {running ? <ol className="litzsim-response-steps">{step.rows.map(r => <li key={r.caseId} data-state={{ completed: "done", running: "now" }[r.status] ?? "wait"}>
         {name(r, step)}{r.status === "running" && ` · ${r.stage === "warmup" ? "기동" : "관찰"} ${number(1000 * r.simulatedTime, 1)} / ${number(1000 * r.stopTime, 1)} ms`}</li>)}</ol>
@@ -158,7 +161,7 @@ export function ResponseStep({ ui, adapter, file, request, revision, sweep, form
       {running && <span className="litzsim-response-end"><Elapsed result={session} active /></span>}
     </div>
     {notices.map(text => <div key={text} className="litzsim-response-line">{text}</div>)}
-    {step && <Results key={session.id} {...{ step, adapter, file, request, ui }} />}
+    {step && <Results key={session.id} {...{ range, completed, step, adapter, file, request, ui }} />}
   </>);
 }
 
@@ -180,7 +183,7 @@ function Conditions({ ui, form, change, loop, stimulus, problem, disabled, execu
 }
 
 /** The core's own numbers, the earlier circuit before the tried one. */
-function StepMetrics({ step, form, stimulus }) {
+function StepMetrics({ ui, range, step, form, stimulus }) {
   if (!step && !form) return null;
   const { unit = "", kind = form?.kind } = step ? { unit: step.unit, kind: step.stimulus.kind } : {};
   const rows = step?.rows ?? [];
@@ -204,15 +207,15 @@ function StepMetrics({ step, form, stimulus }) {
       <Metric name={kind === "resistance" ? "부하" : "지령"} value={applied.before + " → " + applied.after + stepUnit} word />
     </div>
     {rows.some(r => r.status === "completed") && <div className="litzsim-response-row litzsim-response-line">
-      {line.map(([label, { before, value }]) => <span key={label}>{label} {before && before + " → "}<b>{value}</b></span>)}</div>}
+      {line.map(([label, { before, value }]) => <span key={label}>{label} {before && before + " → "}<b>{value}</b></span>)}
+      {range && <ViewButtons {...{ ui, range }} />}</div>}
   </>;
 }
 
-function Results({ step, ui, adapter, file, request }) {
+function Results({ range, completed, step, ui, adapter, file, request }) {
   // Results is already keyed by session.id. Reopening the tab only refreshes the list.
   const { runs, showWave, error } = useRunList(adapter, file, step.done, request);
   const { rows, unit } = step;
-  const completed = rows.filter(r => r.status === "completed" && r.averages?.length);
   const messages = new Set(rows.flatMap(r => r.warnings.map(w => w.message)));
   return <>
     {error && <span role="alert">{failureText(error)}</span>}
@@ -220,7 +223,7 @@ function Results({ step, ui, adapter, file, request }) {
     {[...messages].map(message => <div key={message} className="litzsim-response-line" style={{ color: warning }}>
       △ {rows.length > 1 && rows.filter(r => r.warnings.some(w => w.message === message)).map(r => name(r, step)).join(" · ") + " · "}{message}
     </div>)}
-    {completed.length > 0 && <StepCharts step={step} rows={completed} />}
+    {completed.length > 0 && <StepCharts range={range} step={step} rows={completed} />}
     {step.done && <div className="litzsim-response-row">
       {rows.length === 2 && <span>┄ 조정 전　━ 조정 후</span>}
       <span>시작 {number(step.start_s * 1000, 5)} ms · 주기 {number(step.period_s * 1e6, 4)} µs</span>

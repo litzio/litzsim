@@ -1,9 +1,10 @@
 import { join } from "node:path";
-import { button, checkCurves, start } from "../ui-actions.mjs";
+import { checkResponseZoom, button, checkCurves, start } from "../ui-actions.mjs";
 
 export const feature = "AC 스윕을 고르면 바로 재고 응답 탭에서 결과를 본다";
 export const expected = "주기 부하는 멈춰 고정할 값을 묻고, 고정하면 고역, 전체 곡선, 교차 확인을 거쳐 여유가 확정된다. 전체 곡선 뒤에는 재는 동안에도 응답과 보상기 값을 바꾸며, 중지한 측정과 지난 측정을 기록에서 다시 본다";
 export const files = [
+  "plugin/response-zoom.jsx",
   "plugin/response.js", "plugin/response-screen.jsx", "plugin/response-session.jsx", "plugin/response-bode.jsx",
   "plugin/response-chart.jsx", "plugin/response-compensator.jsx", "plugin/response-records.jsx", "plugin/response-parts.jsx", "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/ac-markers.jsx",
   "plugin/editor.jsx", "plugin/screen.jsx",
@@ -64,6 +65,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(response, "루프 이득").click();
   await expect(crossings("confirmed")).not.toHaveCount(0, wait);
   await shot("5-crossings");
+  await response.screenshot({ path: join(evidence, "crossings-panel.png") });
   await finished();
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
   await expect(metric("이득 여유")).toHaveText("이득 여유 · 확정4.0 dB");
@@ -74,6 +76,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(field("Kp")).toHaveValue("0.08");
   await expect(drawing.locator("[data-ac-marker]"), "도면의 교란·출력·기준 표시").toHaveCount(3);
   await shot("6-done");
+  await checkResponseZoom(page, response, expect, shot, false);
   const points = button(response, "측정점 21개 + 교차 자리 10점");
   await points.click();
   await expect(response.getByRole("row")).toHaveCount(32);
@@ -136,6 +139,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(metric("위상 여유")).toContainText("위상 여유 · 예상");
   await expect(chart.locator('[data-curve="predicted"]')).toHaveCount(2);
   await shot("10-predicted");
+  await response.screenshot({ path: join(evidence, "predicted-panel.png") });
   await button(response, "적용하고 다시 재기").click();
   await expect(chart.locator('[data-curve="base"]')).toHaveCount(2, wait);
   await expect(chart.getByText(/┄ 이전 · Kp 0\.08 · Ki 80 · 부하 2\.5 Ω/)).toBeVisible();

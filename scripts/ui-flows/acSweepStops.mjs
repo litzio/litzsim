@@ -16,7 +16,7 @@ export async function run(page, work, log, expect, evidence) {
   const open = async (document, part) => {
     writeFileSync(join(work, "circuit.litzsim"), JSON.stringify(document));
     await drawing.locator(part).first().waitFor();
-    await button(page, "전체 보기").click();
+    await button(page.getByRole("tabpanel").filter({ has: drawing }), "전체 보기").click();
   };
   const sweep = async target => {
     await drawing.locator(target).first().click({ button: "right" });

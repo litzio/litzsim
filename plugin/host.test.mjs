@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointWarnings, signalName, directTarget, matchesAcCircuit } from "./ac-sweep.js";
-import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace, stepRanges, stepAxes, commandPath } from "./step-response.js";
 import { mapReason, mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { circuitStates } from "./circuit-state.js";
@@ -803,7 +803,7 @@ test("step tab keeps one-shot results by file and validates unmeasured drafts", 
   const finish = () => waitForJob(read, result => result.step, children);
   const session = await finish();
   assert.deepEqual(session.step.rows.map(r => r.status), ["completed", "completed"]);
-  assert.equal(session.step.rows[1].preAverages.length, 20);
+  assert.equal(session.step.rows[1].preAverages.length, 45);
   assert.deepEqual(await read(), session);
   assert.equal((await call("readStep", { file: path.join(folder, "other.litzsim") })).step, null);
   assert.equal(stepStale(session, revision, form, edit), false);
@@ -922,6 +922,32 @@ test("step trace retains pre-edge midpoints and both extrema in a single column"
   const row = { preAverages: [1, 2], averages: [3, 8, 4, -1, 5] };
   const points = stepTrace(row, 1, -1, 5, 1);
   assert.deepEqual(points, [{ t: -.5, v: 2 }, { t: 1.5, v: 8 }, { t: 3.5, v: -1 }, { t: 4.5, v: 5 }]);
+});
+
+test("step ranges use the slower settling time and only available history", () => {
+  const step = { period_s: .001 };
+  const row = { averages: Array(900), preAverages: Array(100), settled_s: .036 };
+  assert.deepEqual(stepRanges(step, [row]).fit, [-10, 90]);
+  assert.deepEqual(stepRanges(step, [row, { ...row, settled_s: .072 }]).fit, [-20, 180]);
+  const unsettled = stepRanges(step, [row, { ...row, settled_s: null }]);
+  assert.deepEqual(unsettled.fit, [-100, 900]);
+  assert.deepEqual(unsettled.full, unsettled.fit);
+  assert.deepEqual(stepRanges(step, [{ ...row, preAverages: Array(20) }]).full, [-20, 900]);
+  assert.deepEqual(stepRanges(step, [{ ...row, settled_s: 0 }]).fit, [-20 / 9, 20]);
+});
+
+test("deviation follows each first band entry or crossing and keeps the whole load drop", () => {
+  const step = { target: 10, targetBefore: 2, band: .25 };
+  const row = averages => ({ averages, preAverages: [2] });
+  const axes = rows => stepAxes(step, rows, 1)[1];
+  assert.deepEqual(axes([row([2, 9.8, 9]), row([2, 4, 12, 10])]), axes([row([10, 9, 12])]));
+  const load = { ...step, targetBefore: 10 };
+  assert.ok(stepAxes(load, [row([10, 3, 9, 10])], 1)[1][0] <= -7);
+  assert.ok(stepAxes(load, [{ preAverages: [10], averages: [9, 3, 10] }], 1)[1][0] <= -7);
+  assert.ok(axes([row([2, 3])])[0] <= -8);
+  assert.equal(commandPath(load, -1, 9, Number, Number), "M-1 10H9");
+  assert.equal(commandPath(step, -1, 9, Number, Number), "M-1 2H0V10H9");
+  assert.equal(commandPath(step, -2, -1, Number, Number), "M-2 2H-1");
 });
 
 test("the last run tells a screen's own run apart, takes a batch of one from the CLI and leaves sweeps out", async t => {

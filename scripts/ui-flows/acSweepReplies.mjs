@@ -32,6 +32,9 @@ export async function run(page, work, log, expect, evidence) {
   await expect(chart.locator('[data-status="confirmed"]')).toHaveCount(1);
   const gainArrow = chart.locator('[data-margin="gain"] path').first();
   expect(await gainArrow.evaluate(path => path.getTotalLength()), "확인 전 이득 여유 화살표 길이").toBeGreaterThan(0);
+  const full = button(response, "전체 보기");
+  await response.locator(".litzsim-response-chart").press("+");
+  await expect(full).toBeEnabled();
   core.show(at("high"));
   const { reads } = core;
   await expect.poll(() => core.reads).toBeGreaterThan(reads + 4);
@@ -46,6 +49,8 @@ export async function run(page, work, log, expect, evidence) {
   Object.assign(doubtful.summary, { gainMarginStatus: "unchecked", gainMargin_dB: null, phaseCrossover_Hz: null, gainMarginId: null });
   core.show(doubtful);
   await expect(trust).toContainText("△ 정착하지 않은 점 3개");
+  await expect(full, "측정 완료 뒤에도 확대 유지").toBeEnabled();
+  await full.click();
   await expect(metric("이득 여유")).toHaveText(/확인 못함$/);
   await expect(chart.locator('[data-status="range"]')).toHaveCount(1);
   await button(response, "이유").click();
@@ -56,8 +61,16 @@ export async function run(page, work, log, expect, evidence) {
   await fits(reasons);
   await shot("1-reasons");
   await page.keyboard.press("Escape");
-  await response.locator('[data-point] path[stroke="var(--id-color-warning)"]').last().click();
+  const flagged = response.locator('[data-point] path[stroke="var(--id-color-warning)"]').last();
   const point = page.getByRole("dialog", { name: "측정점" });
+  const box = await flagged.boundingBox();
+  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 24, box.y + 5);
+  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.up();
+  await expect(point).toBeHidden();
+  await flagged.click();
   await expect(point).toContainText("정착하지 않음");
   await fits(point);
   await page.keyboard.press("Escape");

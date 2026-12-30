@@ -7,7 +7,8 @@ import { postSignal, startupWarningText } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
 import { decreaseText, hertz, marginText, predictedMargin, tunable } from "./response.js";
-import { stepTrace } from "./step-response.js";
+import { responseRange, ViewButtons } from "./response-zoom.jsx";
+import { commandPath, stepRanges, stepTrace } from "./step-response.js";
 import { applicable, concise, goalLabel, hz, longerStep, mapReason, mapTrace, nearby, stageLabel } from "./tuning-map.js";
 
 const blue = "var(--id-color-accent-blue)";
@@ -55,7 +56,7 @@ function useMarker(adapter, file, map, revision) {
  * Candidates of one PI by target crossover and phase margin, each with its own step response.
  * Picking one shows its gains above; the circuit changes only when they are applied.
  */
-export function ResponseMap({ ui, adapter, file, request, revision, sweep, choice, setChoice, measure, predict, frame }) {
+export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep, choice, setChoice, measure, predict, frame }) {
   const { map, error: readError, reload } = useMap(adapter, file, request);
   const [hover, preview] = useState();
   const [busy, setBusy] = useState(false);
@@ -117,14 +118,15 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
   const physical = unit && unit !== "1";
   const scale = physical ? 1000 : 1;
   const delta = physical ? "m" + unit : "";
-  const window = grid || before ? Math.min((result.end_s - result.start_s) * 1000, Math.max(load ? 1 : 2, result.period_s * 20000)) : 0;
+  const baseline = mapTrace(before, basis);
+  const range = responseRange(zoom, stepRanges(result, baseline ? [baseline] : []));
   const label = result.channel + (physical ? " · " + unit : "") + (basis === "sample" ? " · PI 표본" : " · 주기 평균");
   const deviation = "목표 대비 편차" + (delta ? " · " + delta : "") + "　허용대 ±" + concise(result.band * scale);
   const response = r => !r.comparisonReady && r !== before ? "판정 보류" : load
     ? fixed(r.under * scale, physical ? 2 : 5) + " / " + fixed(r.over * scale, physical ? 2 : 5) + " " + delta
     : fixed(r.overRatio * 100, 1) + "%";
   const settling = r => r.settled_s == null ? "미정착" : fixed(r.settled_s * 1000, 3) + " ms";
-  const traces = [mapTrace(before, basis), mapTrace(shown, basis)].filter(Boolean);
+  const traces = baseline ? [baseline, mapTrace(shown, basis)].filter(Boolean) : [];
   const earlier = before?.status === "completed" ? before : null;
   // The goal names one crossing. The margin is the smallest over all of them, so it says where it is.
   const known = measured && { summary: measured };
@@ -179,10 +181,10 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
         {longer.start_s ? "기동" : "관찰"} 시간 2배로 다시 실행 · {concise((longer.start_s ?? longer.duration_s) * 1000)} ms</ui.Button>}
     </div>}
     <div className="litzsim-response-map">
-      {grid && <div>
-        <Grid {...{ result, selected, preview, response, settling, window, choose: caseId => setChoice({ mapId, caseId }) }} />
+      {grid && range && <div>
+        <Grid {...{ result, selected, preview, response, settling, view: range.view, choose: caseId => setChoice({ mapId, caseId }) }} />
         <div className="litzsim-response-row litzsim-response-line">
-          <span>가로 목표 교차 · 세로 목표 위상 여유 · 0–{concise(window)} ms</span>
+          <span>가로 목표 교차 · 세로 목표 위상 여유 · {range.view.map(concise).join("–")} ms</span>
           <span className="litzsim-response-end">┄ 조정 전　━ 후보</span>
         </div>
       </div>}
@@ -190,11 +192,12 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
         {!traces.length ? <div className="litzsim-response-line">{done ? "표시할 응답이 없습니다." : "회로 사본에서 계산합니다. 원본은 바뀌지 않습니다."}</div> : <>
           <div className="litzsim-response-row litzsim-response-line">
             {shown && <b style={{ color: blue }}>{shown !== selected ? "미리보기" : "선택"} · 목표 {goalLabel(shown)}</b>}
-            {shown && shown.peak_s * 1000 > window && <span>피크 {concise(shown.peak)} {physical && unit} · {concise(shown.peak_s * 1000)} ms</span>}
+            {shown && (shown.peak_s * 1000 > range.view[1] || shown.peak_s * 1000 < range.view[0]) && <span>피크 {concise(shown.peak)} {physical && unit} · {concise(shown.peak_s * 1000)} ms</span>}
             {stimulus && <span>{load ? "부하" : "지령"} {concise(stimulus.before)} → {concise(stimulus.after)}{load && " Ω"} · {fixed(result.start_s * 1000)} ms에 변경 · {fixed((result.end_s - result.start_s) * 1000)} ms 관찰</span>}
             {selected && predict && !old && <ui.Button size="sm" variant="ghost" onClick={() => predict({ blockId, ops: selected.applyOps ?? [], in: selected.in })}>보드선도에서 예상 보기</ui.Button>}
+            <ViewButtons {...{ ui, range }} />
           </div>
-          <StepCharts step={result} rows={traces} map={{ scale, window: grid ? window : Infinity, label, deviation }} />
+          <StepCharts range={range} step={result} rows={traces} map={{ scale, label, deviation }} />
         </>}
         <Warnings {...{ shown, before, result }} />
       </div>
@@ -219,17 +222,25 @@ function Warnings({ shown, before, result }) {
   return warnings.size > 0 && <div className="litzsim-response-line" style={{ color: warning }}>△ {[...warnings].join(" ")}</div>;
 }
 
-function Grid({ result, selected, choose, preview, response, settling, window }) {
+function Grid({ result, selected, choose, preview, response, settling, view: [from, to] }) {
   const { frequencies_Hz: xs, phaseMargins_deg: ys, rows, before, period_s, target, basis } = result;
   const curve = row => {
     const trace = mapTrace(row, basis);
-    return trace && stepTrace(trace, period_s * 1000, 0, window, 140);
+    return trace && stepTrace(trace, period_s * 1000, from, to, 140, true);
   };
   const curves = rows.map(curve), earlier = curve(before);
-  const values = [...curves, earlier].flatMap(points => points?.map(p => p.v) ?? []);
-  const high = Math.max(target, ...values), low = Math.min(target, ...values);
+  let high = Math.max(result.targetBefore, target), low = Math.min(result.targetBefore, target);
+  for (const row of [before, ...rows]) {
+    const trace = mapTrace(row, basis);
+    if (!trace) continue;
+    for (const list of [trace.preAverages, trace.averages]) for (const v of list) {
+      high = Math.max(high, v);
+      low = Math.min(low, v);
+    }
+  }
+  const x = t => (t - from) / (to - from) * 140;
   const y = v => 55 - (v - low) / (high - low || 1) * 50;
-  const path = points => points.map((p, j) => (j ? "L" : "M") + p.t / window * 140 + "," + y(p.v)).join("");
+  const path = points => points.map((p, j) => (j ? "L" : "M") + x(p.t) + "," + y(p.v)).join("");
   function cell(i) {
     const r = rows[i], points = curves[i];
     const notice = r.error ? mapReason(r.error) : { canceled: "중지됨", notRun: result.done ? "미실행" : "대기 중",
@@ -240,7 +251,7 @@ function Grid({ result, selected, choose, preview, response, settling, window })
       onFocus={() => preview(r.caseId)} onBlur={() => preview(null)} onClick={() => choose(r.caseId)}>
       {points ? <>
         <svg width="100%" height="52" viewBox="0 0 140 60" preserveAspectRatio="none" aria-hidden="true" fill="none">
-          <path d={"M0 " + y(target) + "h140"} stroke="var(--id-color-success)" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+          <path d={commandPath(result, from, to, x, y)} stroke="var(--id-color-success)" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
           {earlier && <path d={path(earlier)} stroke={muted} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />}
           <path d={path(points)} stroke={blue} strokeWidth="1.7" vectorEffect="non-scaling-stroke" />
         </svg>

@@ -1,10 +1,11 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkRunRefresh, checkCurves, chooseFile, openRuns, runPicker, start, submit } from "../ui-actions.mjs";
+import { checkResponseZoom, responseSizes, button, checkRunRefresh, checkCurves, chooseFile, openRuns, runPicker, start, submit } from "../ui-actions.mjs";
 
 export const feature = "응답 탭의 계단 응답 실행과 중지";
 export const expected = "AC 스윕 없이도 실행되어 주기 평균과 편차가 그려지고 원본 파형이 열리며, 보기를 오가도 조건이 남고 긴 관찰을 중지하면 중지됨으로 끝난다. 서브회로 정의 안의 PI를 바꾼 비교는 실행 표에 정의 이름과 함께 한 번만 나오고, 루프가 없는 회로는 이유를 말한다";
 export const files = [
+  "plugin/response-zoom.jsx",
   "plugin/editor.jsx", "plugin/ac-editor.jsx", "plugin/response-screen.jsx", "plugin/response-step.jsx", "plugin/response-step-chart.jsx",
   "plugin/response-compensator.jsx", "plugin/response-parts.jsx", "plugin/step-response.js",
   "plugin/run-progress.jsx", "plugin/run-progress.js", "plugin/run-table.jsx", "plugin/run-changes.js",
@@ -32,7 +33,8 @@ export async function run(page, work, log, expect, evidence) {
   const open = button(step, "현재 회로 파형");
   await checkRunRefresh(page, work, "buck-ac-sweep", expect, open, button(step, "현재 회로 원본 없음"));
   await shot("done");
-
+  await step.screenshot({ path: join(evidence, "step-panel.png") });
+  await checkResponseZoom(page, step, expect, shot);
   // The other views start empty without a sweep, and coming back finds the result and the conditions.
   const conditions = step.getByRole("button", { name: /관찰 .* ms$/ });
   const popover = page.getByRole("dialog", { name: "계단 조건" });
@@ -64,6 +66,11 @@ export async function run(page, work, log, expect, evidence) {
   await button(step.getByRole("group", { name: "계단 종류" }), "부하").click();
   await expect(metric("언더슈트")).toHaveCount(0);
   await expect(conditions).toContainText(/^R1 /);
+  await observe("40", true);
+  await expect(metric("부하")).toContainText("10 → 5");
+  await expect(trust).toContainText(/^완료/, { timeout: 60_000 });
+  await expect(step.locator("[data-command]").first()).not.toHaveAttribute("d", /V/);
+  await shot("load");
   await button(step.getByRole("group", { name: "계단 종류" }), "지령").click();
   await observe("1000", true);
   await step.getByRole("button", { name: /^■ 중지/ }).click();
@@ -126,4 +133,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(step.getByRole("alert")).not.toBeEmpty();
   await expect(execute).toBeDisabled();
   await shot("no-loop");
+  await page.getByRole("tab", { name: /^응답 · buck-ac-sweep/ }).click();
+  await expect(metric("오버슈트")).toContainText("→");
+  await responseSizes(page, step, expect, shot);
 }

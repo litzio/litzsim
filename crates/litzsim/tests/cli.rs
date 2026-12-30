@@ -7067,7 +7067,7 @@ fn step_response_shares_metrics_and_reuses_only_matching_completed_baselines() {
                 if case == "compare" {
                     assert_eq!(result["stepOk"], true);
                     assert_eq!(a["averages"].as_array().unwrap().len(), 400);
-                    assert_eq!(a["preAverages"].as_array().unwrap().len(), 20);
+                    assert_eq!(a["preAverages"].as_array().unwrap().len(), 45);
                     assert_eq!(b["peakAtEnd"], true);
                     assert_eq!(result["applyOps"], start["settings"]["compareOps"]);
                 } else {

@@ -1,3 +1,4 @@
+import { autoRange } from "./plot.js";
 import { runFailureText } from "./rules.js";
 
 const stepReasons = {
@@ -129,9 +130,53 @@ export function stepStale({ step, snapshot }, revision, form, edit) {
     JSON.stringify(stepSettings(form)) !== JSON.stringify(stepSettings(snapshot.form));
 }
 
+// The step is at zero. Reserve one tenth of the width for recorded history.
+export function stepRanges(step, rows) {
+  if (!rows.length) return;
+  const period = step.period_s * 1000;
+  const end = rows[0].averages.length * period;
+  const history = Math.max(...rows.map(r => r.preAverages.length)) * period;
+  const range = t => [-Math.min(history, t / 9), t];
+  const settle = Math.max(...rows.map(r => r.settled_s ?? Infinity));
+  const fit = range(Math.min(end, Math.max(20 * period, 2500 * settle)));
+  const key = JSON.stringify([step.sum, step.channel, step.stimulus, step.start_s, step.end_s, period]);
+  return { key, fit, full: range(end), minimum: 10 * period };
+}
+
+// Keep the axes independent of horizontal zoom. Each trace has its own first arrival.
+export function stepAxes({ target, targetBefore, band }, rows, scale) {
+  let low = Math.min(targetBefore, target - band), high = Math.max(targetBefore, target + band);
+  let min = -band, max = band;
+  for (const { averages, preAverages } of rows) {
+    const side = Math.sign(averages[0] - target);
+    const inBand = v => v >= target - band && v <= target + band;
+    // The first complete average may already include the load drop.
+    const first = targetBefore === target && inBand(preAverages.at(-1)) ? 0 : averages.findIndex(v => inBand(v) || Math.sign(v - target) !== side);
+    for (const v of preAverages) {
+      low = Math.min(low, v);
+      high = Math.max(high, v);
+    }
+    for (const [i, v] of averages.entries()) {
+      low = Math.min(low, v);
+      high = Math.max(high, v);
+      if (i >= first) {
+        min = Math.min(min, v - target);
+        max = Math.max(max, v - target);
+      }
+    }
+  }
+  return [autoRange([[low, high]]), autoRange([[min * scale, max * scale]])];
+}
+
+export function commandPath(step, from, to, x, y) {
+  const before = y(step.targetBefore), after = y(step.target);
+  const change = from < 0 && to > 0 && before !== after ? "H" + x(0) + "V" + after : "";
+  return "M" + x(from) + " " + (from < 0 ? before : after) + change + "H" + x(to);
+}
+
 // All time labels are relative to the applied edge, in milliseconds.
 // Keep extrema in each pixel column for long records. Metrics always come from the core.
-export function stepTrace(row, period, from, to, width) {
+export function stepTrace(row, period, from, to, width, neighbours = false) {
   const pre = row.preAverages.length;
   const points = [];
   let column, first, low, high, last;
@@ -141,9 +186,10 @@ export function stepTrace(row, period, from, to, width) {
       if (point !== points.at(-1)) points.push(point);
     }
   }
-  for (let i = -pre; i < row.averages.length; i++) {
+  const start = (neighbours ? Math.floor : Math.ceil)(from / period - .5);
+  const end = (neighbours ? Math.ceil : Math.floor)(to / period - .5);
+  for (let i = Math.max(-pre, start); i <= end && i < row.averages.length; i++) {
     const t = (i + .5) * period;
-    if (t < from || t > to) continue;
     const point = { t, v: i < 0 ? row.preAverages[i + pre] : row.averages[i] };
     const pixel = Math.floor((t - from) / (to - from) * width);
     if (pixel !== column) {

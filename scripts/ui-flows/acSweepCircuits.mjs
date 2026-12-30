@@ -102,6 +102,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(lower.metric("위상 여유")).toHaveText("위상 여유 · 확정53.4°");
   await expect(lower.chart.locator('[data-margin="gain"]')).toContainText("16.6 dB");
   await shot("5-lower-gain");
+  await lower.panel.screenshot({ path: join(evidence, "lower-panel.png") });
 
   // Litzio joins the two groups in a narrow window.
   await page.setViewportSize({ width: 640, height: 900 });

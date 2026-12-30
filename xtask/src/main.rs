@@ -191,6 +191,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "response-session.jsx",
         "response-bode.jsx",
         "response-chart.jsx",
+        "response-zoom.jsx",
         "response-compensator.jsx",
         "response-parts.jsx",
         "response-records.jsx",

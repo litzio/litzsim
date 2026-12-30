@@ -518,8 +518,9 @@ pub(super) fn measure(
 
 fn fill(row: &mut Value, w: StepWindow, m: &waves::StepMetrics, averages: bool, is_mean: bool) {
     let warnings = row["warnings"].as_array_mut().unwrap();
-    let n = m.pre_step_averages.len();
-    let initial_offset = is_mean && steady_offset(&m.pre_step_averages, w.before, w.band);
+    let n = waves::STARTUP_CYCLES as usize;
+    let startup = &m.pre_step_averages[m.pre_step_averages.len() - n..];
+    let initial_offset = is_mean && steady_offset(startup, w.before, w.band);
     let final_offset = is_mean
         && m.averages.len() >= n
         && steady_offset(&m.averages[m.averages.len() - n..], w.after, w.band);
@@ -573,6 +574,46 @@ fn fill(row: &mut Value, w: StepWindow, m: &waves::StepMetrics, averages: bool, 
         row["preAverages"] = json!(m.pre_step_averages);
         row["averages"] = json!(m.averages);
     }
+}
+
+#[test]
+fn display_history_does_not_change_offset_warnings() {
+    let w = StepWindow {
+        step_s: 30.,
+        end_s: 250.,
+        period_s: 1.,
+        before: 0.,
+        after: 2.,
+        band: 0.1,
+    };
+    let mut m = waves::StepMetrics {
+        pre_step_in_band: false,
+        pre_step_averages: vec![1.; 20],
+        averages: vec![2.; 200],
+        undershoot: 0.,
+        overshoot: 1.,
+        undershoot_ratio: Some(0.),
+        overshoot_ratio: Some(0.5),
+        peak: 3.,
+        peak_s: 200.5,
+        peak_at_end: false,
+        settled_s: None,
+        left_band_again: true,
+        raw_range: [3., 3.],
+        ripple_pp: 0.,
+        ripple_exceeds_band: false,
+    };
+    m.averages.extend([3.; 20]);
+    let row = |metrics: &waves::StepMetrics| {
+        let mut row = json!({"warnings":[]});
+        fill(&mut row, w, metrics, false, true);
+        row
+    };
+    let reference = row(&m);
+    assert_eq!(reference["warnings"][0]["code"], "initialMeanOffset");
+    assert_eq!(reference["warnings"][1]["code"], "finalMeanOffset");
+    m.pre_step_averages.splice(..0, [0.; 5]);
+    assert_eq!(row(&m), reference);
 }
 
 pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {

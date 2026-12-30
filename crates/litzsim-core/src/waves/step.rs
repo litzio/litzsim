@@ -5,7 +5,7 @@ use super::{
 use std::io::{self, BufReader};
 use std::path::Path;
 
-const STARTUP_CYCLES: i32 = 20;
+pub const STARTUP_CYCLES: i32 = 20;
 const SETTLE_CYCLES: usize = 10;
 
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +37,7 @@ pub enum StepResponse {
 #[derive(Debug)]
 pub struct StepMetrics {
     pub pre_step_in_band: bool,
-    /// The same twenty means used for the startup check, oldest first.
+    /// Display history, oldest first. Only the last STARTUP_CYCLES count for diagnostics.
     pub pre_step_averages: Vec<f64>,
     /// Post-step means, centered at (index + 0.5) periods after the step.
     pub averages: Vec<f64>,
@@ -164,7 +164,7 @@ fn cycles(
     let eps = 8.0 * f64::EPSILON * end_s.abs().max(step_s);
     let count = ((end_s - step_s) / period_s).round();
     let edge = |i: i32| step_s + i as f64 * period_s;
-    let mut start = edge(-STARTUP_CYCLES);
+    let start = edge(-STARTUP_CYCLES);
     if start < -eps || end_s < edge(1) - eps {
         return Ok(StepResponse::InsufficientWindow);
     }
@@ -177,11 +177,17 @@ fn cycles(
     if right.0 > start + eps {
         return Ok(StepResponse::InsufficientWindow);
     }
+    // A tenth of the full plot precedes zero. Keep only complete recorded cycles.
+    let available = ((step_s - right.0 + eps) / period_s).floor() as i32;
+    let history = ((count / 9.0).ceil() as i32)
+        .min(available)
+        .max(STARTUP_CYCLES);
+    let mut start = edge(-history);
     let mut left = right;
     let mut pre_step_averages = Vec::with_capacity(STARTUP_CYCLES as usize);
     let mut averages = Vec::new();
     let mut raw_range = [0.0; 2];
-    for i in -STARTUP_CYCLES..count as i32 {
+    for i in -history..count as i32 {
         let end = edge(i + 1);
         if let Some(sample) = sample {
             // The right limit at a PI tick includes simultaneous conversions.
@@ -294,7 +300,11 @@ fn metrics(
     }
     let ripple_pp = raw_range[1] - raw_range[0];
     StepMetrics {
-        pre_step_in_band: pre_step_averages.iter().all(|&y| w.in_band(y, w.before)),
+        pre_step_in_band: pre_step_averages
+            .iter()
+            .rev()
+            .take(STARTUP_CYCLES as usize)
+            .all(|&y| w.in_band(y, w.before)),
         pre_step_averages,
         undershoot,
         overshoot,
@@ -333,6 +343,32 @@ mod tests {
             panic!("{result:?}")
         };
         m
+    }
+
+    #[test]
+    fn display_history_stops_at_recording_start_and_preserves_startup_check() {
+        let w = StepWindow {
+            step_s: 30.,
+            end_s: 250.,
+            ..WINDOW
+        };
+        let points = [
+            (5., 9.),
+            (10., 9.),
+            (10., 0.),
+            (30., 0.),
+            (30., 2.),
+            (250., 2.),
+        ];
+        for start in [5., 8.5, 10.] {
+            let mut record = points;
+            record[0].0 = start;
+            let m = measured(w, &record);
+            assert_eq!(m.pre_step_averages.len(), (30. - start).floor() as usize);
+            assert!(m.pre_step_in_band);
+            assert_eq!(m.settled_s, Some(0.));
+            assert_eq!((m.peak, m.peak_s, m.overshoot), (2., 0.5, 0.));
+        }
     }
 
     #[test]
