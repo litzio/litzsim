@@ -82,6 +82,7 @@ pub(super) struct Start<'a> {
     pub reasons: Vec<&'static str>,
     pub peak: Option<f64>,
     pub mode: Option<Mode>,
+    pub taper: bool,
     pub limits: Vec<Value>,
 }
 
@@ -185,6 +186,20 @@ fn mean(rows: &[&[f64]], i: usize) -> f64 {
     rows.iter().map(|r| r[i]).sum::<f64>() / rows.len() as f64
 }
 
+// A frequency-controlled bridge need not run at its nominal lower bound.
+// Taper the edges so partial switching cycles cannot mimic a slow load.
+fn weights(n: usize, variable: bool) -> Vec<f64> {
+    (0..n)
+        .map(|j| {
+            if variable && n > 1 {
+                1. - (std::f64::consts::TAU * (j as f64 + 0.5) / n as f64).cos()
+            } else {
+                1.
+            }
+        })
+        .collect()
+}
+
 fn span(x: &[f64]) -> f64 {
     x.iter().copied().fold(f64::NEG_INFINITY, f64::max)
         - x.iter().copied().fold(f64::INFINITY, f64::min)
@@ -262,6 +277,13 @@ pub(super) fn warm<'a>(
     let quarter = aligned(0.0005, plan.reference, dt);
     let width = 4 * quarter;
     let bin = aligned(0.0001, plan.reference, dt);
+    let variable = doc
+        .circuit()
+        .parts
+        .values()
+        .any(|p| p.kind() == PartKind::PhaseShiftPwm);
+    let history_weight = weights(bin, variable);
+    let drift_weight = weights(quarter, variable);
     let trace_bin = (0.0001 / dt).round().max(1.) as usize;
     let mut trace = vec![];
     let mut history = vec![];
@@ -302,7 +324,7 @@ pub(super) fn warm<'a>(
         }
         for r in &rows {
             count += 1;
-            history_sum += r[vc];
+            history_sum += r[vc] * history_weight[(count - 1) % bin];
             trace_sum += r[y];
             if count % bin == 0 {
                 history.push(history_sum / bin as f64);
@@ -326,7 +348,16 @@ pub(super) fn warm<'a>(
         let delta = [input, if s.selected.loop_gain { input } else { y }, vc]
             .into_iter()
             .map(|i| {
-                let means: Vec<_> = tail.chunks(quarter).map(|r| mean(r, i)).collect();
+                let means: Vec<_> = tail
+                    .chunks(quarter)
+                    .map(|r| {
+                        r.iter()
+                            .zip(&drift_weight)
+                            .map(|(x, w)| x[i] * w)
+                            .sum::<f64>()
+                            / r.len() as f64
+                    })
+                    .collect();
                 span(&means) / mean(tail, i).abs().max(1e-6)
             })
             .fold(0., f64::max);
@@ -353,9 +384,10 @@ pub(super) fn warm<'a>(
         if !hit.is_empty() {
             reasons.push("limit")
         }
+        let dc = mean(tail, input);
         let peak = plan.peak.or_else(|| {
             automatic(
-                mean(tail, input),
+                dc,
                 (tail.iter().map(|r| r[input].powi(2)).sum::<f64>() / tail.len() as f64).sqrt(),
             )
         });
@@ -380,6 +412,9 @@ pub(super) fn warm<'a>(
                 reasons,
                 peak,
                 mode,
+                // A moving carrier leaves different fractions of a cycle in
+                // the two signs. Taper if the injection sees switching ripple.
+                taper: variable && tail.iter().any(|r| (r[input] - dc).abs() > 0.01 * dc.abs()),
                 limits: hit,
             },
             watch,

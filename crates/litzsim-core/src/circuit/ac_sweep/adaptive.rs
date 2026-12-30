@@ -145,7 +145,7 @@ pub fn measure(
     });
     sim.output_step_s = (!edge_rows).then_some(Interval::Seconds(dt));
     // Include the final complete pair even when its end exceeds the retry budget.
-    sim.stop_time_s = cap + 0.25 + 6. * longest;
+    sim.stop_time_s = cap + 0.25 + 8. * longest;
     doc.refresh_projection()?;
     let flat = doc.flatten()?;
     let doc = flat.numeric();
@@ -214,13 +214,19 @@ pub fn measure(
         stop,
     };
     for band in &plan.bands {
-        let size = if period.is_some() { 2 } else { band.hz.len() };
+        // With a moving carrier and a ripple-rich injection, mixing the
+        // upper tones can bias the return even at both test amplitudes.
+        // Branch isolated lines from the same settled state in pairs.
+        let single = period.is_some() || (session.start.taper && band.band == "high");
+        let size = if single { 2 } else { band.hz.len() };
         for group in band.hz.chunks(size) {
-            let lines = group.chunks(if period.is_some() { 1 } else { group.len() });
+            let lines = group.chunks(if single { 1 } else { group.len() });
             let requests = lines
                 .map(|hz| trial::Request {
                     hz,
-                    width: band.window_s,
+                    // Hann couples adjacent bins. Leave one empty bin
+                    // between tones and next to DC.
+                    width: band.window_s * if session.start.taper { 2. } else { 1. },
                     band: Some(band.band),
                     source: "grid",
                 })
