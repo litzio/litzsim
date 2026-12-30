@@ -40,11 +40,8 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
   loadSignals, addSignal }) {
   const [menu, setMenu] = React.useState(null);
   const prefix = sheet.scope ? sheet.trail.map(({ id }) => id).join("/") + "/" : "";
-  const lookup = React.useMemo(measurementLookup, [sheet.rootDocument, prefix]);
-  React.useLayoutEffect(() => {
-    setMenu(null);
-    return lookup.cancel;
-  }, [lookup, busy]);
+  const lookup = React.useMemo(measurementLookup, [sheet.rootDocument, prefix, busy]);
+  if (menu && menu.lookup !== lookup) setMenu(null);
   function close() {
     lookup.cancel();
     setMenu(null);
@@ -58,9 +55,9 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
       onClick={event => {
         if (busy) return;
         if (expanded) return close();
-        const button = { anchor: event.currentTarget, label, partPath, quantity };
+        const button = { lookup, anchor: event.currentTarget, label, partPath, quantity };
         setMenu(button);
-        lookup.open(button, loadSignals, setMenu);
+        lookup.open(button, loadSignals, result => setMenu(current => current === button ? result : current));
       }}><Icon name="plus" size={16} /></ui.Button>;
   }
   const [changedIds, setChangedIds] = React.useState([]);
