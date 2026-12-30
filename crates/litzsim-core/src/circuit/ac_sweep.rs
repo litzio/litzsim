@@ -1,12 +1,16 @@
-//! Recording settings for independent AC sweep runs. Keep the source and
-//! the solver untouched, including the injection block's normal pass-through.
+//! Sweep recording, operating point, adaptive measurement and saved responses.
 pub mod adaptive;
 pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
 use super::{Document, Error, part_catalog};
 use crate::circuit::{PartKind, slot_number};
-use crate::waves::Channel;
+use crate::solver::{
+    Warning,
+    ac::{Segment, Stream},
+    load_levels, validate_sweep_channels,
+};
+use crate::waves::{Channel, FourierWeights, Waveform};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Limit {
@@ -112,7 +116,7 @@ pub fn recording_for(
     if !parts[id].record.output {
         additional.insert(Channel::part_name(id, "out"));
     }
-    crate::solver::validate_sweep_channels(numeric, &nets, additional)?;
+    validate_sweep_channels(numeric, &nets, additional)?;
     let mut doc = source.clone();
     let circuit = &mut doc.0;
     for part in circuit.parts.values_mut().chain(
@@ -177,25 +181,11 @@ pub fn recording_for(
 fn validate_recorded_channels(doc: &Document, id: &str) -> Result<(), Error> {
     let flat = doc.flatten()?;
     let numeric = flat.numeric();
-    crate::solver::validate_sweep_channels(
+    validate_sweep_channels(
         numeric,
         &numeric.circuit().connections(),
         [Channel::part_name(id, "in")].into(),
     )
-}
-
-/// Keep every solver step and switching edge, independent of the file's
-/// recording stride. Include guard samples for off-grid window boundaries.
-pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> {
-    let mut candidate = source.clone();
-    let simulation = &mut candidate.0.simulation;
-    let step = source.numeric().0.simulation.time_step()?;
-    simulation.output_step_s = None;
-    simulation.output_start_s = Some((from - 2. * step).max(0.));
-    simulation.stop_time_s = ((to / step).ceil() + 1.) * step;
-    candidate.refresh_projection()?;
-    candidate.numeric().0.simulation.validate()?;
-    Ok(candidate)
 }
 
 /// One completed point. A missing point separates independent phase traces.

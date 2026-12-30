@@ -127,14 +127,7 @@ pub(super) fn cli(source: &Document, options: &[OsString]) -> Result<Plan, Value
         }
     }
     if let Some(k) = args.keys().next() {
-        return Err(invalid(match *k {
-            "--warmup-s" => "warmup_s",
-            "--min-settle-s" => "minSettle_s",
-            "--settle-cycles" => "settleCycles",
-            "--cycles" => "cycles",
-            "--per-decade" => "perDecade",
-            _ => k,
-        }));
+        return Err(invalid(k));
     }
     build(source, parse(&v.to_string())?, &mut Value::Null)
 }

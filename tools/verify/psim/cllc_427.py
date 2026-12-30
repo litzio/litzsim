@@ -13,7 +13,7 @@ FIXTURE = Path(__file__).resolve().parents[3] / "tests/fixtures/cllc-esr.litzsim
 STEP = 20e-9
 
 
-def create_cllc(psim, path):
+def create_cllc(psim, path, *, gating=None, step=STEP, stop=20e-6):
     parts = json.loads(FIXTURE.read_text(encoding="utf-8"))["parts"]
     sch = psim.PsimFileNew()
 
@@ -23,7 +23,7 @@ def create_cllc(psim, path):
 
     element("SIMCONTROL", POINT=[90, 40])
     for name, value in {
-        "TIMESTEPTYPE": 0, "TIMESTEP": STEP, "TOTALTIME": 20e-6,
+        "TIMESTEPTYPE": 0, "TIMESTEP": step, "TOTALTIME": stop,
         "PRINTTIME": 0, "PRINTSTEP": 1, "SAVEFLAG": 0, "LOADFLAG": 0,
     }.items():
         if not psim.PsimSetElmValue(sch, None, name, str(value)):
@@ -69,8 +69,10 @@ def create_cllc(psim, path):
     ):
         component("MULTI_MOSFET", name, (a, b, gate), ((0, 0), (0, 50), (-20, 30)),
                   SubType="Ideal", Voltage_Flag=1, On_Resistance=0, Rd=0, Diode_Voltage_Drop=0)
-    for name, points in (("GateN", "7.2,180"), ("GateP", "187.2,360")):
-        component("GATING", name, (name,), ((0, 0),), Frequency=100000, Switching_Points=points)
+    rate, gates = gating or (100000, {"GateN": "7.2,180", "GateP": "187.2,360"})
+    for name, points in gates.items():
+        component("GATING", name, (name,), ((0, 0),), Frequency=rate,
+                  NoOfPoints=len(points.split(",")), Switching_Points=points)
     for name, a, b in (("DAp", "recA", "bp"), ("DBp", "recB", "bp"),
                        ("DnA", "bn", "recA"), ("DnB", "bn", "recB")):
         component("MULTI_DIODE", name, (a, b), SubType="Ideal", Rd=0, Diode_Voltage_Drop=0, Initial_Position=int(name in ("DAp", "DnB")))

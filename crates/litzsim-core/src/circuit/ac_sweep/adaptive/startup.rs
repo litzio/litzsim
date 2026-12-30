@@ -3,7 +3,6 @@ use crate::circuit::{
     facts::{AnalysisView, Network},
     slot_number,
 };
-use crate::waves::Waveform;
 
 #[derive(Clone, Serialize, Debug)]
 pub struct Load {
@@ -17,7 +16,7 @@ pub struct Load {
 
 fn loads(doc: &Document) -> Result<Vec<Load>, Error> {
     let mut out = vec![];
-    for (id, source, values) in solver::load_levels(doc)? {
+    for (id, source, values) in load_levels(doc)? {
         let p = &doc.circuit().parts[source].parameters;
         let duty = slot_number(&p["duty"]).unwrap();
         if duty > 0. && duty < 1. {

@@ -151,6 +151,8 @@ pub(super) struct Progress {
     pub report_rows: bool,
     pub(super) budget: Option<&'static compute::Budget>,
     #[cfg(test)]
+    pub on_checkpoint: Option<fn(&Progress, &Value)>,
+    #[cfg(test)]
     pub on_attempt: Option<fn(&Progress, usize, &Value)>,
     #[cfg(test)]
     pub on_common: Option<Box<dyn Fn(&Progress) + Send + Sync>>,
@@ -725,43 +727,41 @@ fn status_and_stop_during_prune_wait_see_the_finished_row() {
 }
 
 #[test]
-fn map_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
-    use super::sweep;
-    use crate::runs::{self, State as RunState, read_status, sweeps};
-
+fn map_sweep_stop_keeps_each_published_band() {
+    use crate::runs::{self, sweeps};
     if !runs::save_test::run_in_isolated_process() {
         return;
     }
     let file = std::env::temp_dir().join("buck.litzsim");
     let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
-    std::fs::write(&file, source).unwrap();
     let doc = Document::from_bytes(source).unwrap();
-    for (hz, expected) in [(1000, "canceled"), (100, "completed")] {
-        let settings = json!({"blockId":"INJ","from_Hz":hz,"to_Hz":hz,"jobs":1});
-        let mut plan = sweep::working_plan(&doc, &doc.revision(), &settings.to_string()).unwrap();
+    runs::circuit::save(&file, &doc, runs::SaveMode::New).unwrap();
+    for (stage, count) in [("high", 11), ("curve", 21)] {
+        let mut plan =
+            super::ac::working_plan(&doc, &doc.revision(), r#"{"blockId":"INJ","jobs":2}"#)
+                .unwrap();
         let group = RunGroup::acquire(&file).unwrap();
-        plan.table["mapRevision"] = json!("test");
+        plan.table["mapRevision"] = json!(stage);
         sweeps::Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
         let progress = Progress {
-            report_rows: true,
-            on_attempt: Some(|progress, index, row| {
-                // Pause cancellation between the admission flag and stop_current.
-                assert_eq!(row["retryCount"], 0);
-                progress.stopping.store(true, Ordering::Release);
-                let status = read_status(&progress.lock().current[&index]).unwrap();
-                assert!(status.state == RunState::Running);
+            on_checkpoint: Some(|progress, table| {
+                if table["event"]["type"] == table["mapRevision"] {
+                    progress.stopping.store(true, Ordering::Release);
+                }
             }),
             ..Default::default()
         };
-        let table = sweep::run(plan, group, &progress).unwrap();
+        let table = super::ac::run(plan, group, &progress).unwrap();
         let mut saved = sweeps::map_sweep(&file, table["sweepId"].as_str().unwrap()).unwrap();
         saved.as_object_mut().unwrap().remove("measuredDocument");
-        let row = &saved["rows"][0];
-        assert_eq!(row["status"], expected, "{row}");
-        assert_eq!(row["retryCount"], 0);
-        assert_eq!(row["gain_dB"].is_null(), expected == "canceled");
-        assert_eq!(row["phase_deg"].is_null(), expected == "canceled");
-        assert_eq!(table["ok"], expected == "completed");
+        assert_eq!(saved["state"], "canceled");
+        let rows = saved["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        assert!(
+            rows.iter()
+                .all(|r| r["status"] == "completed" && (stage == "curve" || r["band"] == "high"))
+        );
+        assert_eq!(saved["summary"]["phaseMarginStatus"], "unchecked");
         assert_eq!(saved, table);
     }
 }

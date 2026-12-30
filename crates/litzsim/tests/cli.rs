@@ -7469,8 +7469,12 @@ fn ac_sweep_target_checks_each_projected_pair_and_held_command() {
         ],
         true,
     );
-    assert_eq!(plant["state"], "blocked");
-    assert_eq!(plant["reasons"], json!(["periodic"]));
+    assert_eq!(plant["state"], "completed");
+    assert_eq!(plant["reasons"], json!([]));
+    // The PWM sees only a few Hz per 12 mA at 4 kHz. Amplify both
+    // sizes before accepting a stationary but grid-locked response.
+    assert!(plant["rows"][0]["peak"].as_f64().unwrap() > 0.024);
+    assert_eq!(plant["rows"][0]["reasons"], json!([]));
     // Replay the measured 4 kHz command from the eight-cycle feedback
     // experiment. Keep all slots equal to isolate the 13 dB diagnostic.
     let mut replay = read("variable", &plant);
@@ -7505,7 +7509,8 @@ fn ac_sweep_target_checks_each_projected_pair_and_held_command() {
         );
     }
 
-    // A nonstationary phase injection stops before applying a tone.
+    // The startup ripple is stationary. A weak phase command at 30 kHz
+    // must still carry both the physical reason and the grid diagnostic.
     let phase = folder.run(
         &[
             "ac-sweep",
@@ -7523,9 +7528,18 @@ fn ac_sweep_target_checks_each_projected_pair_and_held_command() {
         ],
         true,
     );
-    assert_eq!(phase["state"], "blocked");
-    assert_eq!(phase["reasons"], json!(["unsettled"]));
-    assert_eq!(phase["rows"], json!([]));
+    assert_eq!(phase["state"], "completed");
+    assert_eq!(phase["reasons"], json!([]));
+    let row = &phase["rows"][0];
+    assert_eq!(row["sampleAt"], "PWM.phase");
+    assert_eq!(row["reasons"], json!(["unsettled", "amplitude"]));
+    assert!(
+        row["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("gridSensitivity"))
+    );
+    assert!(row["sizeDelta"][0].as_f64().unwrap() > 0.12);
 
     let file = "direct.litzsim";
     let mut buck: Value =
@@ -7798,18 +7812,18 @@ fn ac_sweep_rejects_replaced_options_even_at_zero() {
         include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
     )
     .unwrap();
-    for (arg, key) in [
-        ("--cycles", "cycles"),
-        ("--settle-cycles", "settleCycles"),
-        ("--min-settle-s", "minSettle_s"),
-        ("--warmup-s", "warmup_s"),
-        ("--per-decade", "perDecade"),
+    for arg in [
+        "--cycles",
+        "--settle-cycles",
+        "--min-settle-s",
+        "--warmup-s",
+        "--per-decade",
     ] {
         let r = folder.run(
             &["ac-sweep", file, "--inject", "INJ", "--loop", arg, "0"],
             false,
         );
-        assert_eq!(r["error"]["path"], format!("/settings/{key}"));
+        assert_eq!(r["error"]["path"], format!("/settings/{arg}"));
     }
     assert!(!folder.0.join("runs").exists());
 }
@@ -9658,13 +9672,28 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
     assert!((value(&predicted, f) / value(&measured, f) - 1.).abs() <= 0.02);
     assert!((value(&predicted, pm) - value(&measured, pm)).abs() <= 2.);
     if !current {
-        let (hz, margin) = if analog {
-            (502.33914, 43.60327)
-        } else {
-            (513.38044, 41.01494)
-        };
-        assert!((value(&predicted, f) - hz).abs() < 0.01);
-        assert!((value(&predicted, pm) - margin).abs() < 0.01);
+        // Check the complex PI ratio at each original bin. The old
+        // two-point log interpolation was not a measured crossing.
+        let rows = predicted["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (old, new) in table["rows"].as_array().unwrap().iter().zip(rows) {
+            let w = std::f64::consts::TAU * old["frequency_Hz"].as_f64().unwrap();
+            let (x, y) = if analog {
+                (0., -125. / w)
+            } else {
+                let h = 1. / 10000.;
+                (125. * h / 2., -125. * h / 2. / (w * h / 2.).tan())
+            };
+            let db = 20. * ((kp + x).hypot(y) / (0.025 + x).hypot(y)).log10();
+            let deg = (y.atan2(kp + x) - y.atan2(0.025 + x)).to_degrees();
+            assert!(
+                (new["gain_dB"].as_f64().unwrap() - old["gain_dB"].as_f64().unwrap() - db).abs()
+                    < 1e-8
+            );
+            let diff =
+                new["phase_deg"].as_f64().unwrap() - old["phase_deg"].as_f64().unwrap() - deg;
+            assert!(((diff + 180.).rem_euclid(360.) - 180.).abs() < 1e-8);
+        }
         return;
     }
     let goal = folder.run(
@@ -9703,13 +9732,13 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
             gap["warningMessages"][0]
                 .as_str()
                 .unwrap()
-                .contains("16 이상 짝수")
+                .contains("교란 크기")
         );
     }
     let mut odd = saved.clone();
     odd["rows"][0]["sampledFeedback"]["valid"] = json!(false);
-    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingHalfWindow");
-    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingHalfWindow");
+    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingWindow");
+    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingWindow");
     let mut copy = saved.clone();
     copy["rows"][0]["sampledFeedback"]["windowDelta"] = json!(1.);
     assert_eq!(
@@ -9780,6 +9809,33 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
         ]);
         folder.run(&args, true)
     };
+    // The grid alone predicts 6.003 dB. The confirmed 4.617 dB must
+    // trigger the warning even when the coarse grid misses it.
+    let coarse = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--block",
+            "PI",
+            "--points",
+            "11",
+        ],
+        true,
+    );
+    assert_eq!(coarse["summary"]["gainMarginStatus"], "confirmed");
+    assert!((coarse["summary"]["gainMargin_dB"].as_f64().unwrap() - 4.617).abs() < 0.02);
+    let candidates = folder.run(
+        &[
+            "tuning-candidates",
+            "buck.litzsim",
+            "--sweep",
+            coarse["sweepId"].as_str().unwrap(),
+            "--expect",
+            coarse["baseRevision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert!(candidates["measuredWarning"].is_string());
     let table = sweep(&["--inject", "INJ", "--loop"]);
     let id = table["sweepId"].as_str().unwrap();
     let rev = table["baseRevision"].as_str().unwrap();
@@ -10242,17 +10298,14 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         )
     };
     let invalid = json!({"sweep":{"from_Hz":500,"to_Hz":100}});
-    assert_eq!(
-        map(invalid.clone(), false)["error"]["code"],
-        "invalidRequest"
-    );
+    assert_eq!(map(invalid.clone(), false)["error"]["code"], "invalidGrid");
     preserved();
     let failed = map(json!({"step":{"duration_s":0.0005}}), false);
     assert_eq!(failed["error"]["code"], "unsettledBaseline");
     assert!(failed["before"]["runId"].is_null());
     preserved();
     let narrow = map(json!({"sweep":{"from_Hz":380,"to_Hz":680},"jobs":4}), true);
-    assert_eq!(narrow["pointsCompleted"], 4);
+    assert_eq!(narrow["pointsCompleted"], 21);
     assert_eq!(narrow["phaseMargins_deg"], json!([45., 60., 75.]));
     let hz = narrow["frequencies_Hz"].as_array().unwrap();
     assert_eq!(hz.len(), 3);
@@ -10273,13 +10326,22 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         true,
     );
     assert_eq!(manual["frequencies_Hz"], json!([420., 460., 500.]));
-    assert!(
-        manual["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["status"] == "completed")
-    );
+    // At 420 Hz the directly measured lower bound for nonnegative
+    // Kp is 49.06 degrees. Sparse interpolation used to admit 45.
+    let cells = manual["rows"].as_array().unwrap();
+    assert_eq!(cells.len(), 9);
+    for cell in cells {
+        let goal = &cell["goal"];
+        if goal["frequency_Hz"] == 420. && goal["phaseMargin_deg"] == 45. {
+            assert_eq!(cell["status"], "unavailable");
+            let error = &cell["error"];
+            assert_eq!(error["reason"], "phaseMarginOutOfRange");
+            assert!((error["phaseMarginRange_deg"]["min"].as_f64().unwrap() - 49.06).abs() < 0.5);
+        } else {
+            assert_eq!(cell["status"], "completed");
+            assert_eq!(cell["summary"]["basis"], "estimated");
+        }
+    }
     assert_eq!(manual["before"]["reused"], true);
     preserved();
 
@@ -10295,10 +10357,10 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         "expectedRevision":narrow["baseRevision"],"blockId":"PI"});
     for bad in [
         invalid,
-        json!({"sweep":{"cycles":0}}),
+        json!({"sweep":{"points":1,"from_Hz":100,"to_Hz":200}}),
         json!({"sweep":{"to_Hz":5000}}),
         json!({"sweep":{"peak":0}}),
-        json!({"sweep":{"perDecade":0}}),
+        json!({"sweep":{"points":0}}),
         json!({"step":{"channel":"unknown"}}),
         json!({"step":{"tolerance":0}}),
         json!({"step":{"start_s":0.0001}}),
@@ -10313,7 +10375,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
     // Keep a sweep point running until stop, and a baseline until EOF.
     for stage in ["sweep", "baseline"] {
         start["settings"] = if stage == "sweep" {
-            json!({"sweep":{"peak":0.05,"warmup_s":1.},"jobs":1})
+            json!({"sweep":{"peak":0.05,"from_Hz":20},"jobs":1})
         } else {
             json!({"step":{"duration_s":1.}})
         };
@@ -10325,7 +10387,15 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
             let state = request(status.clone());
             assert_eq!(state["done"], false);
             assert!(std::time::Instant::now() < deadline);
-            if state["stage"] == stage
+            if stage == "sweep"
+                && state["stage"] == stage
+                && state["pointsCompleted"].as_u64().unwrap() > 0
+            {
+                assert_eq!(state["pointsTotal"], 21);
+                break;
+            }
+            if stage == "baseline"
+                && state["stage"] == stage
                 && fs::read_dir(&root)
                     .unwrap()
                     .flatten()

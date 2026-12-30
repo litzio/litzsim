@@ -6,12 +6,13 @@ mod point;
 mod spectrum;
 mod startup;
 mod trial;
-use super::{Limit, recording_for};
+use super::{
+    Channel, FourierWeights, Limit, Segment, Stream, Warning, Waveform, load_levels, recording_for,
+};
 use crate::circuit::{
     Document, Error, Interval, PartKind,
     step::ac_target::{Prepared, Response, Selection},
 };
-use crate::{solver, solver::ac::Stream, waves::Channel};
 pub use grid::{Band, bands};
 pub use point::{Reading, Sample};
 use serde::Serialize;
@@ -216,13 +217,20 @@ pub fn measure(
         stop,
     };
     for band in &plan.bands {
-        // With a moving carrier and a ripple-rich injection, mixing the
-        // upper tones can bias the return even at both test amplitudes.
-        // Branch isolated lines from the same settled state in pairs.
-        let single = period.is_some() || (session.start.taper && band.band == "high");
-        let size = if single { 2 } else { band.hz.len() };
+        // Keep the smaller and larger modulation lines in separate
+        // branches. A single group can mix a large high-frequency tone
+        // into its weaker neighbours. Two groups can run concurrently.
+        let periodic = period.is_some();
+        let split = session.start.taper && band.band == "high";
+        let size = if periodic { 2 } else { band.hz.len() };
         for group in band.hz.chunks(size) {
-            let lines = group.chunks(if single { 1 } else { group.len() });
+            let lines = group.chunks(if periodic {
+                1
+            } else if split {
+                group.len().div_ceil(2)
+            } else {
+                group.len()
+            });
             let requests = lines
                 .map(|hz| trial::Request {
                     hz,

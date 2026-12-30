@@ -1,6 +1,4 @@
 use super::*;
-use crate::waves::FourierWeights;
-use solver::ac::Segment;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
@@ -305,7 +303,33 @@ pub(super) fn project(
             if info.sample_at.is_some() || !matches!(info.kind, "frequency" | "phase") {
                 continue;
             }
-            let rms = if aligned && !w.hann {
+            let rms = if aligned
+                && w.hann
+                && w.hz[0] * w.width >= 1.999999
+                && w.hz.windows(2).all(|v| (v[1] - v[0]) * w.width >= 1.999999)
+            {
+                // With one empty bin between lines (also next to DC),
+                // Hann-weighted harmonics are orthogonal. Compute residual
+                // power directly instead of fitting every sampled value.
+                let mut dc = 0.;
+                let mut power = 0.;
+                for j in 0..n {
+                    let x = (left[index + j][i] - right[index + j][i]) * 0.5;
+                    let weight = 1. - (TAU * j as f64 / n as f64).cos();
+                    dc += weight * x;
+                    power += weight * x * x;
+                }
+                let signal = out
+                    .iter()
+                    .map(|r| {
+                        let [x, y] = r.spectrum[&c.name][0];
+                        (x * x + y * y) * 0.5
+                    })
+                    .sum::<f64>();
+                (power / n as f64 - (dc / n as f64).powi(2) - signal)
+                    .max(0.)
+                    .sqrt()
+            } else if aligned && !w.hann {
                 let values = (index..index + n).map(|j| (left[j][i] - right[j][i]) * 0.5);
                 let dc = values.clone().sum::<f64>() / n as f64;
                 let ac = values.map(|x| (x - dc).powi(2)).sum::<f64>() / n as f64;

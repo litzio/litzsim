@@ -214,7 +214,8 @@ pub fn request_with_target(
     points: &[Option<Point>],
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
-    request_inner(
+    let candidates = preview.is_none();
+    let mut result = request_inner(
         measured,
         current,
         expected,
@@ -222,7 +223,12 @@ pub fn request_with_target(
         target,
         (points, &[]),
         preview,
-    )
+    )?;
+    if candidates {
+        let response = super::response(points.iter().copied(), true);
+        result["measuredWarning"] = json!(gain_warning(response.summary.gain_margin));
+    }
+    Ok(result)
 }
 
 /// Use the saved loop rows for direct edits. Point-only callers and goals
@@ -233,19 +239,32 @@ pub fn request_from_rows(
     expected: &str,
     injection: &str,
     target: Option<&SavedTarget>,
-    rows: &[Value],
+    table: &Value,
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
+    let rows = table["rows"].as_array().ok_or_else(unavailable)?;
     let points: Vec<_> = rows.iter().map(measurement::measured_point).collect();
-    request_inner(
+    // Keep the original rows for the public curve and goal solver.
+    let candidates = preview.is_none();
+    let mut samples = vec![];
+    if !candidates {
+        samples.extend(rows.iter().chain(measurement::confirmed(table)).cloned());
+    }
+    let mut result = request_inner(
         measured,
         current,
         expected,
         injection,
         target,
-        (&points, rows),
+        (&points, if candidates { rows } else { &samples }),
         preview,
-    )
+    )?;
+    if candidates {
+        // Interpolation can put the margin on the other side of 6 dB.
+        // Keep an unchecked minimum unknown even after the grid is full.
+        result["measuredWarning"] = json!(gain_warning(table["summary"]["gainMargin_dB"].as_f64()));
+    }
+    Ok(result)
 }
 
 fn request_inner(
@@ -364,8 +383,6 @@ fn reply(
         );
     }
     let Some((id, mode)) = preview else {
-        let measurement = super::response(points.iter().copied(), true);
-        reply["measuredWarning"] = json!(gain_warning(measurement.summary.gain_margin));
         reply["candidates"] = list
             .eligible
             .iter()
@@ -428,14 +445,21 @@ fn reply(
         ));
     }
     let view = AnalysisView::new(&draft).map_err(|e| json!(e))?;
-    let prediction = predict_change(
+    let extra = rows.get(points.len()..).unwrap_or_default();
+    let mut prediction = predict_change(
         &measured.view.numeric().simulation_inputs(),
         &base.block,
         original.advisory,
         view.numeric(),
         measured.injection,
         id,
-        (points.iter().copied(), correction.map(|site| (site, rows))),
+        (
+            points
+                .iter()
+                .copied()
+                .chain(extra.iter().map(measurement::measured_point)),
+            correction.map(|site| (site, rows)),
+        ),
     )
     .map_err(|e| {
         let mut error = json!(e);
@@ -446,7 +470,12 @@ fn reply(
         }
         error
     })?;
-    let response = prediction.response;
+    let response = if extra.is_empty() {
+        prediction.response
+    } else {
+        let interior = prediction.points.split_off(points.len());
+        refined(&prediction.points, &interior)
+    };
     let part = view.numeric().0.require_part(id).map_err(|e| json!(e))?;
     let (values, _) = view
         .origins
@@ -459,7 +488,7 @@ fn reply(
     let incomplete = correction.is_some() && prediction.points.iter().any(Result::is_err);
     if incomplete {
         warnings.push("incompleteFeedback");
-        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 주기 수를 늘려(예: 16 이상 짝수) 다시 측정하세요.");
+        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 범위와 교란 크기를 확인하고 다시 측정하세요.");
     }
     if let Some(message) = gain_warning(response.summary.gain_margin) {
         warnings.push("lowGainMargin");
@@ -484,6 +513,7 @@ fn reply(
     reply["ops"] = json!(ops);
     reply["in"] = json!(scope);
     reply["summary"] = json!(response.summary);
+    reply["summary"]["basis"] = json!("estimated");
     if incomplete {
         reply["summary"]["incomplete"] = json!(true);
         reply["summary"]["warned"] = json!(true);
@@ -501,4 +531,78 @@ fn reply(
         })
         .collect();
     Ok(reply)
+}
+
+// A measured phase crossing can resolve the curvature of a steep resonance.
+// Interpolate only inside a clean gain bracket, with monotone gain and phase.
+// Keep the same grid and gaps, including the original unwrap branch.
+fn refined(grid: &[Result<Point, &str>], interior: &[Result<Point, &str>]) -> super::Response {
+    let points: Vec<_> = grid.iter().map(|p| p.as_ref().ok().copied()).collect();
+    let anchors: Vec<_> = interior.iter().flatten().copied().collect();
+    let mut result = super::response(measurement::augmented(&points, &anchors), true);
+    result.phases = super::response(points, true).phases;
+    for (i, pair) in grid.windows(2).enumerate() {
+        let [Ok(a), Ok(b)] = pair else { continue };
+        if a.warned || b.warned || a.gain_db * b.gain_db >= 0. {
+            continue;
+        }
+        let Some(hit) = result
+            .gain_crossings
+            .iter_mut()
+            .find(|c| c.bracket[0] >= a.hz && c.bracket[1] <= b.hz)
+        else {
+            continue;
+        };
+        let Some(m) = interior
+            .iter()
+            .flatten()
+            .find(|p| !p.warned && a.hz < p.hz && p.hz < b.hz)
+        else {
+            continue;
+        };
+        if interior
+            .iter()
+            .flatten()
+            .filter(|p| !p.warned && a.hz < p.hz && p.hz < b.hz)
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let u = (m.hz - a.hz) / (b.hz - a.hz);
+        let curve = |x: f64, y: f64, z: f64| {
+            let k = (y - x - u * (z - x)) / (u * (u - 1.));
+            // Endpoint slopes must have the same sign.
+            (k.abs() <= (z - x).abs()).then_some(move |t: f64| x + t * (z - x + k * (t - 1.)))
+        };
+        let x = result.phases[i].unwrap();
+        let y = m.phase_deg + 360. * ((x - m.phase_deg) / 360.).round();
+        let Some(phase) = curve(x, y, result.phases[i + 1].unwrap()) else {
+            continue;
+        };
+        let Some(gain) = curve(a.gain_db, m.gain_db, b.gain_db) else {
+            continue;
+        };
+        let (mut l, mut r) = (0., 1.);
+        for _ in 0..48 {
+            let t = (l + r) * 0.5;
+            if gain(t) * a.gain_db > 0. {
+                l = t
+            } else {
+                r = t
+            }
+        }
+        hit.bracket = [a.hz, b.hz];
+        hit.hz = a.hz + r * (b.hz - a.hz);
+        hit.phase_deg = phase(r);
+    }
+    if let Some(hit) = result
+        .gain_crossings
+        .iter()
+        .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
+    {
+        result.summary.gain_crossover = Some(hit.hz);
+        result.summary.phase_margin = Some(180. + hit.phase_deg);
+    }
+    result
 }

@@ -9,10 +9,10 @@ from tempfile import mkdtemp
 
 ROOT = Path(__file__).resolve().parents[3]
 CASES = {
-    # Example, split net, start Hz, points/decade, peak, warmup, minimum settling
-    "sample": ("buck-ac-sweep", None, 50, 20, .05, .04, .04),
-    "filter": ("buck-s-variables", "duty", 50, 10, .005, .03, .01),
-    "current": ("clllc-current-loop", "freq", 100, 10, 200, .006, .006),
+    # Example, split net, start Hz, total points, base peak
+    "sample": ("buck-ac-sweep", None, 50, 28, .05),
+    "filter": ("buck-s-variables", "duty", 50, 25, .005),
+    "current": ("clllc-current-loop", "freq", 100, 21, 200),
 }
 
 
@@ -30,12 +30,11 @@ def prepare(kind):
 
 
 def measure(cli, work, kind, label, doc):
-    _, _, start, density, peak, warm, settle = CASES[kind]
+    _, _, start, count, peak = CASES[kind]
     path = work / f"{kind}-{label}.litzsim"
     path.write_text(json.dumps(doc), encoding="utf8")
     cmd = [cli, "ac-sweep", path, "--inject", "INJ", "--loop", "--from-hz", str(start),
-           "--per-decade", str(density), "--peak", str(peak), "--warmup-s", str(warm),
-           "--min-settle-s", str(settle), "--jobs", "4"]
+           "--points", str(count), "--peak", str(peak), "--jobs", "4"]
     result = json.loads(subprocess.check_output(cmd))
     if (not result["ok"] or not result["rows"]
             or result["rows"][-1]["frequency_Hz"] != result["reference_Hz"] / 10):
@@ -61,7 +60,15 @@ def response(kind, doc, hz, continuous=False):
 
 
 def curve(result):
-    return [(r["frequency_Hz"], r["gain_dB"], r["unwrappedPhase_deg"]) for r in result["rows"]]
+    points = []
+    for row in result["rows"]:
+        if row["status"] != "completed" or row["reasons"]:
+            raise ValueError((row["frequency_Hz"], row.get("error"), row["reasons"]))
+        phase = row["phase_deg"]
+        if points:
+            phase += 360 * round((points[-1][2] - phase) / 360)
+        points.append((row["frequency_Hz"], row["gain_dB"], phase))
+    return points
 
 
 def goal(doc, points, hz, margin):
@@ -126,7 +133,8 @@ def compare(estimate, actual):
     print("PASS" if passed else "FAIL", "max dB/deg, fc %, PM deg:", db, deg, df, dp)
     print("estimate / actual (Hz, deg, dB):", (f, pm, gm), (hz, angle, gain))
     print("all 0 dB:", crossings(estimate, 1, 0),
-          [(p["frequency_Hz"], p["phase_deg"]) for p in actual["gainCrossings"]])
+          [(p["frequency_Hz"], p["phaseMargin_deg"] - 180) for p in actual["crossings"]
+           if p["kind"] == "gain" and p["status"] == "confirmed"])
     return passed
 
 
