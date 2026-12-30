@@ -1270,9 +1270,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => { closed = true; unwatch?.(); };
   }, [adapter, waveFile, opens]);
 
-  // The result's data: the runs of its circuit file (and older runs of unknown circuit),
-  // of which the signalled run becomes the shown one, or the header of its waveform
-  // file. Graphs keep their signals (see `runKey`).
+  // Load the circuit's runs and show the signalled run, or read the header
+  // of a waveform file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
   const attemptId = circuitFile ? (attempt ?? result)?.runId : null;

@@ -1,6 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -943,6 +943,29 @@ test("file association routes circuit and waveform files to their own screens", 
 
   const call = coreCall(async () => ({ ok: false, error: { code: "ioError", message: "missing", hint: "check" } }));
   await assert.rejects(call("waveInfo", {}), failure => failure.code === "ioError" && failure.message === "missing" && failure.hint === "check");
+});
+
+test("a runs junction can store a run and still identify its circuit from the waveform", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-junction-"));
+  const disk = path.join(folder, "big-disk");
+  const link = path.join(folder, "runs");
+  const file = path.join(folder, "buck.litzsim");
+  mkdirSync(disk);
+  symlinkSync(disk, link, "junction");
+  try {
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const { runId } = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+    assert.equal((await finished(file, runId)).state, "completed");
+    assert.ok(existsSync(path.join(disk, "buck", runId, "result.litzwave")));
+    assert.equal(await recordedCircuit(call, path.join(link, "buck", runId, "result.litzwave")), file);
+    await call("delete", { file, runId });
+    assert.ok(!existsSync(path.join(disk, "buck", runId)));
+  } finally {
+    unlinkSync(link);
+    assert.ok(existsSync(disk));
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("a waveform file is read by the same core view and measurement as the run it came from", async () => {

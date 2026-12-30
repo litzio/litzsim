@@ -2347,15 +2347,14 @@ pub fn stop(path: &Path) -> Response {
 // recovery, marking or deletion can touch anything.
 fn managed_status(path: &Path) -> Result<Status, Value> {
     let path = path.canonicalize().map_err(io_error)?;
-    let unknown = || error("unknownRun", "Expected a run of the recorded circuit");
+    let unknown = || {
+        error(
+            "unknownRun",
+            "Run folder moved or renamed. Expected runs/<circuit>/<runId>. Open result.litzwave directly to read the waveform.",
+        )
+    };
+    // A junction can give the runs directory a different name on disk.
     let root = path.parent().ok_or_else(unknown)?;
-    if !root
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|dir| dir == "runs" || cfg!(windows) && dir.eq_ignore_ascii_case("runs"))
-    {
-        return Err(unknown());
-    }
     let status = read_status(&path)?;
     if !valid_run_id(&status.run_id)
         || path.file_name() != Some(OsStr::new(&status.run_id))

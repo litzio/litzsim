@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileKey } from "./rules.js";
@@ -25,11 +26,12 @@ async function runsStamp(folder) {
     const root = path.join(folder, "runs");
     const entries = await readdir(root, { withFileTypes: true });
     const folders = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-    return JSON.stringify(await Promise.all(folders.map(async name => {
+    const stamps = await Promise.all(folders.map(async name => {
       const directory = path.join(root, name);
-      const [info, children] = await Promise.all([stat(directory), readdir(directory)]);
-      return [name, info.birthtimeMs, info.mtimeMs, children.sort()];
-    })));
+      const [info, children] = await Promise.all([stat(directory), readdir(directory)]).catch(() => []);
+      return info ? [name, info.birthtimeMs, info.mtimeMs, children.sort()] : [name, null];
+    }));
+    return createHash("sha256").update(JSON.stringify(stamps)).digest("base64url");
   } catch {
     return null;
   }

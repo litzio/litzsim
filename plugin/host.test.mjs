@@ -171,6 +171,8 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   mkdirSync(run);
   const admitted = await stamp();
   assert.notEqual(admitted, empty);
+  assert.ok(admitted.length <= 50, "the stamp stays compact instead of repeating directory entries");
+  assert.equal(await stamp(), admitted);
   rmSync(run, { recursive: true });
   assert.notEqual(await stamp(), admitted);
 
