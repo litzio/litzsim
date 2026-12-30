@@ -327,16 +327,87 @@ fn phase_margin(direction: Option<Direction>, phase: f64) -> f64 {
     margin(direction, 180. - (-phase).rem_euclid(360.))
 }
 
-fn for_decrease(direction: Option<Direction>, gain_db: f64) -> bool {
-    direction == Some(Direction::Rising) && gain_db > 0.
+impl Direction {
+    fn from_value(value: &serde_json::Value) -> Option<Self> {
+        match value.as_str()? {
+            "falling" => Some(Self::Falling),
+            "rising" => Some(Self::Rising),
+            _ => None,
+        }
+    }
+}
+
+// Positive-frequency intersections to the left of -1. A touch does
+// not change the winding. Only compare counts over the same band.
+fn contribution(direction: Option<Direction>, gain_db: f64) -> i32 {
+    if gain_offset(gain_db) <= 0. {
+        return 0;
+    }
+    match direction {
+        Some(Direction::Falling) => 1,
+        Some(Direction::Rising) => -1,
+        None => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GainReference {
+    Settled(i32),
+    Unverified,
+}
+
+impl GainReference {
+    fn negative(self, count: i32) -> bool {
+        match self {
+            Self::Settled(reference) => count != reference,
+            Self::Unverified => count > 0,
+        }
+    }
+}
+
+fn gain_margin(gain_db: f64, negative: bool) -> (f64, bool) {
+    let distance = gain_offset(gain_db).abs();
+    if negative {
+        (-distance, false)
+    } else {
+        (distance, gain_offset(gain_db) > 0.)
+    }
+}
+
+impl Response {
+    /// Compare a prediction with the settled loop measured over the same band.
+    /// A changed count is significant even if no phase crossing remains.
+    pub fn compare_to_measured(&mut self, measured: &Self) -> bool {
+        self.compare_gain(GainReference::Settled(measured.count()))
+    }
+
+    fn count(&self) -> i32 {
+        self.phase_crossings
+            .iter()
+            .map(|c| contribution(c.direction, c.gain_db))
+            .sum()
+    }
+
+    fn compare_gain(&mut self, reference: GainReference) -> bool {
+        let negative = reference.negative(self.count());
+        if let Some(hit) = self
+            .phase_crossings
+            .iter()
+            .min_by(|a, b| a.gain_db.abs().total_cmp(&b.gain_db.abs()))
+        {
+            let (margin, decrease) = gain_margin(hit.gain_db, negative);
+            self.summary.gain_margin = Some(margin);
+            self.summary.gain_margin_for_decrease = Some(decrease);
+            self.summary.phase_crossover = Some(hit.hz);
+            self.summary.warned |= hit.warned.contains(&true);
+        }
+        negative
+    }
 }
 
 impl Crossing {
     fn phase_margin(&self) -> f64 {
         phase_margin(self.direction, self.phase_deg)
-    }
-    fn gain_margin(&self) -> f64 {
-        margin(self.direction, -self.gain_db)
     }
 }
 
@@ -352,7 +423,8 @@ fn phase_level(a: f64, b: f64) -> f64 {
 }
 
 /// Restart the plotted phase at the measured value after each gap.
-/// Only local differences and crossing direction enter the margins.
+/// A bare trace has no known stable reference. Use the net count until
+/// a sweep supplies that reference for a prediction.
 pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
     let mut phases = Vec::new();
     let mut gain_crossings = Vec::new();
@@ -399,9 +471,6 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
     } else {
         gain_crossings.first()
     };
-    let phase = phase_crossings
-        .iter()
-        .min_by(|a, b| a.gain_margin().total_cmp(&b.gain_margin()));
     let status = |found| {
         if !loop_gain {
             "notApplicable"
@@ -413,21 +482,20 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
     };
     let summary = Margins {
         gain_crossover: gain.map(|c| c.hz),
-        phase_crossover: phase.map(|c| c.hz),
+        phase_crossover: None,
         phase_margin: gain.filter(|_| loop_gain).map(Crossing::phase_margin),
-        gain_margin: phase.map(Crossing::gain_margin),
-        gain_margin_for_decrease: phase.map(|c| for_decrease(c.direction, c.gain_db)),
+        gain_margin: None,
+        gain_margin_for_decrease: None,
         phase_status: status(gain.is_some()),
-        gain_status: status(phase.is_some()),
-        warned: gain
-            .into_iter()
-            .chain(phase)
-            .any(|c| c.warned.contains(&true)),
+        gain_status: status(!phase_crossings.is_empty()),
+        warned: gain.into_iter().any(|c| c.warned.contains(&true)),
     };
-    Response {
+    let mut result = Response {
         phases,
         gain_crossings,
         phase_crossings,
         summary,
-    }
+    };
+    result.compare_gain(GainReference::Unverified);
+    result
 }

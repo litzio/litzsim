@@ -489,7 +489,9 @@ pub fn predict(
         error.reason = Some(reason);
         return Err(error);
     }
-    predict_change(
+    let points: Vec<_> = points.into_iter().collect();
+    let measured = response(points.iter().copied(), true);
+    let mut prediction = predict_change(
         &a,
         &before,
         paths.advisory,
@@ -497,7 +499,9 @@ pub fn predict(
         Some(injection),
         id,
         (points, None),
-    )
+    )?;
+    prediction.response.compare_to_measured(&measured);
+    Ok(prediction)
 }
 
 fn predict_change(

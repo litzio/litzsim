@@ -8175,6 +8175,71 @@ fn ac_sweep_slow_bus_does_not_depend_on_the_meter_name() {
 }
 
 #[test]
+fn ac_sweep_esr_buck_counts_both_sides_of_the_resonance() {
+    let folder = TestDirectory::new("esr-phase");
+    let d = json!({"version":36,"simulation":{"timeStep_s":2e-8,"stopTime_s":0.012},
+    "parts":{
+        "V1":{"type":"dc","parameters":{"voltage_V":12.0}},
+        "Q1":{"type":"nmos","parameters":{}},
+        "D1":{"type":"diode","parameters":{}},
+        "L1":{"type":"inductor","parameters":{"inductance_H":1e-05,"initialCurrent_A":5.0},"record":{"current":true}},
+        "C1":{"type":"capacitor","parameters":{"capacitance_F":0.001,"initialVoltage_V":5.0,"esr_ohm":0.015},"record":{"voltage":true}},
+        "R1":{"type":"resistor","parameters":{"resistance_ohm":1.0}},
+        "GND":{"type":"ground","parameters":{}},
+        "VO":{"type":"voltmeter","parameters":{}},
+        "K":{"type":"carrier","parameters":{"frequency_Hz":300000.0,"phase_deg":0.0,"amplitude_pp":1.0,"offset":0.5,"waveform":1.0}},
+        "M":{"type":"comparator","parameters":{}},
+        "VS":{"type":"voltageSensor","parameters":{"gain":1.0}},
+        "REF":{"type":"constant","parameters":{"value":5.0}},
+        "ERR":{"type":"sum","parameters":{"inputs":"|+-","iconShape":"round"}},
+        "PI":{"type":"pi","parameters":{"kp":4.0,"ki":40212.385965949354,"initialIntegral":0.4166666666666667,"min":0,"max":0.95}}
+    },"nets":{
+        "in":["V1.p","Q1.d"],
+        "sw":["Q1.s","D1.k","L1.p"],
+        "out":["L1.n","C1.p","R1.p","VO.p","VS.p"],
+        "g":["V1.n","D1.a","C1.n","R1.n","VO.n","GND.ref","VS.n"],
+        "duty":["PI.out","M.plus"],
+        "gate":["M.out","Q1.g"],
+        "vs":["VS.out","ERR.in2"],
+        "ref":["REF.out","ERR.in1"],
+        "e":["ERR.out","PI.in"],
+        "k":["K.out","M.minus"]
+    }});
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--block",
+            "PI",
+            "--points",
+            "21",
+            "--from-hz",
+            "200",
+            "--to-hz",
+            "30000",
+        ],
+    );
+    let s = &v["summary"];
+    assert_eq!(s["gainMarginStatus"], "confirmed");
+    assert_eq!(s["gainMarginForDecrease"], true);
+    assert!((s["gainMargin_dB"].as_f64().unwrap() - 24.2).abs() < 0.2);
+    assert!((s["phaseCrossover_Hz"].as_f64().unwrap() - 3287.).abs() < 10.);
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() - 47.8).abs() < 0.5);
+    let list = folder.run(
+        &[
+            "tuning-candidates",
+            "boost.litzsim",
+            "--sweep",
+            v["sweepId"].as_str().unwrap(),
+            "--expect",
+            v["baseRevision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(list.get("measuredWarning"), Some(&Value::Null));
+}
+
+#[test]
 fn ac_sweep_second_clock_snubber_is_not_a_periodic_load() {
     let folder = TestDirectory::new("second-rail");
     let mut d = ac_boost();

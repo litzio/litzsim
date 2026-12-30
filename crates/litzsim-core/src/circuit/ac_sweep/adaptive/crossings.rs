@@ -1,7 +1,7 @@
 //! Interpolation seeds a measurement. Only a measured tone can supply a margin.
 use super::super::{
-    Direction, crossing_direction, for_decrease, gain_offset, margin, phase_level, phase_margin,
-    phase_near,
+    Direction, GainReference, contribution, crossing_direction, gain_margin, gain_offset,
+    phase_level, phase_margin, phase_near,
 };
 use super::*;
 use std::collections::BTreeSet;
@@ -32,7 +32,7 @@ impl Kind {
     }
     fn margin(self, [g, phase]: [f64; 2], direction: Option<Direction>) -> f64 {
         if self == Phase {
-            margin(direction, -g)
+            g.abs()
         } else {
             phase_margin(direction, phase)
         }
@@ -362,7 +362,7 @@ fn publish(
         value["gainMarginForDecrease"] = json!(
             read(&out.extra[h.index])
                 .gain
-                .map(|g| for_decrease(direction, g))
+                .map(|g| gain_margin(g, false).1)
         );
     }
     if let Some(i) = slot {
@@ -390,7 +390,12 @@ pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
                     best = None;
                     break;
                 }
-                if best.is_none_or(|b: &Value| row[field].as_f64() < b[field].as_f64()) {
+                let score = |r: &Value| {
+                    r[field]
+                        .as_f64()
+                        .map(|m| if kind == Phase { m.abs() } else { m })
+                };
+                if best.is_none_or(|b: &Value| score(row) < score(b)) {
                     status = row["status"].as_str().unwrap();
                     best = Some(row)
                 }
@@ -563,6 +568,28 @@ fn resolve(
         out.remaining = Some(pending.len());
         notify(Event::Crossings(out));
     }
+    // For a settled measurement the loop itself is the reference.
+    // Otherwise decide the sign only after both directions are known.
+    if out
+        .reasons
+        .iter()
+        .any(|r| matches!(*r, "periodic" | "limit"))
+    {
+        let count = out
+            .crossings
+            .iter()
+            .filter(|c| c["kind"] == "phase" && c["gainMarginForDecrease"] == true)
+            .map(|c| contribution(Direction::from_value(&c["direction"]), 1.))
+            .sum();
+        if GainReference::Unverified.negative(count) {
+            for c in &mut out.crossings {
+                if let Some(m) = c["gainMargin_dB"].as_f64() {
+                    c["gainMargin_dB"] = json!(-m.abs());
+                    c["gainMarginForDecrease"] = json!(false);
+                }
+            }
+        }
+    }
     if clean {
         out.summary = summary(&out.crossings, "none")
     }
@@ -653,9 +680,9 @@ fn measured_and_interpolated_margins_share_crossing_direction() {
     // direct verification. Only wrapped phases reach the sweep.
     for (trace, pm, gm) in [
         (&[(1., -181.), (-1., -181.)][..], Some(-1.), None),
-        (&[(1., -160.), (-1., -240.)], Some(-20.), Some(-0.5)),
+        (&[(1., -160.), (-1., -240.)], Some(-20.), Some(0.5)),
         (&[(-1., 20.), (1., 30.), (-1., -130.)], Some(130.), None),
-        // The second negative-real crossing (-540 degrees) is worse.
+        // The first of two falling crossings is nearer to 0 dB.
         (
             &[
                 (1., -100.),
@@ -665,7 +692,7 @@ fn measured_and_interpolated_margins_share_crossing_direction() {
                 (5., -580.),
             ],
             None,
-            Some(-4.5),
+            Some(1.5),
         ),
         (&[(1., 80.), (2., 170.), (3., 190.)], None, Some(2.5)),
         (
@@ -705,7 +732,7 @@ fn measured_and_interpolated_margins_share_crossing_direction() {
                 .collect(),
             ..Default::default()
         };
-        let expected = response(
+        let mut expected = response(
             out.rows.iter().map(|row| {
                 Some(Point {
                     hz: row.hz,
@@ -716,6 +743,7 @@ fn measured_and_interpolated_margins_share_crossing_direction() {
             }),
             true,
         );
+        expected.compare_gain(GainReference::Settled(expected.count()));
         assert_eq!(expected.summary.phase_margin, pm);
         assert_eq!(expected.summary.gain_margin, gm);
         resolve(

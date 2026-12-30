@@ -223,12 +223,12 @@ fn cell(
     block: &str,
     analysis: &Analysis<'_>,
     steps: &StepAnalysis<'_>,
-    points: &[Option<ac_sweep::Point>],
+    (points, sweep): (&[Option<ac_sweep::Point>], &Value),
     goal: Goal,
     step_request: &Value,
     row: &mut Value,
 ) -> Result<Document, Value> {
-    let preview = analysis.preview_goal(block, points, goal)?;
+    let preview = analysis.preview_sweep_goal(block, points, goal, Some(sweep))?;
     for key in [
         "summary",
         "goalCrossing",
@@ -541,7 +541,15 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
             let doc = if progress.stopping() {
                 None
             } else {
-                match cell(&block, &analysis, &steps, &points, goal, &request, &mut row) {
+                match cell(
+                    &block,
+                    &analysis,
+                    &steps,
+                    (&points, &sweep),
+                    goal,
+                    &request,
+                    &mut row,
+                ) {
                     Ok(d) => Some(d),
                     Err(err) => {
                         row["status"] = json!("unavailable");

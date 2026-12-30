@@ -377,9 +377,9 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
     assert_eq!(hit.warned, [false, true]);
     assert_eq!(result.phase_crossings[1].warned, [true, false]);
     assert!((result.summary.gain_crossover.unwrap() - 10_f64.powf(1.75)).abs() < 1e-10);
-    assert!((result.summary.phase_crossover.unwrap() - 1000_f64.sqrt()).abs() < 1e-10);
+    assert!((result.summary.phase_crossover.unwrap() - 100000_f64.sqrt()).abs() < 1e-10);
     assert_eq!(result.summary.phase_margin, Some(-10.));
-    assert_eq!(result.summary.gain_margin, Some(-1.));
+    assert_eq!(result.summary.gain_margin, Some(0.));
     assert!(result.summary.warned);
     let transfer = response(points, false);
     assert_eq!(transfer.phases[4], Some(158.));
@@ -495,7 +495,21 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
 }
 
 #[test]
-fn tuning_margins_minimize_directional_distances_independently() {
+fn tuning_counts_against_the_measured_loop_even_if_the_last_crossing_disappears() {
+    // A rising intersection to the left of -1 can be required for stability.
+    let measured = response([sample(1., 6., -190.), sample(2., 6., -170.)], true);
+    let mut lower = response([sample(1., -2., -190.), sample(2., -2., -170.)], true);
+    assert!(lower.compare_to_measured(&measured));
+    assert_eq!(lower.summary.gain_margin, Some(-2.));
+    assert_eq!(lower.summary.gain_margin_for_decrease, Some(false));
+    let mut none = response([sample(1., 6., -160.), sample(2., -1., -170.)], true);
+    assert!(none.compare_to_measured(&measured));
+    assert!(none.summary.gain_margin.is_none());
+    assert!(none.summary.phase_margin.unwrap() > 0.);
+}
+
+#[test]
+fn tuning_opposite_phase_crossings_cancel_before_selecting_the_nearest() {
     let points = [
         sample(1., -2., -170.),
         sample(4., -1., 170.),
@@ -504,8 +518,8 @@ fn tuning_margins_minimize_directional_distances_independently() {
     ];
     let result = response(points, true);
     assert_eq!(result.phase_crossings.len(), 3);
-    assert_eq!(result.summary.gain_margin, Some(-1.));
-    assert_eq!(result.summary.gain_margin_for_decrease, Some(false));
+    assert_eq!(result.summary.gain_margin, Some(1.));
+    assert_eq!(result.summary.gain_margin_for_decrease, Some(true));
     assert!((result.summary.phase_crossover.unwrap() - 32.).abs() < 1e-10);
     assert!((result.summary.phase_margin.unwrap() + 10. / 6.).abs() < 1e-10);
     assert_eq!(

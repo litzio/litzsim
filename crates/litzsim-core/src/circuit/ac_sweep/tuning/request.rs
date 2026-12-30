@@ -221,11 +221,12 @@ pub fn request_with_target(
         expected,
         injection,
         target,
-        (points, &[]),
+        (points, &[], None),
         preview,
     )?;
     if candidates {
-        let response = super::response(points.iter().copied(), true);
+        let mut response = super::response(points.iter().copied(), true);
+        response.compare_gain(super::super::GainReference::Settled(response.count()));
         result["measuredWarning"] = json!(gain_warning(response.summary.gain_margin));
     }
     Ok(result)
@@ -256,7 +257,11 @@ pub fn request_from_rows(
         expected,
         injection,
         target,
-        (&points, if candidates { rows } else { &samples }),
+        (
+            &points,
+            if candidates { rows } else { &samples },
+            Some(table),
+        ),
         preview,
     )?;
     if candidates {
@@ -267,13 +272,15 @@ pub fn request_from_rows(
     Ok(result)
 }
 
+type Trace<'a> = (&'a [Option<Point>], &'a [Value], Option<&'a Value>);
+
 fn request_inner(
     measured: &Document,
     current: &Document,
     expected: &str,
     injection: &str,
     target: Option<&SavedTarget>,
-    (points, rows): (&[Option<Point>], &[Value]),
+    trace: Trace<'_>,
     preview: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
     let analyze = |source| match target {
@@ -283,14 +290,7 @@ fn request_inner(
     let revision = edit::check_revision(current, expected).map_err(|e| json!(e))?;
     let original = analyze(measured)?;
     if std::ptr::eq(measured, current) {
-        return reply(
-            &original,
-            &original,
-            &revision,
-            (points, rows),
-            preview,
-            &[],
-        );
+        return reply(&original, &original, &revision, trace, preview, &[]);
     }
     let baseline = json!(measured.simulation_inputs());
     let mut changes = vec![];
@@ -330,14 +330,7 @@ fn request_inner(
             })?;
         }
     }
-    reply(
-        &original,
-        &analysis,
-        &revision,
-        (points, rows),
-        preview,
-        &changes,
-    )
+    reply(&original, &analysis, &revision, trace, preview, &changes)
 }
 
 impl Analysis<'_> {
@@ -347,11 +340,21 @@ impl Analysis<'_> {
         points: &[Option<Point>],
         goal: Goal,
     ) -> Result<Value, Value> {
+        self.preview_sweep_goal(id, points, goal, None)
+    }
+
+    pub fn preview_sweep_goal(
+        &self,
+        id: &str,
+        points: &[Option<Point>],
+        goal: Goal,
+        table: Option<&Value>,
+    ) -> Result<Value, Value> {
         reply(
             self,
             self,
             &self.view.origins.source.revision(),
-            (points, &[]),
+            (points, &[], table),
             Some((id, Preview::Goal(goal))),
             &[],
         )
@@ -362,10 +365,11 @@ fn reply(
     measured: &Analysis<'_>,
     working: &Analysis<'_>,
     revision: &str,
-    (points, rows): (&[Option<Point>], &[Value]),
+    trace: Trace<'_>,
     preview: Option<(&str, Preview)>,
     changes: &[String],
 ) -> Result<Value, Value> {
+    let (points, rows, table) = trace;
     let original = &measured.list;
     let list = &working.list;
     let current = working.view.origins.source;
@@ -470,7 +474,7 @@ fn reply(
         }
         error
     })?;
-    let response = if extra.is_empty() {
+    let mut response = if extra.is_empty() {
         prediction.response
     } else {
         let interior = prediction.points.split_off(points.len());
@@ -489,6 +493,21 @@ fn reply(
     if incomplete {
         warnings.push("incompleteFeedback");
         messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 범위와 교란 크기를 확인하고 다시 측정하세요.");
+    }
+    let negative = if let Some(reference) = table.and_then(measurement::gain_reference) {
+        response.compare_gain(reference)
+    } else {
+        let anchors: Vec<_> = extra
+            .iter()
+            .filter_map(measurement::measured_point)
+            .collect();
+        let original = super::response(measurement::augmented(points, &anchors), true);
+        response.compare_to_measured(&original)
+    };
+    if negative && response.phase_crossings.is_empty() {
+        warnings.push("phaseCrossingCountChanged");
+        messages.push("실측과 예상의 위상 교차 수 차이가 달라졌습니다. 측정 범위에 예상 위상 교차가 없어 이득 여유를 표시할 수 없습니다.");
+        response.summary.warned = true;
     }
     if let Some(message) = gain_warning(response.summary.gain_margin) {
         warnings.push("lowGainMargin");

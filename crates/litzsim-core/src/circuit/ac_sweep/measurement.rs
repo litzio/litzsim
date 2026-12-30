@@ -1,6 +1,6 @@
 //! Read an adaptive sweep for response selection and tuning.
-use super::Point;
 pub use super::adaptive::select;
+use super::{Direction, GainReference, Point, contribution};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -64,4 +64,36 @@ pub fn augmented(grid: &[Option<Point>], interior: &[Point]) -> Vec<Option<Point
         }
     }
     points
+}
+
+// Use the checked tones, not an interpolation across the resonance.
+// A live preview may have only the grid, in which case use the count
+// on that same grid for both the original and the edited loop.
+pub(super) fn gain_reference(table: &Value) -> Option<GainReference> {
+    if table["reasons"]
+        .as_array()
+        .is_some_and(|rs| rs.iter().any(|r| r == "periodic" || r == "limit"))
+    {
+        return Some(GainReference::Unverified);
+    }
+    match table["summary"]["gainMarginStatus"].as_str()? {
+        "confirmed" | "range" | "none" => {}
+        _ => return None,
+    }
+    let mut count = 0;
+    for c in table["crossings"]
+        .as_array()?
+        .iter()
+        .filter(|c| c["kind"] == "phase")
+    {
+        let hit = table["extra"]
+            .as_array()?
+            .iter()
+            .find(|p| p["id"] == c["marginPointId"])?;
+        count += contribution(
+            Direction::from_value(&c["direction"]),
+            hit["gain_dB"].as_f64()?,
+        );
+    }
+    Some(GainReference::Settled(count))
 }

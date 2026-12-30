@@ -469,7 +469,8 @@ pub(super) fn warm<'a>(
     let pulsed = drives.iter().any(|&p| p >= 0.0005);
     let external: Vec<_> = drives
         .into_iter()
-        .chain(line.filter(|&p| p >= 0.0005))
+        .chain(line)
+        .filter(|&p| p >= 0.0005)
         .collect();
     let known = external.iter().copied().reduce(f64::max);
     // Out-of-range forcing cannot be measured on a verified cycle.
