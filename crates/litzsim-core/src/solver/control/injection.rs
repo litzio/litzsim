@@ -52,7 +52,7 @@ pub(in crate::solver) fn problem(
 
 #[derive(Clone)]
 pub(in crate::solver) struct Tone {
-    spectrum: Box<[(f64, f64)]>,
+    spectrum: Box<[(f64, f64, f64)]>,
     omega: f64,
     peak: f64,
     start: f64,
@@ -81,7 +81,7 @@ impl Tone {
                     * self
                         .spectrum
                         .iter()
-                        .map(|(omega, phase)| (omega * t + phase).sin())
+                        .map(|(omega, phase, weight)| weight * (omega * t + phase).sin())
                         .sum::<f64>()
         } else {
             input + self.peak * (self.omega * (time - self.start)).sin()
@@ -90,17 +90,30 @@ impl Tone {
 }
 
 impl Control<'_> {
-    pub(in crate::solver) fn excite(&mut self, id: &str, start: f64, peak: f64, hz: &[f64]) {
+    pub(in crate::solver) fn excite(
+        &mut self,
+        id: &str,
+        start: f64,
+        scale: f64,
+        hz: &[f64],
+        peaks: &[f64],
+    ) {
         let index = self.output_index(id);
         let super::Equation::Injection(tone) = &mut self.blocks[index].equation else {
             unreachable!("compiled injection")
         };
         tone.start = start;
-        tone.peak = peak;
+        tone.peak = scale * peaks[0];
         tone.spectrum = hz
             .iter()
             .enumerate()
-            .map(|(k, f)| (TAU * f, TAU * 0.5 * (k * k) as f64 / hz.len() as f64))
+            .map(|(k, f)| {
+                (
+                    TAU * f,
+                    TAU * 0.5 * (k * k) as f64 / hz.len() as f64,
+                    peaks[k] / peaks[0],
+                )
+            })
             .collect();
     }
 }
@@ -180,6 +193,39 @@ pub(crate) struct SweepControl<'a> {
 }
 
 impl<'a> SweepControl<'a> {
+    // Only follow consumers of the injection. Other inputs to the
+    // same network (e.g. an independent oscillator) are not modulated.
+    pub(crate) fn modulator(&self, id: &str) -> Option<String> {
+        let blocks = &self.control.blocks;
+        if !blocks
+            .iter()
+            .any(|b| matches!(b.equation, super::Equation::PhaseShiftPwm { .. }))
+        {
+            return None;
+        }
+        let mut reached = vec![false; blocks.len()];
+        reached[self.control.outputs[id]] = true;
+        loop {
+            let mut changed = false;
+            for (i, b) in blocks.iter().enumerate() {
+                if reached[i] {
+                    continue;
+                }
+                if let Some(j) = b.inputs.iter().position(|&k| reached[k]) {
+                    if matches!(b.equation, super::Equation::PhaseShiftPwm { .. }) {
+                        let input = crate::circuit::phase_shift::inputs(b.inputs.len()).nth(j)?;
+                        return Some(format!("{}.{input}", b.id));
+                    }
+                    reached[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return None;
+            }
+        }
+    }
+
     pub(crate) fn periods(&self) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
         let control = &self.control;
         let document = self.document;
