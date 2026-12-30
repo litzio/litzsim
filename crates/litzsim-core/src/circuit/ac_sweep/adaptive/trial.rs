@@ -83,12 +83,8 @@ impl Session<'_> {
                     t.from = t.streams[0].time()
                 }
                 t.end = t.from + 2. * r.width + t.gap;
-                let aligned = (r.width / dt - (r.width / dt).round()).abs() < 1e-6;
-                let until = if aligned && !self.plan.edge_rows {
-                    (t.end / dt).round() * dt
-                } else {
-                    ((t.end / dt).ceil() + 1.) * dt
-                };
+                let until = ((t.end / dt).ceil() + 2.) * dt;
+                self.plan.check_change(until)?;
                 work.extend(t.streams.drain(..).map(|s| (s, until)));
             }
             if work.is_empty() {
@@ -134,7 +130,7 @@ impl Session<'_> {
         for part in segments {
             let (limit, mode) = self
                 .watch
-                .inspect(&startup::right_rows(&part.wave), self.plan.dt);
+                .inspect(&part.wave.rows().collect::<Vec<_>>(), self.plan.dt);
             for l in limit {
                 if !limits.iter().any(|v: &Value| v["blockId"] == l["blockId"]) {
                     limits.push(l)
@@ -142,27 +138,56 @@ impl Session<'_> {
             }
             changed |= mode != self.start.mode;
         }
-        let periodic_tone = self.period.is_some() && r.band.is_none();
+        let periodic_tone = self.period.is_some()
+            && (r.band.is_none()
+                || r.hz.iter().any(|f| {
+                    let cycles = f * r.width;
+                    (cycles - cycles.round()).abs() > 1e-8
+                }));
+        let stop = self.stop;
+        let hann = periodic_tone || self.start.taper;
+        let dt = self.plan.dt;
+        let feedback = self.plan.feedback.as_ref();
+        let windows = [t.end - r.width, t.from];
+        let project = |slot: usize| {
+            check(stop)?;
+            let mut data = vec![Spectrum::default(); r.hz.len()];
+            let offset = 2 * (slot / 2);
+            spectrum::project(
+                &mut data,
+                &segments[offset..offset + 2],
+                s,
+                &spectrum::Window {
+                    hz: r.hz,
+                    from: windows[slot % 2],
+                    width: r.width,
+                    hann,
+                    dt,
+                },
+                slot,
+                feedback,
+            )?;
+            Ok::<_, Error>(data)
+        };
+        // The two sizes and two windows are independent. Keep reduction
+        // order within each integral and respect the solver's job limit.
         let mut spectra = vec![Spectrum::default(); r.hz.len()];
-        for (i, pair) in segments.chunks_exact(2).enumerate() {
-            for (j, from) in [t.end - r.width, t.from].into_iter().enumerate() {
-                check(self.stop)?;
-                spectrum::project(
-                    &mut spectra,
-                    pair,
-                    s,
-                    &spectrum::Window {
-                        hz: r.hz,
-                        from,
-                        width: r.width,
-                        hann: periodic_tone || self.start.taper,
-                        dt: self.plan.dt,
-                    },
-                    2 * i + j,
-                    self.plan.feedback.as_ref(),
-                    self.plan.edge_rows,
-                )?;
-            }
+        for slots in [0, 1, 2, 3].chunks(self.plan.jobs) {
+            std::thread::scope(|scope| -> Result<(), Error> {
+                let tasks = slots
+                    .iter()
+                    .map(|&slot| scope.spawn(move || project(slot)))
+                    .collect::<Vec<_>>();
+                for (&slot, task) in slots.iter().zip(tasks) {
+                    let data = task
+                        .join()
+                        .map_err(|_| Error::new("simulationFailed", "AC projection failed"))??;
+                    for (out, one) in spectra.iter_mut().zip(data) {
+                        out.merge(one, slot);
+                    }
+                }
+                Ok(())
+            })?;
         }
         let contact = !limits.is_empty() || changed;
         let mut weak = vec![false; r.hz.len()];
@@ -192,7 +217,7 @@ impl Session<'_> {
                     } else {
                         1_f64.to_degrees()
                     };
-                    let floor = 0.5 * self.plan.step * carrier * unit;
+                    let floor = 0.5 * self.plan.dt * carrier * unit;
                     *ratio = ratio.max(floor / x.hypot(y));
                 }
             }

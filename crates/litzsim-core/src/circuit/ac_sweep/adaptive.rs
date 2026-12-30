@@ -10,7 +10,7 @@ use super::{
     Channel, FourierWeights, Limit, Segment, Stream, Warning, Waveform, load_levels, recording_for,
 };
 use crate::circuit::{
-    Document, Error, Interval, PartKind,
+    Document, Error, PartKind,
     step::ac_target::{Prepared, Response, Selection},
 };
 pub use grid::{Band, bands};
@@ -48,6 +48,7 @@ pub enum Event<'a> {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(Default))]
 #[serde(rename_all = "camelCase")]
 pub struct ResultSet {
     pub operating: Operating,
@@ -64,15 +65,33 @@ pub struct ResultSet {
 use super::tuning::feedback::Site;
 struct Plan<'a> {
     feedback: Option<Site>,
-    edge_rows: bool,
+    stop_time: f64,
+    last_change: f64,
+    change: Option<(String, f64)>,
     selection: &'a Selection,
     reference: f64,
     bands: Vec<Band>,
     cap: f64,
     peak: Option<f64>,
-    step: f64,
     dt: f64,
     jobs: usize,
+}
+
+impl Plan<'_> {
+    fn check_change(&self, until: f64) -> Result<(), Error> {
+        if let Some((id, time)) = &self.change
+            && *time <= until
+        {
+            let mut e = Error::new(
+                "operatingPointChange",
+                "A scheduled change overlaps the AC measurement",
+            );
+            e.target_id = Some(id.clone());
+            e.actual = Some(json!(time));
+            return Err(e);
+        }
+        Ok(())
+    }
 }
 
 fn unavailable() -> Error {
@@ -101,8 +120,7 @@ pub fn pending_summary(loop_gain: bool) -> Value {
 }
 
 pub fn grid_for(p: &Prepared, s: &Settings) -> Result<Vec<Band>, Error> {
-    let step = p.sweep.numeric().circuit().simulation.time_step()?;
-    let dt = step * (1e-7 / step).round_ties_even().max(1.);
+    let dt = p.sweep.numeric().circuit().simulation.time_step()?;
     bands(s.from, s.to, s.points, p.reference_hz, dt)
 }
 
@@ -129,23 +147,16 @@ pub fn measure(
     let s = &prepared.selection;
     let channels = [s.selected.reference.clone(), s.selected.output.clone()];
     let (mut doc, limits) = recording_for(&prepared.sweep, &s.injection, &channels, Some(s))?;
-    let step = doc.numeric().circuit().simulation.time_step()?;
-    let dt = step * (1e-7 / step).round_ties_even().max(1.);
+    let dt = doc.numeric().circuit().simulation.time_step()?;
     let reference = prepared.reference_hz;
     let bands = bands(settings.from, settings.to, settings.points, reference, dt)?;
-    let cap = doc.stop_time_s().max(0.060);
+    let stop_time = doc.stop_time_s();
+    let cap = stop_time.max(0.060);
     let longest = bands.iter().map(|b| b.window_s).fold(0.04, f64::max);
     let sim = &mut doc.0.simulation;
     sim.output_start_s = None;
-    // A phase edge can move less than one observation tick. Keep both
-    // sides of these switching events instead of quantizing pulse width.
-    let edge_rows = s.signals.values().any(|x| {
-        x.sample_at
-            .as_deref()
-            .and_then(|pin| pin.rsplit_once('.'))
-            .is_some_and(|(_, input)| crate::circuit::phase_shift::PHASES.contains(&input))
-    });
-    sim.output_step_s = (!edge_rows).then_some(Interval::Seconds(dt));
+    // Keep both limits at every switching event, including sub-tick edges.
+    sim.output_step_s = None;
     // Include the final complete pair even when its end exceeds the retry budget.
     sim.stop_time_s = cap + 0.25 + 8. * longest;
     doc.refresh_projection()?;
@@ -160,16 +171,18 @@ pub fn measure(
     } else {
         None
     };
+    let (last_change, change) = startup::changes(doc, stop_time);
     let plan = Plan {
         feedback,
-        edge_rows,
+        stop_time,
+        last_change,
+        change,
         selection: s,
         reference,
         bands,
         cap,
         peak: settings.peak,
         dt,
-        step,
         jobs: settings.jobs,
     };
     let (mut start, watch) = startup::warm(doc, &plan, &limits, stop, &mut notify)?;
@@ -236,7 +249,11 @@ pub fn measure(
                     hz,
                     // Hann couples adjacent bins. Leave one empty bin
                     // between tones and next to DC.
-                    width: band.window_s * if session.start.taper { 2. } else { 1. },
+                    width: if let Some(p) = period {
+                        ((band.window_s / p - 1e-9).ceil().max(1.)) * p
+                    } else {
+                        band.window_s * if session.start.taper { 2. } else { 1. }
+                    },
                     band: Some(band.band),
                     source: "grid",
                 })

@@ -245,7 +245,6 @@ fn observe(
     source: &'static str,
     out: &mut ResultSet,
 ) -> Result<Vec<usize>, Error> {
-    let dt = session.plan.dt;
     let tones = targets
         .iter()
         .map(|&f| {
@@ -258,8 +257,7 @@ fn observe(
             } else {
                 cycles
             };
-            let width = (cycles / f / dt).round_ties_even() * dt;
-            ([cycles / width], width)
+            ([f], cycles / f)
         })
         .collect::<Vec<_>>();
     let requests = tones
@@ -402,6 +400,17 @@ pub(super) fn locate(
         return Ok(());
     }
     let read = |row: &Sample| row.project(s, pair);
+    resolve(out, notify, read, |targets, source, out| {
+        observe(session, targets, source, out)
+    })
+}
+
+fn resolve(
+    out: &mut ResultSet,
+    notify: &mut impl FnMut(Event),
+    read: impl Fn(&Sample) -> Reading,
+    mut measure: impl FnMut(&[f64], &'static str, &mut ResultSet) -> Result<Vec<usize>, Error>,
+) -> Result<(), Error> {
     let mut points = vec![];
     let mut clean = true;
     for row in &out.rows {
@@ -417,7 +426,7 @@ pub(super) fn locate(
         out.crossings.clear();
     }
     for group in turns.chunks(2) {
-        for index in observe(session, group, "turn", out)? {
+        for index in measure(group, "turn", out)? {
             let row = &out.extra[index];
             let r = read(row);
             if let Some(v) = r.values()
@@ -458,7 +467,7 @@ pub(super) fn locate(
     while !pending.is_empty() {
         let targets = pending.iter().take(2).map(|c| c.next).collect::<Vec<_>>();
         let mut index = 0;
-        for i in observe(session, &targets, "cross", out)? {
+        for i in measure(&targets, "cross", out)? {
             let row = &out.extra[i];
             if !pending[index].narrow(i, row.hz, &read(row)) {
                 index += 1;
@@ -469,7 +478,7 @@ pub(super) fn locate(
                 if ends[0] < points[0].0 || ends[1] > points.last().unwrap().0 {
                     c.diagnostic = Some("uncertain")
                 } else {
-                    for j in observe(session, &ends, "range", out)? {
+                    for j in measure(&ends, "range", out)? {
                         c.indices.push(j);
                         let row = &out.extra[j];
                         if let Some(v) = read(row).values() {
@@ -516,4 +525,71 @@ fn no_double_count_at_a_measured_zero_or_a_phase_wrap() {
     assert!(Candidate::new(&points, 0, Phase).is_none());
     let turn_at = turn(&[(1., [1., 0.]), (2., [0.01, 0.]), (4., [1., 0.])]).unwrap();
     assert!((turn_at - 2.).abs() < 1e-10);
+}
+
+#[test]
+fn follow_up_measurements_determine_range_minimum_and_unresolved_touch() {
+    let sample = |hz, gain, phase| Sample {
+        hz,
+        reading: Reading {
+            gain: Some(gain),
+            phase: Some(phase),
+            size_delta: Some([0.02, 0.]),
+            window_delta: Some([[0.; 2]; 2]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for touch in [false, true] {
+        let mut out = ResultSet {
+            rows: if touch {
+                vec![
+                    sample(1., -1., -120.),
+                    sample(2., -0.01, -120.),
+                    sample(4., -1., -120.),
+                ]
+            } else {
+                vec![sample(1., 1., -120.), sample(4., -1., -120.)]
+            },
+            ..Default::default()
+        };
+        resolve(
+            &mut out,
+            &mut |_| {},
+            |x| x.reading.clone(),
+            |targets, source, out| {
+                let n = out.extra.len();
+                for &f in targets {
+                    let mut row = sample(
+                        f,
+                        0.,
+                        if source == "range" && f > 2. {
+                            -125.
+                        } else {
+                            -120.
+                        },
+                    );
+                    row.id = format!("x{}", out.extra.len() + 1);
+                    out.extra.push(row)
+                }
+                Ok((n..out.extra.len()).collect())
+            },
+        )
+        .unwrap();
+        let c = &out.crossings[0];
+        if touch {
+            assert_eq!(c["diagnostic"], "possibleTouch");
+            assert_eq!(out.summary["phaseMarginStatus"], "unchecked");
+            assert!(out.summary["phaseMargin_deg"].is_null());
+        } else {
+            assert_eq!(out.summary["phaseMarginStatus"], "range");
+            assert_eq!(out.summary["phaseMargin_deg"], 55.);
+            assert_eq!(c["marginPointId"], "x4");
+            assert_eq!(
+                out.summary["gainCrossoverRange_Hz"],
+                json!([out.extra[2].hz, out.extra[3].hz])
+            );
+            assert!(out.summary["gainCrossover_Hz"].is_null());
+        }
+    }
 }

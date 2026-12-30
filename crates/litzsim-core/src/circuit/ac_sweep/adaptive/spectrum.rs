@@ -141,60 +141,52 @@ pub(super) fn held(
     Some((lines, (power / w.width).max(0.).sqrt()))
 }
 
-// For coherent bins, advance a unit phasor for each sample. Restart the
-// recurrence at short intervals to bound accumulated roundoff.
-fn sampled(a: &[&[f64]], b: &[&[f64]], f: f64, w: &Window) -> Vec<Z> {
-    let mut line = vec![[0., 0.]; a[0].len() - 1];
-    let angle = -TAU * f * w.dt;
-    let (s, c) = angle.sin_cos();
-    let (mut u, mut v) = (1., 0.);
-    for (i, (p, q)) in a.iter().zip(b).enumerate() {
-        if i % 1024 == 0 {
-            (v, u) = (angle * i as f64).sin_cos()
-        }
-        let weight = if w.hann {
-            1. - (TAU * i as f64 / a.len() as f64).cos()
-        } else {
-            1.
-        };
-        let (re, im) = (u * weight, v * weight);
-        for ((z, x), y) in line.iter_mut().zip(&p[1..]).zip(&q[1..]) {
-            let d = x - y;
-            z[0] += d * re;
-            z[1] += d * im;
-        }
-        (u, v) = (u * c - v * s, u * s + v * c);
+// Traverse the union of the two time axes. At an event the preceding
+// interval ends on the left limit and the next starts on the right limit.
+// Interpolating each sign separately avoids smearing a duty-dependent edge.
+fn intervals(
+    a: &Waveform,
+    b: &Waveform,
+    w: &Window,
+    mut visit: impl FnMut(f64, f64, &[f64], &[f64]),
+) -> Result<(), Error> {
+    let mut a = a.rows();
+    let mut b = b.rows();
+    let mut x = a.next().ok_or_else(unavailable)?;
+    let mut y = b.next().ok_or_else(unavailable)?;
+    let mut lo = w.from;
+    let end = lo + w.width;
+    if x[0].max(y[0]) > lo + w.dt * 1e-6 {
+        return Err(unavailable());
     }
-    for z in &mut line {
-        z[0] /= a.len() as f64;
-        z[1] /= a.len() as f64
-    }
-    line
-}
-
-fn integrated(a: &[&[f64]], b: &[&[f64]], f: f64, w: &Window) -> Vec<Z> {
-    let mut line = vec![[0., 0.]; a[0].len() - 1];
-    for (p, q) in a.windows(2).zip(b.windows(2)) {
-        let t = p[0][0];
-        let h = p[1][0] - t;
-        let left = t.max(w.from);
-        let right = p[1][0].min(w.from + w.width);
-        if right <= left {
-            continue;
+    let mut u = vec![0.; x.len() - 1];
+    let mut v = u.clone();
+    let mut p = a.next().ok_or_else(unavailable)?;
+    let mut q = b.next().ok_or_else(unavailable)?;
+    while lo < end && !crate::same_clock_time(lo, end) {
+        while p[0] <= lo {
+            x = p;
+            p = a.next().ok_or_else(unavailable)?;
         }
-        let l = (left - t) / h;
-        let r = (right - t) / h;
-        let x = segment(f, left - w.from, right - left, 1. - l, 1. - r, w);
-        let y = segment(f, left - w.from, right - left, l, r, w);
-        for (j, z) in line.iter_mut().enumerate() {
-            let u = p[0][j + 1] - q[0][j + 1];
-            let v = p[1][j + 1] - q[1][j + 1];
-            for k in 0..2 {
-                z[k] += (u * x[k] + v * y[k]) / (2. * w.width)
+        while q[0] <= lo {
+            y = q;
+            q = b.next().ok_or_else(unavailable)?;
+        }
+        let hi = p[0].min(q[0]).min(end);
+        let at = |t: f64, z: &mut [f64]| {
+            let l = (t - x[0]) / (p[0] - x[0]);
+            let r = (t - y[0]) / (q[0] - y[0]);
+            for (j, z) in z.iter_mut().enumerate() {
+                let k = j + 1;
+                *z = (x[k] + l * (p[k] - x[k]) - (y[k] + r * (q[k] - y[k]))) * 0.5;
             }
-        }
+        };
+        at(lo, &mut u);
+        at(hi, &mut v);
+        visit(lo, hi - lo, &u, &v);
+        lo = hi;
     }
-    line
+    Ok(())
 }
 
 pub(super) fn project(
@@ -204,165 +196,70 @@ pub(super) fn project(
     w: &Window,
     slot: usize,
     feedback: Option<&Site>,
-    edge_rows: bool,
 ) -> Result<(), Error> {
     let (a, b) = (&pair[0], &pair[1]);
-    if edge_rows {
-        // The two signs have different event times. Integrate separately
-        // before differencing and retain duplicate (left/right) rows.
-        let left = a.wave.rows().collect::<Vec<_>>();
-        let right = b.wave.rows().collect::<Vec<_>>();
-        let (lines, rms) = held(&a.holds, &b.holds, w, slot == 0).ok_or_else(unavailable)?;
-        for ((&f, result), z) in w.hz.iter().zip(out.iter_mut()).zip(lines) {
-            let mut values = vec![[0., 0.]; a.wave.channels().len() - 1];
-            for (rows, sign) in [(&left, 1.), (&right, -1.)] {
-                if rows.is_empty()
-                    || rows[0][0] > w.from + w.dt * 1e-6
-                    || rows.last().unwrap()[0] < w.from + w.width - w.dt * 1e-6
-                {
-                    return Err(unavailable());
-                }
-                for p in rows.windows(2) {
-                    let t = p[0][0];
-                    let h = p[1][0] - t;
-                    let lo = t.max(w.from);
-                    let hi = p[1][0].min(w.from + w.width);
-                    if hi <= lo {
-                        continue;
-                    }
-                    let l = (lo - t) / h;
-                    let r = (hi - t) / h;
-                    let x = segment(f, lo - w.from, hi - lo, 1. - l, 1. - r, w);
-                    let y = segment(f, lo - w.from, hi - lo, l, r, w);
-                    for (j, v) in values.iter_mut().enumerate() {
-                        for k in 0..2 {
-                            v[k] +=
-                                sign * (p[0][j + 1] * x[k] + p[1][j + 1] * y[k]) / (2. * w.width)
-                        }
+    let channels = &a.wave.channels()[1..];
+    let mut values = vec![vec![[0., 0.]; channels.len()]; w.hz.len()];
+    let mut residuals: Vec<_> = channels
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            slot == 0
+                && s.signals.get(&c.name).is_some_and(|x| {
+                    x.sample_at.is_none() && matches!(x.kind, "frequency" | "phase")
+                })
+        })
+        .map(|(i, _)| (i, 0., 0.))
+        .collect();
+    intervals(&a.wave, &b.wave, w, |lo, h, u, v| {
+        for (i, dc, power) in &mut residuals {
+            let (x, y) = (u[*i], v[*i]);
+            let dt = weight(lo, h, w);
+            *dc += dt * (x + y) / 2.;
+            *power += dt * (x * x + x * y + y * y) / 3.;
+        }
+        for (z, &f) in values.iter_mut().zip(w.hz) {
+            let mut basis = FourierWeights::basis(f, lo - w.from, h);
+            if w.hann {
+                for side in [f - 1. / w.width, f + 1. / w.width] {
+                    for (v, z) in basis
+                        .iter_mut()
+                        .zip(FourierWeights::basis(side, lo - w.from, h))
+                    {
+                        v[0] -= z[0] * 0.5;
+                        v[1] -= z[1] * 0.5;
                     }
                 }
             }
-            for (c, value) in a.wave.channels()[1..].iter().zip(values) {
-                result.spectrum.entry(c.name.clone()).or_default()[slot] = value;
-            }
-            for (name, _) in s.signals.iter().filter(|(_, x)| x.sample_at.is_some()) {
-                result.held_spectrum.entry(name.clone()).or_default()[slot] = z;
-                if slot == 0 {
-                    result.residual_rms.insert(name.clone(), rms);
-                }
+            let [x, y] = basis;
+            for ((value, &a), &b) in z.iter_mut().zip(u).zip(v) {
+                value[0] += a * x[0] + b * y[0];
+                value[1] += a * x[1] + b * y[1];
             }
         }
-        return Ok(());
-    }
-    let left = startup::right_rows(&a.wave);
-    let right = startup::right_rows(&b.wave);
-    let channels = a.wave.channels();
-    let n = (w.width / w.dt).round() as usize;
-    if left.is_empty()
-        || left.len() != right.len()
-        || n == 0
-        || left
-            .iter()
-            .zip(&right)
-            .any(|(p, q)| !crate::same_clock_time(p[0], q[0]))
-    {
-        let mut e = unavailable();
-        e.actual = Some(json!([left.len(), right.len(), w.from, w.width]));
-        return Err(e);
-    }
-    let index = ((w.from - left[0][0]) / w.dt).round() as usize;
-    let aligned = (n as f64 * w.dt - w.width).abs() < w.dt * 1e-6
-        && left
-            .get(index)
-            .is_some_and(|r| (r[0] - w.from).abs() < w.dt * 1e-6);
-    if (aligned && index + n > left.len())
-        || (!aligned && (left[0][0] > w.from || left.last().unwrap()[0] < w.from + w.width))
-    {
-        return Err(unavailable());
-    }
-    for (&f, result) in w.hz.iter().zip(out.iter_mut()) {
-        let line = if aligned {
-            sampled(&left[index..index + n], &right[index..index + n], f, w)
-        } else {
-            integrated(&left, &right, f, w)
-        };
-        for (c, z) in channels[1..].iter().zip(line) {
-            if !z.iter().all(|x| x.is_finite()) {
+    })?;
+    for (result, line) in out.iter_mut().zip(values) {
+        for (c, [x, y]) in channels.iter().zip(line) {
+            if !x.is_finite() || !y.is_finite() {
                 return Err(unavailable());
             }
-            result.spectrum.entry(c.name.clone()).or_default()[slot] = z;
+            result.spectrum.entry(c.name.clone()).or_default()[slot] = [x / w.width, y / w.width];
         }
     }
-    if slot == 0 {
-        // A frequency command observed upstream of a PWM (feedback
-        // injection) is continuous. There are no latch steps to remove.
-        for (i, c) in channels.iter().enumerate().skip(1) {
-            let Some(info) = s.signals.get(&c.name) else {
-                continue;
-            };
-            if info.sample_at.is_some() || !matches!(info.kind, "frequency" | "phase") {
-                continue;
-            }
-            let rms = if aligned
-                && w.hann
-                && w.hz[0] * w.width >= 1.999999
-                && w.hz.windows(2).all(|v| (v[1] - v[0]) * w.width >= 1.999999)
-            {
-                // With one empty bin between lines (also next to DC),
-                // Hann-weighted harmonics are orthogonal. Compute residual
-                // power directly instead of fitting every sampled value.
-                let mut dc = 0.;
-                let mut power = 0.;
-                for j in 0..n {
-                    let x = (left[index + j][i] - right[index + j][i]) * 0.5;
-                    let weight = 1. - (TAU * j as f64 / n as f64).cos();
-                    dc += weight * x;
-                    power += weight * x * x;
-                }
-                let signal = out
-                    .iter()
-                    .map(|r| {
-                        let [x, y] = r.spectrum[&c.name][0];
-                        (x * x + y * y) * 0.5
-                    })
-                    .sum::<f64>();
-                (power / n as f64 - (dc / n as f64).powi(2) - signal)
-                    .max(0.)
-                    .sqrt()
-            } else if aligned && !w.hann {
-                let values = (index..index + n).map(|j| (left[j][i] - right[j][i]) * 0.5);
-                let dc = values.clone().sum::<f64>() / n as f64;
-                let ac = values.map(|x| (x - dc).powi(2)).sum::<f64>() / n as f64;
-                let lines = out
-                    .iter()
-                    .map(|x| {
-                        let [re, im] = x.spectrum[&c.name][0];
-                        (re * re + im * im) * 0.5
-                    })
-                    .sum::<f64>();
-                (ac - lines).max(0.).sqrt()
-            } else {
-                let start = left.partition_point(|x| x[0] <= w.from).saturating_sub(1);
-                let values: Vec<_> = left[start..]
-                    .iter()
-                    .zip(&right[start..])
-                    .take_while(|(x, _)| x[0] < w.from + w.width)
-                    .map(|(x, y)| (x[0], 0.5 * (x[i] - y[i])))
-                    .collect();
-                let power = errors(&values, w)
-                    .iter()
-                    .enumerate()
-                    .map(|(j, e)| {
-                        let t = values[j].0.max(w.from);
-                        let end = values.get(j + 1).map_or(w.from + w.width, |x| x.0);
-                        weight(t, end - t, w) * e * e
-                    })
-                    .sum::<f64>();
-                (power / w.width).max(0.).sqrt()
-            };
-            for result in out.iter_mut() {
-                result.residual_rms.insert(c.name.clone(), rms);
-            }
+    for (i, dc, power) in residuals {
+        let name = &channels[i].name;
+        let signal = out
+            .iter()
+            .map(|r| {
+                let [x, y] = r.spectrum[name][0];
+                (x * x + y * y) * 0.5
+            })
+            .sum::<f64>();
+        let rms = (power / w.width - (dc / w.width).powi(2) - signal)
+            .max(0.)
+            .sqrt();
+        for result in out.iter_mut() {
+            result.residual_rms.insert(name.clone(), rms);
         }
     }
     if let Some(site) = feedback
@@ -445,6 +342,18 @@ fn asynchronous_holds_start_before_window_and_use_each_edge() {
 }
 
 impl Spectrum {
+    pub(super) fn merge(&mut self, one: Self, slot: usize) {
+        for (dest, source) in [
+            (&mut self.spectrum, one.spectrum),
+            (&mut self.held_spectrum, one.held_spectrum),
+        ] {
+            for (key, value) in source {
+                dest.entry(key).or_default()[slot] = value[slot];
+            }
+        }
+        self.residual_rms.extend(one.residual_rms);
+    }
+
     pub(super) fn feedback(&self, site: &Site, hz: f64, r: &Reading) -> Value {
         let mut saved = json!(site);
         let h = std::f64::consts::PI * hz * site.period;
