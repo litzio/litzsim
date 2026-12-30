@@ -5894,6 +5894,56 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
         listed[0]["sizeBytes"],
         folder.run(&["status", latest_dir], true)["sizeBytes"]
     );
+    // The last run is the first one of the list without the runs of a set.
+    let case = root.join("29990101-000000");
+    fs::create_dir(&case).unwrap();
+    let mut status: Value =
+        serde_json::from_slice(&fs::read(PathBuf::from(latest_dir).join("status.json")).unwrap())
+            .unwrap();
+    status["runId"] = json!("29990101-000000");
+    status["startedAt"] = json!(32_472_144_000_000_u64);
+    fs::write(case.join("status.json"), status.to_string()).unwrap();
+    fs::write(case.join("status.lock"), "").unwrap();
+    // A core keeps when each run started, so every reading of an edited record asks a new one.
+    let latest = |file: &str| -> Value {
+        let (mut child, mut input, mut output) = folder.serve();
+        let request = json!({ "op": "latestRun", "file": folder.0.join(file) });
+        let mut lines = [String::new(), String::new()];
+        for line in &mut lines {
+            writeln!(input, "{request}").unwrap();
+            output.read_line(line).unwrap();
+        }
+        drop(input);
+        child.wait().unwrap();
+        assert_eq!(lines[0], lines[1]);
+        serde_json::from_str::<Value>(&lines[0]).unwrap()["run"].clone()
+    };
+    // A batch of one condition is a run like another. The list and the last run agree.
+    for (record, grouped) in [
+        (json!({ "caseCount": 1 }), false),
+        (json!({ "caseCount": 2 }), true),
+        (json!({ "caseCount": 1, "injection": {} }), true),
+        (json!({ "caseCount": 1, "stimulus": {} }), true),
+        (json!({ "caseId": "from an earlier version" }), true),
+        (json!([]), true),
+    ] {
+        fs::write(case.join("case.json"), record.to_string()).unwrap();
+        let newest = &folder.run(&["runs", "a.litzsim"], true)["runs"][0];
+        assert_eq!(newest.get("grouped").is_some(), grouped, "{record}");
+        let last = latest("a.litzsim");
+        assert_eq!(last["runId"] == listed[0]["runId"], grouped, "{record}");
+    }
+    // Its name has a later local time, but it started before the others: the clock was set back.
+    fs::write(case.join("case.json"), r#"{"caseCount":1}"#).unwrap();
+    status["startedAt"] = json!(1000);
+    fs::write(case.join("status.json"), status.to_string()).unwrap();
+    let last = latest("a.litzsim");
+    assert_eq!(last["runId"], listed[0]["runId"]);
+    assert_eq!(last["state"], "completed");
+    assert!(last["endedAt"].as_f64().unwrap() >= last["startedAt"].as_f64().unwrap());
+    fs::copy(folder.0.join("a.litzsim"), folder.0.join("unused.litzsim")).unwrap();
+    assert_eq!(latest("unused.litzsim"), Value::Null);
+    fs::remove_dir_all(&case).unwrap();
     // Naming a run does not pin it.
     assert_eq!(listed[10]["name"], "기준");
     assert_eq!(listed[10]["pinned"], false);
@@ -8602,6 +8652,13 @@ fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
     assert_eq!(invalid["error"]["code"], "invalidRequest");
     let rows = response["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
+    let current = folder.run(&["runs", file, "--current"], true);
+    let simulation_revision = &current["simulationRevision"];
+    let listed = folder.run(&["runs", file], true);
+    for run in listed["runs"].as_array().unwrap() {
+        let base = &run["case"]["baseSimulationRevision"];
+        assert!(base == simulation_revision && run["simulationRevision"] != *base);
+    }
     for (i, (row, case)) in rows
         .iter()
         .zip(list["cases"].as_array().unwrap())
@@ -8639,6 +8696,8 @@ fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
         assert_eq!(record["baseRevision"], revision);
         assert_eq!(record["caseId"], row["caseId"]);
         assert_eq!(record["applied"], row["requested"]);
+        assert_eq!(record["caseCount"], 5);
+        assert_eq!(&record["baseSimulationRevision"], simulation_revision);
         assert_eq!(
             record["resolvedParameters"]["X1/S2/G1"]["gain"],
             expected / 3.0

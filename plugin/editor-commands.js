@@ -1,6 +1,6 @@
 import { repeatSettings } from "./compensator.js";
 import { failureText, hasUnsavedWork, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
-import { activeRun, observeRun, RUN_REVEAL_MS } from "./run-progress.js";
+import { activeRun, observeRun, outsideRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 // File-bound tabs keep the Host's exact spelling of the path.
 export function circuitTab(file) {
@@ -152,6 +152,49 @@ export async function runTuningCommand(message, {
     }
   });
   return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
+}
+
+/**
+ * Takes over a run of the shown circuit that this screen did not start: the assistant's, the
+ * CLI's, or its own from before the tab was reopened. The answer is called with the last run
+ * of `file`, over and over (see `watchLatestRun`), so one refused now is taken later. A
+ * reading can arrive late: one older than the run tracked here or heard of before is dropped.
+ * A run that had ended when the circuit was first looked at is taken only if it has a result
+ * no circuit screen showed yet. `readResult` answers the last one shown, which the Host keeps.
+ */
+export function followOutsideRuns({ file, isBusy, latestRun, runFile, updateRun, setStart, readResult }, now = Date.now) {
+  let known;
+  const isNews = run => {
+    const tracked = latestRun.current;
+    return !isBusy() && !activeRun(tracked)
+      && !(tracked && sameFile(runFile.current, file) && run.startedAt <= tracked.timing.startedAt);
+  };
+  function take(run) {
+    setStart(null);
+    updateRun(outsideRun(run, now()), file);
+  }
+  return async run => {
+    if (isBusy()) return;
+    const first = known === undefined;
+    if (!run) {
+      known ??= null;
+      return;
+    }
+    const same = latestRun.current?.runId === run.runId && sameFile(runFile.current, file);
+    if (!same && !isNews(run)) return;
+    if (known && run.startedAt <= known.startedAt) return;
+    known = run;
+    if (same || (!activeRun(run) && run.own)) return;
+    if (!first || activeRun(run)) return take(run);
+    if (run.state !== "completed") return;
+    try {
+      const shown = await readResult();
+      if (known !== run || shown?.runId === run.runId) return;
+      if (isNews(run)) return take(run);
+    } catch { /* the next reading asks again */ }
+    // Neither shown now nor before, for example while a save runs.
+    if (known === run) known = undefined;
+  };
 }
 
 export function runCommands({

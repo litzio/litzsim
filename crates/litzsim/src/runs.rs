@@ -215,6 +215,9 @@ pub struct Runs {
     pub maps: batch::Jobs<String>,
     pub step_cache: batch::step::Cache,
     snapshots: history::Snapshots,
+    /// When each run read by [`Runs::latest`] started. None if it is one of a set.
+    /// Run IDs are never reused and neither changes after admission.
+    started: HashMap<PathBuf, Option<f64>>,
     directories: RunIds,
     supervisors: Vec<thread::JoinHandle<()>>,
     closed: Arc<AtomicBool>,
@@ -231,6 +234,7 @@ impl Default for Runs {
             maps: batch::Jobs::new(&directories),
             step_cache: Default::default(),
             snapshots: Default::default(),
+            started: Default::default(),
             directories,
             supervisors: Vec::new(),
             closed: Default::default(),
@@ -409,6 +413,57 @@ impl Runs {
     /// Snapshots already read in this session are not read again.
     pub fn list_circuit(&mut self, file: &Path) -> Response {
         list_circuit(file, &mut self.snapshots)
+    }
+
+    /// The status of the last run of a circuit file, or null, without the runs of a set (see
+    /// [`history::grouped`]). It is the first of the others in `list_circuit`. Screens poll
+    /// this to notice a run started elsewhere, so it reads the record of each run once and
+    /// then one status, and no snapshot or waveform.
+    pub fn latest(&mut self, file: &Path) -> Response {
+        let (root, circuit) = circuit_file(file)?;
+        let folders: HashMap<_, _> = run_folders(&root)?.into_iter().collect();
+        self.started
+            .retain(|path, _| path.parent() != Some(&root) || folders.contains_key(path));
+        let mut runs = Vec::new();
+        for (path, id) in folders {
+            let started = match self.started.get(&path) {
+                Some(started) => *started,
+                None => {
+                    let started = if history::grouped(&path).map_err(io_error)? {
+                        None
+                    } else {
+                        match listed_status(&path) {
+                            Ok(status) => same_circuit(&root, &circuit, &status.circuit)
+                                .then_some(status.started_at),
+                            Err(_) if status_removed(&path) => continue,
+                            Err(err) => return Err(err),
+                        }
+                    };
+                    self.started.insert(path.clone(), started);
+                    started
+                }
+            };
+            runs.extend(started.map(|started| (started, id, path)));
+        }
+        runs.sort_by(newest_first);
+        for (_, _, path) in runs {
+            let status = match listed_status(&path) {
+                Ok(status) => status,
+                Err(_) if status_removed(&path) => continue,
+                Err(err) => return Err(err),
+            };
+            let ended = !matches!(status.state, State::Running | State::Stopping);
+            let mut run = json!(status);
+            // Nothing writes the status after the run ended.
+            if ended
+                && let Ok(modified) =
+                    fs::metadata(path.join(STATUS)).and_then(|meta| meta.modified())
+            {
+                run["endedAt"] = json!(unix_ms(modified));
+            }
+            return Ok(ok(json!({ "run": run })));
+        }
+        Ok(ok(json!({ "run": null })))
     }
 
     /// How each run of a circuit file differs from `document`, or from the saved file.
@@ -2321,6 +2376,9 @@ fn read_listed_run(
     run["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
     run["startedAt"] = json!(started);
     run["pinned"] = path.join(PINNED).exists().into();
+    if history::grouped(path).unwrap_or(true) {
+        run["grouped"] = true.into();
+    }
     if status.has_final_wave() {
         let file = path.join(RESULT);
         match waves::summary(&file) {

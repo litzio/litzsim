@@ -1411,15 +1411,22 @@ export function circuitStorageKey(key, file) {
  * The run of a circuit file (`file`, `runId`) a result signal or the stored last result
  * points at. Null for anything else. `at` is when a circuit screen published it (ms); of
  * two results the later one is the newer. A run may also carry the elapsed time observed
- * when it finished.
+ * when it finished, and `outside` if no screen started it: a waveform screen need not
+ * switch to it (see `chooseWaveformRun`).
  */
 export function resultPointer(value) {
   if (!value || typeof value !== "object") return null;
   const at = Number.isFinite(value.at) && value.at > 0 ? { at: value.at } : {};
   const elapsedMs = value.elapsedMs ?? value.timing?.elapsedMs;
   const duration = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { elapsedMs } : {};
-  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at, ...duration } : null;
+  return text(value.file) && text(value.runId)
+    ? { file: value.file, runId: value.runId, ...at, ...duration, ...outsideMark(value) } : null;
 }
+
+const outsideMark = run => (run.outside === true ? { outside: true } : {});
+
+/** The last run a screen started, by its attempt or else its result. */
+export const screenRunId = (attempt, result) => [attempt, result].find(run => run && !run.outside)?.runId ?? null;
 
 const publishedAt = result => result?.at ?? 0;
 
@@ -1549,7 +1556,7 @@ export function runSignal(file, run) {
   if (!text(file) || (!run?.attempt && !text(run?.runId))) return null;
   const attempt = run.attempt ? { attempt: run.attempt } : {};
   const timing = run.timing ? { timing: run.timing } : {};
-  const receipt = text(run.runId) ? { runId: run.runId } : {};
+  const receipt = { ...(text(run.runId) ? { runId: run.runId } : {}), ...outsideMark(run) };
   if (run.state === "completed" && receipt.runId) return { type: "result", file, ...receipt, ...attempt, ...timing };
   const timed = Number.isFinite(run.simulatedTime) && run.stopTime > 0;
   return {
@@ -1587,6 +1594,8 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision, message.simulationRevision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "latestRun": return text(message.file) ? { type: "latestRun", file: message.file,
+      ...(text(message.runId) && RUN_STATES.includes(message.state) ? { runId: message.runId, state: message.state } : {}) } : null;
     case "runsRemoved": return text(message.file) ? { type: "runsRemoved", file: message.file } : null;
     case "waveReady": return text(message.file) ? { type: "waveReady", file: message.file } : null;
     case "waveQuery":
@@ -1617,7 +1626,7 @@ export function readSignal(message) {
       const clock = timing && [timing.at, timing.startedAt, timing.revealAt, timing.elapsedMs].every(Number.isFinite);
       const times = timing?.stopTime > 0 && Number.isFinite(timing.stopTime) && Number.isFinite(timing.simulatedTime);
       return { type: "progress", file: message.file, ...(runId ? { runId } : {}), ...(attempt ? { attempt } : {}),
-        state: message.state, progress,
+        state: message.state, progress, ...outsideMark(message),
         ...(recordedTime(message) !== null ? { writtenTime: message.writtenTime } : {}),
         ...(clock ? { timing: {
           at: timing.at, startedAt: timing.startedAt, revealAt: timing.revealAt, elapsedMs: Math.max(0, timing.elapsedMs),
@@ -1902,7 +1911,7 @@ export function matchesCircuit(run, circuitRevision, simulationRevision) {
 
 /**
  * The waveform header's run state: progress of an active run, a failure, and whether
- * the shown result is older than the circuit as it is now (`circuitRevision` is the
+ * the shown result is older than the circuit or of other values than it as it is now (`circuitRevision` is the
  * working revision of the result's circuit, or null when nobody knows it).
  */
 export function resultStatus({ run, circuitRevision, simulationRevision, progress, now }) {
@@ -1913,7 +1922,11 @@ export function resultStatus({ run, circuitRevision, simulationRevision, progres
       : progress.progress === null ? "실행 중" : `실행 중 ${Math.round(progress.progress * 100)}%` });
   } else if (progress?.state === "failed") status.push({ tone: "error", label: "실행 실패 · 이전 결과 표시" });
   if (matchesCircuit(run, circuitRevision, simulationRevision) === false) {
-    status.push({ tone: "warning", label: "이전 결과 · 회로가 바뀜" });
+    // A single run compares other values of the circuit it was started from.
+    const base = run.grouped ? null : run.case?.baseSimulationRevision;
+    status.push(text(base) && base === simulationRevision
+      ? { tone: "warning", label: "회로와 다른 값", detail: "저장된 회로와 다른 값으로 실행한 결과입니다." }
+      : { tone: "warning", label: "이전 결과 · 회로가 바뀜" });
   }
   return status;
 }
@@ -1983,7 +1996,7 @@ export async function circuitWaveTargets(adapter, file, partPath, latest) {
   // The run the waveform tab would show, including the one it remembers (see `restoreRun` in waveform.jsx).
   const { runId } = chooseWaveformRun(runs, {
     current: view?.run ? { file, ...view.run } : null,
-    circuitFile: file, preferred: result?.runId, attemptId: latest?.runId ?? result?.runId,
+    circuitFile: file, preferred: result?.runId, attemptId: screenRunId(latest, result),
   });
   const { run } = waveformRunSelection(runs.find(item => item.runId === runId), file);
   return waveTargets(file, partPath, run, run ? keepSignals(view?.graphs ?? [newWaveGraph()], run.channels) : []);
@@ -2028,7 +2041,8 @@ const runIdOrNull = value => (text(value) ? value : null);
 /** The run a waveform screen showed (see `chooseWaveformRun`). Its circuit is the view's own. */
 function waveRunChoice(value) {
   return text(value?.runId)
-    ? { runId: value.runId, attemptId: runIdOrNull(value.attemptId), previousId: runIdOrNull(value.previousId) } : null;
+    ? { runId: value.runId, attemptId: runIdOrNull(value.attemptId), previousId: runIdOrNull(value.previousId),
+      ...(value.picked === true ? { picked: true } : {}) } : null;
 }
 
 /** The file is relative to the waveform tab's circuit directory, with "/" separators. */

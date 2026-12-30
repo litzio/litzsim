@@ -60,7 +60,7 @@ export async function run(page, work, log, expect, evidence) {
   const pinned = await finish("buck.litzsim");
   core("pin", pinned.runDirectory);
   await finish("buck.litzsim");
-  const last = await finish("buck.litzsim");
+  let last = await finish("buck.litzsim");
   for (const name of ["boost-old", "llc-stage"]) {
     copyFileSync(join(work, "buck.litzsim"), join(work, name + ".litzsim"));
     for (let i = 0; i < 2; i++) await finish(name + ".litzsim");
@@ -71,7 +71,10 @@ export async function run(page, work, log, expect, evidence) {
   copyFileSync(join(work, "buck.litzsim"), join(far, "dab.litzsim"));
   await finish(join(far, "dab.litzsim"));
 
-  // The waveform tab shows the first run, which is cleared from the other tab.
+  // The waveform tab keeps the first run in view, which is cleared from the other tab.
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", last.runId);
+  await chooseRun(wave, first);
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", first);
   await button(page, "LitzSim").first().waitFor();
   await page.getByRole("tab", { name: "LitzSim", exact: true }).click();
   const home = page.getByRole("tabpanel", { name: "LitzSim", exact: true });
@@ -103,7 +106,7 @@ export async function run(page, work, log, expect, evidence) {
 
   // A run that ends while the dialog is open was not confirmed, so it stays.
   await button(home, /^비우기 · .*…$/).click();
-  const newest = await finish("buck.litzsim");
+  let newest = await finish("buck.litzsim");
   const before = stored(work);
   await button(clearing, "비우기").click();
   await expect(home.getByRole("status").filter({ hasText: /^실행 4개, .+를 비웠습니다\.$/ })).toBeVisible();
@@ -122,6 +125,19 @@ export async function run(page, work, log, expect, evidence) {
   await page.getByRole("tab", { name: "파형 · buck.litzsim", exact: true }).click();
   await expect(runPicker(wave), "남은 실행으로 바뀐 파형 탭").toHaveAttribute("data-run-id", newest.runId);
   expect(existsSync(join(work, "runs", "buck", first))).toBe(false);
+
+  // The tab shows the newest run and is hidden. The list read after a clear holds a run started elsewhere since.
+  await page.getByRole("tab", { name: "LitzSim", exact: true }).click();
+  await row("buck").click();
+  await button(home, /^비우기 · .*…$/).click();
+  await clearing.waitFor();
+  const later = await finish("buck.litzsim");
+  await button(clearing, "비우기").click();
+  await expect(home.getByRole("status").filter({ hasText: /^실행 1개, .+를 비웠습니다\.$/ })).toBeVisible();
+  expect(runs("buck")).toEqual([pinned.runId, newest.runId, later.runId].sort());
+  [last, newest] = [newest, later];
+  await page.getByRole("tab", { name: "파형 · buck.litzsim", exact: true }).click();
+  await expect(runPicker(wave), "비우는 동안 끝난 실행으로 바뀐 파형 탭").toHaveAttribute("data-run-id", newest.runId);
 
   // Clear this circuit while its waveform file is open here.
   await chooseRun(wave, last.runId);

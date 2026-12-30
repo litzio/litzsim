@@ -236,7 +236,7 @@ export async function holdOperation(page, operation, expect) {
   let held;
   const url = "**/api/plugins*";
   const intercept = async route => {
-    if (held || !route.request().postDataJSON()?.operation?.endsWith("." + operation)) return route.continue();
+    if (held || !route.request().postDataJSON()?.operation?.endsWith("." + operation)) return route.fallback();
     held = route;
   };
   await page.route(url, intercept);

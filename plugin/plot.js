@@ -1,6 +1,7 @@
 // Waveform screen decisions that do not draw: axis ticks, ranges, signal placement
 // and the default run. Kept free of React so `node --test plugin` can check them.
 import { formatSI, parseSI } from "./parts.js";
+import { activeRun } from "./run-progress.js";
 
 // Litzio updates the window's root attribute without resizing the canvases.
 export function watchPlotTheme(view, redraw) {
@@ -221,17 +222,81 @@ export function defaultRun(runs, preferred, circuitFile) {
     ?? (circuitFile ? runs[0]?.runId : null) ?? null;
 }
 
-/** Follow each admission once. A later pick belongs to that same attempt, even at publication. */
+const noResult = run => run.state === "failed" || (run.state === "canceled" && !Number.isFinite(run.writtenTime));
+
+/** Whether run `id` started after `other`, which may be gone from the list (newest first). No `other` is older than any. */
+function startedAfter(runs, id, other) {
+  if (other == null) return true;
+  const [at, otherAt] = [id, other].map(runId => runs.findIndex(run => run.runId === runId));
+  if (at < 0) return false;
+  if (otherAt >= 0) return at < otherAt;
+  const parts = runId => [Number(runId.split("-").slice(0, 2).join("")), Number(runId.split("-")[2] ?? 0)];
+  const [[time, number], [otherTime, otherNumber]] = [parts(id), parts(other)];
+  return time > otherTime || (time === otherTime && number > otherNumber);
+}
+
+/** Whether the user keeps an older run in view. Views of earlier versions say so only by their IDs. */
+function keepsOlder(current, attempt) {
+  return current?.picked ?? Boolean(attempt && attempt.runId !== current?.runId && !noResult(attempt));
+}
+
+/**
+ * The run a circuit's waveform tab shows. `attemptId` is the last run a circuit screen
+ * started: each is followed once, so a later pick belongs to it, even at publication.
+ * A newer run in the list was started elsewhere. It is followed only from the newest
+ * result: an older run the user picked (`picked`) stays, and `unseenResult` tells of the
+ * other. The choice's `attemptId` is the last run it took into account. Runs of a sweep
+ * or an analysis (`grouped`) are shown only when picked.
+ */
 export function chooseWaveformRun(runs, { current, requested, preferred, circuitFile, attemptId }) {
   const find = id => runs.find(run => run.runId === id);
-  const attempt = find(attemptId);
-  const admitted = attempt && attemptId !== current?.attemptId;
-  const previousId = admitted ? current?.runId : current?.previousId;
-  const following = admitted || current?.runId === attemptId;
-  const empty = attempt?.state === "failed" || (attempt?.state === "canceled" && !Number.isFinite(attempt.writtenTime));
-  const automatic = following && attempt ? (empty ? find(previousId) : attempt) : find(current?.runId);
-  const runId = find(requested)?.runId ?? automatic?.runId ?? defaultRun(runs, preferred, circuitFile);
-  return { file: circuitFile, runId, attemptId, previousId };
+  const chosen = find(requested);
+  const shown = find(current?.runId);
+  if (!circuitFile) return { file: circuitFile, runId: (chosen ?? shown)?.runId ?? defaultRun(runs, preferred) };
+  const single = runs.filter(run => !run.grouped);
+  const isOlder = run => Boolean(run.grouped) || single.some(item => !noResult(item) && startedAfter(runs, item.runId, run.runId));
+  const admitted = find(attemptId) && attemptId !== current?.attemptId && startedAfter(runs, attemptId, current?.attemptId);
+  const known = admitted ? attemptId : current?.attemptId ?? null;
+  if (chosen) {
+    const picked = isOlder(chosen);
+    let seen = picked && known ? known : single[0]?.runId ?? null;
+    // Leaving a run started elsewhere before it ends: its result is still news.
+    if (picked && seen !== attemptId && activeRun(find(seen))) seen = single.find(run => !activeRun(run))?.runId ?? null;
+    return { file: circuitFile, runId: chosen.runId, attemptId: seen, previousId: current?.previousId, picked };
+  }
+  const older = keepsOlder(current, find(current?.attemptId));
+  if (shown && older && !admitted) return { ...current, file: circuitFile, picked: isOlder(shown) };
+  const newest = single[0] && startedAfter(runs, single[0].runId, known) ? single[0] : find(known);
+  const isNew = newest && newest.runId !== current?.attemptId;
+  let previousId = current?.previousId;
+  if (isNew) {
+    // Another run can have ended between two reads of the list.
+    const between = !older && current?.attemptId && single.find(run => run !== newest && !noResult(run)
+      && startedAfter(runs, run.runId, current.attemptId));
+    previousId = between?.runId ?? current?.runId;
+  }
+  const back = isNew || shown === newest ? find(previousId) : shown;
+  const run = (newest && !noResult(newest) ? newest : back) ?? single.find(item => !noResult(item));
+  return {
+    file: circuitFile, runId: run?.runId ?? defaultRun(runs, preferred, circuitFile),
+    attemptId: newest?.runId ?? known, previousId, picked: run ? isOlder(run) : false,
+  };
+}
+
+/**
+ * Whether the list (newest first) has a last run that `last`, the core's answer to `latestRun`,
+ * is older than: that run was removed elsewhere, or the answer is late. Reading the list tells.
+ */
+export function outdatedList(runs, last) {
+  const newest = runs.find(run => !run.grouped);
+  return Boolean(newest) && !(last?.startedAt >= newest.startedAt);
+}
+
+/** The last run started elsewhere that ended with a waveform while the user kept an older run in view. */
+export function unseenResult(runs, choice) {
+  if (!choice?.picked) return null;
+  return runs?.find(run => !run.grouped && !activeRun(run) && !noResult(run) && !run.resultError
+    && startedAfter(runs, run.runId, choice.attemptId)) ?? null;
 }
 
 /**

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { EXAMPLES_REQUEST_KEY, EXAMPLES_REQUEST_MS, circuitTab, openExamples, startTab, watchExamplesRequests, waveformTab, fileCommands, runCommands, saveCircuit } from "./editor-commands.js";
 import { startRequest, waveformOpens } from "./host.mjs";
-import { TRACE_COLORS, recordingDetail, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView } from "./plot.js";
+import { TRACE_COLORS, recordingDetail, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView, outdatedList, unseenResult } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
   MAX_GRAPHS, addCircuitSignal, circuitResult, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
@@ -640,6 +640,7 @@ test("screens: of a circuit screen's answer and the stored result a mounting wav
   assert.equal(slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 })), null);
   assert.equal(slowAnswer.opens, 1);
   assert.deepEqual(resultPointer({ file: "f", runId: "r", at: "soon" }), { file: "f", runId: "r" });
+  assert.deepEqual(resultPointer({ file: "f", runId: "r", outside: true }), { file: "f", runId: "r", outside: true });
   assert.deepEqual(readSignal({ type: "result", file: "f", runId: "r", at: 3, replay: "yes" }), { type: "result", file: "f", runId: "r", at: 3 });
 });
 
@@ -1750,6 +1751,113 @@ test("an empty attempt restores the exact prior run, a stopped recording stays s
   }
   assert.equal(chooseWaveformRun([{ ...next, state: "canceled", writtenTime: 0 }, ...history],
     { ...options, current }).runId, "3");
+});
+
+test("a run started elsewhere is followed from the newest result only; an older run stays and one notice names the last result", () => {
+  const circuitFile = "buck.litzsim";
+  const run = (n, state = "completed", more = {}) => ({ runId: `20261230-10000${n}`, state, ...more });
+  const id = n => run(n).runId;
+  // Nothing here was started by a screen after run 1, which one published.
+  const choose = (runs, current, more = {}) => chooseWaveformRun(runs, { circuitFile, preferred: id(1), attemptId: id(1), current, ...more });
+  const reopened = choice => ({ file: circuitFile, ...waveViewSettings({ run: choice }).run });
+  const one = [run(1)];
+  const start = choose(one, null);
+  assert.deepEqual([start.runId, start.picked], [id(1), false]);
+  const summary = (runs, choice) => [choice.runId, unseenResult(runs, choice)?.runId];
+
+  // The newest result: running, then done, failed or stopped with and without rows.
+  const following = choose([run(2, "running"), ...one], start);
+  assert.equal(following.runId, id(2));
+  for (const [state, more, shown] of [["completed", {}, 2], ["canceled", { writtenTime: 1 }, 2], ["canceled", {}, 1], ["failed", {}, 1]]) {
+    const runs = [run(2, state, more), ...one];
+    for (const current of [following, start]) {
+      const next = choose(runs, current);
+      assert.deepEqual(summary(runs, next), [id(shown), undefined], state);
+      assert.equal(choose([run(3), ...runs], next).runId, id(3), "and goes on following");
+    }
+  }
+  // Two runs between two readings of the list, the later one without a result.
+  assert.equal(choose([run(3, "failed"), run(2), ...one], start).runId, id(2));
+  // A tab closed meanwhile restores the choice; a result stored by a screen is older than the list.
+  assert.equal(choose([run(2), ...one], reopened(start)).runId, id(2));
+  assert.equal(choose([run(2), ...one], null).runId, id(2), "nor does a tab opened for the first time show the stored one");
+
+  // An older run the user picked.
+  const two = [run(2), ...one];
+  const picked = choose(two, choose(two, start), { requested: id(1) });
+  assert.deepEqual(summary(two, picked), [id(1), undefined], "the results in the table when it was picked are no news");
+  const running = [run(3, "running"), ...two];
+  assert.deepEqual(summary(running, choose(running, picked)), [id(1), undefined]);
+  for (const state of ["failed", "canceled"]) assert.deepEqual(summary([run(3, state), ...two], picked), [id(1), undefined]);
+  const three = [run(3), ...two];
+  const kept = choose(three, picked);
+  assert.deepEqual(summary(three, kept), [id(1), id(3)]);
+  const four = [run(5, "completed", { grouped: true }), run(4), ...three];
+  assert.deepEqual(summary(four, choose(four, kept)), [id(1), id(4)], "one notice, for the last one, never for a sweep's run");
+  assert.deepEqual(summary(four, choose(four, reopened(kept))), [id(1), id(4)], "also when the tab was closed meanwhile");
+  const other = choose(four, kept, { requested: id(2) });
+  assert.deepEqual(summary(four, other), [id(2), id(4)], "another older run leaves the notice");
+  const seen = choose(four, other, { requested: id(4) });
+  assert.deepEqual(summary(four, seen), [id(4), undefined]);
+  assert.equal(choose([run(6), ...four], seen).runId, id(6), "and the newest result is followed again");
+
+  // Picking an older run while one started elsewhere is still going leaves its result as news.
+  const away = choose(running, choose(running, picked, { requested: id(3) }), { requested: id(1) });
+  assert.deepEqual(summary(three, choose(three, away)), [id(1), id(3)]);
+
+  // Two conditions compared one right after the other: the shown run is the last one, or one notice names it.
+  let [watching, keeping] = [choose(two, null), picked];
+  for (const runs of [[run(3, "running"), ...two], three, [run(4, "running"), ...three], [run(4), ...three]]) {
+    [watching, keeping] = [choose(runs, watching), choose(runs, keeping)];
+    assert.equal(watching.runId, runs[0].runId);
+    assert.deepEqual(summary(runs, keeping), [id(1), runs.find(item => item.state === "completed" && item.runId > id(2))?.runId]);
+  }
+
+  // The seen result or the shown run was removed.
+  assert.deepEqual(summary(one, choose(one, picked)), [id(1), undefined]);
+  assert.equal(choose([run(3)], picked).runId, id(3));
+  // Deleting the shown run leaves the newest one, not the run seen before it.
+  const removed = choose(two, { ...choose(three, start), previousId: null });
+  assert.deepEqual(summary(two, removed), [id(2), undefined]);
+  assert.equal(removed.picked, false);
+
+  // The last run was deleted elsewhere: the list is read again, and what is left decides about the notice.
+  const last = n => ({ runId: id(n), startedAt: n });
+  const dated = runs => runs.map(item => ({ ...item, startedAt: Number(item.runId.at(-1)) }));
+  const listed = dated([run(5, "completed", { grouped: true }), ...three]);
+  assert.deepEqual([last(3), last(4), last(2), null].map(item => outdatedList(listed, item)), [false, false, true, true]);
+  assert.equal(outdatedList(dated([run(5, "completed", { grouped: true })]), null), false, "a sweep's run is no last run");
+  assert.equal(outdatedList([], null), false);
+  assert.deepEqual(summary(two, choose(two, kept)), [id(1), undefined]);
+  const both = [run(4), ...three];
+  assert.equal(unseenResult(three, choose(both, choose(three, kept))).runId, id(3), "the notice names the newest one left");
+
+  // A sweep's run is shown only when picked, and is not left for a run started elsewhere.
+  const sweep = [run(2, "completed", { grouped: true }), ...one];
+  assert.equal(choose(sweep, start).runId, id(1));
+  const inspected = choose(sweep, start, { requested: id(2) });
+  assert.deepEqual(summary([run(3), ...sweep], choose([run(3), ...sweep], inspected)), [id(2), id(3)]);
+
+  // A run started from a screen always replaces the shown one, also after one started elsewhere.
+  const five = [run(5, "running"), ...three];
+  const own = choose(five, kept, { attemptId: id(5) });
+  assert.deepEqual(summary(five, own), [id(5), undefined]);
+  const lost = [run(5, "failed"), ...three];
+  assert.equal(choose(lost, own, { attemptId: id(5) }).runId, id(1), "a failed one gives the run before it back");
+  assert.equal(choose(three, choose(three, picked), { attemptId: id(1) }).runId, id(1), "an older attempt is not admitted again");
+});
+
+test("a single run of other values than its circuit says so until the circuit changes", () => {
+  const compared = { runId: "2", revision: "b", simulationRevision: "sb", case: { kind: "batch", baseSimulationRevision: "sa" } };
+  const at = (run, simulationRevision) => resultStatus({ run, circuitRevision: "x", simulationRevision, progress: null, now: 0 });
+  const other = [{ tone: "warning", label: "회로와 다른 값", detail: "저장된 회로와 다른 값으로 실행한 결과입니다." }];
+  const older = [{ tone: "warning", label: "이전 결과 · 회로가 바뀜" }];
+  assert.deepEqual(at(compared, "sa"), other);
+  assert.deepEqual(at(compared, "sc"), older, "the circuit changed since");
+  assert.deepEqual(at(compared, "sb"), [], "the circuit took the values over");
+  assert.deepEqual(at(compared, null), []);
+  assert.deepEqual(at({ ...compared, grouped: true }, "sa"), older, "a run of a sweep keeps its label");
+  assert.deepEqual(at({ ...compared, case: { kind: "batch" } }, "sa"), older, "a record without the base circuit");
 });
 
 test("status reads recover after an aborted request and deliver terminal results", async t => {

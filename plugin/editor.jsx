@@ -1,5 +1,5 @@
 import React from "react";
-import { fileCommands, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
+import { fileCommands, followOutsideRuns, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { useMapMenu } from "./tuning-map.jsx";
 import { tuningPart } from "./compensator.js";
@@ -12,7 +12,7 @@ import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitResult, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
@@ -25,7 +25,8 @@ import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariablePanel } from "./variable-panel.jsx";
-import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
+import { watchLatestRun } from "./recent-runs.js";
+import { activeRun, runAction, runPress, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -1818,6 +1819,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { clearTimeout(timer); unsubscribe?.(); setTuning(null); };
   }, [file, adapter.channel]);
   const shownRun = ac.progress ?? sweep.progress ?? run;
+  const analyzing = useRef(false);
+  analyzing.current = Boolean(ac.active || sweep.active);
   // An edit or a newer run makes the marks and the line about this run's limits go away together.
   const limitedRun = shownRun === run && matchesCircuit(run, sheet?.revision, sheet?.layout.simulationRevision) ? run : null;
   const [limitsOpen, setLimitsOpen] = useLimitList(limitedRun);
@@ -1949,6 +1952,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!document.hidden) checkDisk();
     }
     const root = screenRoot.current;
+    const stopWatching = watchLatestRun(root, adapter, file, followOutsideRuns({
+      file, latestRun, runFile, updateRun, setStart, readResult: () => circuitResult(adapter.call)(file),
+      isBusy: () => command.current || circuitSwitches.current > 0 || analyzing.current || !!sweep.job.current
+        || latest.current.storage.file !== file,
+    }));
     function onFocusIn(event) {
       if (!root.contains(event.relatedTarget)) checkDisk();
     }
@@ -1958,6 +1966,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
+      stopWatching();
       clearInterval(interval);
       root.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("focus", checkDisk);
@@ -2149,7 +2158,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
   }
 
+  // What the run button does: pressed as last painted, clicked as the refs say now.
+  const press = useRef(null);
+  press.current ??= runPress();
+  const runTarget = (run, sweeping) => ac.active ? "ac" : sweeping ? "sweep" : activeRun(run) ? run.runId : "start";
+  const beginPress = event => press.current.begin(event, runTarget(run, sweep.active));
+
   function activateRun(event) {
+    if (!press.current.accepts(runTarget(latestRun.current, sweep.job.current || sweep.active))) return;
     if (ac.active) {
       if (display.visible && !display.stopping && event.detail <= 1) ac.stop();
       return;
@@ -3367,7 +3383,11 @@ export function Editor({ ui, adapter, fileOpen }) {
         <RunButton ui={ui} display={display}
           disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
           title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
-          onPointerDown={() => { valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']"); }}
+          onPointerDown={event => {
+            beginPress(event);
+            valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']");
+          }}
+          onKeyDown={beginPress}
           onClick={runFromValue} />
       </div>
       {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}

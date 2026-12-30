@@ -419,14 +419,32 @@ export async function activate({ storage } = {}) {
 
   // The last run of each circuit, with what to say if its core ends.
   const runs = new Map();
+  const starting = new Map();
   function startRun(payload) {
-    return enqueue(async () => {
+    const started = enqueue(async () => {
       const reply = await request("start", payload);
       if (reply.ok) saved.remember(payload.file);
       if (reply.ok) runs.set(sweepKey(payload.file), { runId: reply.runId,
         lost: owner.current().ended("진행 중이던 실행이 중단되었습니다. 다시 실행하세요.") });
       return reply;
     });
+    if (!payload?.file) return started;
+    const key = sweepKey(payload.file);
+    starting.set(key, started);
+    const settled = () => { if (starting.get(key) === started) starting.delete(key); };
+    started.then(settled, settled);
+    return started;
+  }
+
+  // The last run of a circuit and whether a screen started it (`own`). Its record can be
+  // on disk before the start is answered; until then the run belongs to nobody yet.
+  async function latestRun({ file }) {
+    const reply = await interactive.invoke("latestRun", { file });
+    if (!reply.ok) return reply;
+    const key = sweepKey(file);
+    if (starting.has(key)) return { ok: true, starting: true };
+    if (!reply.run) return reply;
+    return { ...reply, run: { ...reply.run, own: runs.get(key)?.runId === reply.run.runId } };
   }
 
   // A run's state and stop request are files, so neither waits behind the owner.
@@ -857,6 +875,7 @@ export async function activate({ storage } = {}) {
       status: payload => respond(runStatus("status", payload)),
       stop: payload => respond(runStatus("stop", payload)),
       runs: payload => respond(background.invoke("runs", payload)),
+      latestRun: payload => respond(latestRun(payload)),
       compareRuns: payload => respond(compareRuns(payload)),
       nameRun: payload => respond(invoke("nameRun", startRequest(payload))),
       pin: payload => respond(changePin("pin", payload)),
