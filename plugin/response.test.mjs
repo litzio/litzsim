@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
   acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, margin, marginNote, marginText,
-  measureSettings, stages, stopNotice, troubles,
+  measureSettings, recordRows, responseKinds, rippleAdvice, stages, stopNotice, troubles,
 } from "./response.js";
+import { blockGains, draftValues } from "./compensator.js";
 
 const play = (replies, session = {}) => replies.reduce((state, sweep) => acceptSweep(state, { sweep }), session);
 
@@ -93,10 +94,14 @@ test("measuring again repeats the place and only the conditions that were typed"
   const blank = conditionForm({ result: stopped, snapshot: {} });
   assert.deepEqual(measureSettings(stopped, blank), { target: { blockId: "PI_V" } });
   const load = { fixedLoad: { pin: "RLOAD.r", value: 2.5 } };
-  assert.deepEqual(measureSettings(stopped, { ...blank, points: "11" }, load), { target: { blockId: "PI_V" }, points: 11, ...load });
-  assert.deepEqual(measureSettings(stopped, blank, { periodic: "measure" }), { target: { blockId: "PI_V" }, periodic: "measure" });
+  assert.deepEqual(measureSettings(stopped, { ...blank, points: "11" }, { load }), { target: { blockId: "PI_V" }, points: 11, ...load });
+  assert.deepEqual(measureSettings(stopped, blank, { load: { periodic: "measure" } }), { target: { blockId: "PI_V" }, periodic: "measure" });
   const again = { ...stopped, target: null, settings: { ...stopped.settings, ...load } };
   assert.deepEqual(measureSettings(again, blank), { blockId: "TuneAc1", mode: "loop", input: "TuneAc1_out", output: "TuneAc1_in", ...load });
+  const shown = { output: "VOUT_V", reference: "REF_out" };
+  assert.deepEqual(measureSettings(stopped, blank, { shown }), { target: { blockId: "PI_V", ...shown } });
+  assert.deepEqual(measureSettings(again, blank, { shown: { ...shown, loopGain: true } }), { blockId: "TuneAc1", mode: "loop", ...load });
+  assert.deepEqual(measureSettings(again, blank, { shown }), { blockId: "TuneAc1", mode: "transfer", input: "REF_out", output: "VOUT_V", ...load });
   assert.equal(measureSettings(stopped, conditionForm({ result: stopped, snapshot: null })).to_Hz, 25000);
   assert.equal(conditionProblem({ ...blank, peak: "0" }), "peak");
   assert.equal(conditionProblem(blank), undefined);
@@ -111,4 +116,40 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.equal(stopNotice({ ...stopped, reasons: ["limit", "periodic"] }, null).periodic, undefined);
   assert.equal(stopNotice({ ...stopped, state: "failed", error: { code: "peakRequired" } }, null).peak, true);
   assert.equal(stopNotice(digitalSteps().at(-1), null), null);
+});
+
+test("records name what changed since the measurement before of the same block", () => {
+  const record = (id, gains, more) => ({ sweepId: String(id), startedAt: id * 60000, state: "completed", blockId: "PI_V", gains,
+    settings: {}, summary: { phaseMarginStatus: "exact", phaseMargin_deg: 40 + id, gainCrossover_Hz: 1000 * id }, ...more });
+  const rows = recordRows([
+    record(1, { Kp: "0.2", Ki: "200" }), record(3, { Kp: "0.1", Ki: "200" }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
+    record(2, { Kp: "0.1", Ki: "200" }), record(4, { Kp: "9", Ki: "9" }, { blockId: "PI_I", state: "blocked", summary: {} }),
+    record(5, { Kp: "0.1", Ki: "200" }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
+  ]);
+  assert.deepEqual(rows.map(r => [r.sweepId, r.change, r.ending]), [["5", "같은 값", undefined], ["4", "처음", "멈춤"],
+    ["3", "부하만", undefined], ["2", "Kp 0.2 → 0.1", undefined], ["1", "처음", undefined]]);
+  assert.deepEqual([rows[0].margin.status, rows[0].margin.value, rows[0].margin.frequency], ["exact", 45, 5000]);
+  assert.deepEqual(recordRows(["20261230-1"]), [], "a bare list of IDs has nothing to show");
+});
+
+test("the ripple is told only where the core could not correct the prediction for it", () => {
+  const preview = { advisoryMessage: "표본 리플" }, draft = { values: {} };
+  assert.equal(rippleAdvice({ rows: [{}] }, preview, { draft }), "표본 리플");
+  assert.equal(rippleAdvice({ rows: [{ sampledFeedback: {} }] }, preview, { draft }), null);
+  assert.equal(rippleAdvice({ rows: [{ sampledFeedback: {} }] }, preview, { draft: { ...draft, goal: {} } }), "표본 리플");
+  assert.equal(rippleAdvice({ rows: [{}] }, {}, { draft }), null);
+});
+
+test("written gains are read from the block itself and planned ones become a draft", () => {
+  const pi = (kp, ki) => ({ type: "pi", parameters: { kp, ki } });
+  const document = { parts: { PI: pi("KP", 200), R: { type: "resistor", parameters: {} }, X1: { type: "subcircuit", definition: "Loop" } },
+    subcircuits: { Loop: { parts: { PI: pi(0.1, 5) } } } };
+  assert.deepEqual(blockGains(document, "PI"), { Kp: "KP", Ki: "200" });
+  assert.deepEqual(blockGains(document, "X1/PI"), { Kp: "0.1", Ki: "5" });
+  for (const id of ["R", "none", "X9/PI", "constructor"]) assert.equal(blockGains(document, id), null);
+});
+
+test("a place without a loop offers the free choice of signals once", () => {
+  assert.deepEqual(responseKinds({ responses: [{ kind: "custom" }] }).map(k => k.kind), ["custom"]);
+  assert.deepEqual(responseKinds(digitalSteps()[0].selection).map(k => k.kind), ["loopGain", "plant", "compensator", "custom"]);
 });

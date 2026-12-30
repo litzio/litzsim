@@ -570,7 +570,8 @@ export async function activate({ storage } = {}) {
 
   const maps = mapSessions({ enqueue, request, askJob, current: owner.current }, interactive, tuningState);
   const steps = new Map();
-  async function stepPreview({ file, expectedRevision, editor }) {
+  /** The document the open editor shared just before, or the saved file. */
+  async function tuningDocument({ file, expectedRevision, editor }) {
     const state = tuningState(file);
     if (!editor) {
       const saved = await interactive.invoke("inspect", { file, only: "document,revision" });
@@ -578,7 +579,16 @@ export async function activate({ storage } = {}) {
       if (saved.revision === expectedRevision) Object.assign(state, { revision: saved.revision, document: saved.document });
     }
     if (state.revision !== expectedRevision) throw Error("회로가 바뀌었습니다.");
-    return interactive.invoke("stepResponsePreview", { document: state.document });
+    return { ok: true, document: state.document };
+  }
+  async function stepPreview(payload) {
+    const { document, ...reply } = await tuningDocument(payload);
+    return document ? interactive.invoke("stepResponsePreview", { document }) : reply;
+  }
+  /** What the core would measure under these conditions, without starting. */
+  async function acPreview({ settings, ...payload }) {
+    const { document, ...reply } = await tuningDocument(payload);
+    return document ? interactive.invoke("acSweepPreview", { document, settings }) : reply;
   }
 
   /** Compares saved runs with the editor's document, shared just before, or with the saved file. */
@@ -651,7 +661,7 @@ export async function activate({ storage } = {}) {
     return status;
   }
 
-  function startSweep({ snapshot, comparison, ...payload }, ac = false) {
+  function startSweep({ snapshot, ...payload }, ac = false) {
     return enqueue(async () => {
       const key = sweepKey(payload.file);
       const sessions = ac ? acSweeps : sweeps;
@@ -662,14 +672,10 @@ export async function activate({ storage } = {}) {
           return { ok: false, error: { code: "runInProgress", message: "이미 스윕이 실행 중입니다." } };
         }
       }
-      const preview = ac && comparison && tuningPlan({ ...comparison, file: payload.file, revision: payload.expectedRevision });
-      if (preview && (preview.draftRevision !== payload.expectedRevision || previous?.sweepId !== preview.sweepId)) {
-        throw Error("적용한 회로와 예상이 다릅니다.");
-      }
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
       if (reply.ok) saved.remember(payload.file);
       if (reply.ok) sessions.set(key, ac
-        ? { core: owner.current(), sweepId: reply.sweepId, snapshot, comparison: preview || undefined }
+        ? { core: owner.current(), sweepId: reply.sweepId, snapshot }
         : { core: owner.current(), batchId: reply.batchId, snapshot });
       return reply;
     });
@@ -743,8 +749,7 @@ export async function activate({ storage } = {}) {
         session.published = sweep.done ? null : sweep;
         session.publishedAt = Date.now();
       }
-      return { ok: true, sweep, snapshot: session.snapshot,
-        ...(!editor && sweep.done && session.comparison && { comparison: session.comparison }) };
+      return { ok: true, sweep, snapshot: session.snapshot };
     });
     const { lost } = reply;
     if (!lost) return reply;
@@ -859,7 +864,7 @@ export async function activate({ storage } = {}) {
       tuningPlan: payload => respond(tuningPlan(payload)),
       acTarget: payload => respond(interactive.invoke("acTarget", payload)),
       acResponse: payload => respond(interactive.invoke("acResponse", payload)),
-      acSweepPreview: payload => respond(interactive.invoke("acSweepPreview", payload)),
+      acSweepPreview: payload => respond(acPreview(payload)),
       acSweepStart: payload => respond(startSweep(payload, true)),
       readAcSweep: payload => respond(readAcSweep(payload)),
       acSweepStop: payload => respond(stopJob("acSweepStop", payload)),

@@ -1,4 +1,3 @@
-import { repeatSettings } from "./compensator.js";
 import { failureText, hasUnsavedWork, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
 import { activeRun, observeRun, outsideRun, RUN_REVEAL_MS } from "./run-progress.js";
 
@@ -126,7 +125,7 @@ export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, ad
 }
 
 export async function runTuningCommand(message, {
-  latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
+  latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow,
 }) {
   const hasDraft = () => latest.current.tuningDraftPending || !!screenRoot.current?.querySelector("[data-circuit-draft]");
   const notice = "회로 탭에 입력 중인 값이 있습니다. 확정하거나 취소한 뒤 다시 적용하세요.";
@@ -136,20 +135,13 @@ export async function runTuningCommand(message, {
     const { sheet: current, storage } = latest.current;
     const { token, sweepId, revision } = message;
     if (!sameFile(storage.file, message.file) || current.revision !== revision) return;
-    const needsSweep = message.type !== "applyTuning" || sweepId != null;
-    if (needsSweep && (!ac.result?.done || sweepId !== ac.result.sweepId)) return;
+    // The Host holds the plan of the sweep it was worked out from. A running one can still change it.
+    if (sweepId != null && ac.active) return;
     const plan = message.mapId
       ? await adapter.call("mapPlan", { file, revision, mapId: message.mapId, caseId: message.caseId })
       : await adapter.call("tuningPlan", { file, token, sweepId, revision });
     if (hasDraft()) return;
-    if (message.type === "applyTuning") {
-      return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
-    }
-    if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
-    if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings, ac.result.target), comparison: { token, sweepId } })) {
-      updateRun(null);
-      return true;
-    }
+    return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
   });
   return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
 }

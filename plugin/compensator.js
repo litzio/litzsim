@@ -1,3 +1,14 @@
+import { ownEntry } from "./subcircuits.js";
+
+/** The written gains of a PI, by the path the core uses. A formula stays a formula. */
+export function blockGains(document, path) {
+  const names = path.split("/"), id = names.pop();
+  let sheet = document;
+  for (const name of names) sheet = ownEntry(document.subcircuits, ownEntry(sheet?.parts, name)?.definition);
+  const part = ownEntry(sheet?.parts, id);
+  return part?.type === "pi" ? { Kp: String(part.parameters.kp), Ki: String(part.parameters.ki) } : null;
+}
+
 // The path is relative to a definition. The instance path is only for navigation.
 export function tuningPart(blockId, trail) {
   if (!blockId) return;
@@ -15,6 +26,17 @@ export function tuningFields(candidate) {
     const op = variable ? { op: "setVariable", name: id } : { op: "setParameter", id, key };
     return { ...target, identity, name, index, op };
   }).sort((a, b) => Number(b.name === "Kp") - Number(a.name === "Kp"));
+}
+
+/** The draft that writes these core operations, by the fields the candidate offers. */
+export function draftValues(candidate, { ops, in: scope }) {
+  const values = {};
+  for (const field of tuningFields(candidate)) {
+    if ((field.definition ?? null) !== (scope ?? null)) continue;
+    const op = ops.find(op => op.op === field.op.op && op.id === field.op.id && op.key === field.op.key && op.name === field.op.name);
+    if (op) values[field.identity] = String(op.value);
+  }
+  return values;
 }
 
 export function matchingTarget(list, field) {
@@ -62,14 +84,6 @@ export function tuningInput(candidate, draft) {
     }
   }
   return { blockId, ops, in: scope ?? undefined };
-}
-
-export function repeatSettings(s, target) {
-  const { blockId, mode, from_Hz, to_Hz, perDecade, settleCycles, cycles, jobs } = s;
-  return { ...(target ? { target } : { blockId, mode }), from_Hz, to_Hz,
-    ...(s.points ? { points: s.points } : { perDecade }), settleCycles, cycles, jobs, warmup_s: s.start_s,
-    peak: s.peakSelection?.method === "explicit" ? s.peak : undefined,
-    minSettle_s: s.settleSelection?.method === "explicit" ? s.minSettle_s : undefined };
 }
 
 export function currentPreview(reply, revision, sweepId, draft) {

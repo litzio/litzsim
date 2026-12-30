@@ -31,7 +31,6 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     async openScreen(file, options) {
       return typeof openScreen === "function" && openScreen(...waveformTab(file, options));
     },
-    openStep: file => openScreen?.("step", { file }),
     openResponse: file => openScreen?.("response", { file, beside: true }) || openScreen?.("response", { file }),
     setUnsaved,
   }), [invoke, pickPath, confirm, storage, channel, openScreen, setUnsaved]);

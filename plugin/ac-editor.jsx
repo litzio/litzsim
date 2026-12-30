@@ -5,6 +5,7 @@ import { useResponseSession } from "./response-session.jsx";
 import { observeRun } from "./run-progress.js";
 import { postSignal, sameFile } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
+import { mapReason } from "./tuning-map.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 
@@ -23,7 +24,20 @@ export function useAcEditor(adapter, file, sheet, start) {
       session.at), source: session };
   }
   const latest = useRef();
+  const view = useRef({});
+  const tell = () => postSignal(adapter.channel, { type: "responseView", file, view: view.current.view });
+  /** Opens the response tab at one of its views: bode, step or map. */
+  function open(name) {
+    view.current = { file, view: name };
+    adapter.openResponse(file);
+    // A tab that was open hears this. A new one asks when it is ready.
+    tell();
+  }
   latest.current = message => {
+    if (sameFile(message.file, file) && sameFile(view.current.file, file)) {
+      if (message.type === "responseQuery") tell();
+      if (message.type === "responseShown") view.current.view = message.view;
+    }
     if (message.type !== "acDisplay" || !sameFile(message.file, file) || message.sweepId !== result?.sweepId) return;
     setDisplay(message.selected ? message : {});
   };
@@ -57,12 +71,39 @@ export function useAcEditor(adapter, file, sheet, start) {
     event.stopPropagation();
     return true;
   }
-  return { result, active, actions, menuTarget, hit, stop: session.stop,
+  return { result, active, actions, menuTarget, hit, open, stop: session.stop,
     progress: run.current, refresh: session.refresh,
     hint: active ? stageName(result) : null,
     picking: shown && display.role ? `도면에서 ${{ output: "출력", reference: "기준" }[display.role]} 신호를 누르세요.` : null,
     markers: shown && { trail: sheet.trail, selection: shown, targetPin: result.target?.injectAt ?? result.target?.pin,
       pick: display.enabled ? role => send({ type: "acPick", role }) : null } };
+}
+
+/** The item that starts the response map of a PI. It names why a PI cannot have one. */
+export function useMapMenu(adapter, file, sheet, commit, currentSheet, open) {
+  const [context, setContext] = useState({});
+  function check(part) {
+    if (sheet.document.parts[part]?.type !== "pi") return setContext({});
+    const blockId = [...sheet.trail.map(t => t.id), part].join("/");
+    const target = { sheet, blockId };
+    setContext(target);
+    const finish = result => setContext(prev => prev === target ? { ...target, ...result } : prev);
+    adapter.call("tuningMapCheck", { document: sheet.rootDocument, blockId })
+      .then(finish, e => finish({ reason: mapReason(e).split(". ")[0] }));
+  }
+  const reason = context.reason ?? (!context.selection && "확인 중");
+  const actions = context.sheet === sheet && file ? [{
+    id: "tuning-map", group: "ac", label: "튜닝" + (reason ? " · " + reason : ""), disabled: !!reason,
+    run: () => commit(async () => {
+      try {
+        // Committing the drafts can have changed the circuit since the menu opened.
+        const { rootDocument, revision } = currentSheet();
+        await adapter.call("startMap", { file, document: rootDocument, expectedRevision: revision, blockId: context.blockId });
+      } catch (e) { throw Error(mapReason(e)); }
+      open();
+    }),
+  }] : [];
+  return { check, actions };
 }
 
 // Injection blocks and PIs of the whole circuit, by the path the core uses.

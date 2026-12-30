@@ -1,8 +1,7 @@
 import React from "react";
 import { fileCommands, followOutsideRuns, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
-import { useMapMenu } from "./tuning-map.jsx";
-import { tuningPart } from "./compensator.js";
+import { blockGains, tuningPart } from "./compensator.js";
 import { CATEGORIES, CHOICES, formatSI, ROTATE_SHORTCUT, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile, ShortcutList } from "./part-tile.jsx";
@@ -27,7 +26,7 @@ import { MeasurementView } from "./measurement-view.jsx";
 import { VariablePanel } from "./variable-panel.jsx";
 import { watchLatestRun } from "./recent-runs.js";
 import { activeRun, runAction, runPress, RUN_POLL_MS } from "./run-progress.js";
-import { AcLoops, useAcEditor } from "./ac-editor.jsx";
+import { AcLoops, useAcEditor, useMapMenu } from "./ac-editor.jsx";
 import { acMessage } from "./ac-sweep.js";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -1776,11 +1775,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
   const ac = useAcEditor(adapter, file, sheet, settings => { startAcSweep(settings); });
-  const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs, () => latest.current.sheet);
+  const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs, () => latest.current.sheet, () => ac.open("map"));
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = message => runTuningCommand(message, {
-    latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
+    latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow,
   });
   const measureCommand = useRef();
   measureCommand.current = startAcSweep;
@@ -1800,7 +1799,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const unsubscribe = adapter.channel?.subscribe(message => {
       const current = latest.current;
       if (!message || !sameFile(message.file, file) || !sameFile(file, current.storage.file) || !current.sheet) return;
-      const reply = error => postSignal(adapter.channel, { type: "tuningReply", file, id: message.id, error });
+      const reply = (error, value = null) => postSignal(adapter.channel, { type: "tuningReply", file, id: message.id, error, value });
       if (message.type === "tuningMarker") {
         if (message.blockId) markers.set(message.source, { message, until: Date.now() + 3500 });
         else markers.delete(message.source);
@@ -1808,8 +1807,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       } else if (message.type === "tuningSource" && current.sheet.revision === message.revision) {
         adapter.call("shareTuningSource", { file, revision: message.revision, document: current.sheet.rootDocument })
           .then(() => reply(null), error => reply(failureText(error)));
-      } else if (message.type === "applyTuning" || message.type === "repeatTuning") {
+      } else if (message.type === "applyTuning") {
         tuningCommand.current(message).then(reply);
+      } else if (message.type === "blockGains") {
+        reply(null, blockGains(current.sheet.rootDocument, message.blockId));
       } else if (message.type === "measureResponse") {
         measureCommand.current(message.settings, message).then(reply);
       }
@@ -2128,7 +2129,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       ac.refresh();
       return true;
     }, "실행");
-    if (started && !request) adapter.openResponse(file);
+    if (started && !request) ac.open("bode");
     return started ? null : problem;
   }
 
@@ -3392,7 +3393,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         }}
         onClick={event => { if (!event.detail || !submittingUndo.current) restoreEdit("undo"); }}>되돌리기</ui.Button>
       <ui.Button disabled={(busy && !partEdit) || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
-      <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => adapter.openStep(file))}>계단 응답</ui.Button>
+      <ui.Button disabled={busy || !file} onClick={() => withCommittedInputs(() => ac.open("step"))}>계단 응답</ui.Button>
       <div style={{ display: "flex", alignItems: "center" }}>
         <ui.Button ref={settingsButton} aria-label="실행 설정" aria-haspopup="dialog" {...settingsTrigger}
           title={currentInspection?.stepGuidance?.coarse ? "해석 간격이 큽니다" : "해석 간격 · 종료 시각"}
@@ -3507,7 +3508,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           </section>}
           {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
             style={{ ...leftPanelStyle, minWidth: 200, fontSize: "var(--font-size-sm)" }}>
-            <AcLoops key={file} {...{ ui, adapter, sheet, ac }} start={startAcSweep} open={() => adapter.openResponse(file)}
+            <AcLoops key={file} {...{ ui, adapter, sheet, ac }} start={startAcSweep} open={() => ac.open("bode")}
               disabled={running || sweep.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)} />
           </section>}
           {sweepPanel && <section ref={leftPanelRef} id={leftPanelId} aria-label="스윕" data-left-view="sweep"

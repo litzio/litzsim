@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { acMessage, directTarget, pairOf, pinOwner, pointWarnings, signalName } from "./ac-sweep.js";
-import { useCompensator } from "./compensator.jsx";
+import { draftValues } from "./compensator.js";
+import { editorRequest, useCompensator } from "./compensator.jsx";
 import { postSignal, sameFile } from "./rules.js";
 import { inks, ResponseChart, Trace } from "./response-chart.jsx";
 import { measuredGains, ResponseCompensator } from "./response-compensator.jsx";
+import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
-  between, comparable, conditionForm, conditionProblem, crossingText, curvePoints, hertz, loadText, margin, marginNote, marginText,
-  milliseconds, needsProjection, periodText, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, stages, stopNotice, troubles,
+  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, hertz, loadText, margin, marginNote, marginText,
+  milliseconds, needsProjection, periodText, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable,
 } from "./response.js";
 
 const warning = "var(--id-color-warning)";
@@ -19,21 +21,21 @@ const roles = { output: "출력", reference: "기준" };
 function useProjection(adapter, file, { result, base, active }, choice) {
   const [reply, setReply] = useState({});
   const pair = !active && result?.done && choice ? pairOf(choice) : null;
-  const wanted = pair && [result, base].some(sweep => sweep?.rows.length && needsProjection(sweep, pair));
-  const key = wanted ? JSON.stringify([result.sweepId, base?.sweepId, pair]) : null;
+  const wanted = [result, base].map(sweep => pair && sweep?.rows.length && needsProjection(sweep, pair) ? sweep.sweepId : null);
+  const key = wanted.some(Boolean) ? JSON.stringify([...wanted, pair]) : null;
   useEffect(() => {
     if (!key) return;
     let live = true;
     const [sweepId, baseId, pair] = JSON.parse(key);
     const project = sweepId => adapter.call("acResponse", { file, sweepId, pair }).then(reply => ({ ...reply.sweep, done: true }));
     // An earlier sweep that cannot show this response only leaves the comparison out.
-    Promise.all([project(sweepId), baseId ? project(baseId).catch(() => null) : null]).then(
+    Promise.all([sweepId ? project(sweepId) : null, baseId ? project(baseId).catch(() => null) : null]).then(
       ([result, base]) => { if (live) setReply({ key, result, base }); },
       error => { if (live) setReply(old => ({ ...old, key, error })); });
     return () => { live = false; };
   }, [adapter, file, key]);
   if (!key) return { result, base };
-  if (reply.key === key && !reply.error) return { result: reply.result, base: reply.base };
+  if (reply.key === key && !reply.error) return { result: wanted[0] ? reply.result : result, base: wanted[1] ? reply.base : base };
   return { result, base, error: reply.key === key ? reply.error : null, pending: reply.key !== key };
 }
 
@@ -44,7 +46,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   const key = selected && JSON.stringify(selected);
   const role = enabled ? pick?.role : null;
   const latest = useRef();
-  const publish = (selected, focus) => postSignal(adapter.channel, { type: "acDisplay", file, sweepId, selected, 
+  const publish = (selected, focus) => postSignal(adapter.channel, { type: "acDisplay", file, sweepId, selected,
     // The channel refuses a message with an undefined field.
     role: focus ?? role ?? null, focus: !!focus, enabled });
   latest.current = message => {
@@ -74,7 +76,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   return { pick: enabled ? pick : null, start, take };
 }
 
-export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale }) {
+export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, records, fill, setFill }) {
   const { result: original, active, loads, trace } = session;
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
   const base = comparable(earlier, result);
@@ -93,11 +95,18 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   const custom = choice ? !!choice.custom : selected?.kind === "custom";
   const drawing = useDrawing(adapter, file, sweepId, selection, done && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
 
-  const canTune = done && original.settings.mode === "loop" && original.state !== "failed" && points.some(p => p.measured);
-  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, true);
+  const canTune = tunable(original);
+  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null);
   const measured = canTune ? measuredGains(tuning.candidate) : "";
   if (measured) gains.current.set(sweepId, measured);
   const prediction = canTune && loop && !tuning.applied && tuning.preview?.summary ? tuning.preview : null;
+  // Values picked on the map arrive before the candidates of this sweep do.
+  const { candidate, version } = tuning;
+  useEffect(() => {
+    if (!fill || candidate?.blockId !== fill.blockId || version == null) return;
+    tuning.change({ values: draftValues(candidate, fill) });
+    setFill(null);
+  }, [fill, candidate, version]);
   useEffect(() => { setReason(null); setCursor(null); }, [sweepId, selected?.output, selected?.reference]);
 
   const margins = loop ? { gain: margin(result, "gain"), phase: margin(result, "phase") } : null;
@@ -108,8 +117,8 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   const trouble = active ? [] : troubles(points);
   const unchecked = active ? [] : (result.crossings ?? []).filter(c => c.status === "unchecked");
   const periodic = original.reasons?.includes("periodic");
-  const showReason = event => setReason(current => current ? null : { anchor: event.currentTarget });
-  const label = [gains.current.get(base?.sweepId), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
+  function showReason({ currentTarget }) { setReason(current => current ? null : { anchor: currentTarget }); }
+  const label = [gains.current.get(base?.sweepId) || records.gains(base?.sweepId), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
   const automatic = session.snapshot && Object.values(session.snapshot).every(value => !value?.trim());
   const status = result.operating && <span title="여유를 잰 운전점">{milliseconds(result.operating.to_s)} · 출력 {quantity(result.operating.mean, result.operating.unit)}</span>;
 
@@ -129,7 +138,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
           {hertz(original.settings.from_Hz)}–{hertz(original.settings.to_Hz)}{session.snapshot && (automatic ? " · 자동" : " · 직접")} <Chevron open /></ui.Button>
       </span>
     </div>
-    <Conditions {...{ ui, session, conditions, setConditions, measure, error: conditionsError }} anchor={conditionsButton} />
+    <Conditions {...{ ui, adapter, file, revision, session, conditions, setConditions, measure, error: conditionsError }} anchor={conditionsButton} />
 
     {selection && !loop && <div className="litzsim-response-row litzsim-response-pair">
       {custom ? Object.keys(roles).map((role, i) => <React.Fragment key={role}>
@@ -159,8 +168,8 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
         <ui.Button size="sm" onClick={() => setChoice({ ...choice, reference: pairError.expected })}>교란 직후를 기준으로</ui.Button>}
     </div>}
 
-    {original.settings.mode === "loop" && <ResponseCompensator {...{ ui, tuning, measure }} blockId={selection?.blockId} waiting={!canTune} />}
-    {margins && <Metrics {...{ result, margins, prediction }} base={!prediction && base} />}
+    {original.settings.mode === "loop" && <ResponseCompensator {...{ ui, adapter, file, revision, tuning, measure }} blockId={selection?.blockId} waiting={!canTune} />}
+    {margins && <Metrics {...{ result, margins, prediction }} advice={prediction && rippleAdvice(result, prediction, tuning)} base={!prediction && base} />}
 
     <div className="litzsim-response-row litzsim-response-trust" role="status">
       {active ? <ol className="litzsim-response-steps">{stages(result).map(stage =>
@@ -249,9 +258,6 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   </>;
 }
 
-const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} /></svg>;
-
 const endings = { completed: "완료", canceled: "중지됨", failed: "실패", incomplete: "측정이 끊김" };
 
 const diagnostics = {
@@ -285,7 +291,7 @@ function PointReason({ point }) {
   </>;
 }
 
-function Metrics({ result, margins, prediction, base }) {
+function Metrics({ result, margins, prediction, base, advice }) {
   const ahead = prediction && { gain: predictedMargin(prediction, "gain"), phase: predictedMargin(prediction, "phase") };
   const older = prediction ? margins : base && { gain: margin(base, "gain"), phase: margin(base, "phase") };
   const { gain, phase } = ahead ?? margins;
@@ -295,12 +301,12 @@ function Metrics({ result, margins, prediction, base }) {
     ["위상 여유", phase, m => marginText(m, "°"), prediction ? "예상" : marginNote(phase, result), older?.phase],
     ["이득 여유", gain, m => marginText(m, " dB"), prediction ? "예상" : marginNote(gain, result), older?.gain],
   ];
-  return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before]) => <div key={name} data-metric={name}>
-    {name}{note && " · " + note}
-    <span data-tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
-      data-word={!Number.isFinite(m.value) && m.status !== "waiting" || undefined}>
-      {before && Number.isFinite(before.value) && <small>{text(before)} → </small>}{m.crossing?.reasons?.length > 0 && "△ "}{text(m)}</span>
-  </div>)}</div>;
+  return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before]) => <Metric key={name} name={name} note={note}
+    before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
+    tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
+    word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}
+    {advice && <p role="note">△ {advice}</p>}
+  </div>;
 }
 
 function LoadButtons({ ui, loads, measure, pressed, disabled, fixedOnly }) {
@@ -329,9 +335,31 @@ function StoppedTrace({ trace, selection, operating }) {
   </div>;
 }
 
-function Conditions({ ui, session, conditions, setConditions, measure, anchor, error }) {
+/** Points the core would measure above its recommended band, asked while the range is typed. */
+function useBand(adapter, file, { value, editor }, result, conditions) {
+  const [reply, setReply] = useState({});
+  const typed = conditions && !conditionProblem(conditions) && (conditions.from_Hz?.trim() || conditions.to_Hz?.trim());
+  const key = typed && value ? JSON.stringify([value, conditionSettings(result, conditions)]) : null;
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const settings = JSON.parse(key)[1];
+    const timer = setTimeout(async () => {
+      try {
+        if (editor) await editorRequest(adapter.channel, file, value, "tuningSource");
+        const { aboveRecommendedBand } = await adapter.call("acSweepPreview", { file, expectedRevision: value, editor, settings });
+        if (live) setReply({ key, above: aboveRecommendedBand });
+      } catch { if (live) setReply({}); } // Starting tells what is wrong with the conditions.
+    }, 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [adapter, file, value, editor, key]);
+  return reply.key === key ? reply.above ?? [] : [];
+}
+
+function Conditions({ ui, adapter, file, revision, session, conditions, setConditions, measure, anchor, error }) {
   const { settings, basePeak, selection } = session.result;
   const problem = conditions && conditionProblem(conditions);
+  const above = useBand(adapter, file, revision, session.result, conditions);
   const unit = Object.values(selection?.signals ?? {}).find(s => s.kind === "after")?.unit;
   const field = (key, label, placeholder) => <span style={{ width: 84 }}><ui.Input compact aria-label={label} value={conditions[key]}
     placeholder={placeholder} aria-invalid={problem === key || undefined} onChange={e => setConditions({ ...conditions, [key]: e.target.value })} /></span>;
@@ -340,6 +368,7 @@ function Conditions({ ui, session, conditions, setConditions, measure, anchor, e
     {conditions && <div className="litzsim-response-conditions" onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input")) run(); }}>
       <h3>측정 조건</h3>
       <span>주파수 (Hz)</span><span>{field("from_Hz", "시작 주파수", String(settings.from_Hz))} – {field("to_Hz", "끝 주파수", String(settings.to_Hz))}</span>
+      {above.length > 0 && <span role="status" style={{ gridColumn: "1/-1", color: warning }}>△ 권장 대역보다 높은 점 {above.length}개 · {hertz(Math.min(...above))}부터</span>}
       <span>측정점 수</span><span>{field("points", "측정점 수", String(settings.points))}</span>
       <span>교란 크기</span><span>{field("peak", "교란 크기", "자동")}{settings.peak == null && basePeak != null &&
         <span className="litzsim-response-muted">자동 {quantity(basePeak, unit)}</span>}</span>

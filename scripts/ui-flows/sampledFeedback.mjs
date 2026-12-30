@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { button, start } from "../ui-actions.mjs";
 
 export const feature = "고정 시점의 전류 표본과 보상기 조정";
-export const expected = "직접 입력과 목표 계산의 리플 보정 차이가 기존 안내 줄에 표시된다";
-export const files = ["plugin/compensator.jsx", "plugin/bode-screen.jsx"];
+export const expected = "표본 리플을 보정한 직접 입력에는 안내가 없고, 보정하지 못하는 목표 계산에만 예상 값 옆에 이유가 나온다";
+export const files = ["plugin/compensator.jsx", "plugin/response-compensator.jsx", "plugin/response-bode.jsx", "plugin/response.js"];
 
 export async function run(page, work, log, expect) {
   const drawing = await start(page, work, "새 회로…");
@@ -28,27 +28,18 @@ export async function run(page, work, log, expect) {
   await button(page, "전체 보기").click();
   await drawing.locator('[data-part="PI"]').click({ button: "right" });
   await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
-  const panel = page.getByRole("region", { name: "AC 스윕" });
-  const field = name => panel.getByRole("textbox", { name });
-  await field("시작 주파수").fill("630");
-  await field("끝 주파수").fill("1000");
-  await field("측정점 수").fill("6");
-  await panel.getByRole("button", { name: /고급 설정/ }).click();
-  await field("기동 대기").fill("60");
-  await field("측정 주기 수").fill("12");
   await expect(page.getByText(/배선 실패/)).toHaveCount(0);
-  await button(panel, "AC 스윕 실행 · 6점").click();
-  await button(panel, "보드선도 보기 · 완료").waitFor();
-  const bode = page.getByRole("tabpanel", { name: /^보드선도/ });
-  await button(bode, "보상기 조정").click();
-  await bode.getByRole("textbox", { name: "Kp" }).fill("0.78");
-  await expect(button(bode, "회로에 적용")).toBeEnabled();
-  const notice = bode.locator("summary").filter({ hasText: "직접 입력은 표본 리플을 보정" });
-  await expect(notice).toContainText("목표로 구하기는 보정하지 않습니다");
-  await expect(notice).toContainText("16 이상 짝수");
-  await expect(bode.getByText(/이득 여유.*교차 없음 →/).locator("b")).toHaveText("확정 불가");
-  await expect(bode.locator("svg text").filter({ hasText: /[0-9]°$/ })).toBeVisible();
-  await expect(bode.locator("svg text").filter({ hasText: /^-1[0-9]{2}$/ }).first()).toBeVisible();
-  await notice.click();
-  log(await notice.innerText());
+  const response = page.getByRole("tabpanel", { name: /^응답/ });
+  await expect(button(response, "다시 재기")).toBeEnabled({ timeout: 60_000 });
+  const kp = response.getByRole("textbox", { name: "Kp" });
+  await kp.fill("0.78");
+  await expect(button(response, "적용하고 다시 재기")).toBeEnabled();
+  await expect(response.locator('[data-metric="위상 여유"]')).toContainText("예상");
+  const note = response.getByRole("note");
+  await expect(note, "보정한 직접 입력").toHaveCount(0);
+  await button(response, "목표로 구하기").click();
+  await response.getByRole("textbox", { name: "목표 교차" }).fill("600");
+  await response.getByRole("textbox", { name: "목표 위상 여유" }).fill("45");
+  await expect(note).toContainText("목표로 구하기는 보정하지 않습니다");
+  log(await note.innerText());
 }

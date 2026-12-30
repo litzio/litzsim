@@ -15,7 +15,6 @@ export const between = ([low, high], text = hertz) => {
 };
 
 const samePair = (a, b) => a.output === b.output && a.reference === b.reference;
-const sameSite = (a, b) => JSON.stringify([a?.site, a?.injection]) === JSON.stringify([b?.site, b?.injection]);
 
 /** Whether `next` may replace what is shown. A late reply must not bring back an earlier state. */
 function supersedes(shown, next) {
@@ -51,14 +50,14 @@ export function acceptSweep(session, { sweep, snapshot }) {
 
 /** The earlier result, if it is the same response measured at the same place. */
 export function comparable(base, result) {
-  return base?.selection && result?.selection && sameSite(base.selection, result.selection) &&
+  return base?.selection && result?.selection && siteKey(base.selection) === siteKey(result.selection) &&
     samePair(base.selection.selected, result.selection.selected) ? base : null;
 }
 
 export const needsProjection = (sweep, pair) => !!pair && !!sweep.selection && !samePair(sweep.selection.selected, pair);
 
 export function responseKinds(selection) {
-  return [...new Set(selection.responses.map(r => r.kind)), "custom"].map(kind => ({ kind, label: responseNames[kind] }));
+  return [...new Set([...selection.responses.map(r => r.kind), "custom"])].map(kind => ({ kind, label: responseNames[kind] }));
 }
 
 /** Measured points in frequency order. Phase is made continuous only across neighbours that have one. */
@@ -171,13 +170,20 @@ export function stages(result) {
   const names = [
     "기동" + (event?.simulated_s > 0 ? ` ${milliseconds(event.simulated_s)}${at ? "" : "째"}` : ""),
     "고역" + (high ? ` ${high}점` : ""),
-    `저역까지 ${settings.points}점`,
+    "저역" + (settings.points ? `까지 ${settings.points}점` : ""),
     ...(loop ? ["교차 확인" + (at === 3 && total ? ` ${event.confirmed} / ${total}곳` : "")] : []),
   ];
   return names.map((label, i) => ({ label, state: i < at ? "done" : i === at ? "now" : "wait" }));
 }
 
 export const stageName = result => stages(result).find(stage => stage.state === "now")?.label ?? "마무리";
+
+/** Whether a compensator can be worked out over this sweep. */
+export const tunable = result => !!result?.done && result.settings.mode === "loop" && result.state !== "failed" &&
+  curvePoints(result).some(p => p.measured);
+
+/** A choice of signals belongs to the place it was made at. A sweep elsewhere starts from its own response. */
+export const siteKey = selection => selection ? JSON.stringify([selection.site, selection.injection]) : null;
 
 const conditionKeys = ["from_Hz", "to_Hz", "points", "peak", "jobs"];
 
@@ -192,15 +198,61 @@ export function conditionProblem(form) {
   return conditionKeys.find(key => form[key]?.trim() && !(Number(form[key]) > 0 && Number.isFinite(Number(form[key]))));
 }
 
-/** The request that repeats `result`, with only the conditions the user wrote and at most one load choice. */
-export function measureSettings({ settings, target }, form, choice) {
+/**
+ * The request that repeats `result`, with only the conditions the user wrote and at most one load
+ * choice. `shown` is the response chosen after it was measured: the core settles for that one.
+ */
+export function measureSettings({ settings, target }, form, { load, shown } = {}) {
   const { blockId, mode, input, output, periodic, fixedLoad } = settings;
-  const request = target ? { target } : { blockId, mode, input, output };
+  const pair = shown && { output: shown.output, reference: shown.reference };
+  const request = target ? { target: { ...target, ...pair } }
+    : !shown ? { blockId, mode, input, output }
+    : shown.loopGain ? { blockId, mode: "loop" } : { blockId, mode: "transfer", input: shown.reference, output: shown.output };
   for (const key of conditionKeys) if (form[key]?.trim()) request[key] = Number(form[key]);
-  const load = choice ?? { periodic, fixedLoad };
-  if (load.fixedLoad) request.fixedLoad = load.fixedLoad;
-  else if (load.periodic === "measure") request.periodic = "measure";
+  const { fixedLoad: fixed, periodic: choice } = load ?? { periodic, fixedLoad };
+  if (fixed) request.fixedLoad = fixed;
+  else if (choice === "measure") request.periodic = "measure";
   return request;
+}
+
+/** The same request without the load, to ask the core about the conditions alone. */
+export const conditionSettings = (result, form) => measureSettings(result, form, { load: {} });
+
+/**
+ * Why a prediction may be off when a sampler reads the ripple too. The core corrects direct
+ * values from points that carry `sampledFeedback`, and never a goal.
+ */
+export function rippleAdvice({ rows }, preview, { draft }) {
+  const corrected = !draft.goal && rows.some(row => row.sampledFeedback);
+  return corrected ? null : preview.advisoryMessage ?? null;
+}
+
+/**
+ * Rows of the record list, newest first, from what the core lists of its kept sweeps. A list of
+ * bare IDs tells nothing to choose by, so it gives no rows. The change is against the sweep
+ * before it at the same place.
+ */
+export function recordRows(sweeps) {
+  const kept = sweeps.filter(sweep => sweep?.sweepId && sweep.summary).sort((a, b) => b.startedAt - a.startedAt);
+  return kept.map((sweep, i) => {
+    const { sweepId, startedAt, state, gains, summary, settings: { fixedLoad, periodic } = {} } = sweep;
+    const before = kept.slice(i + 1).find(other => other.blockId === sweep.blockId);
+    const value = summary.phaseMargin_deg;
+    const ended = { blocked: "멈춤", failed: "실패" }[state];
+    return { sweepId, startedAt, fixedLoad, periodic, ending: ended, change: recordChange(sweep, before),
+      gains: gains ? Object.entries(gains).map(([name, value]) => name + " " + value).join(" · ") : "",
+      time: new Date(startedAt).toTimeString().slice(0, 5),
+      margin: { status: summary.phaseMarginStatus, value, range: summary.gainCrossoverRange_Hz, frequency: summary.gainCrossover_Hz } };
+  });
+}
+
+function recordChange(sweep, before) {
+  if (!before) return "처음";
+  const gains = Object.entries(sweep.gains ?? {}).filter(([name, value]) => before.gains?.[name] !== undefined && before.gains[name] !== value)
+    .map(([name, value]) => `${name} ${before.gains[name]} → ${value}`);
+  if (gains.length) return gains.join(" · ");
+  const load = ({ settings }) => JSON.stringify([settings?.fixedLoad ?? null, settings?.periodic === "measure"]);
+  return load(sweep) !== load(before) ? "부하만" : "같은 값";
 }
 
 export const loadText = ({ value }, unit = "Ω") => quantity(value, unit, 6);

@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, holdOperation, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "편집 요청이 응답을 기다리는 동안의 실행과 닫기";
 export const expected = "변수의 추가·값·이름·삭제·붙여넣기나 속성 칸의 값을 요청한 직후에도 미저장으로 보이고, 저장·실행·스윕·계단 응답·서브회로 이동·닫기가 결과를 기다리며, 거절되면 멈추고 단추 옆에 이유를 적고 그 칸으로 돌아가며, 거절된 속성 값이 남은 탭은 확인을 받고 닫는다";
-export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js", "plugin/ac-sweep.jsx"];
+export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js", "plugin/ac-editor.jsx"];
 
 export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");
@@ -24,7 +24,7 @@ export async function run(page, work, log, expect) {
     try { await action(); log("ok " + label); } catch (error) { problems.push(label); log(`NG ${label}: ${error.message.split("\n").slice(0, 4).join(" ")}`); }
   };
   const show = async view => {
-    const section = circuit.locator(`[data-left-view='${{ 변수: "variables", 스윕: "sweep", "AC 스윕": "ac" }[view]}']`);
+    const section = circuit.locator(`[data-left-view='${{ 변수: "variables", 스윕: "sweep" }[view]}']`);
     if (!await section.count()) await button(circuit, view).click();
   };
   const pick = name => panel.locator(`[data-variable-row="${name}"]`).click();
@@ -120,8 +120,7 @@ export async function run(page, work, log, expect) {
     await expect(button(sweep, "2개 실행")).toBeEnabled();
   };
   await prepareSweep();
-  const ac = circuit.getByRole("region", { name: "AC 스윕", exact: true });
-  const prepareAc = async () => {
+  const startAc = async () => {
     // A straight wire has no area for a locator to click.
     const [x, y] = await canvas.locator('[data-net="duty"]').first().evaluate(wire => {
       const { left, right, top, bottom } = wire.getBoundingClientRect();
@@ -129,10 +128,7 @@ export async function run(page, work, log, expect) {
     });
     await page.mouse.click(x, y, { button: "right" });
     await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
-    await ac.getByRole("textbox", { name: "측정점 수" }).fill("3");
-    await expect(button(ac, "AC 스윕 실행 · 3점")).toBeEnabled();
   };
-  await prepareAc();
 
   const sent = [];
   page.on("request", request => {
@@ -143,7 +139,7 @@ export async function run(page, work, log, expect) {
     저장: () => button(circuit, "저장").click(),
     실행: () => button(circuit, "실행").click(),
     스윕: async () => { await show("스윕"); await button(sweep, "2개 실행").click(); },
-    "AC 스윕": async () => { await show("AC 스윕"); await button(ac, "AC 스윕 실행 · 3점").click(); },
+    "AC 스윕": startAc,
     "계단 응답": () => expect(button(circuit, "계단 응답"), "요청 중에는 잠김").toBeDisabled(),
     "서브회로 이동": () => canvas.locator('[data-part^="X"]').dblclick(),
     닫기: async () => {
@@ -174,7 +170,7 @@ export async function run(page, work, log, expect) {
     expect(sent, "거절 뒤 보낸 요청").toEqual([]);
     await expect(tab).toHaveCount(1);
     await expect(dialog, "닫기 확인").toHaveCount(0);
-    await expect(page.getByRole("tab", { name: /^계단 응답/ })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: /^응답/ })).toHaveCount(0);
     await expect(circuit.getByRole("navigation", { name: "회로 경로" }).getByText(/\(Step\)$/)).toHaveCount(0);
   }).finally(async () => {
     // Leave the saved circuit without drafts for the next order.
@@ -266,8 +262,7 @@ export async function run(page, work, log, expect) {
 
   for (const action of ["스윕", "AC 스윕"]) await check(`빈 저항으로 ${action}`, async () => {
     if (!await tab.count()) await reopen();
-    if (action === "AC 스윕") await prepareAc();
-    else await prepareSweep();
+    if (action === "스윕") await prepareSweep();
     sent.length = 0;
     await canvas.locator('[data-part="R1"]').dblclick();
     await resistance.fill("");
@@ -291,78 +286,26 @@ export async function run(page, work, log, expect) {
     await applying(() => actions["AC 스윕"]());
     let variables;
     await starting(input => { ({ variables } = input.document); });
-    await button(ac, "■ 중지").click();
-    await expect(ac.getByRole("alert"), "회로 변경 안내").toHaveCount(0);
+    await button(page.getByRole("tabpanel", { name: /^응답/ }), "■ 중지").click();
     expect(variables.late, "AC 스윕에 보낸 새 변수").toBe("3*Kp");
     await expect(button(circuit, "실행")).toBeEnabled();
+    // Beside the drawing the tab would cover the wire that the next order clicks.
+    await page.getByRole("button", { name: /^응답.* 닫기$/ }).click();
   });
 
-  // The carrier decides where the sweep ends, so Kp changes the previewed points or makes them impossible.
-  const acCircuit = async () => {
-    if (!await tab.count()) await reopen();
-    await canvas.locator('[data-part="CAR1"]').dblclick();
-    await submit(page.locator('[data-edit-fields] [data-parameter="frequency_Hz"]'), "Kp*5000000");
+  await check("추가 수락 전 AC 스윕을 고르고 닫기", async () => {
     await show("변수");
-    await pick("Kp");
-    await submit(value("Kp"), "0.02");
-    // The wire menu belongs to the circuit it was opened on.
-    await expect(value("Kp")).toHaveValue("0.02");
-    await expect(value("Kp")).not.toHaveAttribute("data-circuit-draft");
-    await prepareAc();
-    await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "10000");
-    await show("변수");
-    await pick("Kp");
     sent.length = 0;
-  };
-  for (const [kp, label] of [["0.01", "주파수가 바뀌는"], ["0.0001", "미리보기가 거절되는"]]) await check(`${label} 값 수락 전 AC 스윕`, async () => {
-    await acCircuit();
-    await value("Kp").fill(kp);
     const applying = await holdOperation(page, "apply", expect);
-    await value("Kp").press("Enter");
-    await applying(async () => {
-      await show("AC 스윕");
-      await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "10000");
-      await button(ac, "AC 스윕 실행 · 3점").click();
-    });
-    await expect(ac.getByText("회로가 바뀌었습니다. 미리보기를 확인하고 다시 실행하세요.")).toBeVisible();
-    expect(sent, "다른 조건의 실행").toEqual([]);
-    if (kp !== "0.01") return;
-    await expect(ac.getByRole("textbox", { name: "끝 주파수" })).toHaveAttribute("placeholder", "5000");
-    const starting = await holdOperation(page, "acSweepStart", expect);
-    await button(ac, "AC 스윕 실행 · 3점").click();
-    let confirmed;
-    await starting(input => {
-      confirmed = input.document.variables.Kp;
-      // Only the request matters here, so the core refuses it instead of running.
-      input.expectedRevision = "0".repeat(input.expectedRevision.length);
-    });
-    expect(confirmed, "새 미리보기를 보고 다시 누른 실행").toBe(0.01);
-  });
-
-  await check("미리보기가 늦은 AC 스윕", async () => {
-    await acCircuit();
-    await button(circuit, "저장").click();
-    await expect(unsaved).toHaveCount(0);
     await newName.fill("later");
     await newValue.fill("4*Kp");
-    const applying = await holdOperation(page, "apply", expect);
     await newValue.press("Enter");
-    const late = [];
-    const hold = route => route.request().postDataJSON()?.operation?.endsWith(".acSweepPreview")
-      && route.request().postDataJSON().input.document.variables.later ? void late.push(route) : route.fallback();
     await applying(async () => {
-      await show("AC 스윕");
-      await expect(button(ac, "AC 스윕 실행 · 3점")).toBeEnabled();
-      await page.route("**/api/plugins*", hold);
-      await button(ac, "AC 스윕 실행 · 3점").click();
+      await actions["AC 스윕"]();
+      await button(page, "buck-s-variables.litzsim 닫기").click();
+      await button(dialog, "저장 안 함").click();
+      await expect(tab).toHaveCount(0);
     });
-    await expect.poll(() => late.length, "새 미리보기 요청").toBeGreaterThan(1);
-    expect(sent.filter(operation => operation !== "save"), "미리보기 전 실행").toEqual([]);
-    await button(page, "buck-s-variables.litzsim 닫기").click();
-    await button(dialog, "저장 안 함").click();
-    await expect(tab).toHaveCount(0);
-    await page.unroute("**/api/plugins*", hold);
-    await Promise.all(late.map(route => route.continue().catch(() => {})));
     await reopen();
     expect(sent.filter(operation => operation !== "save"), "닫은 뒤 실행").toEqual([]);
   });

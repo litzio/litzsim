@@ -9,12 +9,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { bodeRange, crossingStatus, acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointState, pointWarnings, signalName, directTarget, acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
+import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointWarnings, signalName, directTarget, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
 import { mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { circuitStates } from "./circuit-state.js";
-import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
+import { conditionForm, measureSettings } from "./response.js";
+import { currentPreview, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, readWaveFrame, sweepInterval, waveViewSession } from "./rules.js";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
@@ -406,26 +407,7 @@ test("AC results ignore layout edits but follow simulation edits and legacy revi
   assert.equal(matchesAcCircuit({ baseRevision: "original" }, "original", "R10"), true);
 });
 
-test("AC partial failure has the same counts live and after restoring rows", () => {
-  const state = "failed";
-  const rows = ["completed", "failed", "completed"].map(status => ({ status }));
-  assert.equal(acState({ state, counts: { completed: 2, failed: 1 } }), "완료 2 · 실패 1");
-  assert.equal(acState({ state, rows }), "완료 2 · 실패 1");
-  assert.equal(acState({ state, rows: [{ status: "notRun" }] }), "실패");
-});
-
-test("AC settings omit automatic overrides and only select an enabled injection", () => {
-  const candidates = { INJ: "disabled", "X1/INJ": null };
-  const block = acBlock(candidates, "INJ");
-  assert.equal(block, "X1/INJ");
-  assert.equal(acBlock({ ...candidates, other: null }, ""), "");
-  const form = { ...initialAcForm, peak: "0.01", minSettle_s: "5" };
-  const target = { pin: block + ".out" };
-  assert.deepEqual(acSettings(form, target), { target, points: 21 });
-  assert.deepEqual(acSettings({ ...form, manualPeak: true, manualSettle: true, jobs: "2" }, target),
-    { target, points: 21, peak: 0.01, minSettle_s: 0.005, jobs: 2 });
-  assert.equal(acSettings({ ...form, manualPeak: true, peak: "" }, target), null);
-  assert.equal(acSettings({ ...form, points: "" }, target), null);
+test("AC targets are named by their place and refusals in plain words", () => {
   const sheet = { trail: [{ id: "X1" }], document: { parts: { PI: { type: "pi" } } } };
   assert.deepEqual(drawingTarget(sheet, { part: "PI" }), { blockId: "X1/PI" });
   assert.deepEqual(drawingTarget(sheet, { pin: "PI.out" }), { pin: "X1/PI.out" });
@@ -433,14 +415,11 @@ test("AC settings omit automatic overrides and only select an enabled injection"
   assert.equal(pointWarnings({ warnings: ["weakReference", "weakCommand", "unsettled", "sparseSamples"] }),
     "기준 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
   assert.match(pointWarnings({ warnings: ["continuousCommand"] }), /PWM/);
-  assert.equal(pointState({ status: "failed", error: { code: "noReference" } }), "실패 · 기준의 기본파가 없음");
   assert.equal(acMessage({ reason: "ambiguousLoop", message: "Expected a unique error sum and feedback branch" }),
     "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
   const multi = { reason: "feedbackPwm", message: "여러 변조기로 이어집니다. 신호선을 선택하세요." };
   assert.equal(acMessage(multi), multi.message);
   assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
-  assert.equal(pointState({ status: "failed", error: { message: "Unknown diagnostic" } }),
-    "실패 · AC 스윕 위치와 설정을 확인하세요.");
   const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };
   assert.equal(heldValue(held, { value: 3 }), "3");
   assert.equal(heldValue(held, { value: 3, unit: "A" }), "3 A");
@@ -609,9 +588,11 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   });
   const call = coreCall((op, input) => host.operations[op](input));
   const settings = { blockId: "INJ", mode: "loop", from_Hz: 1000, to_Hz: 1000, peak: 0.01, minSettle_s: 0 };
-  const { revision, count } = await call("acSweepPreview", { document, settings });
-  assert.equal(count, 1);
-  const start = () => call("acSweepStart", { file, document, settings, expectedRevision: revision, snapshot: initialAcForm });
+  const { revision } = await call("inspect", { file, only: "revision" });
+  const preview = (settings, more) => call("acSweepPreview", { file, expectedRevision: revision, settings, ...more });
+  assert.equal((await preview(settings)).count, 1);
+  const form = { points: "1" };
+  const start = () => call("acSweepStart", { file, document, settings, expectedRevision: revision, snapshot: form });
   const read = () => call("readAcSweep", { file });
   const finish = () => waitFor(async () => (await read()).sweep, sweep => sweep.done);
   // The owner can exit after publication but before either screen collects the table.
@@ -644,7 +625,6 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(lost.sweep.done, true);
   assert.equal(lost.sweep.sweepId, next.sweepId);
   assert.equal(lost.sweep.state, "incomplete");
-  assert.equal(acState(lost.sweep), "실행 연결 끊김 · 미완료");
   assert.match(lost.sweep.interrupted, /종료되었습니다.*AC 스윕이 중단/);
   assert.deepEqual(lost.sweep.rows, partial.rows);
   assert.deepEqual(plot.sweep, lost.sweep);
@@ -653,7 +633,8 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   try {
     const cold = await coreCall((op, input) => fresh.operations[op](input))("readAcSweep", { file });
     assert.equal(cold.sweep.sweepId, next.sweepId);
-    assert.equal(acState(cold.sweep), "미완료");
+    assert.equal(cold.sweep.state, "incomplete");
+    assert.equal(cold.sweep.interrupted, undefined);
   } finally {
     await fresh.dispose();
   }
@@ -666,7 +647,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const [a, b] = await Promise.all([reopen(), reopen()]);
   assert.deepEqual(a.sweep, result);
   assert.deepEqual(b.sweep, result);
-  assert.deepEqual(a.snapshot, initialAcForm);
+  assert.deepEqual(a.snapshot, form);
   await host.dispose();
   host = await activate();
   const restored = await read();
@@ -678,13 +659,13 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const kp = tuningFields(candidate).find(f => f.name === "Kp");
   const draft = { values: { [kp.identity]: "1/20" } };
   const { version } = await call("writeTuningDraft", { ...base, version: 0, draft });
-  const preview = await call("tuningPreview", { ...base, version, draft, input: tuningInput(candidate, draft) });
-  assert.equal(preview.draftTargets.find(t => t.path === kp.path).value, 0.05);
+  const tuned = await call("tuningPreview", { ...base, version, draft, input: tuningInput(candidate, draft) });
+  assert.equal(tuned.draftTargets.find(t => t.path === kp.path).value, 0.05);
   assert.deepEqual((await call("readTuningDraft", { file, expectedRevision: revision })).draft, draft);
   assert.equal((await call("readTuningDraft", { file: other, expectedRevision: revision })).draft, null);
-  assert.equal((await call("readTuningDraft", { file, expectedRevision: preview.draftRevision })).draft, null);
-  const plan = { file, sweepId, revision, token: preview.token };
-  assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
+  assert.equal((await call("readTuningDraft", { file, expectedRevision: tuned.draftRevision })).draft, null);
+  const plan = { file, sweepId, revision, token: tuned.token };
+  assert.deepEqual((await call("tuningPlan", plan)).ops, tuned.ops);
   await assert.rejects(call("tuningPlan", { ...plan, file: other }));
   await call("shareTuningSource", { file, document, revision });
   const ki = tuningFields(candidate).find(f => f.name === "Ki");
@@ -693,15 +674,19 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.deepEqual((await call("readTuningDraft", base)).draft, draft);
   const input = tuningInput(candidate, draft);
   const step = await call("tuningPreview", { ...base, version, draft, input, sum: "ERR" });
-  assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
-  assert.deepEqual((await call("tuningPlan", { ...plan, token: step.token })).ops, preview.ops);
+  assert.deepEqual((await call("tuningPlan", plan)).ops, tuned.ops);
+  assert.deepEqual((await call("tuningPlan", { ...plan, token: step.token })).ops, tuned.ops);
   await call("writeTuningDraft", { ...base, version, draft: { values: {} } });
   await assert.rejects(call("tuningPlan", { ...plan, token: step.token }));
   await assert.rejects(call("tuningPreview", { ...base, version, draft, input, sum: "ERR" }));
   await assert.rejects(call("tuningPlan", plan));
-  const repeat = repeatSettings(result.settings);
-  for (const [key, value] of Object.entries(settings)) assert.equal(repeat[key], value);
-  assert.equal((await call("acSweepPreview", { document, settings: repeat })).count, 1);
+  // The conditions as the response tab repeats them.
+  const again = result => measureSettings(result, conditionForm({ result, snapshot: null }));
+  const repeat = again(result);
+  // The settle time is the core's own choice in the redesign and no longer a condition.
+  const { minSettle_s, ...conditions } = settings;
+  for (const [key, value] of Object.entries(conditions)) assert.equal(repeat[key], value);
+  assert.equal((await preview(repeat, { editor: true })).count, 1);
   const target = { blockId: "PI" };
   const { selection } = await call("acTarget", { document, target });
   assert.equal(selection.site.reused, "INJ");
@@ -710,9 +695,9 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   await call("acSweepStart", { file, document, expectedRevision: revision,
     settings: { target, from_Hz: 1000, to_Hz: 1000, points: 1, peak: 0.01, minSettle_s: 0 } });
   const measured = await finish();
-  const rerun = repeatSettings(measured.settings, measured.target);
+  const rerun = again(measured);
   assert.equal(rerun.points, 1);
-  assert.equal((await call("acSweepPreview", { document, settings: rerun })).selection.site.reused, "INJ");
+  assert.equal((await preview(rerun)).selection.site.reused, "INJ");
   assert.equal(signalName(selection, "REF_out"), "REF 출력");
   const plant = selection.responses.find(r => r.kind === "plant");
   const weak = { ...measured, selection: { ...selection, selected: plant }, rows: [{ warnings: ["weakReference"] }] };
@@ -1387,20 +1372,4 @@ test("Host reports the stderr tail on a failed restart ping and closes permanent
   await assert.rejects(finalReply(host, "ping"), /stopping|unavailable/);
   assert.equal(children.length, 3);
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
-});
-
-test("Bode axes ignore held points without losing measured or predicted values", () => {
-  // Fixed 0.40, 12 cycles. Keep only the extrema and two gaps.
-  const rows = [
-    { gain_dB: 9.559607034073265 }, {}, {},
-    { gain_dB: -10.610995332592186, unwrappedPhase_deg: -155.45508311736657 },
-    { unwrappedPhase_deg: -38.1650724504739 },
-  ];
-  assert.deepEqual(bodeRange(rows, "gain_dB").map(Math.round), [-12, 11]);
-  assert.deepEqual(bodeRange(rows, "unwrappedPhase_deg").map(Math.round), [-161, -32]);
-  assert.deepEqual(bodeRange(rows, "unwrappedPhase_deg", -180).map(Math.round), [-187, -31]);
-  assert.deepEqual(bodeRange([{}, {}], "gain_dB"), [-1, 1]);
-  assert.equal(crossingStatus("none", true), "확정 불가");
-  assert.equal(crossingStatus("none"), "교차 없음");
-  assert.equal(crossingStatus("none", false), "교차 없음");
 });

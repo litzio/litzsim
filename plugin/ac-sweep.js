@@ -1,18 +1,5 @@
-import { autoRange } from "./plot.js";
 import { matchesCircuit, startupWarningText } from "./rules.js";
 import { stepMessage } from "./step-response.js";
-
-export function bodeRange(rows, key, reference) {
-  const range = rows.map(r => [r[key] ?? null, r[key] ?? null]);
-  if (reference != null) range.push([reference, reference]);
-  return autoRange(range);
-}
-
-const missing = { none: "교차 없음", measuring: "측정 중", notApplicable: "해당 없음" };
-
-export function crossingStatus(status, incomplete) {
-  return incomplete ? "확정 불가" : missing[status] ?? "교차 없음";
-}
 
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
@@ -21,31 +8,6 @@ export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확�
   if (/^[가-힣]/.test(error.message)) return error.message;
   const message = stepMessage(error);
   return /[가-힣]/.test(message) ? message : fallback;
-}
-
-/** Whether two core previews describe the same sweep: its points, defaults, location and warnings. */
-export function samePreview(shown, next) {
-  const conditions = ({ document, key, revision, ...reply }) => JSON.stringify(reply);
-  return !shown.error && !next.error && conditions(shown) === conditions(next);
-}
-
-export const initialAcForm = { points: "21" };
-
-export function acSettings(form, target) {
-  const settings = { target };
-  for (const key of ["from_Hz", "to_Hz", "points", "jobs", "warmup_s", "settleCycles", "cycles", "peak", "minSettle_s"]) {
-    if (key === "peak" && !form.manualPeak || key === "minSettle_s" && !form.manualSettle) continue;
-    const text = form[key]?.trim();
-    if (!text && !["peak", "minSettle_s", "points"].includes(key)) continue;
-    if (!text || !Number.isFinite(Number(text))) return null;
-    settings[key] = Number(text) / (key.endsWith("_s") ? 1000 : 1);
-  }
-  return settings;
-}
-
-export function acBlock(candidates, selected) {
-  const enabled = Object.keys(candidates).filter(id => candidates[id] === null);
-  return enabled.includes(selected) ? selected : enabled.length === 1 ? enabled[0] : "";
 }
 
 export const responseNames = { loopGain: "루프 이득", plant: "전력단", compensator: "보상기", custom: "직접 선택", output: "출력 응답" };
@@ -116,37 +78,7 @@ export function pointWarnings(row) {
     .map(w => warnings[w.code ?? w] ?? startupWarningText(w) ?? acMessage(w, "측정 경고")).join(" · ");
 }
 
-const stages = { warmup: "기동", settling: "정착", measurement: "측정" };
-export function pointState(row) {
-  if (row.status === "running") return (row.retryCount ? "재측정 " + row.retryCount + "회 · " : "") +
-    (stages[row.pointStage] ?? "실행 중");
-  if (row.status === "failed") {
-    const reason = { frequencyOutOfRange: "기준 주파수의 절반 이상", noReference: "기준의 기본파가 없음",
-      noResponse: "출력의 기본파가 없음" }[row.error?.code];
-    return "실패 · " + (reason ?? acMessage(row.error));
-  }
-  if (row.status === "completed") return row.retryCount ? "재측정 " + row.retryCount + "회" : "";
-  return row.status === "canceled" ? "중지됨" : "미실행";
-}
-
 export function matchesAcCircuit(result, revision, simulationRevision) {
   return matchesCircuit({ revision: result.baseRevision, simulationRevision: result.simulationRevision },
     revision, simulationRevision);
-}
-
-export const peakRequiredText = "자동 피크를 정할 수 없습니다. 기동 시간을 늘리거나 교란 피크를 직접 지정하세요.";
-
-export function acState(result) {
-  if (result.state === "failed") {
-    // Saved summaries omit live progress counts.
-    const completed = result.counts?.completed ?? result.rows.filter(r => r.status === "completed").length;
-    const failed = result.counts?.failed ?? result.rows.filter(r => r.status === "failed").length;
-    return completed ? `완료 ${completed} · 실패 ${failed}` : "실패";
-  }
-  if (!result.done && result.selection?.heldCommand && !result.operatingPoint && result.state === "running") {
-    return "기동 · 고정 지령 측정 중";
-  }
-  if (result.stage === "warmup") return "기동 · 피크 결정 중";
-  return { running: "실행 중", stopping: "중지하는 중", completed: "완료",
-    canceled: "중지됨", incomplete: result.interrupted ? "실행 연결 끊김 · 미완료" : "미완료" }[result.state];
 }

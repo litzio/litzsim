@@ -111,7 +111,6 @@ test("tuning refuses unsubmitted fields and drafts started while awaiting the pl
 
   for (const request of [
     { type: "applyTuning", file, revision, sweepId },
-    { type: "repeatTuning", file, revision, sweepId },
     { type: "applyTuning", file, revision, sweepId: null },
   ]) {
     const before = plans;

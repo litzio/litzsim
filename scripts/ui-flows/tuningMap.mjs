@@ -2,15 +2,16 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { button, start } from "../ui-actions.mjs";
 
-export const feature = "PI 응답 지도에서 후보 적용과 되돌리기";
-export const expected = "직접 고른 후보를 적용하면 도면의 PI 이득이 바뀌고 한 번에 복원된다";
+export const feature = "응답 탭의 PI 응답 지도에서 후보 적용과 되돌리기";
+export const expected = "우클릭한 PI의 지도가 응답 탭에서 만들어지고, 고른 후보를 적용하면 도면의 PI 이득이 바뀌고 한 번에 복원되며 주변 지도에서 이전 지도로 돌아온다. 잰 루프가 있으면 후보를 보드선도에서 미리 보고, 지도에서 적용하며 다시 잴 수 있다";
 export const files = [
-  "plugin/editor.jsx", "plugin/schematic.jsx", "plugin/tuning-map.jsx", "plugin/tuning-map.js",
-  "plugin/step-screen.jsx", "plugin/properties.jsx",
+  "plugin/editor.jsx", "plugin/ac-editor.jsx", "plugin/schematic.jsx", "plugin/response-screen.jsx", "plugin/response-map.jsx", "plugin/tuning-map.js",
+  "plugin/response-step-chart.jsx", "plugin/response-parts.jsx", "plugin/map-session.mjs", "plugin/properties.jsx",
 ];
 
-export async function run(page, work, log, expect) {
+export async function run(page, work, log, expect, evidence) {
   const drawing = await start(page, work, "폐루프 벅의 AC 스윕 사본 만들기");
+  const shot = name => page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
   await button(page, "전체 보기").click();
   const pi = drawing.locator('[data-part="PI"]');
   await pi.dblclick();
@@ -19,21 +20,67 @@ export async function run(page, work, log, expect) {
   const before = [await kp.inputValue(), await ki.inputValue()];
   await pi.click({ button: "right" });
   await page.getByRole("menuitem", { name: "튜닝", exact: true }).click();
-  const map = page.getByRole("tabpanel", { name: /^계단 응답/ });
-  await button(map, "다시 측정").waitFor();
-  const candidate = map.getByRole("button", { name: /Hz · .*° · .*% · .* ms$/, pressed: false }).first();
+  const map = page.getByRole("tabpanel", { name: /^응답/ });
+  await expect(button(map, "PI 응답 지도")).toHaveAttribute("aria-pressed", "true");
+  const again = button(map, "다시 재기");
+  await again.waitFor({ timeout: 60_000 });
+  const cell = { name: /Hz · .*° · .*% · .* ms$/ };
+  const candidate = map.getByRole("button", { ...cell, pressed: false }).first();
   const goal = (await candidate.getAttribute("aria-label")).split(" · ").slice(0, 2).join(" · ");
   await candidate.click();
   expect(readdirSync(join(work, "runs/buck-ac-sweep/map-sweeps")).some(name => name.endsWith(".json"))).toBe(true);
-  await expect(map.getByText(/적용 대상/)).toContainText(goal);
+  await expect(map.getByText(/^선택 · 목표/)).toContainText(goal);
+  await expect(map.locator('[data-metric="오버슈트"]')).toContainText("→");
+  const gains = [await map.getByRole("textbox", { name: "Kp" }).inputValue(), await map.getByRole("textbox", { name: "Ki" }).inputValue()];
+  await shot("map");
+
+  // A chosen cell stays chosen while another view is open. The neighbours make a new map, and the old one is kept.
+  await button(map, "계단 응답").click();
+  await button(map, "PI 응답 지도").click();
+  await expect(map.getByText(/^선택 · 목표/)).toContainText(goal);
+  await button(map, "주변 더 보기").click();
+  await expect(button(map, "이전 지도")).toBeEnabled({ timeout: 60_000 });
+  await shot("nearby");
+  await button(map, "이전 지도").click();
+  await expect(button(map, "이전 지도")).toHaveCount(0);
+  await expect(map.getByRole("button", { name: new RegExp("^" + goal) })).toBeVisible();
+  await map.getByRole("button", { name: new RegExp("^" + goal) }).click();
+
   await button(map, "회로에 적용").click();
   await map.getByText(/^적용됨|^적용 전 지도/).waitFor();
   await button(map, "회로").click();
   await pi.dblclick();
   await expect(kp, "응답 지도 적용 후 Kp").not.toHaveValue(before[0]);
   await expect(ki, "응답 지도 적용 후 Ki").not.toHaveValue(before[1]);
+  log(`Applied ${gains} as ${await kp.inputValue()}, ${await ki.inputValue()}`);
   await button(page, "되돌리기").click();
   await pi.dblclick();
   await expect(kp).toHaveValue(before[0]);
   await expect(ki).toHaveValue(before[1]);
+
+  // With a measured loop, a cell can be looked at on the Bode plot first. Applying from the map measures again.
+  const bode = button(map, "보드선도");
+  await pi.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
+  await expect(bode).toHaveAttribute("aria-pressed", "true");
+  await expect(again).toBeEnabled({ timeout: 60_000 });
+  await pi.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "튜닝", exact: true }).click();
+  await expect(button(map, "PI 응답 지도")).toHaveAttribute("aria-pressed", "true");
+  await expect(again).toBeEnabled({ timeout: 60_000 });
+  await map.getByRole("button", { ...cell, pressed: false }).first().click();
+  const chosen = await map.getByRole("textbox", { name: "Kp" }).inputValue();
+  await button(map, "보드선도에서 예상 보기").click();
+  await expect(bode).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => Number(await map.getByRole("textbox", { name: "Kp" }).inputValue())).toBeCloseTo(Number(chosen), 5);
+  await expect(map.locator('[data-metric="위상 여유"]')).toContainText("예상");
+  await shot("predicted");
+  await button(map, "원래대로").click();
+  await button(map, "PI 응답 지도").click();
+  await button(map, "적용하고 다시 재기").click();
+  await expect(bode).toHaveAttribute("aria-pressed", "true");
+  await button(map, "■ 중지").waitFor();
+  await expect(again).toBeEnabled({ timeout: 60_000 });
+  await expect.poll(async () => Number(await map.getByRole("textbox", { name: "Kp" }).inputValue())).toBeCloseTo(Number(chosen), 5);
+  await shot("applied");
 }

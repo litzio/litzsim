@@ -1,13 +1,14 @@
+import { copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkCurves, start } from "../ui-actions.mjs";
+import { button, checkCurves, chooseFile, start } from "../ui-actions.mjs";
 import { fakeAcCore } from "../ui-fixtures/ac-core.mjs";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../ui-fixtures/ac-response.mjs";
 
 export const feature = "AC 스윕을 고르면 바로 재고 응답 탭에서 결과를 본다";
-export const expected = "기동, 고역, 전체 곡선, 교차 확인을 거쳐 여유가 확정되고 주기 부하는 멈춰 고정할 값을 묻는다";
+export const expected = "기동, 고역, 전체 곡선, 교차 확인을 거쳐 여유가 확정되고 주기 부하는 멈춰 고정할 값을 묻는다. 지난 측정은 기록에서 겹쳐 보고, 재는 동안 다른 회로를 열어도 측정이 이어진다";
 export const files = [
   "plugin/response.js", "plugin/response-screen.jsx", "plugin/response-session.jsx", "plugin/response-bode.jsx",
-  "plugin/response-chart.jsx", "plugin/response-compensator.jsx", "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/ac-markers.jsx",
+  "plugin/response-chart.jsx", "plugin/response-compensator.jsx", "plugin/response-records.jsx", "plugin/response-parts.jsx", "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/ac-markers.jsx",
   "plugin/editor.jsx", "plugin/screen.jsx",
 ];
 
@@ -64,6 +65,8 @@ export async function run(page, work, log, expect, evidence) {
   await expect(trust.getByText("기동 5 ms째")).toBeVisible();
   await expect(response.getByText(/^기동 · VC 전압$/)).toBeVisible();
   await expect(button(response, "■ 중지")).toBeEnabled();
+  await expect(response.getByRole("textbox", { name: "Kp" }), "재기 전 회로의 값").toHaveValue("0.08");
+  await expect(response.getByRole("textbox", { name: "Kp" })).toBeDisabled();
   await expect(circuit.getByText("AC 스윕 · 기동 5 ms째")).toBeVisible();
   await button(circuit, "부품").click();
   await button(circuit, "전체 보기").click();
@@ -171,6 +174,14 @@ export async function run(page, work, log, expect, evidence) {
   await response.getByRole("button", { name: /^100 Hz–25 kHz · 자동/ }).click();
   const form = page.getByRole("dialog", { name: "측정 조건" });
   await shot("9-conditions");
+  // Above the recommended band the core still measures, and says so while the range is typed.
+  core.band = [40000, 60000];
+  await form.getByRole("textbox", { name: "끝 주파수" }).fill("60000");
+  await expect(form.getByRole("status")).toHaveText("△ 권장 대역보다 높은 점 2개 · 40 kHz부터");
+  await shot("9-band");
+  core.band = [];
+  await form.getByRole("textbox", { name: "끝 주파수" }).fill("");
+  await expect(form.getByRole("status")).toHaveCount(0);
   await form.getByRole("textbox", { name: "측정점 수" }).fill("0");
   await expect(button(form, "이 조건으로 재기")).toBeDisabled();
   await form.getByRole("textbox", { name: "측정점 수" }).fill("11");
@@ -218,13 +229,14 @@ export async function run(page, work, log, expect, evidence) {
   await page.keyboard.press("Escape");
 
   // New values go into the circuit and are measured at once, over the curve of the old ones.
-  core.preview = ({ version, draft }) => ({ version, token: "preview", draftRevision: "next", rows: other.rows,
+  core.preview = ({ version, draft }) => ({ version, advisoryMessage: "표본 리플을 보정하지 않은 예상입니다.", token: "preview", draftRevision: "next", rows: other.rows,
     ops: Object.keys(draft.values).length ? core.plan : [], draftTargets: [target("kp", 0.02), target("ki", 80)],
     summary: { phaseMarginStatus: "estimated", phaseMargin_deg: 41.2, gainCrossover_Hz: 2510, gainMarginStatus: "none" } });
   core.plan = [{ op: "setParameter", id: "PI_V", key: "kp", value: 0.02 }];
   await response.getByRole("textbox", { name: "Kp" }).fill("0.02");
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 예상9.0° → 41.2°");
   await expect(chart.locator('[data-curve="predicted"]')).toHaveCount(2);
+  await expect(response.getByRole("note")).toHaveText("△ 표본 리플을 보정하지 않은 예상입니다.");
   await shot("10-predicted-1440-light");
   await button(response, "적용하고 다시 재기").click();
   await expect.poll(() => core.starts.length).toBe(6);
@@ -234,20 +246,79 @@ export async function run(page, work, log, expect, evidence) {
   core.show(other);
   await expect(chart.getByText(/┄ 이전 · Kp 0\.08 · Ki 80/)).toBeVisible();
 
+  // Every finished sweep is a record. One can lie behind the newest, or take its place.
+  await button(response, "측정 기록 6").click();
+  const records = page.getByRole("dialog", { name: "측정 기록" });
+  const record = i => records.getByRole("row").nth(i + 1);
+  await expect(records.getByRole("row")).toHaveCount(7);
+  await expect(record(0)).toContainText("Kp 0.08 → 0.02");
+  await expect(record(3)).toContainText("부하만");
+  await expect(record(5)).toContainText(/처음.*멈춤/);
+  await expect(record(5).getByRole("checkbox")).toBeDisabled();
+  await record(4).getByRole("checkbox").click();
+  await expect(chart.getByText(/┄ 이전 · Kp 0\.08 · Ki 80 · 부하 5 Ω/)).toBeVisible();
+  await expect.poll(() => records.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await shot("10-records-1440-light");
+  await record(4).getByRole("button").click();
+  await expect(trust).toContainText("이전 결과");
+  await expect(trust).toContainText("부하 5 Ω 고정");
+  await record(0).getByRole("button").click();
+  await expect(trust).not.toContainText("이전 결과");
+  await page.keyboard.press("Escape");
+  await expect(records).toBeHidden();
+
+  // Measuring again settles for the response on screen. A loop that never crosses says so.
+  await button(response, "전력단").click();
+  await button(response, "다시 재기").click();
+  await expect.poll(() => core.starts.length).toBe(7);
+  expect(core.starts[6].settings.target).toEqual({ blockId: "PI_V", output: "VC_V", reference: "PI_V_out" });
+  const low = structuredClone(steps.at(-1));
+  for (const row of [...low.rows, ...low.extra]) row.gain_dB -= 60;
+  Object.assign(low, { crossings: [], extra: [], summary: { phaseMarginStatus: "none", gainMarginStatus: "none" } });
+  core.show(low);
+  await button(response, "루프 이득").click();
+  for (const name of ["0 dB 교차", "위상 여유", "이득 여유"]) await expect(metric(name)).toHaveText(/교차 없음$/);
+  await expect(chart.locator("[data-margin]")).toHaveCount(0);
+  await expect(trust).toContainText("완료 · 측정점 21개");
+  await shot("10-no-crossing-1440-light");
+
   // Without a loop there is no margin to show, and the basis of a held command is named.
   await button(loop, "재기").click();
-  await expect.poll(() => core.starts.length).toBe(7);
+  await expect.poll(() => core.starts.length).toBe(8);
   core.show(boostSweep());
   await expect(trust).toContainText("유지한 값 기준 · PWM.duty");
   await expect(response.locator("[data-metric]")).toHaveCount(0);
   await checkCurves(chart, expect, "전송비 곡선");
   await views("11-transfer");
 
+  // Another circuit can be opened while one is measured. It has no sweep of its own, and the measured one goes on.
+  await button(loop, "재기").click();
+  await expect.poll(() => core.starts.length).toBe(9);
+  core.show(steps[2]);
+  await expect(trust.getByText("교차 확인")).toBeVisible();
+  const secondFile = join(work, "second.litzsim");
+  copyFileSync(new URL("../../examples/buck-ac-sweep.litzsim", import.meta.url), secondFile);
+  await button(circuit, "열기…").click();
+  await chooseFile(page, secondFile);
+  const second = page.getByRole("tabpanel", { name: /^second\.litzsim/ });
+  await expect(button(second, "실행")).toBeEnabled();
+  await expect(second.getByText(/^AC 스윕 · /)).toHaveCount(0);
+  await expect(trust.getByText("교차 확인")).toBeVisible();
+  await expect(button(response, "■ 중지")).toBeEnabled();
+  await shot("12-other-circuit-1440-light");
+  core.show(steps.at(-1));
+  await expect(trust).toContainText("완료 · 측정점 21개");
+  await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
+  await button(response, "회로").click();
+  await expect(loop.getByRole("button", { name: /^최근 10\.3 kHz · 9\.0°/ })).toBeVisible();
+  await expect(button(circuit, "실행")).toBeEnabled();
+
   // The same states in a window with room for one group.
   width = 640;
   await page.setViewportSize({ width, height: 900 });
+  await page.getByRole("tab", { name: /^응답/ }).click();
   await button(response, "다시 재기").click();
-  await expect.poll(() => core.starts.length).toBe(8);
+  await expect.poll(() => core.starts.length).toBe(10);
   for (const [name, sweep, text] of [["1-startup", { ...steps[0], operating: null }, "기동 8 ms째"], ["3-high", steps[1], "고역 11점"],
     ["4-curve", steps[2], "교차 확인"], ["5-crossings", steps[4], "교차 확인 1 / 4곳"], ["6-done", steps.at(-1), "완료"]]) {
     core.show(sweep);
@@ -255,7 +326,7 @@ export async function run(page, work, log, expect, evidence) {
     await views(name);
   }
   await button(response, "다시 재기").click();
-  await expect.poll(() => core.starts.length).toBe(9);
+  await expect.poll(() => core.starts.length).toBe(11);
   core.show({ ...steps[0], event: { ...steps[0].event, simulated_s: 0.02, trace: periodicTrace(steps[0].event) } });
   await expect(trust.getByText(/^기동 20 ms/)).toBeVisible();
   core.show(stopped);
