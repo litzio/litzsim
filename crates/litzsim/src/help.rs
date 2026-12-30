@@ -286,6 +286,16 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
         "Delete a finished run and its results.",
     ),
     (
+        "clear",
+        "FILE|DIR [--include-last] [--expect REV]",
+        "Remove the finished runs of a circuit, or of every circuit in a folder. Without --expect nothing is removed: read circuits (runs, sizeBytes, remove, removeBytes), removeRuns, removeBytes and revision.
+Show the user the circuits, run count and size, and ask before removing them. Removal cannot be undone. Then pass the same options with --expect REV. REV stands for exactly the listed runs. If they changed, runsChanged is returned and nothing is removed.
+Pinned, named and running runs always stay. The last run started (lastRuns) stays too, along with the last run that has a waveform if it has none. --include-last removes these as well.
+A circuit whose file is gone (fileState missing) keeps no last run. FILE may name such a circuit. fileState unknown means the file could not be checked, so its last run stays.
+Circuit files and AC sweep tables are never removed. left lists runs that stayed with a reason: inUse (open in another program), kept, running, last, changed or missing. Any left run or error exits nonzero.
+problems lists folders and runs that cannot be cleared, such as a linked runs/<circuit> folder.",
+    ),
+    (
         "wave",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
         "Read a waveform view from a waveform file or a background run with recorded rows.\nThe response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.",

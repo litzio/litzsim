@@ -21,6 +21,7 @@ pub mod batch;
 mod compute;
 mod deletion_identity;
 mod history;
+pub mod storage;
 pub mod sweeps;
 
 type Response = Result<Value, Value>;
@@ -426,6 +427,24 @@ impl Runs {
             self.wave = None;
         }
         delete(&path)
+    }
+
+    /// Removes confirmed runs of a circuit (see [`storage::clear`]).
+    pub fn clear(
+        &mut self,
+        file: &Path,
+        confirmed: &[storage::Confirmed],
+        keep_last: bool,
+    ) -> Response {
+        let result = storage::clear(file, confirmed, keep_last);
+        if self
+            .wave
+            .as_ref()
+            .is_some_and(|cached| !cached.path.exists())
+        {
+            self.wave = None;
+        }
+        result
     }
 
     pub fn wave(
@@ -1080,7 +1099,7 @@ fn prune_except(
             // A locked folder still occupies its eviction slot. Defer its
             // bytes too, so a failed rename never displaces a newer run.
             total = total.zip(size).map(|(bytes, size)| bytes - size);
-            remove_run(root, &id).ok()?;
+            remove_run(root, &id, None).ok()?;
             Some(id)
         })
         .collect()
@@ -1111,13 +1130,17 @@ fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Orde
 
 /// Moves the run out of the listing, then deletes it. On Windows the rename
 /// fails while any file in the folder is open, so nothing is deleted then.
-fn remove_run(root: &Path, id: &str) -> io::Result<()> {
+/// With `confirmed` only the folder of that identity goes.
+fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> {
     let source = root.join(id);
     let identity = {
         let directory = deletion_identity::open(&source)?;
         check_deletion_status(&source, id, false)?;
         deletion_identity::identity(&directory)?
     };
+    if confirmed.is_some_and(|confirmed| confirmed != identity) {
+        return Err(io::Error::other("run directory was replaced"));
+    }
     let trash = root.join(format!("{id}{DELETING}"));
     // Reserve an empty destination exclusively, even on systems where rename
     // can replace an existing directory. Never adopt a previous destination.
@@ -1340,19 +1363,21 @@ pub fn delete(path: &Path) -> Response {
     if matches!(read_status(path)?.state, State::Running | State::Stopping) {
         return Err(error("runInProgress", "Stop the run before deleting it"));
     }
-    remove_run(&root, &id).map_err(|err| {
-        if err.kind() == io::ErrorKind::AlreadyExists {
-            return error(
-                "runInUse",
-                format!("Run {id} was not deleted. Check the existing {id}{DELETING} first."),
-            );
-        }
-        error(
-            "runInUse",
-            format!("Run {id} was not deleted. Close programs using its files and retry: {err}"),
-        )
-    })?;
+    remove_run(&root, &id, None).map_err(|err| deletion_error(&id, err))?;
     Ok(ok(json!({ "runId": status.run_id })))
+}
+
+fn deletion_error(id: &str, err: io::Error) -> Value {
+    if err.kind() == io::ErrorKind::AlreadyExists {
+        return error(
+            "runInUse",
+            format!("Run {id} was not deleted. Check the existing {id}{DELETING} first."),
+        );
+    }
+    error(
+        "runInUse",
+        format!("Run {id} was not deleted. Close programs using its files and retry: {err}"),
+    )
 }
 
 fn check_reservation(root: &Path, circuit: &str) -> Result<(), Value> {
@@ -2703,7 +2728,7 @@ mod tests {
             fs::write(swap.join(STATUS), copy).unwrap();
             fs::write(swap.join("notes.csv"), "keep").unwrap();
         })));
-        remove_run(&root, id).unwrap();
+        remove_run(&root, id, None).unwrap();
         assert!(ON_DELETE_CHECK.take().is_none());
         assert_eq!(fs::read(run.join("notes.csv")).unwrap(), b"keep");
         fs::remove_file(run.join(STATUS)).unwrap();
