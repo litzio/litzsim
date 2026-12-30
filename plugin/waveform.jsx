@@ -3,17 +3,18 @@ import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, defaultRun, formatValue, keepSignals, niceStep, panRange,
+  LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, formatValue, keepSignals, niceStep, panRange,
   plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
-  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, watchPlotTheme, zoomAxis, zoomRange,
+  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, unseenResult, watchPlotTheme, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
-  matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
+  matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, runSignal, sameFile, sameResult, screenRunId, watchCircuitRevision, waveformTimeRange,
   MAX_GRAPHS, circuitResult, newWaveGraph, removeWaveGraph, waveformRunSelection, waveTargets, waveTimeView, waveViewSession,
   waveViewSourceKey,
 } from "./rules.js";
-import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
+import { watchLatestRun } from "./recent-runs.js";
+import { activeRun, elapsedLabel, observeRun, outsideRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { runSummary } from "./run-changes.js";
 import { ClearDialog, clearRuns, clearedText } from "./run-clear.jsx";
@@ -999,7 +1000,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const progress = chosenStatus && chosenStatus === unreachable ? null
     : circuitFile ? chosenStatus ?? (!selected ? attempt : null) : latestProgress;
   const diskAttempt = selected !== unreachable && activeRun(selected) && selected.runId !== attempt?.runId ? selected : null;
-  const watchedRun = activeRun(attempt) ? attempt : diskAttempt;
+  // While an older run is kept in view, `watchLatestRun` is enough to see the other one end.
+  const watchedRun = activeRun(attempt) && !(attempt.outside && choice?.picked) ? attempt : diskAttempt;
   const watchedFile = watchedRun?.file ?? file;
   const display = useRunDisplay(progress);
   const streaming = activeRun(run);
@@ -1020,6 +1022,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const circuitRevision = revision?.file === revisionFile ? revision?.value ?? null : null;
   const simulationRevision = revision?.file === revisionFile ? revision?.simulationRevision : null;
   const pendingReveal = useRef(null);
+  const unseen = circuitFile && sameFile(choice?.file, circuitFile) ? unseenResult(runs, choice) : null;
 
   function setError(message) {
     const seq = ++errorSeq.current;
@@ -1064,7 +1067,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       }
       if (signal.type === "runsRemoved") live.runsRemoved?.();
       if (signal.type === "result") {
-        session.receive(signal);
+        // The older run kept in view is not read again for a run started elsewhere.
+        if (!(signal.outside && live.choice?.picked)) session.receive(signal);
       } else if (signal.type === "progress") {
         const at = Date.now();
         setProgress(current => receiveRunProgress(current, signal, at));
@@ -1185,7 +1189,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       return;
     }
     setChoice(previous => chooseWaveformRun(live.runs, {
-      current: { ...previous, file: circuitFile, ...run }, preferred: live.preferredRun, circuitFile, attemptId: live.attemptId,
+      current: { ...previous, file: circuitFile, picked: undefined, ...run }, preferred: live.preferredRun, circuitFile, attemptId: live.attemptId,
     }));
   }
 
@@ -1229,10 +1233,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         const status = await adapter.call("status", { file: watchedFile, runId: watchedRun.runId }, () => current);
         if (!current) return;
         const at = Date.now();
-        const observed = observeRun(watchedRun.timing ? watchedRun : null, status, at);
+        // An unannounced run in the list has no screen left that would tell of it.
+        const observed = observeRun(watchedRun.timing ? watchedRun : null, watchedRun === diskAttempt ? { ...status, outside: true } : status, at);
         setProgress(latest => latest === latestProgress ? { ...observed, file: watchedFile, at, polled: true } : latest);
         if (status.state === "completed") {
-          receiveResult.current?.({ type: "result", file: watchedFile, runId: watchedRun.runId, at, timing: observed.timing });
+          receiveResult.current?.({ type: "result", file: watchedFile, runId: watchedRun.runId, at, timing: observed.timing, outside: observed.outside });
         }
       } catch (error) {
         if (!current) return;
@@ -1244,13 +1249,31 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => { current = false; clearTimeout(timer); };
   }, [watchedRun, watchedFile, diskAttempt, latestProgress, adapter]);
 
+  /** The last run of the circuit, over and over. One the list does not show in this state was started elsewhere, or ended there. */
+  function noticeRun(run) {
+    if (!run || run.own || !live.runs || !sameFile(live.source?.file, circuitFile)) return;
+    const listed = live.runs.find(item => item.runId === run.runId);
+    if (listed && (listed.state === run.state || !activeRun(listed))) return;
+    const at = Date.now();
+    const signal = { ...runSignal(circuitFile, outsideRun(run, at)), type: "progress", state: run.state };
+    setProgress(current => {
+      const next = current?.runId === run.runId && !current.outside ? current : receiveRunProgress(current, signal, at);
+      return next === current ? current : { ...next, polled: true };
+    });
+  }
+
   // A closed or unreachable editor cannot keep a working revision alive.
   useEffect(() => {
     if (!revisionFile) return undefined;
-    return watchCircuitRevision(adapter, revisionFile, (value, simulationRevision, editor = false) => {
+    const stopWatching = circuitFile && watchLatestRun(rootRef.current, adapter, circuitFile, noticeRun);
+    const stopRevision = watchCircuitRevision(adapter, revisionFile, (value, simulationRevision, editor = false) => {
       setRevision(known => known?.file === revisionFile && known.value === value && known.simulationRevision === simulationRevision
         && known.editor === editor ? known : { file: revisionFile, value, simulationRevision, editor });
     });
+    return () => {
+      stopRevision();
+      stopWatching?.();
+    };
   }, [adapter, revisionFile]);
 
   useEffect(() => {
@@ -1278,7 +1301,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // of a waveform file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
-  const attemptId = circuitFile ? (attempt ?? result)?.runId : null;
+  const attemptId = circuitFile ? screenRunId(attempt, result) : null;
   Object.assign(live, { attemptId, preferredRun: result?.runId ?? FILE_RUN });
   // Refresh on admission, state changes and the first record (to obtain channels).
   const attemptKey = circuitFile && attempt?.runId
@@ -1367,7 +1390,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     }
   }
 
-  /** Lists the runs again after some were removed. If the shown one is gone, the default one takes its place. */
+  /** Lists the runs again after some were removed. If the shown one is gone, the newest one takes its place. */
   async function showRemaining(shown, removed) {
     // The run after a deleted one no longer has a run to compare with.
     const listed = await adapter.call("runs", { file: shown.file }).catch(() => null);
@@ -1375,7 +1398,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const remaining = (listed?.runs ?? live.runs).filter(item => !removed.includes(item.runId));
     setLoaded(state => ({ ...state, source: shown, runs: remaining }));
     if (!remaining.some(item => item.runId === live.selected?.runId)) {
-      setChoice({ file: circuitFile, runId: defaultRun(remaining, shown.runId, circuitFile), attemptId });
+      setChoice(previous => chooseWaveformRun(remaining, {
+        current: { ...previous, previousId: null }, preferred: shown.runId, circuitFile, attemptId,
+      }));
     }
     return true;
   }
@@ -1823,7 +1848,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const bar = toolbarRef.current;
     const more = bar?.querySelector("[data-wave-more]");
     const status = bar?.querySelector("[data-result-status]");
-    const picker = bar?.firstElementChild;
+    const picker = status?.previousElementSibling;
+    const unseenButton = bar?.querySelector("[data-new-result]");
     const circuit = status?.nextElementSibling;
     const resizeHeader = () => {
       if (root.clientWidth) setHeaderWidth(root.clientWidth);
@@ -1832,7 +1858,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       // the currently folded set, so a resize cannot alternate between layouts.
       const gap = parseFloat(getComputedStyle(bar).columnGap);
       const minimum = parseFloat(getComputedStyle(picker).minWidth) || picker.offsetWidth;
-      const available = root.clientWidth - HEADER_TITLE_ROOM - minimum - status.offsetWidth - circuit.offsetWidth - 3 * gap - more.offsetWidth;
+      const available = root.clientWidth - HEADER_TITLE_ROOM - minimum - status.offsetWidth - circuit.offsetWidth - 3 * gap - more.offsetWidth
+        - (unseenButton ? unseenButton.offsetWidth + gap : 0);
       setCapacity(Math.max(0, Math.min(3, Math.floor(available / (more.offsetWidth + gap)))));
     };
     const observer = new ResizeObserver(resizeHeader);
@@ -1840,7 +1867,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     if (more) for (const item of [bar, picker, status, circuit, more]) observer.observe(item);
     resizeHeader();
     return () => observer.disconnect();
-  }, [runKey]);
+  }, [runKey, Boolean(unseen)]);
 
   function addGraph(signals = []) {
     const id = nextId.current++;
@@ -1903,6 +1930,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   const choices = waveformChoices(runs, circuitFile);
+  function chooseRun(value) {
+    requestedRun.current = null;
+    setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
+  }
   function describeRun(item) {
     const date = new Date(item.startedAt);
     const status = waveformRunSelection(item, file, attempt).status;
@@ -2046,6 +2077,14 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const toolbar = <div style={compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
     <div ref={toolbarRef} style={{ ...styles.toolbar, flex: "none", width: compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
+      <span role="status" style={{ display: "contents" }}>
+        {unseen && <ui.Button size="sm" style={{ paddingInline: "var(--space-2)", color: "var(--id-color-text-selected)", backgroundColor: "var(--id-color-surface-selected)" }}
+          title="방금 끝난 실행의 결과로 바꿉니다." data-new-result="" onClick={() => {
+            // The button leaves with this click. Keep the keyboard in the header.
+            toolbarRef.current?.querySelector('[aria-haspopup="dialog"]')?.focus();
+            chooseRun(unseen.runId);
+          }}>새 결과</ui.Button>}
+      </span>
       {hasSelection && (selected.waveFile
         ? <HeaderDetail text={shownName}>{hintId =>
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
@@ -2053,10 +2092,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
           <RunPicker ui={ui} adapter={adapter} text={runText} hintId={hintId} runs={choices} describe={describeRun} runId={runId}
             circuit={{ file: revisionFile, value: circuitRevision, editor: Boolean(revision?.editor) }}
-            onName={nameRun} onClear={askClear} onChoose={value => {
-              requestedRun.current = null;
-              setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
-            }} style={{ width: wideHeader ? "15rem" : "100%" }} />
+            onName={nameRun} onClear={askClear} onChoose={chooseRun} style={{ width: wideHeader ? "15rem" : "100%" }} />
         }</HeaderDetail>)}
       <div style={{ ...styles.toolbar, flex: "none" }} data-result-status="">
         <RunStatus ui={ui} run={progress} display={completion ? { ...display, finish: null } : display} waveform />
@@ -2134,6 +2170,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-recording .litzsim-wave-hint { inset-block: auto 100%; font-weight: normal; }
       .litzsim-recording > :is(:hover, :focus) + .litzsim-wave-hint { visibility: visible; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
+      /* "새 결과" moves the rest to the right. The hint of the run still starts at the left end of the toolbar and the
+         hints of the state end with it, or they would widen a narrow tab. */
+      [data-wave-toolbar]:has([data-new-result]) { position: relative; }
+      :has(> [data-new-result]) + .litzsim-wave-detail { position: static; }
+      [data-wave-toolbar]:has([data-new-result]) [data-result-status] .litzsim-wave-hint { inset-inline: auto 0; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);

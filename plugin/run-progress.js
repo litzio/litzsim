@@ -45,10 +45,16 @@ export function observeRun(previous, status, at, requestedAt = at) {
   }
   if (status.state !== "running" || at - estimatedAt >= 2 * ESTIMATE_MS) remaining = null;
   const attempt = previous?.attempt ?? status.attempt;
-  return { ...status, ...(attempt ? { attempt } : {}), samples, estimatedAt, timing: {
+  const outside = previous?.outside ?? status.outside;
+  return { ...status, ...(attempt ? { attempt } : {}), ...(outside ? { outside } : {}), samples, estimatedAt, timing: {
     at, startedAt, revealAt, elapsedMs, remaining,
     simulatedTime: timed ? status.simulatedTime : null, stopTime: timed ? status.stopTime : null,
   } };
+}
+
+/** A run that no screen started (see `watchLatestRun`), in the form of a screen's own run. */
+export function outsideRun(status, at) {
+  return observeRun(null, { ...status, outside: true }, status.endedAt ?? at, status.startedAt);
 }
 
 export function runDisplay(run, now, stopPending = false) {

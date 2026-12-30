@@ -1,6 +1,6 @@
 import { repeatSettings } from "./compensator.js";
 import { failureText, hasUnsavedWork, isDiskDirty, openCircuitWaveform, postSignal, readSignal, runInProgressText, sameFile, startNotice, WAVEFORM_SCREEN } from "./rules.js";
-import { activeRun, observeRun, RUN_REVEAL_MS } from "./run-progress.js";
+import { activeRun, observeRun, outsideRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 // File-bound tabs keep the Host's exact spelling of the path.
 export function circuitTab(file) {
@@ -152,6 +152,28 @@ export async function runTuningCommand(message, {
     }
   });
   return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
+}
+
+/**
+ * Takes over a run of the shown circuit that this screen did not start: the assistant's, the
+ * CLI's, or its own from before the tab was reopened. The answer is called with the last run
+ * of `file`, over and over (see `watchLatestRun`), so one refused now is taken later. A run
+ * that had ended when the circuit was first looked at is old and stays out.
+ */
+export function followOutsideRuns({ file, isBusy, latestRun, runFile, updateRun, setStart }, now = Date.now) {
+  let known;
+  return run => {
+    if (isBusy()) return;
+    const tracked = latestRun.current;
+    const same = tracked?.runId === run?.runId && sameFile(runFile.current, file);
+    if (!same && activeRun(tracked)) return;
+    const before = known;
+    const newer = before === undefined || (run && run.startedAt > (before?.startedAt ?? -Infinity));
+    if (newer) known = run;
+    if (!run || same || !newer || (!activeRun(run) && (before === undefined || run.own))) return;
+    setStart(null);
+    updateRun(outsideRun(run, now()), file);
+  };
 }
 
 export function runCommands({

@@ -156,6 +156,26 @@ fn case(path: &Path) -> Option<Value> {
     Some(case)
 }
 
+/// Whether a run is one of a set: a condition of a batch of several, a row of a
+/// screen's sweep, or a point of an analysis. The screens show such a run only
+/// when asked. A batch of one condition is a run of its own, like `start`.
+/// Records from before `caseCount` do not tell, so they count as a set.
+pub(super) fn grouped(path: &Path) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Origin {
+        case_count: Option<u64>,
+        injection: Option<serde::de::IgnoredAny>,
+        stimulus: Option<serde::de::IgnoredAny>,
+    }
+    match read_json::<Origin>(&path.join("case.json")) {
+        Ok(origin) => {
+            origin.case_count != Some(1) || origin.injection.is_some() || origin.stimulus.is_some()
+        }
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 impl Snapshots {
     /// Only uncached, finished runs can be read independently. Leave recovery
     /// and locked runs to the caller, in the original directory order.

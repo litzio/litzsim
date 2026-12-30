@@ -1543,6 +1543,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let document = request.document.map(document).transpose()?;
             runs.compare(&required(request.file, "file")?, document)
         }
+        "latestRun" => runs::latest(&required(request.file, "file")?),
         "waveInfo" => runs::wave_info(&required(request.wave_file, "waveFile")?),
         "status" | "stop" | "nameRun" | "pin" | "unpin" | "delete" => {
             let id = required(request.run_id, "runId")?;

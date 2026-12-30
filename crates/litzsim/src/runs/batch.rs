@@ -366,6 +366,11 @@ fn admit_case(
         row.resolved_simulation = Some(intervals);
     }
     row.applied = record["applied"].clone();
+    // A screen follows its own sweep by its rows, so their runs stay a set even
+    // if there is one (see `history::grouped`).
+    if progress.session.is_none() {
+        record["caseCount"] = json!(batch.cases.len());
+    }
     row.stage = Some("admission");
     let group = group.as_ref().map_err(Clone::clone)?;
     let flat = super::validated_run(&candidate)?;

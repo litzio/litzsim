@@ -1,4 +1,4 @@
-import { failureText, fileKey, fileName } from "./rules.js";
+import { failureText, fileKey, fileName, postSignal, readSignal, sameFile } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 
 const circuitKey = entry => fileKey(fileName(entry.file));
@@ -64,23 +64,85 @@ function withRuns(entries, folders) {
   });
 }
 
-export function monitorRecentRuns(root, call, publish, reportError, onVisibility = () => {}) {
+/**
+ * Repeats `refresh` every `interval` ms after it ends, only while the tab of `root` is
+ * shown, and at once when the tab is shown again or its window gets the focus. A reply for
+ * an earlier showing is dropped by the `visible` passed to `refresh`.
+ */
+function pollWhileShown(root, refresh, interval, onVisibility = () => {}) {
   const document = root.ownerDocument;
   const window = document.defaultView;
   let live = true;
   let busy = false;
   let generation = 0;
   let visibleBefore = false;
+  let yields = false;
   let timer;
-  const cached = new Map();
   const isShown = () => live && !document.hidden && !root.closest("[hidden]");
 
-  async function refresh() {
+  // A tab that heard another do the work waits longer than that one, or both would go on
+  // together, and by a varying time, so that two that heard each other part.
+  function schedule() {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(check, yields ? interval * (1.5 + Math.random() / 2) : interval);
+    yields = false;
+  }
+
+  async function check() {
     const started = generation;
     const visible = () => started === generation && isShown();
     if (busy || !visible()) return;
     window.clearTimeout(timer);
     busy = true;
+    try {
+      await refresh(visible);
+    } finally {
+      if (started === generation) busy = false;
+      if (visible()) schedule();
+    }
+  }
+
+  function checkVisibility() {
+    const shown = isShown();
+    if (shown !== visibleBefore) {
+      generation++;
+      busy = false;
+      onVisibility(shown);
+    }
+    if (!shown) window.clearTimeout(timer);
+    else if (!visibleBefore) void check();
+    visibleBefore = shown;
+  }
+  const observer = new window.MutationObserver(checkVisibility);
+  // Host tabpanels apply the standard hidden attribute and retain their contents.
+  for (let node = root; node; node = node.parentElement) {
+    observer.observe(node, { attributes: true, attributeFilter: ["hidden"] });
+  }
+  document.addEventListener("visibilitychange", checkVisibility);
+  window.addEventListener("focus", check);
+  checkVisibility();
+  return {
+    check, isShown,
+    /** Another tab just did the work. */
+    yield() {
+      yields = true;
+      if (!busy) schedule();
+    },
+    stop() {
+      live = false;
+      if (visibleBefore) onVisibility(false);
+      window.clearTimeout(timer);
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", checkVisibility);
+      window.removeEventListener("focus", check);
+    },
+  };
+}
+
+export function monitorRecentRuns(root, call, publish, reportError, onVisibility) {
+  const window = root.ownerDocument.defaultView;
+  const cached = new Map();
+  return pollWhileShown(root, async visible => {
     try {
       const { entries } = await call("listRecentCircuits");
       if (!visible()) return;
@@ -101,37 +163,47 @@ export function monitorRecentRuns(root, call, publish, reportError, onVisibility
       }
     } catch (failure) {
       if (visible()) reportError(failureText(failure));
-    } finally {
-      if (started === generation) busy = false;
-      if (visible()) timer = window.setTimeout(refresh, 1500);
     }
-  }
+  }, 1500, onVisibility).stop;
+}
 
-  function checkVisibility() {
-    const shown = isShown();
-    if (shown !== visibleBefore) {
-      generation++;
-      busy = false;
-      onVisibility(shown);
+export const LATEST_RUN_MS = 2000;
+
+/**
+ * Tells `update` the last run of a circuit file, over and over, so that a screen notices a
+ * run it did not start. The circuit and waveform tabs of one circuit share the reading: the
+ * one that read tells the other over the channel, which then waits, or reads the run itself
+ * if it does not know that state yet. A failed read says nothing about the runs. The next
+ * one asks again.
+ */
+export function watchLatestRun(root, { call, channel }, file, update) {
+  let last;
+  const state = run => `${run?.runId} ${run?.state}`;
+  const poll = pollWhileShown(root, async visible => {
+    let reply;
+    try {
+      reply = await call("latestRun", { file });
+    } catch {
+      return;
     }
-    if (!shown) window.clearTimeout(timer);
-    else if (!visibleBefore) void refresh();
-    visibleBefore = shown;
-  }
-  const observer = new window.MutationObserver(checkVisibility);
-  // Host tabpanels apply the standard hidden attribute and retain their contents.
-  for (let node = root; node; node = node.parentElement) {
-    observer.observe(node, { attributes: true, attributeFilter: ["hidden"] });
-  }
-  document.addEventListener("visibilitychange", checkVisibility);
-  window.addEventListener("focus", refresh);
-  checkVisibility();
+    // A run being admitted by a screen is not known as its own yet.
+    if (!visible() || reply.starting) return;
+    last = reply.run;
+    postSignal(channel, { type: "latestRun", file, ...(last && { runId: last.runId, state: last.state }) });
+    update(last);
+  }, LATEST_RUN_MS);
+  let unsubscribe;
+  try {
+    unsubscribe = channel?.subscribe?.(message => {
+      const signal = readSignal(message);
+      if (signal?.type !== "latestRun" || !sameFile(signal.file, file) || !poll.isShown()) return;
+      if (last === undefined || state(signal) !== state(last)) return void poll.check();
+      poll.yield();
+      update(last);
+    });
+  } catch { /* without the channel each tab reads on its own */ }
   return () => {
-    live = false;
-    if (visibleBefore) onVisibility(false);
-    window.clearTimeout(timer);
-    observer.disconnect();
-    document.removeEventListener("visibilitychange", checkVisibility);
-    window.removeEventListener("focus", refresh);
+    poll.stop();
+    try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
   };
 }

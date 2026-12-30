@@ -889,6 +889,58 @@ test("step trace retains pre-edge midpoints and both extrema in a single column"
   assert.deepEqual(points, [{ t: -.5, v: 2 }, { t: 1.5, v: 8 }, { t: 3.5, v: -1 }, { t: 4.5, v: 5 }]);
 });
 
+test("the last run tells a screen's own run apart, takes a batch of one from the CLI and leaves sweeps out", async t => {
+  const children = trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-latest-"));
+  const file = path.join(folder, "rc.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/rc.litzsim", import.meta.url), "utf8"));
+  writeFileSync(file, JSON.stringify(document));
+  let host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const last = async () => (await call("latestRun", { file })).run;
+  assert.equal(await last(), null);
+
+  // The record of a run can be on disk before its start is answered.
+  const { revision } = await call("inspect", { file });
+  const starting = call("start", { file, document, expectedRevision: revision });
+  assert.deepEqual(await call("latestRun", { file }), { ok: true, starting: true });
+  const { runId } = await starting;
+  const ended = await waitFor(last, run => run.state === "completed");
+  assert.deepEqual([ended.runId, ended.own], [runId, true]);
+
+  // A sweep of one value leaves a run of its own, also for a Host that did not start it.
+  const batch = values => ({
+    version: 1, targets: { x: { op: "setParameter", id: "V1", key: "voltage_V" } },
+    cases: values.map(x => ({ caseId: "v" + x, values: { x } })),
+    measures: [{ id: "v", stat: "average", channel: "VC_V", from_s: 0, to_s: document.simulation.stopTime_s }],
+  });
+  const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch: batch([3]) });
+  const { rows } = await waitFor(() => call("batchStatus", { batchId }), job => job.done);
+  assert.equal(rows[0].status, "completed");
+  await host.dispose();
+  await Promise.all(children.map(core => core.closed));
+  host = await activate();
+  const { runs } = await call("runs", { file });
+  assert.deepEqual(runs.map(run => [run.runId, run.grouped]), [[rows[0].runId, true], [runId, undefined]]);
+  assert.deepEqual([(await last()).runId, (await last()).own], [runId, false]);
+
+  const cases = path.join(folder, "cases.json");
+  const outside = values => {
+    writeFileSync(cases, JSON.stringify(batch(values)));
+    const { status, stdout } = childProcess.spawnSync(executable, ["batch", file, "--cases", cases], { encoding: "utf8" });
+    assert.equal(status, 0, stdout);
+    return JSON.parse(stdout).rows.map(row => row.runId);
+  };
+  const [one] = outside([4]);
+  assert.deepEqual([(await last()).runId, (await last()).own], [one, false]);
+  outside([5, 6]);
+  assert.equal((await last()).runId, one);
+});
+
 test("runs compare with the shared document of the asked revision or with the saved file", async t => {
   trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-host-"));

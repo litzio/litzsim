@@ -2189,6 +2189,65 @@ fn list_circuit(file: &Path, snapshots: &mut history::Snapshots) -> Response {
     Ok(listed(runs))
 }
 
+/// The status of the last run of a circuit file, or null. Runs of a set (see
+/// [`history::grouped`]) are left out. Screens poll this to notice a run started elsewhere, so
+/// it reads one status and no snapshot or waveform.
+pub fn latest(file: &Path) -> Response {
+    let (root, circuit) = circuit_file(file)?;
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(ok(json!({ "run": null }))),
+        Err(err) => return Err(io_error(err)),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        if let Ok(id) = entry.map_err(io_error)?.file_name().into_string()
+            && valid_run_id(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids.sort_by(|a, b| run_order(b).cmp(&run_order(a)));
+    for id in ids {
+        let path = root.join(&id);
+        // Admission writes the case before the status.
+        if !has_status(&path) || history::grouped(&path) {
+            continue;
+        }
+        let status = match listed_status(&path) {
+            Ok(status) => status,
+            Err(_) if status_removed(&path) => continue,
+            Err(err) => return Err(err),
+        };
+        if !same_circuit(&root, &circuit, &status.circuit) {
+            continue;
+        }
+        let ended = !matches!(status.state, State::Running | State::Stopping);
+        let mut run = json!(status);
+        // Nothing writes the status after the run ended.
+        if ended
+            && let Ok(modified) = fs::metadata(path.join(STATUS)).and_then(|meta| meta.modified())
+        {
+            run["endedAt"] = json!(unix_ms(modified));
+        }
+        return Ok(ok(json!({ "run": run })));
+    }
+    Ok(ok(json!({ "run": null })))
+}
+
+/// Orders run IDs by their local time, then by the number of a repeated one.
+fn run_order(id: &str) -> (&str, u64) {
+    let stamp = id.match_indices('-').nth(1).map_or(id.len(), |(at, _)| at);
+    let (stamp, suffix) = id.split_at(stamp);
+    (
+        stamp,
+        suffix
+            .strip_prefix('-')
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+    )
+}
+
 /// Start time, ID and listed fields of a run.
 type Listed = (f64, String, Value);
 
@@ -2321,6 +2380,9 @@ fn read_listed_run(
     run["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
     run["startedAt"] = json!(started);
     run["pinned"] = path.join(PINNED).exists().into();
+    if circuit.is_some() && history::grouped(path) {
+        run["grouped"] = true.into();
+    }
     if status.has_final_wave() {
         let file = path.join(RESULT);
         match waves::summary(&file) {
