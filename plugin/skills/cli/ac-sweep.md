@@ -1,12 +1,14 @@
 # AC 스윕과 루프 보상기 조정
 
-아래 명령은 [SKILL.md](SKILL.md)에서 정한 `$cli`로 실행한다(예: `& $cli ac-target FILE --block PI`).
+[SKILL.md](SKILL.md)의 `$cli`를 쓴다.
 
 ## AC 스윕
 
 사용자가 방법을 물으면 화면 이름으로 답한다. 도면에서 PI나 신호선을 우클릭 → **AC 스윕** → 교란 위치와 식 확인 → **AC 스윕 실행** → **보드선도** 탭.
 
-`ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. `PI`는 실제 블록 ID(서브회로는 예를 들어 `X1/PI`)로 바꾼다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 실행 사본에 교란을 넣으므로 주입 블록이 없어도 되고 원본은 바뀌지 않는다.
+측정점마다 실행이 쌓인다. **최종 스윕도** 작업 폴더의 새 하위 폴더에 회로만 복사해 그 사본을 `FILE`로 쓴다. `ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. 사본과 `runs/<회로 이름>/sweeps/<sweepId>.json`을 남기고 표의 위치와 `sweepId`를 알린다.
+
+`PI`는 실제 블록 ID(예: `X1/PI`)다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 주입 블록은 없어도 된다.
 
 위상천이 PWM은 `--pin PWM.phase3`처럼 위상 입력(`phase`, `phase3`–`phase6`)마다 잴 수 있고 그 레그만 교란된다. 두 레그를 함께 교란하려면 공통 지령을 내보내는 단자를 `--pin`에 준다. PI가 셋째 이후 위상을 둘 이상 움직여 `ambiguousCommand`로 거절되면 전력단은 PI의 출력 단자(`--pin PI.out`)에서 잰다. 루프 이득은 귀환 신호에 AC 주입 블록 INJ를 넣고 `--inject INJ --loop`로 잰다.
 
@@ -47,6 +49,6 @@
 - `summary.incomplete`이면 빈 값은 교차가 없다는 뜻이 아니다. 측정 주기 수를 16 이상 짝수로 늘려 다시 측정한다.
 - 실측·목표 설계·계수 직접 입력 모두 0 dB에서 약 ±3.09 × 10⁻¹⁴ dB 이내인 점은 교차로 센다. 양 끝과 단일 측정점에도 적용하며, 연속으로 닿으면 첫 점만 센다. 목표를 측정할 수 없는 경우(`unmeasuredGoal`)와 계산한 루프 응답에 교차가 없는 경우(`phaseMarginStatus: "none"`)를 구분한다.
 
-1. `ac-sweep FILE --block PI --points 21`로 루프 이득을 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
+1. 사본에서 루프 이득을 잰다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
 2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.
-3. 결과는 추정값이다. 최소 여유와 경고·안내, 편집 대상을 검토한다. 적용할 때는 반환된 `ops` 배열을 파일에 저장해 `apply FILE --expect REV --ops OPS.json`에 넘긴다. 응답의 `in`이 정의 이름이면 `--in NAME`을 붙인다. 같은 조건으로 다시 측정해 목표를 확인한다.
+3. 예상 최소 여유·경고·편집 대상을 검토하고 `ops` 배열을 저장한다. 사본과 원본의 `revision`이 같을 때 `apply 원본 --expect REV --ops OPS.json`으로 적용한다. `in`이 정의 이름이면 `--in NAME`을 붙인다. 적용 후 새 사본에서 같은 조건으로 다시 잰다.
