@@ -60,8 +60,8 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
   const { settings, crossings = [], selection } = result;
   const loop = selection?.selected.loopGain;
   const points = curvePoints(result);
-  const older = base ? curvePoints(base) : [];
-  const ahead = prediction ? curvePoints(prediction) : [];
+  const older = base ? beside(points, curvePoints(base)) : [];
+  const ahead = prediction ? beside(points, curvePoints(prediction)) : [];
   const { from_Hz: from, to_Hz: to } = settings;
   const right = width - RIGHT, bottom = height - 34, half = bottom / 2;
   const x = hz => LEFT + (right - LEFT) * (to > from ? Math.log(hz / from) / Math.log(to / from) : .5);
@@ -211,6 +211,14 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
       {!active && isFlagged(selected) && <div style={{ color: warning }}>△ 눌러서 이유 보기</div>}
     </div>}
   </div>;
+}
+
+/** A curve compared with `points`, moved by whole turns to start next to them. Each one alone starts at its own first phase. */
+function beside(points, curve) {
+  const from = points.find(p => p.measured);
+  const [near] = curve.filter(p => p.measured).sort((a, b) => Math.abs(Math.log(a.frequency_Hz / from?.frequency_Hz)) - Math.abs(Math.log(b.frequency_Hz / from?.frequency_Hz)));
+  const turns = from && near ? Math.round((from.phase - near.phase) / 360) : 0;
+  return turns ? curve.map(p => p.measured ? { ...p, phase: p.phase + 360 * turns } : p) : curve;
 }
 
 // Where the drawn curve passes a frequency the core estimated a crossing at.

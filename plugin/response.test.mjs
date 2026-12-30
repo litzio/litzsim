@@ -75,6 +75,10 @@ test("only the core's own minimum is called confirmed", () => {
   // The 0 dB crossings carry the phase margin, the -180 degree crossings the gain margin.
   const prediction = { gainCrossings: [{}, {}, {}], phaseCrossings: [{}], summary: { phaseMargin_deg: 17.7, gainCrossover_Hz: 602, gainMargin_dB: 5.9, phaseCrossover_Hz: 720 } };
   assert.deepEqual(["phase", "gain"].map(name => [predictedMargin(prediction, name).count, crossingText(predictedMargin(prediction, name))]), [[3, "602 Hz"], [1, "720 Hz"]]);
+  // The core warns in a list of codes, or of messages in a map. Losing the last phase crossing is no good sign.
+  const gone = { ...prediction, phaseCrossings: [], summary: { ...prediction.summary, gainMargin_dB: null, phaseCrossover_Hz: null, gainMarginStatus: "none" } };
+  assert.deepEqual([[], ["phaseCrossingCountChanged"], [{ code: "phaseCrossingCountChanged" }]]
+    .map(warnings => marginText(predictedMargin({ ...gone, warnings }, "gain"), " dB")), ["교차 없음", "알 수 없음", "알 수 없음"]);
   // Only the core tells which way the gain has to move, and an older record does not tell it.
   const lower = predictedMargin({ ...prediction, summary: { ...prediction.summary, gainMarginForDecrease: true } }, "gain");
   const raise = predictedMargin(prediction, "gain");

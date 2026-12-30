@@ -153,12 +153,16 @@ export function margin(result, name) {
   return smallest ? shape(smallest, false) : { status: done && result.rows.length ? "unchecked" : "waiting", settled: false, count: 0 };
 }
 
-/** A prediction interpolates its crossings, so it has no confirmed crossing to name. The core gives the smallest margin over all of them. */
+/**
+ * A prediction interpolates its crossings, so it has no confirmed crossing to name. The core gives the smallest margin over all of them.
+ * When every phase crossing left the measured band and that changed the count, no margin does not mean a safe one.
+ */
 export function predictedMargin(prediction, name) {
   const { summary } = prediction;
   const key = kinds[name];
   const value = summary[key.value];
-  return { status: Number.isFinite(value) ? "estimated" : summary[key.status] === "none" ? "none" : "unchecked",
+  const lost = name === "gain" && prediction.warnings?.some(w => (w.code ?? w) === "phaseCrossingCountChanged");
+  return { status: Number.isFinite(value) ? "estimated" : lost ? "lost" : summary[key.status] === "none" ? "none" : "unchecked",
     settled: true, count: prediction[key.crossing + "Crossings"]?.length ?? 0, value, frequency: summary[key.hz],
     forDecrease: name === "gain" && !!summary.gainMarginForDecrease };
 }
@@ -172,6 +176,7 @@ export function decreaseText(m, before) {
 export function marginText(m, unit) {
   if (m.status === "none") return "교차 없음";
   if (m.status === "unchecked") return "확인 못함";
+  if (m.status === "lost") return "알 수 없음";
   return Number.isFinite(m.value) ? m.value.toFixed(1) + unit : "—";
 }
 export function crossingText(m) {

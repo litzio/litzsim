@@ -307,7 +307,7 @@ function Metrics({ result, margins, prediction, base, advice }) {
   ];
   return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before, detail]) => <Metric key={name} name={name} note={note} detail={detail}
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
-    tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
+    tone={prediction ? m.status === "lost" ? "warning" : "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
     word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}
     {advice && <p role="note">△ {advice}</p>}
   </div>;

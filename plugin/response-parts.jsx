@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { shortNumber } from "./response.js";
 
 export const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -27,8 +27,15 @@ export function Choices({ ui, label, options, value, disabled, choose }) {
  */
 export function ValueInput({ ui, value, title, ...input }) {
   const [focused, setFocused] = useState(false);
+  const pressed = useRef(false);
+  function focus({ target }) {
+    setFocused(true);
+    // Tab selects the whole text, but showing the full number drops that selection and typing would add to it.
+    if (!pressed.current) queueMicrotask(() => target.select());
+  }
   const short = shortNumber(value);
   return <span className="litzsim-response-input" style={{ width: `calc(${short.length} * 1.05ch + 28px)` }}
-    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+    onPointerDown={() => { pressed.current = true; }} onFocus={focus}
+    onBlur={() => { pressed.current = false; setFocused(false); }}>
     <ui.Input compact value={focused ? value : short} title={title ?? (short === value ? undefined : value)} {...input} /></span>;
 }
