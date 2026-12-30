@@ -168,7 +168,10 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
 
   // From the axis the margin is measured against to the point the core read it at.
   function arrow(m, key, turn, y, [top, end]) {
-    const point = m?.status === "estimated" ? between(points, m.frequency) : points.find(p => p.id === m?.crossing?.marginPointId);
+    // The core estimates gain margin before adding samples that verify individual crossings.
+    const estimated = m?.status === "estimated";
+    const curve = estimated && key === "gain" ? points.filter(p => p.source === "grid" || p.source === "turn") : points;
+    const point = estimated ? between(curve, m.frequency) : points.find(p => p.id === m?.crossing?.marginPointId);
     if (!point?.measured || !Number.isFinite(m.value)) return null;
     const foot = turn(point.phase), tip = point[key];
     const [ay, by] = [y(foot), y(tip)];
@@ -221,13 +224,14 @@ function beside(points, curve) {
   return turns ? curve.map(p => p.measured ? { ...p, phase: p.phase + 360 * turns } : p) : curve;
 }
 
-// Where the drawn curve passes a frequency the core estimated a crossing at.
+// Where the supplied curve passes a frequency the core estimated a crossing at.
 function between(points, hz) {
   const i = points.findIndex(p => p.frequency_Hz >= hz);
   const [a, b] = [points[i - 1], points[i]];
   if (!a?.measured || !b?.measured) return null;
   const part = Math.log(hz / a.frequency_Hz) / Math.log(b.frequency_Hz / a.frequency_Hz);
-  return { frequency_Hz: hz, measured: true, phase: a.phase + (b.phase - a.phase) * part };
+  return { frequency_Hz: hz, measured: true,
+    gain: a.gain + (b.gain - a.gain) * part, phase: a.phase + (b.phase - a.phase) * part };
 }
 
 // Runs of neighbouring points that `test` holds for, as [first, last] indexes.
