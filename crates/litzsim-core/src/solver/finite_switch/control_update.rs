@@ -302,15 +302,6 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         }
         for &index in &self.digital {
             advance_digital(&mut clocks[index], c, time)?;
-            if let Some(trace) = self.command.as_deref_mut() {
-                let clock = &clocks[index];
-                let active = clock.digital.as_ref().unwrap().outputs()[2];
-                if trace.pin.strip_suffix(".duty") == Some(clock.id)
-                    && trace.samples.last().is_none_or(|x| x.1 != active)
-                {
-                    trace.record(time, active);
-                }
-            }
         }
         for ((id, output, timer), &command) in state.phase_shift.iter_mut().zip(&self.cycles) {
             let at = timer.next_edge();
@@ -327,10 +318,8 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
             c.capture_after_latch(time, read_for_devices(devices, left))?;
         }
         c.settle_scheduled_logic();
-        if let Some(trace) = &mut self.command
-            && let Some(value) = c.take_command_read()
-        {
-            trace.record(time, value);
+        if let Some(trace) = &mut self.command {
+            observe_command(trace, c, clocks, &self.digital, time);
         }
         let changes = &mut self.changes;
         changes.latched = latched;
@@ -364,6 +353,28 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         limits.commit(c, time);
         state.control_time = time;
         Ok(Some(changes))
+    }
+}
+
+// Keep command capture out of the timer loop. Digital PWM active duty
+// changes only on load and is still valid after scheduled gates settle.
+#[inline(never)]
+fn observe_command(
+    trace: &mut CommandTrace<'_>,
+    control: &mut Control<'_>,
+    clocks: &[Clock<'_>],
+    digital: &[usize],
+    time: f64,
+) {
+    if let Some(value) = control.take_command_read() {
+        trace.record(time, value);
+    } else if let Some(id) = trace.pin.strip_suffix(".duty")
+        && let Some(&index) = digital.iter().find(|&&i| clocks[i].id == id)
+    {
+        let active = clocks[index].digital.as_ref().unwrap().outputs()[2];
+        if trace.samples.last().is_none_or(|x| x.1 != active) {
+            trace.record(time, active);
+        }
     }
 }
 

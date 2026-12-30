@@ -68,6 +68,9 @@ impl Tone {
         }
     }
 
+    // Do not duplicate the spectrum loop in each instantiation of the
+    // control evaluator, including ordinary runs without an injection.
+    #[inline(never)]
     pub(super) fn add(&self, time: f64, input: f64) -> f64 {
         if time <= self.start {
             input

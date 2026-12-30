@@ -78,13 +78,16 @@ impl<'a> Stream<'a> {
             start: self.time(),
             samples: self.held.into_iter().collect(),
         });
+        // Share the solver's callback type instead of specializing the
+        // complete integration loop for the sweep's cancellation closure.
+        let poll: &mut dyn FnMut(f64) -> bool = &mut |_| stop();
         let (state, wave) = advance(
             self.state,
             None,
             Some(tick),
             trace.as_mut(),
             &mut None,
-            |_| stop(),
+            poll,
             #[cfg(test)]
             None,
         )?;
@@ -96,6 +99,41 @@ impl<'a> Stream<'a> {
 
     pub fn warnings(self) -> Vec<Warning> {
         finish((self.state, Waveform::new([]))).1
+    }
+}
+
+#[test]
+fn digital_trace_follows_active_duty_at_load_not_shadow_at_isr() {
+    let mut source: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../examples/digital-pwm-buck.litzsim"
+    ))
+    .unwrap();
+    source["simulation"]["stopTime_s"] = serde_json::json!(40e-6);
+    let doc = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let mut trace = CommandTrace {
+        pin: "DPWM1.duty",
+        inner_pi: None,
+        start: 0.,
+        samples: vec![],
+    };
+    let (wave, _, _) = simulate_with_command(&doc, &[], Some(&mut trace), |_| false).unwrap();
+    let duty = wave
+        .channels()
+        .iter()
+        .position(|c| c.name == "DPWM1_duty")
+        .unwrap();
+    let mut changes = vec![];
+    for row in wave.rows() {
+        let value = row[duty];
+        if changes.last().map(|&(_, v)| v) != Some(value) {
+            changes.push((row[0], value));
+        }
+    }
+    assert!(changes.len() > 1);
+    assert_eq!(trace.samples.len(), changes.len());
+    for ((t, x), (at, active)) in trace.samples.into_iter().zip(changes) {
+        assert!(same_clock_time(t, at));
+        assert_eq!(x.to_bits(), active.to_bits());
     }
 }
 
