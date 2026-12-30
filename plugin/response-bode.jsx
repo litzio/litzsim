@@ -180,7 +180,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
       {active ? <ol className="litzsim-response-steps">{stages(result).map(stage =>
         <li key={stage.label.split(" ")[0]} data-state={stage.state}>{stage.label}</li>)}</ol>
         : notice ? <span style={{ color: warning, fontWeight: 600 }}>△ 멈춤 · {periodic ? "운전점이 주기적으로 변함" : notice.title}</span>
-        : original.state === "failed" && !points.length ? <span style={{ color: danger }}>{acMessage(original.error, "측정하지 못했습니다.")}</span>
+        : original.state === "failed" && !points.length ? <span style={{ color: danger, fontWeight: 600 }}>측정 실패</span>
         : !points.length ? <span>{original.state === "canceled" ? "중지됨 · 곡선이 나오기 전" : "측정이 끝나지 않음"}</span>
         : <>
           {periodic ? <span style={{ color: warning, fontWeight: 600 }}>△ 운전점이 {periodText(original.operating?.period_s)} 변해 곡선 전체를 믿기 어려움</span>
@@ -198,6 +198,10 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
         <Elapsed result={original} active={active} />
       </span>
     </div>
+    {original.state === "failed" && !notice && <div className="litzsim-response-row" role="alert" style={{ color: danger }}>
+      <span>{acMessage(original.error, "측정하지 못했습니다.")}</span>
+      {original.error?.targetId && <ui.Button size="sm" onClick={() => tuning.locate(original.error.targetId)}>{original.error.targetId} 보기</ui.Button>}
+    </div>}
     {direct && <div className="litzsim-response-row" style={{ color: warning }}>기준 신호가 약한 점이 있습니다.
       <ui.Button size="sm" onClick={() => { setChoice(null); measure({ target: direct }); }}>조작량에 직접 교란해 다시 재기</ui.Button></div>}
 

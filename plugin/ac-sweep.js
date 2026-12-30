@@ -1,3 +1,4 @@
+import { formatSI } from "./parts.js";
 import { matchesCircuit, startupWarningText } from "./rules.js";
 import { stepMessage } from "./step-response.js";
 
@@ -12,6 +13,9 @@ const refusals = {
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
   if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
+  if (error.code === "operatingPointChange") {
+    return `${error.targetId}의 값이 ${formatSI(error.actual, { unit: "s", digits: 3 })}부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 재세요.`;
+  }
   // Keep AC-specific guidance when the core already supplies it in Korean.
   if (/^[가-힣]/.test(error.message)) return error.message;
   const refusal = refusals[error.code + (error.path ?? "")] ?? refusals[error.code];

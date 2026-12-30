@@ -321,11 +321,11 @@ export function stopNotice(sweep, loads) {
   }
   if (reasons.includes("periodic")) {
     const [load] = loads ?? [];
-    if (!load) return { title: `운전점이 ${periodText(operating?.period_s)} 변함`, text: "변하는 부하를 찾지 못했습니다. 그대로 재면 안정 여유를 믿기 어렵습니다.", periodic: true };
+    if (!load) return { title: `운전점이 ${periodText(operating?.period_s)} 변함`, text: "교류 전원처럼 계속 변하는 신호가 있어 운전점이 하나가 아닙니다. 그대로 재면 주기 전체에 걸쳐 재며, 안정 여유는 참고만 하세요.", periodic: true };
     const owner = pin => pin.slice(0, pin.lastIndexOf("."));
     const values = load.values.map(value => loadText({ value }, load.unit)).join("과 ");
     return { title: `부하가 ${operating?.period_s ? hertz(1 / operating.period_s) + "로" : "주기적으로"} 변함`,
       text: `${owner(load.source)} 출력이 ${owner(load.pin)} 저항을 ${values} 사이에서 바꿔 운전점이 하나가 아닙니다.`, periodic: true };
   }
-  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다.${canRepick(sweep) ? " 직접 선택에서 다른 출력을 고르고 다시 재세요." : ""}` };
+  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다. 회로의 종료 시각을 늘리세요.${canRepick(sweep) ? " 직접 선택에서 다른 출력을 골라 다시 잴 수도 있습니다." : ""}` };
 }

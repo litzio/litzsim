@@ -1,0 +1,70 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { button, start } from "../ui-actions.mjs";
+
+export const feature = "정착하지 않는 출력, 교류 전원 회로와 늦은 부하 계단에서 AC 스윕";
+export const expected = "출력이 정착하지 않아 멈추면 다른 출력을 골라 다시 잴 수 있다. 교류 전원 회로는 고정할 부하를 묻지 않고 그대로 재기만 준다. 측정과 겹치는 부하 계단은 부품과 시각, 종료 시각을 늘리라는 안내로 실패를 알리고 도면에서 그 부품을 찾아 준다";
+export const files = ["plugin/response.js", "plugin/response-bode.jsx", "plugin/ac-sweep.js", "plugin/compensator.jsx"];
+
+const wait = { timeout: 60_000 };
+const example = name => JSON.parse(readFileSync(new URL(`../../examples/${name}.litzsim`, import.meta.url)));
+
+export async function run(page, work, log, expect, evidence) {
+  const shot = name => page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
+  const drawing = await start(page, work, "새 회로…");
+  const response = page.getByRole("tabpanel", { name: /^응답/ }), trust = response.locator(".litzsim-response-trust");
+  const open = async (document, part) => {
+    writeFileSync(join(work, "circuit.litzsim"), JSON.stringify(document));
+    await drawing.locator(part).first().waitFor();
+    await button(page, "전체 보기").click();
+  };
+  const sweep = async target => {
+    await drawing.locator(target).first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
+  };
+
+  // The bus voltage has not settled by the end of the circuit. Another output can be chosen without a curve.
+  await open(example("pfc"), '[data-part="CS1"]');
+  await sweep('[data-pin="Vset.out"]');
+  await expect(response.getByRole("group", { name: "운전점이 정착하지 않아 재지 않음" })).toContainText("회로의 종료 시각을 늘리세요. 직접 선택에서 다른 출력을 골라", wait);
+  await expect(button(response, "다시 재기")).toBeDisabled();
+  await response.getByRole("combobox", { name: "출력 신호" }).selectOption("Vs 감지 전압 (V)");
+  await shot("0-unsettled");
+  await button(response, "다시 재기").click();
+  await expect(response.locator('[data-chart-card]')).toContainText("Vs 감지 전압", wait);
+  await expect(button(response, "■ 중지")).toHaveCount(0, wait);
+
+  // The mains moves the operating point by itself, so there is no load to hold.
+  await sweep('[data-pin="CS1.out"]');
+  const card = response.getByRole("group", { name: "운전점이 20 ms 주기로 변함" });
+  await expect(card).toContainText("교류 전원처럼", wait);
+  await expect(response.getByText(/부하/)).toHaveCount(0);
+  await shot("1-mains");
+  await button(card, "그대로 재기").click();
+  await expect(trust).toContainText("고역 0 / ", wait);
+  await button(response, "■ 중지").click();
+  await expect(button(response, "다시 재기")).toBeEnabled(wait);
+  await response.locator('[aria-haspopup="dialog"]').filter({ hasText: "Hz" }).click();
+  const form = page.getByRole("dialog", { name: "측정 조건" });
+  for (const name of ["시작 주파수", "끝 주파수"]) await form.getByRole("textbox", { name }).fill("1000");
+  await button(form, "이 조건으로 재기").click();
+  await expect(trust).toContainText("△ 운전점이 20 ms 주기로 변해 곡선 전체를 믿기 어려움", wait);
+  await expect(response.getByText(/부하/)).toHaveCount(0);
+  await button(trust, "이유").click();
+  await expect(page.getByRole("dialog", { name: "믿기 어려운 이유" })).not.toContainText("부하");
+  await shot("2-mains-measured");
+  await page.keyboard.press("Escape");
+
+  // A load step planned after the end of the circuit falls into the measurement.
+  const late = example("buck-dual-loop");
+  late.simulation.stopTime_s = 0.04;
+  late.parts.LOAD.parameters.stepTime_s = 0.05;
+  await open(late, '[data-part="PI_V"]');
+  await sweep('[data-part="PI_V"]');
+  const alert = response.getByRole("alert");
+  await expect(alert).toContainText("LOAD의 값이 50 ms부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 재세요.", wait);
+  await shot("3-late-step");
+  await button(alert, "LOAD 보기").click();
+  await expect(drawing.locator(`[data-part="LOAD"][data-selected="true"]`)).toHaveCount(1);
+  await shot("4-late-step-part");
+}

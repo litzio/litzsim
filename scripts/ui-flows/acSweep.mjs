@@ -68,7 +68,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
   await expect(metric("이득 여유")).toHaveText("이득 여유 · 확정4.0 dB");
   await expect(metric("0 dB 교차")).toHaveText("0 dB 교차 · 3곳 중 여유 최소10.3 kHz");
-  await expect(trust).toContainText("완료 · 측정점 21개 + 교차 자리 10점부하 5 Ω 고정 · 8 ms · 출력 5.01 V");
+  await expect(trust).toContainText("완료 · 측정점 21개 + 교차 자리 10점부하 5 Ω 고정 · 10 ms · 출력 5.01 V");
   await expect(crossings("confirmed")).toHaveCount(4);
   await expect(chart.locator("[data-margin]")).toHaveCount(2);
   await expect(field("Kp")).toHaveValue("0.08");

@@ -148,6 +148,7 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.equal(limitText({ ...limits[0], output: 0 }), "PI 출력이 최솟값 0");
   assert.match(stopNotice({ ...stopped, reasons: ["unsettled"] }, []).text, /^20 ms까지 기동해도/);
   assert.equal(stopNotice(recorded().done, null), null);
+  assert.doesNotMatch(stopNotice(stopped, []).text, /부하|고정/);
   // Only a response that has other outputs can be measured again for one of them.
   const { selection } = boostSweep(), place = { selection, state: "blocked", reasons: ["unsettled"], settings: { mode: "transfer" } };
   assert.deepEqual([place, { ...place, settings: { mode: "loop" } }].map(s => /다른 출력/.test(stopNotice(s, []).text)), [true, false]);
