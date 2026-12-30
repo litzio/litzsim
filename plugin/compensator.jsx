@@ -23,7 +23,8 @@ export function editorRequest(channel, file, revision, type, payload = {}) {
   });
 }
 
-export function useCompensator(adapter, file, revision, sweepId, stepLoop) {
+/** `settled` tells that a sweep has ended. Its last points can still move a prediction made before. */
+export function useCompensator(adapter, file, revision, sweepId, stepLoop, settled) {
   const [session, setSession] = useState({});
   const [draft, setDraft] = useState(empty);
   const [reply, setReply] = useState();
@@ -108,7 +109,7 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop) {
       }
     }, 90);
     return () => { live = false; clearTimeout(timer); };
-  }, [adapter, file, candidate, draft, active, value, measurement, version, stepLoop]);
+  }, [adapter, file, candidate, draft, active, value, measurement, version, stepLoop, settled]);
 
   function change(next) {
     const draft = { blockId, ...next };

@@ -1,11 +1,21 @@
 import { matchesCircuit, startupWarningText } from "./rules.js";
 import { stepMessage } from "./step-response.js";
 
+const refusals = {
+  "invalidGrid/settings/from_Hz": "시작 주파수에 0보다 큰 수를 입력하세요.",
+  "invalidGrid/settings/to_Hz": "끝 주파수는 시작 주파수 이상이고 기준 주파수의 절반보다 낮아야 합니다.",
+  "invalidGrid/settings/points": "이 범위를 그 측정점 수로 나눌 수 없습니다. 2–10,000점을 입력하고, 한 점은 시작과 끝을 같게 하세요.",
+  "invalidFixedLoad/settings/fixedLoad": "부하를 그 값으로 고정할 수 없습니다. 회로의 부하 값을 확인하세요.",
+  sweepNotReady: "전체 곡선을 잰 뒤에 볼 수 있습니다.",
+  responseUnavailable: "이 신호를 잰 자료가 없습니다. 다시 재세요.",
+};
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
   if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
   // Keep AC-specific guidance when the core already supplies it in Korean.
   if (/^[가-힣]/.test(error.message)) return error.message;
+  const refusal = refusals[error.code + (error.path ?? "")] ?? refusals[error.code];
+  if (refusal) return refusal;
   const message = stepMessage(error);
   return /[가-힣]/.test(message) ? message : fallback;
 }

@@ -2,19 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
-  acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, margin, marginNote, marginText,
-  measureSettings, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles,
+  acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, gainText, limitText, margin, marginNote, marginText,
+  measureSettings, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, wholeCurve,
 } from "./response.js";
 import { blockGains, draftValues } from "./compensator.js";
 
+/** The recorded digital buck at each event: startup, high band, whole curve, first confirmed margin, end. */
+function recorded() {
+  const steps = digitalSteps();
+  return { startup: steps[0], high: steps[1], curve: steps[2], first: steps.find(s => s.event.confirmed === 1), done: steps.at(-1) };
+}
 const play = (replies, session = {}) => replies.reduce((state, sweep) => acceptSweep(state, { sweep }), session);
 
 test("late, skipped and repeated status replies never bring back an earlier state", () => {
-  const steps = digitalSteps();
-  const [startup, high, , , first] = steps;
-  const done = steps.at(-1);
+  const { startup, high, first, done } = recorded();
   let session = play([startup, first]);
-  assert.equal(session.trace, startup.event.trace, "the startup waveform outlives its own events");
   assert.equal(play([high], session), session);
   const stopping = play([{ ...first, state: "stopping" }], session);
   assert.equal(play([first], stopping).result.state, "stopping");
@@ -29,18 +31,20 @@ test("late, skipped and repeated status replies never bring back an earlier stat
 
 test("a new sweep keeps the last curve to compare with and the values a load can be fixed at", () => {
   const stopped = periodicSweep();
-  const next = (sweep, id, change) => ({ ...sweep, sweepId: id, startedAt: stopped.startedAt + Number(id), selection: stopped.selection,
+  const next = (sweep, id, change, operating = sweep.operating) => ({ ...sweep, operating, sweepId: id, startedAt: stopped.startedAt + Number(id), selection: stopped.selection,
     settings: { ...sweep.settings, ...change } });
   const fixed = value => ({ fixedLoad: { pin: "RLOAD.r", value } });
   const done = digitalSteps().at(-1);
   const five = play([stopped, next(done, "1", fixed(5))]);
   assert.equal(five.base, undefined, "a sweep that measured nothing is no curve");
   assert.deepEqual(five.loads, stopped.operating.loads);
-  const both = play([next(digitalSteps()[0], "2", fixed(2.5))], five);
+  const both = play([next(recorded().startup, "2", fixed(2.5), null)], five);
   assert.equal(both.base, five.result);
   assert.equal(comparable(both.base, both.result), five.result);
   assert.deepEqual(both.loads, stopped.operating.loads);
-  assert.equal(play([next(digitalSteps()[0], "3", { fixedLoad: null })], both).loads, null);
+  const other = next(recorded().startup, "3", { fixedLoad: null }, null);
+  assert.equal(play([other], both).loads, null, "a circuit without the pin has nothing to fix until the core says so");
+  assert.deepEqual(play([other, { ...other, operating: { loads: [] }, event: { ...other.event, seq: 99 } }], both).loads, []);
   const custom = structuredClone(both.result);
   custom.selection.selected.output = "VC_V";
   assert.equal(comparable(both.base, custom), null);
@@ -50,22 +54,23 @@ test("a new sweep keeps the last curve to compare with and the values a load can
 });
 
 test("only the core's own minimum is called confirmed", () => {
-  const steps = digitalSteps();
-  const waiting = margin(steps[2], "phase");
-  assert.deepEqual([waiting.status, marginText(waiting, "°"), marginNote(waiting, steps[2])], ["waiting", "—", ""]);
-  const early = margin(steps[4], "phase");
-  assert.deepEqual([early.settled, marginText(early, "°"), marginNote(early, steps[4])], [false, "9.0°", "지금까지 최소"]);
-  const done = steps.at(-1);
+  const { high, curve, first, done } = recorded();
+  const phase = sweep => { const m = margin(sweep, "phase"); return [m.status, m.settled, marginText(m, "°"), marginNote(m, sweep)]; };
+  assert.deepEqual(phase(high), ["waiting", false, "—", ""]);
+  assert.deepEqual(phase(curve), ["estimated", false, "9.5°", "확인 중"]);
+  assert.deepEqual(phase(first), ["confirmed", false, "9.0°", "지금까지 최소"]);
   const final = margin(done, "phase");
   assert.deepEqual([final.count, crossingText(final), marginNote(final, done)], [3, "10.3 kHz", "확정"]);
   assert.equal(marginText(margin(done, "gain"), " dB"), "4.0 dB");
   const canceled = canceledSweep();
   assert.equal(marginNote(margin(canceled, "phase"), canceled), "확인한 곳 중 최소");
-  assert.deepEqual([marginText(margin(canceled, "gain"), " dB"), marginNote(margin(canceled, "gain"), canceled)], ["확인 못함", "확인 전 중지"]);
+  assert.deepEqual([marginText(margin(canceled, "gain"), " dB"), marginNote(margin(canceled, "gain"), canceled)], ["4.5 dB", "확인 전 중지"]);
+  const missed = { ...canceled, crossings: [] };
+  assert.deepEqual([marginText(margin(missed, "gain"), " dB"), marginNote(margin(missed, "gain"), missed)], ["확인 못함", "확인 전 중지"]);
   const none = { ...done, crossings: [], summary: { ...done.summary, phaseMarginStatus: "none" } };
   assert.equal(crossingText(margin(none, "phase")), "교차 없음");
   const ranged = structuredClone(done);
-  Object.assign(ranged.crossings[0], { status: "range", frequency_Hz: null, range_Hz: [600, 618] });
+  Object.assign(ranged.crossings.find(c => c.id === ranged.summary.phaseMarginId), { status: "range", frequency_Hz: null, range_Hz: [600, 618] });
   Object.assign(ranged.summary, { phaseMarginStatus: "range", gainCrossover_Hz: null });
   assert.equal(crossingText(margin(ranged, "phase")), "600–618 Hz");
   assert.equal(margin(boostSweep(), "phase").status, "notApplicable");
@@ -82,24 +87,37 @@ test("phase is continuous only between neighbouring measured points", () => {
 });
 
 test("the stages follow the last event without inventing progress", () => {
-  const steps = digitalSteps();
+  const { startup, high, curve, first } = recorded();
   const now = sweep => stages(sweep).filter(s => s.state === "now").map(s => s.label);
-  assert.deepEqual(now({ ...steps[0], event: null, operating: null }), ["기동"]);
-  assert.deepEqual([0, 1, 2, 4].map(i => now(steps[i])[0]), ["고역", "저역까지 21점", "교차 확인", "교차 확인 1 / 4곳"]);
+  assert.deepEqual(now({ ...startup, event: null, operating: null }), ["기동"]);
+  assert.deepEqual([startup, high, curve, first].map(s => now(s)[0]), ["고역 11점", "저역까지 21점", "교차 확인", "교차 확인 1 / 4곳"]);
+  // A periodic operating point is measured two points at a time.
+  assert.deepEqual(now({ ...high, rows: high.rows.slice(0, 4) }), ["고역 4 / 11점"]);
+  assert.deepEqual(now({ ...curve, event: high.event, rows: [...high.rows, ...curve.rows.filter(r => r.band === "low").slice(0, 2)] }), ["저역 13 / 21점"]);
   assert.equal(stages(boostSweep()).length, 3, "no crossings to check without a loop");
+});
+
+test("the whole curve can be read and tuned over before the crossings are checked", () => {
+  const { startup, high, curve, done } = recorded();
+  assert.deepEqual([startup, high, curve, done, canceledSweep(), periodicSweep()].map(wholeCurve), [false, false, true, true, true, false]);
+  assert.deepEqual([high, curve, boostSweep(), { ...done, state: "failed" }].map(tunable), [false, true, false, false]);
 });
 
 test("measuring again repeats the place and only the conditions that were typed", () => {
   const stopped = periodicSweep();
+  const { target } = stopped;
+  assert.equal(target.blockId, "PI_V");
   const blank = conditionForm({ result: stopped, snapshot: {} });
-  assert.deepEqual(measureSettings(stopped, blank), { target: { blockId: "PI_V" } });
+  assert.deepEqual(measureSettings(stopped, blank), { target });
   const load = { fixedLoad: { pin: "RLOAD.r", value: 2.5 } };
-  assert.deepEqual(measureSettings(stopped, { ...blank, points: "11" }, { load }), { target: { blockId: "PI_V" }, points: 11, ...load });
-  assert.deepEqual(measureSettings(stopped, blank, { load: { periodic: "measure" } }), { target: { blockId: "PI_V" }, periodic: "measure" });
+  assert.deepEqual(measureSettings(stopped, { ...blank, points: "11" }, { load }), { target, points: 11, ...load });
+  assert.deepEqual(measureSettings(stopped, blank, { load: { periodic: "measure" } }), { target, periodic: "measure" });
   const again = { ...stopped, target: null, settings: { ...stopped.settings, ...load } };
-  assert.deepEqual(measureSettings(again, blank), { blockId: "TuneAc1", mode: "loop", input: "TuneAc1_out", output: "TuneAc1_in", ...load });
+  assert.deepEqual(measureSettings(again, blank), { blockId: "TuneAc1", mode: "loop", ...load });
+  const transfer = { ...boostSweep(), target: null };
+  assert.deepEqual(measureSettings(transfer, blank), { blockId: "TuneAc1", mode: "transfer", input: "TuneAc1_out", output: "L1_A" });
   const shown = { output: "VOUT_V", reference: "REF_out" };
-  assert.deepEqual(measureSettings(stopped, blank, { shown }), { target: { blockId: "PI_V", ...shown } });
+  assert.deepEqual(measureSettings(stopped, blank, { shown }), { target: { ...target, ...shown } });
   assert.deepEqual(measureSettings(again, blank, { shown: { ...shown, loopGain: true } }), { blockId: "TuneAc1", mode: "loop", ...load });
   assert.deepEqual(measureSettings(again, blank, { shown }), { blockId: "TuneAc1", mode: "transfer", input: "REF_out", output: "VOUT_V", ...load });
   assert.equal(measureSettings(stopped, conditionForm({ result: stopped, snapshot: null })).to_Hz, 25000);
@@ -115,21 +133,32 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.equal(stopNotice(stopped, null).title, "운전점이 5 ms 주기로 변함");
   assert.equal(stopNotice({ ...stopped, reasons: ["limit", "periodic"] }, null).periodic, undefined);
   assert.equal(stopNotice({ ...stopped, state: "failed", error: { code: "peakRequired" } }, null).peak, true);
-  assert.equal(stopNotice(digitalSteps().at(-1), null), null);
+  const limits = [{ blockId: "PI", output: 0.3, min: 0, max: 0.3 }];
+  assert.match(stopNotice({ ...stopped, reasons: ["limit"], limits }, []).text, /PI 출력이 최댓값 0\.3에 닿아/);
+  assert.equal(limitText({ ...limits[0], output: 0 }), "PI 출력이 최솟값 0");
+  assert.match(stopNotice({ ...stopped, reasons: ["unsettled"] }, []).text, /^20 ms까지 기동해도/);
+  assert.equal(stopNotice(recorded().done, null), null);
 });
 
 test("records name what changed since the measurement before of the same block", () => {
   const record = (id, gains, more) => ({ sweepId: String(id), startedAt: id * 60000, state: "completed", blockId: "PI_V", gains,
     settings: {}, summary: { phaseMarginStatus: "exact", phaseMargin_deg: 40 + id, gainCrossover_Hz: 1000 * id }, ...more });
   const rows = recordRows([
-    record(1, { Kp: "0.2", Ki: "200" }), record(3, { Kp: "0.1", Ki: "200" }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
-    record(2, { Kp: "0.1", Ki: "200" }), record(4, { Kp: "9", Ki: "9" }, { blockId: "PI_I", state: "blocked", summary: {} }),
-    record(5, { Kp: "0.1", Ki: "200" }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
+    record(1, { Kp: 0.2, Ki: 200 }), record(3, { Kp: 0.1, Ki: 200 }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
+    record(2, { Ki: 200, Kp: 0.1 }), record(4, { Kp: 9, Ki: 9 }, { blockId: "PI_I", state: "blocked", summary: {} }),
+    record(5, { Kp: 0.1, Ki: 200 }, { settings: { fixedLoad: { pin: "R.r", value: 5 } } }),
   ]);
   assert.deepEqual(rows.map(r => [r.sweepId, r.change, r.ending]), [["5", "같은 값", undefined], ["4", "처음", "멈춤"],
     ["3", "부하만", undefined], ["2", "Kp 0.2 → 0.1", undefined], ["1", "처음", undefined]]);
   assert.deepEqual([rows[0].margin.status, rows[0].margin.value, rows[0].margin.frequency], ["exact", 45, 5000]);
   assert.deepEqual(recordRows(["20261230-1"]), [], "a bare list of IDs has nothing to show");
+});
+
+test("gains read with Kp first whatever the block", () => {
+  assert.equal(gainText({ Ki: 80, Kp: 0.08 }), "Kp 0.08 · Ki 80");
+  assert.equal(gainText({ gain: 0.10637733770593506 }), "이득 0.1063773");
+  assert.equal(gainText({ numerator: [1, 2], denominator: [1, 0] }), "numerator 1, 2 · denominator 1, 0");
+  assert.equal(gainText(null), "");
 });
 
 test("the ripple is told only where the core could not correct the prediction for it", () => {

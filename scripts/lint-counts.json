@@ -41,7 +41,7 @@
   "plugin/response-map.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 2},
   "plugin/response-records.jsx": {"lifecycle/useEffect": 1},
   "plugin/response-screen.jsx": {"lifecycle/useEffect": 3},
-  "plugin/response-session.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 2},
+  "plugin/response-session.jsx": {"lifecycle/setInterval": 1, "lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
   "plugin/response-step-chart.jsx": {"lifecycle/useLayoutEffect": 1},
   "plugin/response-step.jsx": {"lifecycle/setTimeout": 1, "lifecycle/useEffect": 3},
   "plugin/rules.js": {"lifecycle/setTimeout": 5, "litzio": 2},

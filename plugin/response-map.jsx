@@ -6,6 +6,7 @@ import { StepCharts } from "./response-step-chart.jsx";
 import { postSignal, startupWarningText } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
+import { tunable } from "./response.js";
 import { stepTrace } from "./step-response.js";
 import { applicable, concise, goalLabel, hz, longerStep, mapReason, mapTrace, nearby, stageLabel } from "./tuning-map.js";
 
@@ -82,7 +83,7 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
   const problem = error ?? (readError && mapReason(readError));
   const alert = problem && <div role="alert" style={{ color: warning }}>{problem}{readError && <> <ui.Button size="sm" onClick={reload}>다시 확인</ui.Button></>}</div>;
   if (!map) {
-    const blockId = sweep?.done && sweep.settings.mode === "loop" ? sweep.selection?.blockId : null;
+    const blockId = tunable(sweep) ? sweep.selection?.blockId : null;
     return frame(null, null, <>{alert}
       {map === null && <ui.EmptyState title="아직 만든 응답 지도가 없습니다"
         description={blockId ? "목표 교차와 위상 여유마다 이득을 구해 계단 응답을 견줍니다. 회로 사본에서 계산합니다." : "회로에서 PI를 우클릭해 튜닝을 고르세요."}

@@ -27,15 +27,15 @@ function supersedes(shown, next) {
 
 /**
  * The session after one `readAcSweep` reply. Every reply holds the whole result so far, so a
- * skipped event loses nothing but the startup waveform, which only its own events carry.
- * `base` is the last curve before this sweep, `loads` the values a periodic load can be fixed at.
+ * skipped event loses nothing. `base` is the last curve before this sweep, `loads` the values a
+ * periodic load can be fixed at. The core finds them at the end of the startup, so until then
+ * those of the sweep before stay.
  */
 export function acceptSweep(session, { sweep, snapshot }) {
   const { result } = session;
   if (!sweep) return result ? {} : session;
   if (!supersedes(result, sweep)) return session;
   const fresh = result?.sweepId !== sweep.sweepId;
-  const loads = sweep.operating?.loads ?? [];
   const fixed = sweep.settings?.fixedLoad?.pin;
   const known = session.loads?.some(load => load.pin === fixed) ||
     session.loads && sweep.settings?.periodic === "measure" ? session.loads : null;
@@ -43,10 +43,12 @@ export function acceptSweep(session, { sweep, snapshot }) {
     result: sweep,
     snapshot: snapshot ?? null,
     base: fresh ? result?.rows.length ? result : session.base : session.base,
-    trace: sweep.event?.trace ?? (fresh ? null : session.trace),
-    loads: loads.length ? loads : fresh ? known : session.loads,
+    loads: sweep.operating ? sweep.operating.loads : fresh ? known : session.loads,
   };
 }
+
+/** Whether the whole curve is there. From then on it can be read as another response and tuned over. */
+export const wholeCurve = result => !!result?.rows.length && (result.done || result.rows.length >= result.settings.points);
 
 /** The earlier result, if it is the same response measured at the same place. */
 export function comparable(base, result) {
@@ -113,8 +115,10 @@ const kinds = {
   gain: { crossing: "phase", status: "gainMarginStatus", id: "gainMarginId", value: "gainMargin_dB", hz: "phaseCrossover_Hz" },
 };
 
+const least = (list, key) => list.reduce((low, c) => !low || c[key] < low[key] ? c : low, null);
+
 /**
- * One margin to show. `settled` tells the core's minimum over every crossing from the smallest
+ * One margin to show: the smallest one the core confirmed or still estimates. `settled` tells the core's minimum over every crossing from the smallest
  * one confirmed so far, which a crossing still waiting can undercut.
  */
 export function margin(result, name) {
@@ -130,7 +134,7 @@ export function margin(result, name) {
     if (crossing) return shape(crossing, true);
   }
   if (status === "none" || status === "notApplicable") return { status, settled: true, count: 0 };
-  const smallest = checked.reduce((low, c) => !low || c[key.value] < low[key.value] ? c : low, null);
+  const smallest = least([...checked, ...own.filter(c => c.status === "estimated")], key.value);
   // Nothing was measured, so there is nothing that could not be checked either.
   return smallest ? shape(smallest, false) : { status: done && result.rows.length ? "unchecked" : "waiting", settled: false, count: 0 };
 }
@@ -154,6 +158,7 @@ export function crossingText(m) {
 }
 export function marginNote(m, result) {
   if (m.settled || m.status === "waiting") return m.status === "confirmed" || m.status === "range" ? "확정" : "";
+  if (m.status === "estimated") return result.done ? "확인 전 중지" : "확인 중";
   if (m.status !== "unchecked") return result.done ? "확인한 곳 중 최소" : "지금까지 최소";
   return result.state === "canceled" ? "확인 전 중지" : "";
 }
@@ -163,14 +168,14 @@ export function stages(result) {
   const { event, rows, settings, selection, operating } = result;
   const loop = selection?.selected.loopGain;
   const type = event?.type;
-  const at = !type || type === "startup" ? operating ? 1 : 0
-    : type === "high" ? 2 : rows.length < settings.points ? 2 : 3;
   const high = rows.filter(r => r.band === "high").length;
+  const highPoints = event?.highPoints ?? high;
+  const at = !type || type === "startup" ? operating ? 1 : 0 : high < highPoints ? 1 : rows.length < settings.points ? 2 : 3;
   const total = event?.remaining == null ? null : event.confirmed + event.remaining;
   const names = [
     "기동" + (event?.simulated_s > 0 ? ` ${milliseconds(event.simulated_s)}${at ? "" : "째"}` : ""),
-    "고역" + (high ? ` ${high}점` : ""),
-    "저역" + (settings.points ? `까지 ${settings.points}점` : ""),
+    "고역" + (!highPoints ? "" : at === 1 && high ? ` ${high} / ${highPoints}점` : ` ${highPoints}점`),
+    "저역" + (settings.points ? at === 2 && rows.length > high ? ` ${rows.length} / ${settings.points}점` : `까지 ${settings.points}점` : ""),
     ...(loop ? ["교차 확인" + (at === 3 && total ? ` ${event.confirmed} / ${total}곳` : "")] : []),
   ];
   return names.map((label, i) => ({ label, state: i < at ? "done" : i === at ? "now" : "wait" }));
@@ -179,7 +184,7 @@ export function stages(result) {
 export const stageName = result => stages(result).find(stage => stage.state === "now")?.label ?? "마무리";
 
 /** Whether a compensator can be worked out over this sweep. */
-export const tunable = result => !!result?.done && result.settings.mode === "loop" && result.state !== "failed" &&
+export const tunable = result => wholeCurve(result) && result.settings.mode === "loop" && result.state !== "failed" &&
   curvePoints(result).some(p => p.measured);
 
 /** A choice of signals belongs to the place it was made at. A sweep elsewhere starts from its own response. */
@@ -205,9 +210,10 @@ export function conditionProblem(form) {
 export function measureSettings({ settings, target }, form, { load, shown } = {}) {
   const { blockId, mode, input, output, periodic, fixedLoad } = settings;
   const pair = shown && { output: shown.output, reference: shown.reference };
+  const loop = shown ? shown.loopGain : mode === "loop";
   const request = target ? { target: { ...target, ...pair } }
-    : !shown ? { blockId, mode, input, output }
-    : shown.loopGain ? { blockId, mode: "loop" } : { blockId, mode: "transfer", input: shown.reference, output: shown.output };
+    : loop ? { blockId, mode: "loop" }
+    : { blockId, mode: "transfer", input: shown?.reference ?? input, output: shown?.output ?? output };
   for (const key of conditionKeys) if (form[key]?.trim()) request[key] = Number(form[key]);
   const { fixedLoad: fixed, periodic: choice } = load ?? { periodic, fixedLoad };
   if (fixed) request.fixedLoad = fixed;
@@ -227,6 +233,12 @@ export function rippleAdvice({ rows }, preview, { draft }) {
   return corrected ? null : preview.advisoryMessage ?? null;
 }
 
+/** The gains the core measured with, Kp before Ki: "Kp 0.08 · Ki 80". */
+export const gainText = gains => gainEntries(gains)
+  .map(([name, value]) => (name === "gain" ? "이득" : name) + " " + gainValue(value)).join(" · ");
+const gainEntries = gains => Object.entries(gains ?? {}).sort(([a], [b]) => (b === "Kp") - (a === "Kp"));
+const gainValue = value => [value].flat().map(v => shortNumber(String(v))).join(", ");
+
 /** A written number with at most seven digits to read. Formulas and shorter numbers stay as written. */
 export function shortNumber(text) {
   const short = text.trim() && Number.isFinite(Number(text)) ? String(Number(Number(text).toPrecision(7))) : text;
@@ -241,12 +253,11 @@ export function shortNumber(text) {
 export function recordRows(sweeps) {
   const kept = sweeps.filter(sweep => sweep?.sweepId && sweep.summary).sort((a, b) => b.startedAt - a.startedAt);
   return kept.map((sweep, i) => {
-    const { sweepId, startedAt, state, gains, summary, settings: { fixedLoad, periodic } = {} } = sweep;
+    const { sweepId, startedAt, state, summary, settings: { fixedLoad, periodic } = {} } = sweep;
     const before = kept.slice(i + 1).find(other => other.blockId === sweep.blockId);
     const value = summary.phaseMargin_deg;
     const ended = { blocked: "멈춤", failed: "실패" }[state];
     return { sweepId, startedAt, fixedLoad, periodic, ending: ended, change: recordChange(sweep, before),
-      gains: gains ? Object.entries(gains).map(([name, value]) => name + " " + shortNumber(value)).join(" · ") : "",
       time: new Date(startedAt).toTimeString().slice(0, 5),
       margin: { status: summary.phaseMarginStatus, value, range: summary.gainCrossoverRange_Hz, frequency: summary.gainCrossover_Hz } };
   });
@@ -254,8 +265,9 @@ export function recordRows(sweeps) {
 
 function recordChange(sweep, before) {
   if (!before) return "처음";
-  const gains = Object.entries(sweep.gains ?? {}).filter(([name, value]) => before.gains?.[name] !== undefined && before.gains[name] !== value)
-    .map(([name, value]) => `${name} ${shortNumber(before.gains[name])} → ${shortNumber(value)}`);
+  const gains = gainEntries(sweep.gains)
+    .filter(([name, value]) => before.gains?.[name] !== undefined && String(before.gains[name]) !== String(value))
+    .map(([name, value]) => `${gainText({ [name]: before.gains[name] })} → ${gainValue(value)}`);
   if (gains.length) return gains.join(" · ");
   const load = ({ settings }) => JSON.stringify([settings?.fixedLoad ?? null, settings?.periodic === "measure"]);
   return load(sweep) !== load(before) ? "부하만" : "같은 값";
@@ -263,14 +275,20 @@ function recordChange(sweep, before) {
 
 export const loadText = ({ value }, unit = "Ω") => quantity(value, unit, 6);
 
+/** Which limit a block reached, such as "PI 출력이 최댓값 0.99". */
+export function limitText({ blockId, output, min, max }) {
+  const top = Math.abs(output - max) <= Math.abs(output - min);
+  return `${blockId} 출력이 ${top ? "최댓값" : "최솟값"} ${quantity(top ? max : min, "", 4)}`;
+}
+
 /** Why a sweep ended without a curve. `actions` names what the tab can offer. */
-export function stopNotice({ reasons, operating, error, state }, loads) {
+export function stopNotice({ reasons, operating, error, state, limits }, loads) {
   if (error?.code === "peakRequired") {
     return { title: "교란 크기를 정할 수 없음", text: "교란을 넣는 신호의 평균이 0입니다. 교란 크기를 직접 입력하세요.", peak: true };
   }
   if (state !== "blocked") return null;
   if (reasons.includes("limit")) {
-    return { title: "지령이 한계에 닿아 재지 않음", text: "기동부터 지령이 최댓값이나 최솟값에 닿아 있습니다. 운전점을 바꾼 뒤 다시 재세요." };
+    return { title: "지령이 한계에 닿아 재지 않음", text: `기동을 마쳐도 ${limits?.length ? limits.map(limitText).join(", ") : "지령이 한계"}에 닿아 있습니다. 운전점을 바꾼 뒤 다시 재세요.` };
   }
   if (reasons.includes("periodic")) {
     const [load] = loads ?? [];
@@ -280,5 +298,5 @@ export function stopNotice({ reasons, operating, error, state }, loads) {
     return { title: `부하가 ${operating?.period_s ? hertz(1 / operating.period_s) + "로" : "주기적으로"} 변함`,
       text: `${owner(load.source)} 출력이 ${owner(load.pin)} 저항을 ${values} 사이에서 바꿔 운전점이 하나가 아닙니다.`, periodic: true };
   }
-  return { title: "운전점이 정착하지 않아 재지 않음", text: "60 ms까지 기동해도 출력이 일정해지지 않았습니다." };
+  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다.` };
 }

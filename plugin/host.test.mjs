@@ -473,7 +473,7 @@ test("lost AC sessions reject unrelated records and a restart wins during recove
       if (op === "runs") {
         const sweep = { ok: true, state: "completed", circuit: "loop.litzsim", sweepId,
           rows: [{ frequency_Hz: 1000, status: "completed" }] };
-        if (!sweepId) reply.sweeps = ["0"];
+        if (!sweepId) reply.sweeps = [{ sweepId: "0" }];
         else if (sweepId === "1" || (sweepId === "5" && unavailable)) {
           unavailable = sweepId !== "5";
           reply = { ok: false, error: { code: "ioError" } };
@@ -532,7 +532,7 @@ test("an AC sweep stopped after startup is read back without points", async t =>
       const result = { ok: true, circuit: "loop.litzsim", sweepId, rows: [], event: null };
       let reply = { ok: true, version: "fixture" };
       if (op === "runs") {
-        if (!sweepId) reply.sweeps = ["1"];
+        if (!sweepId) reply.sweeps = [{ sweepId: "1" }];
         else reply.sweep = { ...result, state: "blocked", operating: { loads: [{ values: [5, 2.5] }] } };
       }
       console.log(JSON.stringify(reply));
@@ -587,7 +587,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
     rmSync(folder, { recursive: true, force: true });
   });
   const call = coreCall((op, input) => host.operations[op](input));
-  const settings = { blockId: "INJ", mode: "loop", from_Hz: 1000, to_Hz: 1000, peak: 0.01, minSettle_s: 0 };
+  const settings = { blockId: "INJ", mode: "loop", from_Hz: 1000, to_Hz: 1000, peak: 0.01 };
   const { revision } = await call("inspect", { file, only: "revision" });
   const preview = (settings, more) => call("acSweepPreview", { file, expectedRevision: revision, settings, ...more });
   assert.equal((await preview(settings)).count, 1);
@@ -600,7 +600,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   const saved = async sweepId => (await call("runs", { file, sweepId })).sweep;
   await waitFor(async () => {
     const { sweeps } = await call("runs", { file, sweeps: true });
-    if (!sweeps.includes(first.sweepId)) return { listed: false };
+    if (!sweeps.some(sweep => sweep.sweepId === first.sweepId)) return { listed: false };
     return { listed: true, ...await saved(first.sweepId) };
   }, sweep => sweep.state === "completed");
   const disconnect = async owner => {
@@ -614,10 +614,10 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(completed.state, "completed");
   assert.deepEqual(await finish(), completed);
   const next = await call("acSweepStart", { file, document, expectedRevision: revision,
-    settings: { ...settings, to_Hz: 5000, points: 81, jobs: 1 } });
+    settings: { ...settings, from_Hz: 10, to_Hz: 2000, points: 21, jobs: 2 } });
   const owner = children.at(-1);
   const editor = () => call("readAcSweep", { file, editor: true });
-  await waitFor(async () => (await editor()).sweep, sweep => sweep.counts.completed > 0);
+  await waitFor(async () => (await editor()).sweep, sweep => sweep.rows.length > 0);
   await disconnect(owner);
   const partial = await saved(next.sweepId);
   assert.equal(partial.state, "incomplete");
@@ -683,9 +683,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   // The conditions as the response tab repeats them.
   const again = result => measureSettings(result, conditionForm({ result, snapshot: null }));
   const repeat = again(result);
-  // The settle time is the core's own choice in the redesign and no longer a condition.
-  const { minSettle_s, ...conditions } = settings;
-  for (const [key, value] of Object.entries(conditions)) assert.equal(repeat[key], value);
+  for (const [key, value] of Object.entries(settings)) assert.equal(repeat[key], value);
   assert.equal((await preview(repeat, { editor: true })).count, 1);
   const target = { blockId: "PI" };
   const { selection } = await call("acTarget", { document, target });
@@ -693,7 +691,7 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(signalName(selection, "PI_out"), "PI 듀티 (0–1)");
   assert.deepEqual(drawingChannels({ document, trail: [] }, selection, { part: "L1" }), ["L1_A", "L1_V"]);
   await call("acSweepStart", { file, document, expectedRevision: revision,
-    settings: { target, from_Hz: 1000, to_Hz: 1000, points: 1, peak: 0.01, minSettle_s: 0 } });
+    settings: { target, from_Hz: 1000, to_Hz: 1000, points: 1, peak: 0.01 } });
   const measured = await finish();
   const rerun = again(measured);
   assert.equal(rerun.points, 1);

@@ -109,7 +109,7 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
     const names = levels.length ? tickLabels(levels, step) : [];
     const path = rows => rows.map((p, i) => p[key] == null ? "" :
       (rows[i - 1]?.[key] == null ? "M" : "L") + x(p.frequency_Hz) + "," + y(p[key])).join("");
-    const checked = crossings.filter(c => c.kind === (index ? "phase" : "gain") && c.status !== "unchecked");
+    const checked = crossings.filter(c => c.kind === (index ? "phase" : "gain") && (c.range_Hz || c.frequency_Hz));
     return <g key={key} data-response={key}>
       <text x={LEFT} y={top - 9} fill={color} fontWeight="650">{index ? "위상 (°)" : "이득 (dB)"}</text>
       {beyond !== null && <>
@@ -149,9 +149,10 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
       })}</g>
       {loop && !prediction && checked.map(c => {
         const [a, b] = c.range_Hz ?? [c.frequency_Hz, c.frequency_Hz];
-        return <g key={c.id} data-crossing={c.id} fill={c.reasons?.length ? warning : text}>
+        const ink = c.reasons?.length ? warning : text, hollow = c.status === "estimated";
+        return <g key={c.id} data-crossing={c.id} data-status={c.status} fill={hollow ? surface : ink}>
           {c.range_Hz && <path d={`M${x(a)} ${y(reference)}H${x(b)}M${x(a)} ${y(reference) - 5}v10M${x(b)} ${y(reference) - 5}v10`} stroke={text} strokeWidth="2" />}
-          <path d="M0 -5L5 0L0 5L-5 0Z" stroke={surface} transform={`translate(${x(Math.sqrt(a * b))} ${y(reference)})`} />
+          <path d="M0 -5L5 0L0 5L-5 0Z" stroke={hollow ? ink : surface} transform={`translate(${x(Math.sqrt(a * b))} ${y(reference)})`} />
         </g>;
       })}
       {loop && !prediction && arrow(m, key, index, reference, y, [top, end])}
@@ -162,7 +163,7 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
 
   // The phase axis may show a crossing a turn away, so start from the point the margin was read at.
   function arrow(m, key, index, reference, y, [top, end]) {
-    const point = points.find(p => p.id === m?.crossing?.marginPointId);
+    const point = m?.status === "estimated" ? between(points, m.frequency) : points.find(p => p.id === m?.crossing?.marginPointId);
     if (!point?.measured || !Number.isFinite(m.value)) return null;
     const foot = index ? point.phase - m.value : reference;
     const tip = index ? point.phase : foot - m.value;
@@ -182,7 +183,8 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
   const legend = [
     older.length && "┄ 이전" + (baseLabel ? " · " + baseLabel : ""), prediction ? "┄ 측정  ━ 예상" : points.length && "○ 측정점",
     !prediction && points.some(p => p.source && p.source !== "grid") && "● 더 잰 점",
-    loop && !prediction && crossings.some(c => c.status !== "unchecked") && "◆ 교차",
+    loop && !prediction && crossings.some(c => c.status === "confirmed" || c.status === "range") && "◆ 교차",
+    loop && !prediction && crossings.some(c => c.status === "estimated") && "◇ 교차 · 점 사이 계산",
   ].filter(Boolean).join("   ");
   const guide = selected && x(selected.frequency_Hz);
   const other = selected && (prediction ? ahead : older).find(p => p.frequency_Hz === selected.frequency_Hz);
@@ -205,6 +207,15 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
       {!active && isFlagged(selected) && <div style={{ color: warning }}>△ 눌러서 이유 보기</div>}
     </div>}
   </div>;
+}
+
+// Where the drawn curve passes a frequency the core estimated a crossing at.
+function between(points, hz) {
+  const i = points.findIndex(p => p.frequency_Hz >= hz);
+  const [a, b] = [points[i - 1], points[i]];
+  if (!a?.measured || !b?.measured) return null;
+  const part = Math.log(hz / a.frequency_Hz) / Math.log(b.frequency_Hz / a.frequency_Hz);
+  return { frequency_Hz: hz, measured: true, phase: a.phase + (b.phase - a.phase) * part };
 }
 
 // Runs of neighbouring points that `test` holds for, as [first, last] indexes.

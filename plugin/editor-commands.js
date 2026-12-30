@@ -125,7 +125,7 @@ export async function saveCircuit({ withCommittedInputs, refreshDisk, latest, ad
 }
 
 export async function runTuningCommand(message, {
-  latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow,
+  latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, applyNow,
 }) {
   const hasDraft = () => latest.current.tuningDraftPending || !!screenRoot.current?.querySelector("[data-circuit-draft]");
   const notice = "회로 탭에 입력 중인 값이 있습니다. 확정하거나 취소한 뒤 다시 적용하세요.";
@@ -135,8 +135,6 @@ export async function runTuningCommand(message, {
     const { sheet: current, storage } = latest.current;
     const { token, sweepId, revision } = message;
     if (!sameFile(storage.file, message.file) || current.revision !== revision) return;
-    // The Host holds the plan of the sweep it was worked out from. A running one can still change it.
-    if (sweepId != null && ac.active) return;
     const plan = message.mapId
       ? await adapter.call("mapPlan", { file, revision, mapId: message.mapId, caseId: message.caseId })
       : await adapter.call("tuningPlan", { file, token, sweepId, revision });

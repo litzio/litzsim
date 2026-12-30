@@ -8,12 +8,6 @@ import { stepMessage } from "./step-response.js";
 const plain = n => Number.isFinite(n) ? String(Number(n.toPrecision(7))) : "";
 const kinds = { pi: "PI", gain: "이득", transferFunction: "전달함수" };
 
-/** The values the shown curve was measured with, such as "Kp 0.08 · Ki 80". */
-export function measuredGains(candidate) {
-  if (!candidate) return "";
-  return tuningFields(candidate).map(f => f.name + " " + plain((matchingTarget(candidate.measuredTargets, f) ?? f).value)).join(" · ");
-}
-
 /** The gains written in the circuit now, for the time before the core offers its candidates. */
 function useWrittenGains(adapter, file, { value, editor }, blockId) {
   const [read, setRead] = useState({});
@@ -52,7 +46,7 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
     .map(e => e.blockId + " · " + acMessage(e));
   const messages = waiting ? [] : [error && text(error), ...(error?.paths ?? []), ...(error?.relatedIds ?? []), problem?.message,
     ...(preview?.warningMessages ?? []), !candidates.length && tuning.catalog.advisoryMessage,
-    !preview && tuning.catalog.measuredWarning, ...excluded].filter(Boolean);
+    ...excluded].filter(Boolean);
   if (!waiting && !stepLoop && tuning.active && !candidates.length && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");
 
   async function apply() {

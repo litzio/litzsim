@@ -521,10 +521,17 @@ export async function activate({ storage } = {}) {
     return readTuningDraft({ file, expectedRevision });
   }
 
+  // Only the core that measures a sweep knows it before the end. Its points are asked there.
+  function askSweep(op, payload) {
+    const session = acSweeps.get(sweepKey(payload.file));
+    const running = payload.sweepId && session?.sweepId === payload.sweepId && !session.result;
+    return (running ? invoke : interactive.invoke)(op, payload);
+  }
+
   async function tuningCandidates(payload) {
     const state = tuningState(payload.file);
     const source = { ...payload, document: state.revision === payload.expectedRevision ? state.document : undefined };
-    const reply = await interactive.invoke("tuningCandidates", source);
+    const reply = await askSweep("tuningCandidates", source);
     return { ...reply, ...(!reply.ok ? {} : readTuningDraft(payload)) };
   }
 
@@ -537,7 +544,7 @@ export async function activate({ storage } = {}) {
     const document = state.revision === revision ? state.document : undefined;
     let reply;
     if (payload.sweepId) {
-      reply = await interactive.invoke("tuningPreview", { ...payload, ...input, document });
+      reply = await askSweep("tuningPreview", { ...payload, ...input, document });
       if (!reply.ok || !reply.ops) return reply;
     }
     if (sum) {
@@ -725,7 +732,7 @@ export async function activate({ storage } = {}) {
     if (!acSweeps.has(key)) {
       const list = await interactive.invoke("runs", { file, sweeps: true });
       if (!list.ok) return list;
-      const sweepId = list.sweeps[0];
+      const sweepId = list.sweeps[0]?.sweepId;
       if (sweepId) {
         const result = await savedAcSweep(file, sweepId);
         if (!result.ok) return result;
@@ -863,7 +870,7 @@ export async function activate({ storage } = {}) {
       tuningPreview: payload => respond(tuningPreview(payload)),
       tuningPlan: payload => respond(tuningPlan(payload)),
       acTarget: payload => respond(interactive.invoke("acTarget", payload)),
-      acResponse: payload => respond(interactive.invoke("acResponse", payload)),
+      acResponse: payload => respond(askSweep("acResponse", payload)),
       acSweepPreview: payload => respond(acPreview(payload)),
       acSweepStart: payload => respond(startSweep(payload, true)),
       readAcSweep: payload => respond(readAcSweep(payload)),

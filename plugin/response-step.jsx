@@ -91,7 +91,7 @@ export function ResponseStep({ ui, adapter, file, request, revision, sweep, form
   }, [current, !!session]);
 
   const loop = current?.loops?.find(l => l.sum === form?.sum);
-  const tuning = useCompensator(adapter, file, revision, loop && tunable(sweep) ? sweep.sweepId : null, loop);
+  const tuning = useCompensator(adapter, file, revision, loop && tunable(sweep) ? sweep.sweepId : null, loop, sweep?.done);
   const settings = form && stepSettings(form);
   const draft = !!tuning.draft.goal || Object.keys(tuning.draft.values).length > 0;
   const compare = draft && !tuning.applied;

@@ -61,6 +61,7 @@ function Response({ ui, adapter, file, request }) {
     setStarting(true);
     setProblem(null);
     try {
+      if (newest.active) await newest.end();
       if (revision.editor) await editorRequest(adapter.channel, file, null, "measureResponse", { settings, ...snapshot && { snapshot } });
       else {
         const { document, revision: expectedRevision } = await adapter.call("inspect", { file, only: "document,revision" });
@@ -74,7 +75,7 @@ function Response({ ui, adapter, file, request }) {
   }
   /** Measures again at the same place and for the shown response. The open circuit screen starts it, so its unsaved edits count. */
   async function measure({ conditions: changed, load, target } = {}) {
-    if (starting || newest.active) return;
+    if (starting) return;
     const form = changed ?? conditionForm(session);
     const shown = !target && choice && { ...choice, loopGain: selection.responses.some(r => r.loopGain && r.output === choice.output && r.reference === choice.reference) };
     // A sweep from elsewhere left no form. Its numbers were not typed here, so they do not become one.
@@ -129,7 +130,7 @@ function Response({ ui, adapter, file, request }) {
   </span>, <>
     {(problem || session.error || result?.interrupted) && <div role="alert" style={{ color: "var(--id-color-danger)" }}>
       {problem ?? (session.error ? acMessage(session.error, "측정 결과를 읽지 못했습니다.") : typeof result.interrupted === "string" ? result.interrupted : "실행 연결이 끊겨 여기까지만 측정했습니다.")}</div>}
-    {result ? <ResponseBode {...{ ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, records, fill, setFill }} conditionsError={problem} />
+    {result ? <ResponseBode {...{ ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
       : session.ready && !session.error && <ui.EmptyState title="아직 측정한 응답이 없습니다" description="회로에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요."
         action={<ui.Button variant="default" onClick={adapter.openCircuit}>회로 열기</ui.Button>} />}
   </>);

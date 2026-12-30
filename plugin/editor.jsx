@@ -1779,7 +1779,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = message => runTuningCommand(message, {
-    latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow,
+    latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, applyNow,
   });
   const measureCommand = useRef();
   measureCommand.current = startAcSweep;
@@ -2109,7 +2109,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   async function startAcSweep(settings, request) {
     let problem = "회로 탭에서 편집 상태와 입력 중인 값을 확인하세요.";
     const started = await withCommittedInputs(async () => {
-      if (activeRun(latestRun.current) || sweep.job.current || ac.active) {
+      // The tab may have stopped a sweep this screen has not heard the end of. The Host refuses a second one.
+      if (activeRun(latestRun.current) || sweep.job.current || ac.active && !request) {
         problem = "이 회로에서 실행 중인 작업을 먼저 마치거나 중지하세요.";
         if (request) return;
         throw Error(problem);

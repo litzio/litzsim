@@ -43,9 +43,9 @@ export function useRecords(adapter, file, session) {
   }
   const older = current.shown && current.shown.sweepId !== newest ? current.shown : null;
   const base = current.base !== undefined ? current.base : older ? null : session.base;
-  const shown = older ? { ...session, result: older, active: false, snapshot: null, trace: null, error: null,
+  const shown = older ? { ...session, result: older, active: false, snapshot: null, error: null,
     loads: older.operating?.loads } : session;
-  return { list, error, disabled: active, gains: sweepId => list.find(r => r.sweepId === sweepId)?.gains,
+  return { list, error, disabled: active,
     session: { ...shown, base: base?.sweepId === shown.result?.sweepId ? null : base },
     // The shown record cannot also be the curve behind it.
     show: sweepId => choose({ shown: sweepId, ...base?.sweepId === sweepId && { base: null } }),

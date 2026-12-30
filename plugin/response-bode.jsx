@@ -4,12 +4,12 @@ import { draftValues } from "./compensator.js";
 import { editorRequest, useCompensator } from "./compensator.jsx";
 import { postSignal, sameFile } from "./rules.js";
 import { inks, ResponseChart, Trace } from "./response-chart.jsx";
-import { measuredGains, ResponseCompensator } from "./response-compensator.jsx";
+import { ResponseCompensator } from "./response-compensator.jsx";
 import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
-  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, hertz, loadText, margin, marginNote, marginText,
-  milliseconds, needsProjection, periodText, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable,
+  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
+  milliseconds, needsProjection, periodText, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, wholeCurve,
 } from "./response.js";
 
 const warning = "var(--id-color-warning)";
@@ -17,26 +17,30 @@ const danger = "var(--id-color-danger)";
 const inkOf = { output: inks.gain, reference: "var(--id-color-success)" };
 const roles = { output: "출력", reference: "기준" };
 
-/** The chosen signals over the measured points, worked out by the core from the saved sweep. */
-function useProjection(adapter, file, { result, base, active }, choice) {
+/**
+ * The chosen signals over the measured points, worked out by the core from the sweep it keeps.
+ * While crossings are still checked every new point asks again, over what the last answer shows.
+ */
+function useProjection(adapter, file, { result, base }, choice) {
   const [reply, setReply] = useState({});
-  const pair = !active && result?.done && choice ? pairOf(choice) : null;
+  const pair = wholeCurve(result) && choice ? pairOf(choice) : null;
   const wanted = [result, base].map(sweep => pair && sweep?.rows.length && needsProjection(sweep, pair) ? sweep.sweepId : null);
-  const key = wanted.some(Boolean) ? JSON.stringify([...wanted, pair]) : null;
+  const same = wanted.some(Boolean) ? JSON.stringify([...wanted, pair]) : null;
+  const key = same && JSON.stringify([...wanted, pair, wanted[0] && !result.done ? result.event?.seq : null]);
   useEffect(() => {
     if (!key) return;
     let live = true;
     const [sweepId, baseId, pair] = JSON.parse(key);
-    const project = sweepId => adapter.call("acResponse", { file, sweepId, pair }).then(reply => ({ ...reply.sweep, done: true }));
+    const project = sweepId => adapter.call("acResponse", { file, sweepId, pair }).then(reply => reply.sweep);
     // An earlier sweep that cannot show this response only leaves the comparison out.
     Promise.all([sweepId ? project(sweepId) : null, baseId ? project(baseId).catch(() => null) : null]).then(
-      ([result, base]) => { if (live) setReply({ key, result, base }); },
-      error => { if (live) setReply(old => ({ ...old, key, error })); });
+      ([result, base]) => { if (live) setReply({ key, same, result, base }); },
+      error => { if (live) setReply({ key, same, error }); });
     return () => { live = false; };
   }, [adapter, file, key]);
   if (!key) return { result, base };
-  if (reply.key === key && !reply.error) return { result: wanted[0] ? reply.result : result, base: wanted[1] ? reply.base : base };
-  return { result, base, error: reply.key === key ? reply.error : null, pending: reply.key !== key };
+  if (reply.same === same && !reply.error) return { result: wanted[0] ? reply.result : result, base: wanted[1] ? reply.base : base };
+  return { result, base, error: reply.same === same ? reply.error : null, pending: reply.same !== same };
 }
 
 /** Marks the shown signals on the drawing, and takes the signal picked there. */
@@ -76,29 +80,27 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   return { pick: enabled ? pick : null, start, take };
 }
 
-export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, records, fill, setFill }) {
-  const { result: original, active, loads, trace } = session;
+export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
+  const { result: original, active, loads } = session;
+  const { trace } = original.event ?? {};
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
   const base = comparable(earlier, result);
   const [cursor, setCursor] = useState(null);
   const [folded, setFolded] = useState(true);
   const [reason, setReason] = useState(null);
   const conditionsButton = useRef();
-  const gains = useRef(new Map());
   const { selection, sweepId } = result;
   const selected = selection?.selected;
   const loop = !!selected?.loopGain;
   const points = curvePoints(result);
   const extra = result.extra?.length ?? 0;
-  const done = original.done && original.rows.length > 0;
+  const whole = wholeCurve(original);
   const kinds = selection ? responseKinds(selection) : [];
   const custom = choice ? !!choice.custom : selected?.kind === "custom";
-  const drawing = useDrawing(adapter, file, sweepId, selection, done && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
+  const drawing = useDrawing(adapter, file, sweepId, selection, whole && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
 
   const canTune = tunable(original);
-  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null);
-  const measured = canTune ? measuredGains(tuning.candidate) : "";
-  if (measured) gains.current.set(sweepId, measured);
+  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, original.done);
   const prediction = canTune && loop && !tuning.applied && tuning.preview?.summary ? tuning.preview : null;
   // Values picked on the map arrive before the candidates of this sweep do.
   const { candidate, version } = tuning;
@@ -113,12 +115,12 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   const notice = stopNotice(original, loads);
   const fixed = original.settings.fixedLoad;
   const held = selection && ["output", "reference"].map(role => selection.signals[selected[role]]).find(s => s?.basis === "held");
-  const direct = done && original.target && revision.editor && !stale && directTarget(result);
+  const direct = original.done && whole && original.target && revision.editor && !stale && directTarget(result);
   const trouble = active ? [] : troubles(points);
   const unchecked = active ? [] : (result.crossings ?? []).filter(c => c.status === "unchecked");
   const periodic = original.reasons?.includes("periodic");
   function showReason({ currentTarget }) { setReason(current => current ? null : { anchor: currentTarget }); }
-  const label = [gains.current.get(base?.sweepId) || records.gains(base?.sweepId), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
+  const label = [gainText(base?.gains), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
   const automatic = session.snapshot && Object.values(session.snapshot).every(value => !value?.trim());
   const status = result.operating && <span title="여유를 잰 운전점">{milliseconds(result.operating.to_s)} · 출력 {quantity(result.operating.mean, result.operating.unit)}</span>;
 
@@ -127,7 +129,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
       <span role="group" aria-label="응답 종류" style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
         {kinds.map(({ kind, label }) => {
           const pressed = (custom ? "custom" : selected.kind) === kind;
-          return <ui.Button key={kind} size="sm" variant={pressed ? "outline" : "ghost"} aria-pressed={pressed} disabled={!done || pending}
+          return <ui.Button key={kind} size="sm" variant={pressed ? "outline" : "ghost"} aria-pressed={pressed} disabled={!whole || pending}
             onClick={() => setChoice(kind === "custom" ? { ...pairOf(selected), custom: true }
               : pairOf(selection.responses.find(r => r.kind === kind)))}>{label}</ui.Button>;
         })}
@@ -143,17 +145,17 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
     {selection && !loop && <div className="litzsim-response-row litzsim-response-pair">
       {custom ? Object.keys(roles).map((role, i) => <React.Fragment key={role}>
         {i === 1 && "÷"}<b style={{ color: inkOf[role] }}>{roles[role]}</b>
-        <span style={{ width: 170 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!done}
+        <span style={{ width: 170 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!whole}
           value={(pairError ? choice : selected)[role]} options={Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }))}
           onValueChange={value => setChoice({ ...pairOf(pairError ? choice : selected), [role]: value, custom: true })} /></span>
-        {revision.editor && !stale && <ui.Button size="sm" variant="ghost" disabled={!done}
+        {revision.editor && !stale && <ui.Button size="sm" variant="ghost" disabled={!whole}
           aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>도면에서</ui.Button>}
       </React.Fragment>) : <span>{selected.sign < 0 && "−"}<b style={{ color: inkOf.output }}>{signalName(selection, selected.output)}</b>
         {" ÷ "}<b style={{ color: inkOf.reference }}>{signalName(selection, selected.reference)}</b></span>}
     </div>}
     {loop && custom && <div className="litzsim-response-row litzsim-response-pair">
       <span>출력이나 기준을 바꾸려면 도면에서 신호를 고르세요.</span>
-      {Object.keys(roles).map(role => <ui.Button key={role} size="sm" variant="ghost" disabled={!done || !revision.editor || stale}
+      {Object.keys(roles).map(role => <ui.Button key={role} size="sm" variant="ghost" disabled={!whole || !revision.editor || stale}
         aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>{roles[role]}</ui.Button>)}
     </div>}
     {drawing.pick && <div className="litzsim-response-row" role="status">
@@ -281,7 +283,8 @@ function PointReason({ point }) {
   const { reasons = [], windowDelta, sizeDelta } = point;
   const text = pointText(point);
   return <>
-    {reasons.map(code => <div key={code}><b>{reasonNames[code]}</b><br />{reasonTexts[code]}</div>)}
+    {reasons.map(code => <div key={code}><b>{reasonNames[code]}</b><br />{reasonTexts[code]}
+      {code === "limit" && point.limits?.map(limit => <div key={limit.blockId}>{limitText(limit)}에 닿음</div>)}</div>)}
     {text && <div>{text}</div>}
     {point.measured && windowDelta && sizeDelta && <table>
       <thead><tr><th /><th>이득 차이</th><th>위상 차이</th></tr></thead>
@@ -303,7 +306,7 @@ function Metrics({ result, margins, prediction, base, advice }) {
   ];
   return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before]) => <Metric key={name} name={name} note={note}
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
-    tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
+    tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
     word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}
     {advice && <p role="note">△ {advice}</p>}
   </div>;
