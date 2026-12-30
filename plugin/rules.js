@@ -2161,15 +2161,18 @@ export function clearPlan(circuit, keepLast) {
  */
 export function clearNotes(plans, keepLast, asksLast) {
   const total = field => plans.reduce((sum, plan) => sum + plan.circuit[field], 0);
-  const [pinned, running, single] = [total("keptRuns"), total("activeRuns"), plans.length === 1];
+  const single = plans.length === 1;
+  const holds = [
+    ["keptRuns", "고정하거나 이름을 붙인 실행"], ["activeRuns", "진행 중인 실행"],
+    ["batchRuns", "회로가 실행 중이라 비울 수 없는 일괄 실행"], ["nestedRuns", "폴더 안에 따로 실행한 결과가 있는 실행"],
+  ].map(([field, label]) => ({ label, count: total(field) })).filter(item => item.count);
   const gone = keepLast ? plans.filter(plan => plan.circuit.fileState === "missing" && plan.runs.length) : [];
-  // The last run itself may be one of the pinned or running runs, which stay.
-  const sure = gone.every(({ circuit }) => !circuit.keptRuns && !circuit.activeRuns);
+  // The last run itself may be one of those that always stay.
+  const sure = gone.every(({ circuit, runs, last }) => runs.length + last === circuit.runs);
   const removed = gone.length ? `${single ? "회로 파일이 없어" : `회로 파일이 없는 회로 ${gone.length}개는`} 마지막 실행도 ${sure ? "지웁니다" : "따로 남기지 않습니다"}.` : "";
   const items = [
     !asksLast && plans.some(plan => plan.last) && { text: single ? "마지막 실행" : gone.length ? "나머지 회로의 마지막 실행" : "회로마다 마지막 실행", and: "과", ends: "은" },
-    pinned && { text: `고정하거나 이름을 붙인 실행 ${pinned}개`, and: "와", ends: "는" },
-    running && { text: `진행 중인 실행 ${running}개`, and: "와", ends: "는" },
+    ...holds.map(({ label, count }) => ({ text: `${label} ${count}개`, and: "와", ends: "는" })),
   ].filter(Boolean);
   const kept = items.map(({ text, and, ends }, i) => i === items.length - 1 ? `${text}${ends} 남깁니다.` : `${text}${and} `).join("");
   return { removed, kept };

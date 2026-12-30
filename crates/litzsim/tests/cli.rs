@@ -4535,6 +4535,30 @@ fn queued_single_prunes_on_stop_and_owner_eof_without_solver_permission() {
     }
 }
 
+/// Ends the supervisor of a solver and waits until the solver is gone too.
+#[cfg(windows)]
+fn kill_supervisor(solver: u64) {
+    let powershell = format!(
+        r"$ErrorActionPreference='Stop'
+            $worker = Get-Process -Id {solver}
+            $null = $worker.Handle
+            $entry = Get-CimInstance Win32_Process -Filter 'ProcessId={solver}'
+            $owner = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $entry.ParentProcessId)
+            if ($owner.CommandLine -notmatch '\s_supervise\s') {{ throw 'Unexpected solver parent' }}
+            Stop-Process -Id $entry.ParentProcessId -Force
+            if (!$worker.WaitForExit(10000)) {{ throw 'Solver survived supervisor exit' }}"
+    );
+    let result = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &powershell])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
@@ -4559,25 +4583,7 @@ fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(PathBuf::from(path).join("result.pending").is_file());
-        let powershell = format!(
-            r"$ErrorActionPreference='Stop'
-            $worker = Get-Process -Id {solver}
-            $null = $worker.Handle
-            $entry = Get-CimInstance Win32_Process -Filter 'ProcessId={solver}'
-            $owner = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $entry.ParentProcessId)
-            if ($owner.CommandLine -notmatch '\s_supervise\s') {{ throw 'Unexpected solver parent' }}
-            Stop-Process -Id $entry.ParentProcessId -Force
-            if (!$worker.WaitForExit(10000)) {{ throw 'Solver survived supervisor exit' }}"
-        );
-        let result = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &powershell])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        kill_supervisor(solver);
         let settled = folder.run(&[operation, path], true);
         assert!(!PathBuf::from(path).join("result.pending").exists());
         assert!(!PathBuf::from(path).join("result.pending.init").exists());
@@ -6058,7 +6064,8 @@ fn link_folder(target: &Path, link: &Path) {
     assert!(
         Command::new("cmd")
             .args(["/D", "/C", "mklink", "/J"])
-            .args([link, target])
+            // `mklink` reads a slash as the start of an option.
+            .args([link, target].map(|path| path.to_str().unwrap().replace('/', "\\")))
             .stdout(Stdio::null())
             .status()
             .unwrap()
@@ -6272,7 +6279,7 @@ fn clearing_confirmed_runs_checks_each_one_again() {
     let identity = deletion_identity::read(&root.join(&newer)).unwrap();
     let request = json!({"op": "clearRuns", "file": file, "keepLast": false,
         "confirmed": [{"runId": newer, "identity": identity}]});
-    assert_eq!(ask(request.clone())["left"][0]["reason"], "running");
+    assert_eq!(ask(request.clone())["left"][0]["reason"], "batch");
     drop(batch);
     assert_eq!(ask(request)["removed"], json!([newer]));
     assert!(root.join(extra).is_dir());
@@ -6297,6 +6304,156 @@ fn clearing_confirmed_runs_checks_each_one_again() {
     assert_eq!(ask(request(false))["removed"], json!([started["runId"]]));
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn clearing_keeps_a_run_whose_folder_holds_runs_of_its_own() {
+    use std::fs;
+    let folder = TestDirectory::new("clear-nested");
+    fs::write(
+        folder.0.join("a.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let root = folder.0.join("runs/a");
+    let ids: Vec<_> = (0..4)
+        .map(|_| completed_run(&folder, "a.litzsim"))
+        .collect();
+    let listed = folder.run(&["clear", "a.litzsim"], true);
+    let revision = listed["revision"].as_str().unwrap();
+    assert_eq!(listed["removeRuns"], 3);
+    let confirmed: Vec<_> = ids[..3]
+        .iter()
+        .map(
+            |id| json!({"runId": id, "identity": deletion_identity::read(&root.join(id)).unwrap()}),
+        )
+        .collect();
+
+    // After the user confirmed, the snapshot of a run is run again and kept.
+    let snapshot = format!("runs/a/{}/circuit.litzsim", ids[0]);
+    let inner = folder.run(&["start", &snapshot], true);
+    let inner = inner["runDirectory"].as_str().unwrap();
+    terminal(&folder, inner, "completed");
+    folder.run(&["pin", inner], true);
+    folder.run(&["name", inner, "baseline"], true);
+    // `runs` may also be a link, or something that is no folder at all.
+    let elsewhere = folder.0.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let link = root.join(&ids[1]).join("runs");
+    link_folder(&elsewhere, &link);
+    fs::remove_dir(&elsewhere).unwrap();
+    fs::write(root.join(&ids[2]).join("runs"), "").unwrap();
+
+    let before = stored_files_except(&folder.0, Some(&ids[1]));
+    let changed = folder.run(&["clear", "a.litzsim", "--expect", revision], false);
+    assert_eq!(changed["error"]["code"], "runsChanged", "{changed}");
+    let (mut child, mut input, mut output) = folder.serve();
+    let request = json!({"op": "clearRuns", "file": folder.0.join("a.litzsim"),
+        "confirmed": confirmed, "keepLast": true});
+    writeln!(input, "{request}").unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let cleared: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cleared["removed"], json!([]), "{cleared}");
+    let left = cleared["left"].as_array().unwrap();
+    assert!(left.len() == 3 && left.iter().all(|run| run["reason"] == "nested"));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    let listed = folder.run(&["clear", "a.litzsim"], true);
+    assert_eq!(listed["removeRuns"], 0);
+    assert_eq!(listed["circuits"][0]["nestedRuns"], 3);
+    let problems = listed["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .all(|p| p["error"]["code"] == "runHoldsRuns")
+    );
+    assert_eq!(problems.len(), 3);
+    assert_eq!(stored_files_except(&folder.0, Some(&ids[1])), before);
+    assert!(root.join(&ids[1]).join("status.json").is_file());
+    unlink_folder(&link);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_running_batch_keeps_its_rows_beside_a_run_that_lost_its_supervisor() {
+    use std::time::{Duration, Instant};
+    let folder = TestDirectory::new("clear-batch");
+    let write = |stop: f64, step: f64| {
+        let mut document: Value =
+            serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+        document["simulation"]["stopTime_s"] = json!(stop);
+        document["simulation"]["outputStep_s"] = json!(step);
+        std::fs::write(folder.0.join("rc.litzsim"), document.to_string()).unwrap();
+    };
+    write(100_000.0, 1.0);
+    let cases = [500, 1000, 1500].map(|r| json!({"caseId": r.to_string(), "values": {"r": r}}));
+    std::fs::write(
+        folder.0.join("cases.json"),
+        json!({"version": 1,
+            "targets": {"r": {"op": "setParameter", "id": "R1", "key": "resistance_ohm"}},
+            "cases": cases,
+            "measures": [{"id": "v", "channel": "VC_V", "stat": "average", "from_s": 4.0, "to_s": 5.0}]})
+        .to_string(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + SOLVER_WAIT_TIMEOUT;
+    let started = folder.run(&["start", "rc.litzsim"], true);
+    let lost = PathBuf::from(started["runDirectory"].as_str().unwrap());
+    // Read the file, not the status: a listing would settle the record.
+    let solver = loop {
+        let status: Option<Value> = std::fs::read(lost.join("status.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(pid) = status.as_ref().and_then(|s| s["solverPid"].as_u64()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "{status:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    kill_supervisor(solver);
+    write(5.0, 1e-5);
+
+    let mut batch = folder
+        .command()
+        .args([
+            "batch",
+            "rc.litzsim",
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "1",
+        ])
+        .current_dir(&folder.0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rows = || {
+        let entries = std::fs::read_dir(folder.0.join("runs/rc")).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths
+            .filter(|path| path.join("case.json").is_file())
+            .count()
+    };
+    while rows() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let listed = folder.run(&["clear", "rc.litzsim", "--include-last"], true);
+    assert!(batch.try_wait().unwrap().is_none(), "the batch ended early");
+    let status: Value =
+        serde_json::from_slice(&std::fs::read(lost.join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["state"], "running");
+    assert_eq!(listed["removeRuns"], 0, "{listed}");
+    assert_eq!(listed["circuits"][0]["batchRuns"], 1);
+    let output = batch.wait_with_output().unwrap();
+    let table: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["runDirectory"].is_string()));
+    let listed = folder.run(&["clear", "rc.litzsim", "--include-last"], true);
+    assert_eq!(listed["removeRuns"], 4, "{listed}");
 }
 
 fn stored_files_except(

@@ -44,20 +44,17 @@ export function circuitStateValue(stored) {
   return { paths: Array.isArray(value.paths) ? value.paths : [], circuits, folders };
 }
 
-/** The latest folders that fit their share of the value. */
-function keptFolders(folders) {
-  const kept = folders.slice(0, MAX_FOLDERS);
-  while (kept.length && bytes(kept) > MAX_FOLDER_BYTES) kept.pop();
-  return kept;
-}
-
-/** Drop the oldest circuits until the value fits its limits. */
+/**
+ * Drop the oldest circuits until the value fits its limits. The latest folders take only the
+ * room left after that, so remembering a folder never costs a circuit its view or result.
+ */
 function fit(state) {
   const circuits = state.circuits.slice(0, MAX_CIRCUITS);
-  const folders = keptFolders(state.folders);
-  const value = { paths: state.paths, circuits, ...(folders.length && { folders }) };
+  const value = { paths: state.paths, circuits };
   while (circuits.length && bytes(value) > MAX_STATE_BYTES) circuits.pop();
-  return value;
+  const folders = state.folders.slice(0, MAX_FOLDERS);
+  while (folders.length && (bytes(folders) > MAX_FOLDER_BYTES || bytes({ ...value, folders }) > MAX_STATE_BYTES)) folders.pop();
+  return folders.length ? { ...value, folders } : value;
 }
 
 /** Whether the value holds the circuit's view or result. */
@@ -285,10 +282,10 @@ export function circuitStates(storage) {
     changeFolders(change) {
       return serial(async () => {
         const state = await load();
-        const folders = keptFolders(change(state.folders));
-        if (folders.length === state.folders.length && folders.every((folder, i) => folder === state.folders[i])) return folders;
-        state.folders = folders;
-        await write(state);
+        const before = state.folders;
+        state.folders = change(before);
+        const { folders = [] } = fit(state);
+        if (folders.length !== before.length || folders.some((folder, i) => folder !== before[i])) await write(state);
         return folders;
       });
     },

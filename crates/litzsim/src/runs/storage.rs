@@ -4,8 +4,8 @@
 use super::{
     ADMISSION, DELETING, Response, State, Status, active, admission_lock, circuit_folder,
     deletion_error, deletion_identity, directory_size, error, file_error, finish_deletion,
-    io_error, kept, matches_circuit_folder, ok, recover_status, remove_run, run_folders,
-    same_circuit, status_removed, try_folder_lock, unlocked_status, waves,
+    holds_runs, io_error, kept, matches_circuit_folder, ok, recover_status, remove_run,
+    run_folders, same_circuit, status_removed, try_folder_lock, unlocked_status, waves,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,7 +28,6 @@ struct Run {
     started: f64,
     id: String,
     path: PathBuf,
-    state: State,
     final_wave: bool,
     circuit: String,
     /// Why the run always stays, as reported to the caller.
@@ -91,6 +90,13 @@ fn mismatched() -> Value {
     )
 }
 
+fn nested() -> Value {
+    error(
+        "runHoldsRuns",
+        "실행 폴더 안에 따로 실행한 결과(runs)가 있어 비우지 않습니다. 필요한 결과인지 직접 확인하세요.",
+    )
+}
+
 fn problem(folder: &Path, run: Option<&str>, cause: Value) -> Value {
     let mut entry = json!({
         "folder": folder.file_name().map(OsStr::to_string_lossy),
@@ -131,19 +137,26 @@ fn scan(directory: &Path, root: &Path, settle: bool) -> Result<(Vec<Group>, Vec<
             }
         });
         match read {
-            Ok(Some(status)) => runs.push(Run {
-                started: status.started_at,
-                hold: if matches!(status.state, State::Running | State::Stopping) {
+            Ok(Some(status)) => {
+                let hold = if matches!(status.state, State::Running | State::Stopping) {
                     Some("running")
+                } else if kept(&path) {
+                    Some("kept")
+                } else if holds_runs(&path) {
+                    problems.push(problem(root, Some(&id), nested()));
+                    Some("nested")
                 } else {
-                    kept(&path).then_some("kept")
-                },
-                state: status.state,
-                final_wave: status.has_final_wave(),
-                circuit: status.circuit,
-                id,
-                path,
-            }),
+                    None
+                };
+                runs.push(Run {
+                    started: status.started_at,
+                    hold,
+                    final_wave: status.has_final_wave(),
+                    circuit: status.circuit,
+                    id,
+                    path,
+                });
+            }
             Ok(None) => (),
             Err(_) if status_removed(&path) => (),
             Err(cause) => problems.push(problem(root, Some(&id), cause)),
@@ -179,14 +192,12 @@ fn scan(directory: &Path, root: &Path, settle: bool) -> Result<(Vec<Group>, Vec<
     Ok((groups, problems))
 }
 
-/// A batch measures a run after it completed, so all its runs stay until the
-/// batch lets go of the circuit. A single run says itself that it is running.
+/// A batch measures a run after it completed, so the runs of batches stay while
+/// anything holds the circuit. A record that says it is running does not tell
+/// who that is: its supervisor may have died before the batch started.
 fn hold_batch(root: &Path, group: &mut Group, settle: bool) -> Result<(), Value> {
     let case = |run: &Run| run.path.join("case.json").exists();
-    let single = |run: &Run| matches!(run.state, State::Running | State::Stopping) && !case(run);
-    if !group.runs.iter().any(|run| run.hold.is_none() && case(run))
-        || group.runs.iter().any(single)
-    {
+    if !group.runs.iter().any(|run| run.hold.is_none() && case(run)) {
         return Ok(());
     }
     // Test the circuit's lock only with admission held, or a run starting now
@@ -202,7 +213,7 @@ fn hold_batch(root: &Path, group: &mut Group, settle: bool) -> Result<(), Value>
     if try_folder_lock(root, &active(&group.circuit))?.is_none() {
         for run in &mut group.runs {
             if run.hold.is_none() && case(run) {
-                run.hold = Some("running");
+                run.hold = Some("batch");
             }
         }
     }
@@ -255,7 +266,7 @@ fn locate(file: &Path) -> Result<(PathBuf, String), Value> {
 }
 
 fn describe(directory: &Path, root: &Path, group: &Group) -> io::Result<Option<Value>> {
-    let (mut bytes, mut kept, mut running) = (0, 0, 0);
+    let (mut bytes, mut kept, mut running, mut batch, mut nested) = (0, 0, 0, 0, 0);
     let mut removable = Vec::new();
     let mut count = 0;
     for run in &group.runs {
@@ -270,6 +281,8 @@ fn describe(directory: &Path, root: &Path, group: &Group) -> io::Result<Option<V
         bytes += size;
         match run.hold {
             Some("running") => running += 1,
+            Some("batch") => batch += 1,
+            Some("nested") => nested += 1,
             Some(_) => kept += 1,
             None => {
                 removable.push(json!({ "runId": run.id, "identity": identity, "sizeBytes": size }))
@@ -284,6 +297,7 @@ fn describe(directory: &Path, root: &Path, group: &Group) -> io::Result<Option<V
         "fileState": group.file_state, "folderId": deletion_identity::read(root)?,
         "lastStartedAt": group.runs.first().map(|run| run.started.clamp(0.0, super::LAST_DATE)),
         "runs": count, "sizeBytes": bytes, "keptRuns": kept, "activeRuns": running,
+        "batchRuns": batch, "nestedRuns": nested,
         "removable": removable, "lastRuns": group.last,
     })))
 }
@@ -349,7 +363,8 @@ pub fn list(path: &Path) -> Response {
 }
 
 /// Removes the confirmed runs of a circuit that can still go. A run that was
-/// pinned, named or replaced since, and the last one if it is to be kept, stays.
+/// pinned, named or replaced since, or got runs of its own inside, stays. So does
+/// the last one if it is to be kept.
 /// So does one another program has open, without holding up the others.
 pub fn clear(file: &Path, confirmed: &[Confirmed], keep_last: bool) -> Response {
     let (directory, name) = locate(file)?;
@@ -414,6 +429,7 @@ pub fn clear(file: &Path, confirmed: &[Confirmed], keep_last: bool) -> Response 
                 bytes += size.saturating_sub(directory_size(&trash).unwrap_or(0));
                 removed.push(&wanted.run_id);
             }
+            Err(_) if holds_runs(&path) => stay.push(left(wanted, "nested")),
             Err(err) => {
                 let mut entry = left(wanted, "inUse");
                 entry["error"] = deletion_error(&wanted.run_id, err);

@@ -1,15 +1,15 @@
 import React from "react";
 import { pickerStart } from "./editor-commands.js";
 import { CheckBox, ClearDialog, clearRuns, clearedText, planSize, sizeText } from "./run-clear.jsx";
-import { clearPlan, failureText, fileName, postSignal } from "./rules.js";
+import { clearNotes, clearPlan, failureText, fileName, postSignal } from "./rules.js";
 
-const REMOVABLE = "고정하거나 이름을 붙인 실행과 진행 중인 실행은 뺀 크기입니다.";
+const REMOVABLE = "고정하거나 이름을 붙인 실행, 진행 중인 실행처럼 비울 수 없는 실행은 뺀 크기입니다.";
 const FILE_STATES = {
   missing: ["회로 파일 없음", "결과 옆에 회로 파일이 없습니다. 마지막 실행도 함께 비웁니다."],
   unknown: ["회로 파일 확인 불가", "이 폴더에 회로 파일이 없지만 결과 폴더가 다른 위치에 연결되어 있거나 파일을 읽을 수 없어, 지운 회로인지 알 수 없습니다. 마지막 실행은 남길 수 있습니다."],
 };
 
-const problemText = ({ error }) => ["runFolderLinked", "runFolderMismatch"].includes(error.code) ? error.message : failureText(error);
+const problemText = ({ error }) => ["runFolderLinked", "runFolderMismatch", "runHoldsRuns"].includes(error.code) ? error.message : failureText(error);
 const lastFolder = directory => directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
 
 function searchText({ stopped, found, added, unread, skipped }) {
@@ -133,7 +133,8 @@ export function RunStorage({ ui, adapter, matches, filtered, stamp }) {
           <th className="number secondary">실행</th><th className="number">전체</th>
           <th className="number" title={REMOVABLE}>비울 수 있음 ⓘ</th>
         </tr></thead>
-        <tbody>{visible.map(({ circuit, runs, sizeBytes }) => {
+        <tbody>{visible.map(plan => {
+          const { circuit, runs, sizeBytes } = plan;
           const name = fileName(circuit.file);
           const on = runs.length > 0 && selected.has(circuit.key);
           const paths = circuit.directories.join("\n");
@@ -149,7 +150,7 @@ export function RunStorage({ ui, adapter, matches, filtered, stamp }) {
             <td className="secondary muted">{stamp(circuit.lastStartedAt)}</td>
             <td className="number secondary muted">{circuit.runs}</td>
             <td className="number muted">{sizeText(circuit.sizeBytes)}</td>
-            <td className="number">{runs.length ? sizeText(sizeBytes) : <span className="muted">—</span>}</td>
+            <td className="number" title={clearNotes([plan], keepLast).kept || undefined}>{runs.length ? sizeText(sizeBytes) : <span className="muted">—</span>}</td>
           </tr>;
         })}</tbody>
       </table>}

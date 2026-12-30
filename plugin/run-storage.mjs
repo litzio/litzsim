@@ -27,12 +27,13 @@ async function isGone(directory) {
   }
 }
 
-/** Whether `runs` holds folders of runs by circuit. */
-async function holdsRuns(runs) {
+/** Whether `runs` holds folders of runs by circuit. A stopped search finds nothing more. */
+async function holdsRuns(runs, state) {
   for (const entry of await readdir(runs, { withFileTypes: true })) {
+    if (state.stopped) return false;
     if (!entry.isDirectory()) continue;
     const names = await readdir(path.join(runs, entry.name)).catch(() => []);
-    if (names.some(name => RUN_FOLDER.test(name))) return true;
+    if (names.some(name => RUN_FOLDER.test(name))) return !state.stopped;
   }
   return false;
 }
@@ -55,9 +56,10 @@ async function findRunFolders(directory, state) {
     }
     state.visited += 1;
     for (const entry of entries) {
+      if (state.stopped) return;
       const child = path.join(folder, entry.name);
       if (isRuns(entry.name) && (entry.isDirectory() || entry.isSymbolicLink())
-        && await holdsRuns(child).catch(() => false)) state.found.push(folder);
+        && await holdsRuns(child, state).catch(() => false)) state.found.push(folder);
       // A link can lead back up or out of the chosen folder.
       else if (entry.isDirectory() && !SKIPPED.has(entry.name.toLowerCase())) waiting.push(child);
     }

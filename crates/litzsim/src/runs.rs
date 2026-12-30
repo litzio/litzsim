@@ -1019,6 +1019,12 @@ fn kept(path: &Path) -> bool {
         .any(|mark| !matches!(path.join(mark).try_exists(), Ok(false)))
 }
 
+/// Whether runs were started from inside a run folder, such as from its snapshot.
+/// A link or anything unreadable of that name counts, as its contents are unknown.
+fn holds_runs(path: &Path) -> bool {
+    !matches!(path.join("runs").symlink_metadata(), Err(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
 /// Removes the circuit's oldest runs to meet the count and size limits, which
 /// leave out runs the user keeps. The caller holds the admission lock, as pinning
 /// and naming do, so a run cannot gain a mark during the pass. The new run and
@@ -1130,7 +1136,8 @@ fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Orde
 
 /// Moves the run out of the listing, then deletes it. On Windows the rename
 /// fails while any file in the folder is open, so nothing is deleted then.
-/// With `confirmed` only the folder of that identity goes.
+/// With `confirmed` only the folder of that identity goes, and only while it
+/// holds no runs of its own.
 fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> {
     let source = root.join(id);
     let identity = {
@@ -1151,7 +1158,13 @@ fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> 
     })?;
     let written = file.write_all(format!("{id}\n{identity}").as_bytes());
     drop(file);
-    if let Err(err) = written.and_then(|()| fs::rename(source, trash.join(DELETE_PAYLOAD))) {
+    let moved = written.and_then(|()| {
+        if confirmed.is_some() && holds_runs(&source) {
+            return Err(io::Error::other("run directory holds other runs"));
+        }
+        fs::rename(&source, trash.join(DELETE_PAYLOAD))
+    });
+    if let Err(err) = moved {
         let _ = fs::remove_file(marker);
         let _ = fs::remove_dir(&trash);
         return Err(err);
@@ -2728,6 +2741,13 @@ mod tests {
             fs::write(swap.join(STATUS), copy).unwrap();
             fs::write(swap.join("notes.csv"), "keep").unwrap();
         })));
+        // Runs that appeared inside since the last look keep the confirmed folder.
+        let inner = root.join(id).join("runs");
+        fs::create_dir(&inner).unwrap();
+        let identity = deletion_identity::read(&root.join(id)).unwrap();
+        assert!(remove_run(&root, id, Some(&identity)).is_err());
+        assert!(inner.is_dir() && !trash.exists());
+        fs::remove_dir(inner).unwrap();
         remove_run(&root, id, None).unwrap();
         assert!(ON_DELETE_CHECK.take().is_none());
         assert_eq!(fs::read(run.join("notes.csv")).unwrap(), b"keep");

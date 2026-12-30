@@ -9,6 +9,7 @@ export const planSize = plans => sum(plans, plan => plan.sizeBytes);
 
 const LEFT = {
   inUse: "다른 프로그램에서 사용 중", kept: "고정했거나 이름을 붙임", running: "진행 중", last: "마지막 실행",
+  batch: "회로 실행 중이라 남긴 일괄 실행", nested: "폴더 안에 따로 실행한 결과가 있음",
   changed: "확인한 뒤 바뀜", missing: "이미 없음",
 };
 

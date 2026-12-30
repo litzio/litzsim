@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { circuitStates, MAX_FOLDERS } from "./circuit-state.js";
+import { circuitStates, MAX_CIRCUITS, MAX_FOLDERS, MAX_STATE_BYTES, STATE_KEY } from "./circuit-state.js";
 import { memoryStorage, send } from "./fixtures.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 import { clearNotes, clearPlan } from "./rules.js";
@@ -108,6 +108,16 @@ test("a folder search adds folders with runs, skips links and old layouts, and c
   const stopped = await searched(saved, id);
   assert.ok(stopped.stopped && stopped.visited < 400, JSON.stringify(stopped));
 
+  // Stopping while one large `runs` is being read ends that too, and adds nothing it finds later.
+  for (let i = 0; i < 1500; i++) mkdirSync(at("large", "runs", `a${String(i).padStart(4, "0")}`), { recursive: true });
+  writeRun(at("large", "runs"), "z", "20260101-000001");
+  const large = await saved.search(at("large"));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await saved.stopSearch(large.id);
+  const cut = await searched(saved, large.id);
+  assert.deepEqual([cut.stopped, cut.found, cut.added], [true, 0, 0]);
+  assert.ok(!(await states.readFolders()).includes(at("large")));
+
   const absent = await saved.search(at("absent"));
   assert.equal((await saved.readSearch(absent.id)).error.code, "ENOENT");
   assert.equal((await saved.readSearch(id)).error.code, "unknownSearch");
@@ -124,11 +134,35 @@ test("the remembered folders are bounded, latest first, and leave the circuits' 
   assert.equal(folders.length, MAX_FOLDERS);
   assert.equal(folders[0], path.resolve(`folder-${MAX_FOLDERS + 9}`));
   assert.deepEqual(await circuitStates(storage).readView(file), before);
+
+  // The circuits nearly fill the value. Folders take only what they leave.
+  const full = memoryStorage();
+  const kept = circuitStates(full);
+  const files = Array.from({ length: MAX_CIRCUITS }, (_, i) => path.resolve("/", `circuit-${i}.litzsim`));
+  const graphs = i => Array.from({ length: 4 }, (_, g) => ({ signals: Array.from({ length: 3 }, (_, s) => ({ name: `V${i}_${g}_${s}`.padEnd(12, "x"), unit: "V" })) }));
+  for (const [i, file] of files.entries()) {
+    assert.equal(await kept.saveView(file, { graphs: graphs(i) }), true);
+    assert.equal(await kept.saveResult({ file, runId: `20260101-0000${String(i).padStart(2, "0")}`, at: i }), true);
+  }
+  const size = () => Buffer.byteLength(JSON.stringify(full.kept.get(STATE_KEY)));
+  assert.ok(size() > MAX_STATE_BYTES - 15_000 && size() < MAX_STATE_BYTES, String(size()));
+  const circuits = full.kept.get(STATE_KEY).circuits;
+  assert.equal(circuits.length, MAX_CIRCUITS);
+  const many = Array.from({ length: MAX_FOLDERS }, (_, i) => path.resolve("/", `folder-${i}`.padEnd(80, "y")));
+  const answered = await kept.changeFolders(() => many);
+  assert.deepEqual(full.kept.get(STATE_KEY).circuits, circuits);
+  assert.ok(answered.length > 0 && answered.length < MAX_FOLDERS && size() <= MAX_STATE_BYTES);
+  const restarted = circuitStates(full);
+  assert.deepEqual(await restarted.readFolders(), answered);
+  // A circuit that grows takes the room back from the folders.
+  assert.equal(await restarted.saveView(files[0], { graphs: [...graphs(0), ...graphs(99).slice(0, 2)] }), true);
+  assert.equal(full.kept.get(STATE_KEY).circuits.length, MAX_CIRCUITS);
+  assert.ok((await restarted.readFolders()).length < answered.length);
 });
 
 test("the clear dialog says which last runs go and which stay", () => {
-  const circuit = (fileState, { keptRuns = 0, activeRuns = 0 } = {}) => ({
-    fileState, keptRuns, activeRuns, lastRuns: fileState === "missing" ? [] : ["2"],
+  const circuit = (fileState, { keptRuns = 0, activeRuns = 0, batchRuns = 0, nestedRuns = 0 } = {}) => ({
+    fileState, keptRuns, activeRuns, batchRuns, nestedRuns, runs: 2 + keptRuns + activeRuns + batchRuns + nestedRuns, lastRuns: fileState === "missing" ? [] : ["2"],
     removable: ["2", "1"].map(runId => ({ runId, sizeBytes: 1 })),
   });
   const notes = (circuits, keepLast = true, asksLast = false) => {
@@ -145,6 +179,11 @@ test("the clear dialog says which last runs go and which stay", () => {
   assert.deepEqual(notes([circuit("missing", { keptRuns: 1 })]),
     ["회로 파일이 없어 마지막 실행도 따로 남기지 않습니다.", "고정하거나 이름을 붙인 실행 1개는 남깁니다."]);
   assert.deepEqual(notes([present]), ["", "마지막 실행은 남깁니다."]);
+  // A single run does not make the finished rows of an earlier batch running ones.
+  assert.deepEqual(notes([circuit("present", { activeRuns: 1, batchRuns: 2 })], true, true),
+    ["", "진행 중인 실행 1개와 회로가 실행 중이라 비울 수 없는 일괄 실행 2개는 남깁니다."]);
+  assert.deepEqual(notes([circuit("missing", { nestedRuns: 1 })]),
+    ["회로 파일이 없어 마지막 실행도 따로 남기지 않습니다.", "폴더 안에 따로 실행한 결과가 있는 실행 1개는 남깁니다."]);
   assert.deepEqual(notes([present], true, true), ["", ""]);
   assert.deepEqual(notes([pinned, missing], false), ["", "고정하거나 이름을 붙인 실행 1개는 남깁니다."]);
 });

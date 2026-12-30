@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { button, checkTrace, chooseRun, openRuns, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "저장 공간 보기와 파형 탭에서 실행 결과 비우기";
-export const expected = "회로별 실행 결과가 큰 순서로 보이고, 확인한 실행만 지워지며 고정·이름·마지막 실행과 회로 파일은 남는다. 회로 파일이 없는 결과는 모두 비운다. 지운 실행을 보던 파형 탭은 남은 실행으로 바뀌고, 폴더에서 찾기로 다른 폴더의 결과를 더한다";
+export const expected = "회로별 실행 결과가 큰 순서로 보이고, 확인한 실행만 지워지며 고정·이름·마지막 실행, 안에 다른 실행이 있는 실행과 회로 파일은 남는다. 회로 파일이 없는 결과는 모두 비운다. 지운 실행을 보던 파형 탭은 남은 실행으로 바뀌고, 폴더에서 찾기로 다른 폴더의 결과를 더한다";
 export const files = [
   "plugin/run-storage.jsx", "plugin/run-storage.mjs", "plugin/run-clear.jsx", "plugin/run-table.jsx",
   "plugin/start-screen.jsx", "plugin/start-screen.css", "plugin/waveform.jsx", "plugin/screen.jsx",
@@ -163,5 +163,19 @@ export async function run(page, work, log, expect, evidence) {
   } finally {
     closeSync(held);
   }
+
+  // The snapshot of a confirmed run is run again while the dialog is open. Both runs stay.
+  await row("llc-stage").click();
+  await button(home, /^비우기 · .*…$/).click();
+  await clearing.waitFor();
+  const inner = await finish(join("runs", "llc-stage", busy, "circuit.litzsim"));
+  const whole = stored(join(work, "runs", "llc-stage"));
+  await button(clearing, "비우기").click();
+  await expect(home.getByText("비운 실행이 없습니다. 1개는 남았습니다: 폴더 안에 따로 실행한 결과가 있음 1개.", { exact: true })).toBeVisible();
+  await expect(home.getByText(/실행 폴더 안에 따로 실행한 결과\(runs\)가 있어 비우지 않습니다/)).toBeVisible();
+  await expect(row("llc-stage").getByRole("checkbox")).toBeDisabled();
+  await shots("storage-nested");
+  expect(existsSync(resolve(work, inner.runDirectory))).toBe(true);
+  expect(stored(join(work, "runs", "llc-stage"))).toEqual(whole);
   return "비우기 전후 파일과 해시가 일치함";
 }
