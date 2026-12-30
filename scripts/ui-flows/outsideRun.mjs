@@ -298,5 +298,29 @@ export async function run(page, work, log, expect, evidence) {
   const alone = outsideRun();
   await ended(alone);
   await shows(alone, "회로 탭 없이 따라감");
+
+  // The list read after a removal arrives once a later run was noticed. Then the reading for that run fails as well.
+  let last = alone;
+  for (const failing of [false, true]) {
+    const lists = [];
+    let arrived;
+    const hold = async route => {
+      if (!route.request().postDataJSON()?.operation?.endsWith(".runs") || lists.push(route) > 2) return route.fallback();
+      if (lists.length === 1) arrived = await route.fetch();
+      else if (failing) await route.abort();
+      else await route.fallback();
+    };
+    await page.route("**/api/plugins*", hold);
+    drop(last);
+    await expect.poll(() => Boolean(arrived), "삭제 뒤의 목록").toBe(true);
+    last = outsideRun();
+    await expect.poll(() => lists.length, "새 실행의 목록").toBeGreaterThan(1);
+    if (!failing) await shows(last, "삭제 뒤의 새 실행");
+    await page.waitForTimeout(500);
+    await lists[0].fulfill({ response: arrived });
+    await page.waitForTimeout(3000);
+    await shows(last, failing ? "실패한 목록을 다시 읽음" : "늦게 온 이전 목록을 버림");
+    await page.unroute("**/api/plugins*", hold);
+  }
   log("Saved stop time " + JSON.parse(readFileSync(file, "utf8")).simulation.stopTime_s);
 }

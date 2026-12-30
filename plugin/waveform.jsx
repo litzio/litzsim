@@ -1252,13 +1252,15 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   /** The last run of the circuit, over and over. One the list does not show in this state was started elsewhere, or ended there. */
   function noticeRun(run) {
     if (!live.runs || !sameFile(live.source?.file, circuitFile)) return;
-    if (outdatedList(live.runs, run)) {
-      // Once for each answer: the two can go on differing if the list cannot be read.
-      const answer = `${live.runs[0].runId} ${run?.runId}`;
-      if (live.outdated !== answer) void showRemaining(live.source, []);
-      live.outdated = answer;
+    const outdated = outdatedList(live.runs, run);
+    const answer = `${live.runs[0]?.runId} ${run?.runId}`;
+    // Once for each answer, and again after a reading that failed.
+    if (live.asked === null || (outdated && live.asked !== answer)) {
+      live.asked = answer;
+      void showRemaining(live.source, []);
       return;
     }
+    if (outdated) return;
     if (!run || run.own) return;
     const listed = live.runs.find(item => item.runId === run.runId);
     if (listed && (listed.state === run.state || !activeRun(listed))) return;
@@ -1314,16 +1316,21 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // Refresh on admission, state changes and the first record (to obtain channels).
   const attemptKey = circuitFile && attempt?.runId
     ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
-  useEffect(() => {
-    if ((!waveOpen && !restored) || !viewSettled || !result) return;
+  /**
+   * Every reading of the list. An answer is dropped once a later reading began, which takes over
+   * what this one was for. `pick` can name the run to show. Resolves to whether the list was shown,
+   * and rejects only if the last reading failed; `noticeRun` then asks again.
+   */
+  async function readRuns(pick) {
     const request = ++live.request;
-    const reading = result.waveFile
-      ? adapter.call("waveInfo", { waveFile: result.waveFile }).then(info => [{
-        runId: FILE_RUN, state: "completed", waveFile: result.waveFile, rows: info.rows, timeRange: info.timeRange, channels: info.channels,
-      }])
-      : adapter.call("runs", { file: result.file }).then(response => response.runs);
-    reading.then(list => {
-      if (live.closed || request !== live.request) return;
+    const superseded = () => live.closed || request !== live.request;
+    try {
+      const list = result.waveFile
+        ? await adapter.call("waveInfo", { waveFile: result.waveFile }).then(info => [{
+          runId: FILE_RUN, state: "completed", waveFile: result.waveFile, rows: info.rows, timeRange: info.timeRange, channels: info.channels,
+        }])
+        : (await adapter.call("runs", { file: result.file })).runs;
+      if (superseded()) return false;
       setError("");
       const samePublication = publication === loadedPublication.current;
       loadedPublication.current = publication;
@@ -1333,20 +1340,32 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const started = attempt?.attempt?.at ?? attempt?.timing?.startedAt ?? result.at ?? 0;
       const restoredRun = live.restoredRun;
       live.restoredRun = null;
-      setChoice(previous => chooseWaveformRun(list, {
-        current: circuitFile && sameFile(previous?.file, circuitFile) ? previous
-          : circuitFile && restoredRun ? { file: circuitFile, ...restoredRun } : null,
-        requested: requested?.at >= started ? requested.runId : null,
-        preferred: result.runId ?? FILE_RUN, circuitFile, attemptId,
-      }));
+      const picked = pick?.(list) ?? (requested?.at >= started ? requested.runId : null);
+      setChoice(previous => {
+        const current = circuitFile && sameFile(previous?.file, circuitFile) ? previous
+          : circuitFile && restoredRun ? { file: circuitFile, ...restoredRun } : null;
+        return chooseWaveformRun(list, {
+          // If the shown run is gone, the newest one takes its place.
+          current: !current || list.some(item => item.runId === current.runId) ? current : { ...current, previousId: null },
+          requested: picked, preferred: result.runId ?? FILE_RUN, circuitFile, attemptId,
+        });
+      });
       if (requested) {
         requestedRun.current = null;
         void adapter.call("clearWaveformOpen", { file: circuitFile, token: requested.token }).catch(() => {});
         if (!list.some(run => run.runId === requested.runId)) setError("선택한 실행 기록을 찾을 수 없습니다.");
       }
-    }).catch(failure => {
-      if (!live.closed && request === live.request) fail(failure);
-    });
+      return true;
+    } catch (failure) {
+      if (superseded()) return false;
+      live.asked = null;
+      throw failure;
+    }
+  }
+  live.readRuns = readRuns;
+  useEffect(() => {
+    if ((!waveOpen && !restored) || !viewSettled || !result) return;
+    readRuns().catch(fail);
     return () => { live.request += 1; };
   }, [restored, viewSettled, publication, attemptKey, adapter]);
 
@@ -1392,25 +1411,27 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       });
       if (!confirmed || live.closed) return;
       await adapter.call("delete", request);
-      if (await showRemaining(shown, [current.runId])) setError("");
+      await showRemaining(shown, [current.runId]);
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
   }
 
-  /** Lists the runs again after some were removed. If the shown one is gone, the newest one takes its place. */
+  /** Lists the runs again after some were removed. */
   async function showRemaining(shown, removed) {
     // The run after a deleted one no longer has a run to compare with.
-    const listed = await adapter.call("runs", { file: shown.file }).catch(() => null);
-    if (live.closed || live.source !== shown) return false;
-    const remaining = (listed?.runs ?? live.runs).filter(item => !removed.includes(item.runId));
-    setLoaded(state => ({ ...state, source: shown, runs: remaining }));
-    // The list can also hold a run started elsewhere that the shown one gives way to.
-    setChoice(previous => chooseWaveformRun(remaining, {
-      current: remaining.some(item => item.runId === previous?.runId) ? previous : { ...previous, previousId: null },
-      preferred: shown.runId, circuitFile, attemptId: live.attemptId,
-    }));
-    return true;
+    try {
+      await live.readRuns();
+    } catch {
+      if (live.source !== shown || !removed.length) return;
+      const remaining = live.runs.filter(item => !removed.includes(item.runId));
+      setLoaded(state => ({ ...state, runs: remaining }));
+      setChoice(previous => chooseWaveformRun(remaining, {
+        current: remaining.some(item => item.runId === previous?.runId) ? previous : { ...previous, previousId: null },
+        preferred: shown.runId, circuitFile, attemptId: live.attemptId,
+      }));
+      setError("");
+    }
   }
   live.runsRemoved = () => { if (live.source?.file) void showRemaining(live.source, []); };
 
@@ -1437,7 +1458,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const { text, failed } = clearedText(results);
       setClearNotice({ id: `clear:${Date.now()}`, message: text, severity: failed ? "warning" : "info" });
       for (const { file, removed } of results) if (removed.length) postSignal(adapter.channel, { type: "runsRemoved", file });
-      if (await showRemaining(shown, results.flatMap(item => item.removed))) setError("");
+      await showRemaining(shown, results.flatMap(item => item.removed));
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
@@ -1944,16 +1965,17 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
   /** Shows the result the header tells of, as the list is now: it can have been removed since the list was read. */
   async function showNewResult() {
-    const [shown, previous] = [live.source, live.choice];
+    const previous = live.choice;
     try {
-      const { runs: list } = await adapter.call("runs", { file: shown.file });
-      if (live.closed || live.source !== shown || live.choice !== previous) return;
-      const target = unseenResult(list, previous);
-      // The button leaves now. Keep the keyboard in the header.
-      const bar = toolbarRef.current;
-      if (bar?.contains(document.activeElement)) bar.querySelector('[aria-haspopup="dialog"]')?.focus();
-      setLoaded(state => ({ ...state, source: shown, runs: list }));
-      setChoice(chooseWaveformRun(list, { current: previous, requested: target?.runId, circuitFile, attemptId }));
+      const shown = await live.readRuns(list => {
+        if (live.choice !== previous) return null;
+        // The button leaves now. Keep the keyboard in the header.
+        const bar = toolbarRef.current;
+        if (bar?.contains(document.activeElement)) bar.querySelector('[aria-haspopup="dialog"]')?.focus();
+        return unseenResult(list, previous)?.runId;
+      });
+      // A reading that began meanwhile does not know of the click.
+      if (!shown && !live.closed && live.choice === previous) await showNewResult();
     } catch (failure) {
       if (!live.closed) fail(failure);
     }

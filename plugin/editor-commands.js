@@ -189,10 +189,11 @@ export function followOutsideRuns({ file, isBusy, latestRun, runFile, updateRun,
     if (run.state !== "completed") return;
     try {
       const shown = await readResult();
-      if (shown?.runId !== run.runId && known === run && isNews(run)) take(run);
-    } catch {
-      if (known === run) known = undefined;
-    }
+      if (known !== run || shown?.runId === run.runId) return;
+      if (isNews(run)) return take(run);
+    } catch { /* the next reading asks again */ }
+    // Neither shown now nor before, for example while a save runs.
+    if (known === run) known = undefined;
   };
 }
 

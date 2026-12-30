@@ -408,6 +408,27 @@ test("a run that ended while its circuit was closed is shown once, and a result 
   late.latestRun.current = observeRun(null, status(3, "running", { attempt: { id: "a", at: 3000 } }), 3100);
   await settle();
   assert.deepEqual(late.shown, []);
+  // Busy as the stored result arrives, for example with a save: the next reading asks again.
+  const other = observeRun(null, status(9, "running"), 9100);
+  for (const [name, begin, end] of [
+    ["a command", s => { s.busy = true; }, s => { s.busy = false; }],
+    ["a run of another circuit", s => { s.latestRun.current = other; s.runFile.current = `${directory}/other.litzsim`; }, s => { s.latestRun.current = null; }],
+  ]) {
+    const saving = circuitScreen({ runId: "1" });
+    const next = saving.watch(circuit);
+    next(ended);
+    begin(saving);
+    await settle();
+    next(ended);
+    await settle();
+    assert.deepEqual(saving.shown, [], name);
+    end(saving);
+    next(ended);
+    await settle();
+    next(ended);
+    await settle();
+    assert.deepEqual(saving.shown, ["2 completed"], name);
+  }
   // A failed read is asked again with the next reading.
   const retried = circuitScreen();
   const watch = retried.watch(circuit);
