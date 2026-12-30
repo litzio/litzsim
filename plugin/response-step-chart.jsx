@@ -70,7 +70,7 @@ export function StepCharts({ step, rows, map, range }) {
         <path data-command="" d={commandPath(step, from, to, x, Y)} fill="none" stroke={text} strokeWidth="1.2" opacity=".6" />
       </g>
       {!detail && inside(0, targetBefore) && x(0) - left > 46 && label(left, Y(targetBefore) - 9, text,
-        (step.stimulus.kind === "resistance" ? "지령 " : "") + number(targetBefore, 3) + (unit === "1" ? "" : " " + unit))}
+        (map && step.stimulus.kind === "resistance" ? "지령 " : "") + number(targetBefore, 3) + (unit === "1" ? "" : " " + unit))}
       {rows.map((r, i) => {
         const primary = r === latest;
         const color = primary ? blue : muted;

@@ -17,6 +17,11 @@ const warning = "var(--id-color-warning)";
 const fixed = (v, n = 2) => Number.isFinite(v) ? Number(v.toFixed(n)) : "—";
 const role = { inner: "안쪽 루프 · 바깥 지령 고정", outer: "바깥 루프 · 안쪽 제어 유지", single: "단일 루프" };
 
+function timeRange([from, to]) {
+  const decimals = Math.max(0, Math.ceil(Math.log10(100 / (to - from))));
+  return [from, to].map(t => String(fixed(t, decimals)).replace("-", "−")).join(" ~ ");
+}
+
 function useMap(adapter, file, request) {
   const [map, setMap] = useState();
   const [error, setError] = useState();
@@ -184,7 +189,7 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
       {grid && range && <div>
         <Grid {...{ result, selected, preview, response, settling, view: range.view, choose: caseId => setChoice({ mapId, caseId }) }} />
         <div className="litzsim-response-row litzsim-response-line">
-          <span>가로 목표 교차 · 세로 목표 위상 여유 · {range.view.map(concise).join("–")} ms</span>
+          <span>가로 목표 교차 · 세로 목표 위상 여유 · {timeRange(range.view)} ms</span>
           <span className="litzsim-response-end">┄ 조정 전　━ 후보</span>
         </div>
       </div>}
