@@ -6,7 +6,7 @@
 
 사용자가 방법을 물으면 화면 이름으로 답한다. 도면에서 PI나 신호선을 우클릭 → **AC 스윕** → 교란 위치와 식 확인 → **AC 스윕 실행** → **보드선도** 탭.
 
-`ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. `PI`는 실제 블록 ID(서브회로는 예를 들어 `X1/PI`)로 바꾼다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 실행 사본에 교란을 넣으므로 주입 블록이 없어도 되고 원본은 바뀌지 않는다.
+`ac-target FILE --block PI`로 교란 위치와 식을 확인하고 `ac-sweep FILE --block PI --points 21`로 잰다. `PI`는 실제 블록 ID(서브회로는 예를 들어 `X1/PI`)로 바꾼다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`을 쓴다. 실행 사본에 교란을 넣으므로 주입 블록이 없어도 되고 원본은 바뀌지 않는다. 측정점마다 실행이 남으므로 조정 중 시험은 별도 폴더의 회로 사본에서 한다. 최종 스윕은 사용자 회로에서 실행하고 `runs/<회로 이름>/sweeps/`의 표와 `sweepId`를 안내한다.
 
 위상천이 PWM은 `--pin PWM.phase3`처럼 위상 입력(`phase`, `phase3`–`phase6`)마다 잴 수 있고 그 레그만 교란된다. 두 레그를 함께 교란하려면 공통 지령을 내보내는 단자를 `--pin`에 준다. PI가 셋째 이후 위상을 둘 이상 움직여 `ambiguousCommand`로 거절되면 전력단은 PI의 출력 단자(`--pin PI.out`)에서 잰다. 루프 이득은 귀환 신호에 AC 주입 블록 INJ를 넣고 `--inject INJ --loop`로 잰다.
 

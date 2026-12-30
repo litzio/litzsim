@@ -12,25 +12,45 @@ $cli = '{{pluginDirectory}}/bin/litzsim.exe'
 
 대화 중 플러그인이 업데이트되어 실행 파일을 찾지 못하면 이 SKILL.md를 다시 읽어 새 경로를 확인한다. 설치 폴더의 파일은 읽거나 실행만 한다. 예제는 작업 폴더에 복사한 뒤 사본을 고치고 결과도 작업 폴더에 저장한다.
 
-빈 작업 폴더에서 동봉된 벅 회로를 복사해 출력 전압을 1~1.2 ms 구간에서 측정한다. `run`의 출력 확장자는 소문자 `.litzwave`로 쓰고, 채널 이름은 응답의 `channels`에서 읽는다.
+저장된 회로만 다룬다. `inspect`로 소자·단자·revision을 확인하고 편집은 CLI 연산으로만 한다.
+
+경로를 모르면 Litzio 비서 도구 `invoke_plugin_operation`으로 `local.litzsim.list-open-circuits`를 빈 입력 `{}`으로 호출한다. 결과는 최근 조작 순이다. 대상이 여러 개라 식별하기 어렵거나 목록이 비어 있으면 사용자에게 대상을 확인한다. 대상의 `dirty`가 참이면 사용자에게 저장을 요청한 뒤 진행한다.
+
+명령 목록은 `--help`, 입력 형식과 예제는 각 명령의 `--help`를 따른다.
+
+## 실행과 결과 보관
+
+- 한 번 실행해 분석할 때는 사용자 회로에서 `start FILE`을 쓴다. 회로 옆 `runs/<회로 이름>/<runId>/`에 남는다. 자동 정리 대상은 회로마다 최근 10개·합계 2 GB까지만 남으므로 중간 시도로 사용자 실행을 밀어내지 않는다.
+- 값을 찾을 때는 작업 폴더의 새 임시 하위 폴더에 회로만 복사한다. 사본에서 `run FILE OUT`(새 파일, 소문자 `.litzwave`)이나 `batch`로 시험한다. 찾은 값을 사용자 회로에 적용한 뒤 **마지막 한 번만** `start`로 실행해 측정한다. 변경 전 수치는 같은 `simulationRevision`과 측정 구간의 기존 기록이 있을 때만 인용한다. 없으면 사본에서 목표를 검증하고 답에는 최종 수치와 목표 충족 여부만 적는다.
+- 비교 요청은 답에서 설명할 조건을 모두 사용자 회로의 목록에 남긴다. 원본을 고치지 않고 값을 바꾸려면 원본에 `batch FILE --cases CASES.json`을 **한 조건씩** 실행한다. `batch`도 조건마다 같은 목록에 기록하므로 각 조건이 끝나는 즉시 **다음 접수 전에** `name RUN_DIR "조건"`으로 구분한다. 이름을 붙이면 자동 정리되지 않으므로 구분할 때만 쓴다.
+- 정착을 기다리느라 해석을 연장해야 하면 최종 실행에도 같은 측정 구간을 확보한다. 저장 설정을 유지하려면 `start` 대신 한 조건짜리 `batch`의 `simulation.stopTime_s`를 쓴다. 먼저 사본에서 측정 구간을 정해 원본에 짧은 시험 실행이 남지 않게 한다.
+- 답할 수치는 `runs FILE`에 남은 파형에서 확인하고 어느 회로의 실행 목록에 결과가 남았는지 한 문장으로 알린다. 접수나 조회가 거절되면 기록 여부를 단정하지 말고 오류를 알린다. 원본에 적용하지 않은 후보는 그 사실과 결과 파일 위치를 밝힌다. 모든 실행이 끝나면 답에 필요한 파일은 남기고 직접 만든 임시 사본과 불필요한 시험 결과만 정리한다. 사용자 파일과 사용자의 `runs/`는 지우지 않는다.
+
+빈 작업 폴더에서 동봉된 벅 회로의 출력 전압을 1~1.2 ms 구간에서 측정하는 예다. `start`는 바로 반환한다. 완료 뒤 채널 이름과 단위는 `runs FILE`에서 같은 `runId`의 `channels`로 확인한다. 실행 ID는 회로마다 겹칠 수 있어 후속 명령에는 응답의 `runDirectory`를 쓴다.
 
 ```powershell
 Copy-Item '{{pluginDirectory}}/examples/buck.litzsim' .
 & $cli inspect buck.litzsim --json --only revision
-$run = & $cli run buck.litzsim buck.litzwave | ConvertFrom-Json
-$channel = $run.channels.name | Where-Object { $_ -eq 'VC_V' }
-& $cli measure buck.litzwave --channel $channel --from 0.001 --to 0.0012
+$run = & $cli start buck.litzsim | ConvertFrom-Json
+if (!$run.ok) { throw $run.error }
+do {
+    Start-Sleep -Milliseconds 200
+    $status = & $cli status $run.runDirectory | ConvertFrom-Json
+    if (!$status.ok) { throw $status.error }
+} while ($status.state -in 'running','stopping')
+if ($status.state -ne 'completed') { throw $status }
+$list = & $cli runs buck.litzsim | ConvertFrom-Json
+$entry = $list.runs | Where-Object runId -eq $run.runId
+$channel = $entry.channels.name | Where-Object { $_ -eq 'VC_V' }
+if (!$channel) { throw 'VC_V' }
+& $cli measure $run.runDirectory --channel $channel --from 0.001 --to 0.0012
 & $cli schematic buck.litzsim circuit.svg
-& $cli plot buck.litzwave wave.svg --panel $channel --from 0.001 --to 0.0012
+& $cli plot $run.runDirectory wave.svg --panel $channel --from 0.001 --to 0.0012
 ```
 
-`plot`에 파형 파일을 주면 파일 이름이, 실행 폴더를 주면 회로 이름과 실행 ID가 그림 제목에 표시되고 뒤에 시간 구간이 붙는다.
+`failed`나 `canceled`이면 완료로 보고하지 않는다. `run`은 목록에 남지 않으며 응답의 `channels`와 `waveFile`로 측정한다.
 
-저장된 `.litzsim` 파일을 CLI로 읽어 소자·단자·revision을 확인하고, 필요한 편집을 CLI 연산으로 적용한 뒤 실행하고 파형을 측정한다. 열린 편집기의 미저장 변경은 다룰 수 없다. 회로 파일을 직접 수정하지 말고 CLI 편집 연산을 사용한다.
-
-경로를 모르면 Litzio 비서 도구 `invoke_plugin_operation`으로 `local.litzsim.list-open-circuits`를 빈 입력 `{}`으로 호출한다. 결과는 최근 조작 순이다. 대상이 여러 개라 식별하기 어렵거나 목록이 비어 있으면 사용자에게 대상을 확인한다. 대상의 `dirty`가 참이면 사용자에게 저장을 요청한 뒤 진행한다.
-
-명령 목록은 동봉 CLI의 `--help`에서, 입력 형식과 예제는 각 명령의 `--help`에서 안내하는 방법으로 확인한다.
+## 회로 편집
 
 보고서에 넣을 회로도는 `litzsim schematic FILE OUT.svg [--in NAME] [--issues]`로 저장한다. 같은 이름의 파일은 덮어쓰므로 출력 경로를 확인한다. 정의 내부를 그릴 때는 `--in`에 정의 이름을 쓴다. `--issues`는 진단 상자를 추가한다. 응답에서 `file`, `width`, `height`, `revision`을 확인하고 `warnings`에 짝 없는 라벨이나 배선·겹침 문제가 있으면 알린다.
 
@@ -58,17 +78,15 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 샘플러의 `soc`와 PI·적분기·계단·램프의 `sampleClock`이 따르는 PWM은 서브회로 경계를 넘을 수 있다. `pwm`에는 같은 도면의 `DPWM1`, 블록 안의 `X2/DPWM1`, 정의 안에서만 쓰는 시계 입력 `@sync` 중 하나를 적는다. `createSubcircuit`은 이 값을 알아서 맞추므로 제어기만 묶거나 PWM만 묶어도 된다. 화면에서는 `@sync`가 **블록의 시계 입력 sync**로, 블록의 `clockInputs`가 블록의 톱니 또는 `Enter`로 여는 팝업의 **따르는 PWM**으로 보이므로 사용자에게는 이 이름으로 설명한다. 블록이 따르는 PWM은 `{"op":"setClockInput","id":"X1","input":"sync","pwm":"X2/DPWM1"}`로 바꾸고, `inspect`의 `subcircuits.이름.clockInputs`와 `instances`의 `clockInputs`에서 확인한다. 거절되면 `error.reason`과 `validClockTargets`(고를 수 있는 PWM)를 읽고 고친다. 거절을 피하려고 `sampleClock`을 지우거나 고정 주파수로 바꾸면 표본 시각이 달라지므로 사용자에게 먼저 확인한다.
 
-노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
-
-`run FILE OUT`의 `OUT`은 소문자 `.litzwave`로 끝나야 한다(예: `out.litzwave`).
+노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
 
 고정 주파수 PWM 하나와 상수·계단 지령 또는 저항 부하에서는 `step-response FILE --preview`로 후보와 리비전을 확인하고 `step-response FILE`로 기본 계단을 실행한다. 보상기를 적용하기 전에 편집 연산 배열을 `compareOps`에 넣고 `step-response FILE --request step.json --expect REV`로 전후의 피크·정착 시간과 경고를 확인한다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`을 함께 준다.
 
 계단 지령의 전후 값은 `stimulus.before`와 `stimulus.after`로 바꿀 수 있다. 부하 시험은 블록의 변경 후 값을 처음부터 유지한다. 제외·거절 사유는 미리보기의 `excluded[].reason`, 실패 응답의 `error.reason`과 `error.excluded[].reason`에서 확인한다.
 
-`start`와 일괄 실행은 회로 파일 옆 `runs/<확장자를 뺀 회로 이름>/<runId>/`에 기록한다. 예를 들어 `buck.litzsim`의 실행은 `runs/buck/20261230-101500/`에, AC 스윕 표는 `runs/buck/sweeps/`에 남는다. 회로마다 같은 ID가 나올 수 있으므로 후속 명령에는 응답의 `runDirectory`를 쓴다.
+## 실행 기록과 파형
 
-지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. `runs FILE`에서 `resultError`가 있는 기록은 `rows`·`timeRange`·`channels`가 없고 그 실행의 파형을 읽을 수 없으므로 다시 실행하거나 다른 실행을 쓴다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 이름을 지워도 고정했거나 안쪽에 `runs`가 있으면 남는다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
+지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. `runs FILE`에서 `resultError`가 있는 기록은 `rows`·`timeRange`·`channels`가 없고 그 실행의 파형을 읽을 수 없으므로 다시 실행하거나 다른 실행을 쓴다. `name RUN_DIR ""`로 이름을 지워도 고정했거나 안쪽에 `runs`가 있으면 자동 정리되지 않는다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
 
 실행 폴더의 회로 사본을 다시 실행하면 안쪽 `runs`에 따로 결과가 쌓인다. 안쪽에 `runs`가 있는 실행은 회로별 최근 10개·2 GB 한도에서 빠지며, `delete`는 `runHoldsRuns`로 거절한다. 빈 폴더, 링크, 일반 파일, 읽을 수 없는 항목도 보호한다. 안쪽 실행을 다 지워도 잠금 파일과 순번, 스윕 표가 남을 수 있다. 안쪽 실행이 끝났고 필요한 결과가 없을 때만 사용자가 안쪽 `runs` 폴더를 직접 지운 뒤 다시 시도할 수 있다고 안내한다. 링크이면 링크만 제거하도록 안내한다.
 
@@ -76,11 +94,11 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 실행 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.
 
-실행 뒤에는 `run` 응답이나 `status RUN_DIR`의 `limits.blocks`에서 한계에 걸린 블록을 확인한다. `untilEnd`가 있는 블록은 끝까지 제한돼 제어가 목표를 따르지 못한 것일 수 있으므로 사용자에게 알리고, `quantity`와 `min`·`max`를 보고 제어기 한계나 운전 범위를 점검한다. 기동 때만 걸린 것은 흔하다. `limits`가 없는 기록은 걸리지 않은 것이 아니라 알 수 없는 것이다. 같은 응답의 `recording`은 기록 방식이다. 있으면 같은 시각의 두 행은 사건 직전 값과 직후 값이다. `recording.keptChannels`의 채널은 왼쪽 행에 바로 앞 계산의 값이 남아 있을 수 있으므로 그 차이를 계단으로 설명하지 않는다. `recording`이 없는 이전 실행의 제어 신호는 모두 그렇다. 화면에서는 아래 상태 줄의 **한계에 걸림**을 누르면 같은 목록이 열린다.
+실행 뒤에는 `status RUN_DIR`이나 `run` 응답의 `limits.blocks`에서 한계에 걸린 블록을 확인한다. `untilEnd`가 있는 블록은 끝까지 제한돼 제어가 목표를 따르지 못한 것일 수 있으므로 사용자에게 알리고, `quantity`와 `min`·`max`를 보고 제어기 한계나 운전 범위를 점검한다. 기동 때만 걸린 것은 흔하다. `limits`가 없는 기록은 걸리지 않은 것이 아니라 알 수 없는 것이다. 같은 응답의 `recording`은 기록 방식이다. 있으면 같은 시각의 두 행은 사건 직전 값과 직후 값이다. `recording.keptChannels`의 채널은 왼쪽 행에 바로 앞 계산의 값이 남아 있을 수 있으므로 그 차이를 계단으로 설명하지 않는다. `recording`이 없는 이전 실행의 제어 신호는 모두 그렇다. 화면에서는 아래 상태 줄의 **한계에 걸림**을 누르면 같은 목록이 열린다.
 
 실행이 거의 멈춘 듯 느리면 `status RUN_DIR`의 `warnings`에서 `comparatorChatter`를 확인한다. `partIds`의 비교기가 해석 간격 하나에서 5,000번 이상 전환한다는 뜻이며 실행 중에도 나온다. `stop RUN_DIR`로 중지할지 사용자에게 묻고, 변조 신호의 크기(DC 전압으로 나누었는지), 샘플링, 히스테리시스 순으로 점검한다. 해석 간격을 줄여도 없어지지 않는다. 화면에서는 알림과 아래 상태 줄의 **소자 ID 보기**로 같은 비교기를 찾는다.
 
-보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. `run`·`runs`의 실제 채널명을 쓰고 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.
+보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. 그림 제목에는 회로 이름·실행 ID(파형 파일이면 파일 이름)와 시간 구간이 나온다. 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.
 
 이상 직류 입력의 연속 도통 벅은 `average-buck FILE OUT`으로 새 평균 사본을 만든다. `comparison`의 주기별 최대 오차와 `warnings`를 알리고 리플·정밀 과도 응답은 원본에서 확인한다.
 
