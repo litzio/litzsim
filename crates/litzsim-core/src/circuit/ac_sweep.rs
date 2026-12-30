@@ -1,14 +1,20 @@
-//! Recording settings for independent AC sweep runs. Keep the source and
-//! the solver untouched, including the injection block's normal pass-through.
+//! Sweep recording, operating point, adaptive measurement and saved responses.
+pub mod adaptive;
 pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
 use super::{Document, Error, part_catalog};
 use crate::circuit::{PartKind, slot_number};
-use crate::waves::Channel;
+use crate::solver::{
+    Warning,
+    ac::{Segment, Stream},
+    load_levels, validate_sweep_channels,
+};
+use crate::waves::{Channel, FourierWeights, Waveform};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Limit {
+    pub block_id: String,
     pub channel: String,
     pub min: f64,
     pub max: f64,
@@ -58,7 +64,12 @@ pub fn recording_for(
         if !parts[name].record.output {
             additional.insert(channel.clone());
         }
-        limits.push(Limit { channel, min, max });
+        limits.push(Limit {
+            block_id: name.into(),
+            channel,
+            min,
+            max,
+        });
     };
     for ((name, part), included) in parts.iter().zip(path) {
         if !included {
@@ -105,7 +116,7 @@ pub fn recording_for(
     if !parts[id].record.output {
         additional.insert(Channel::part_name(id, "out"));
     }
-    crate::solver::validate_sweep_channels(numeric, &nets, additional)?;
+    validate_sweep_channels(numeric, &nets, additional)?;
     let mut doc = source.clone();
     let circuit = &mut doc.0;
     for part in circuit.parts.values_mut().chain(
@@ -127,6 +138,13 @@ pub fn recording_for(
             _ => unreachable!(),
         }
     };
+    for (name, part) in parts {
+        match part.kind() {
+            PartKind::Capacitor => enable(name, "voltage"),
+            PartKind::Inductor => enable(name, "current"),
+            _ => {}
+        }
+    }
     for name in record {
         enable(name, "output");
     }
@@ -170,25 +188,11 @@ pub fn recording_for(
 fn validate_recorded_channels(doc: &Document, id: &str) -> Result<(), Error> {
     let flat = doc.flatten()?;
     let numeric = flat.numeric();
-    crate::solver::validate_sweep_channels(
+    validate_sweep_channels(
         numeric,
         &numeric.circuit().connections(),
         [Channel::part_name(id, "in")].into(),
     )
-}
-
-/// Keep every solver step and switching edge, independent of the file's
-/// recording stride. Include guard samples for off-grid window boundaries.
-pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> {
-    let mut candidate = source.clone();
-    let simulation = &mut candidate.0.simulation;
-    let step = source.numeric().0.simulation.time_step()?;
-    simulation.output_step_s = None;
-    simulation.output_start_s = Some((from - 2. * step).max(0.));
-    simulation.stop_time_s = ((to / step).ceil() + 1.) * step;
-    candidate.refresh_projection()?;
-    candidate.numeric().0.simulation.validate()?;
-    Ok(candidate)
 }
 
 /// One completed point. A missing point separates independent phase traces.
@@ -200,8 +204,16 @@ pub struct Point {
     pub warned: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Falling,
+    Rising,
+}
+
 #[derive(serde::Serialize)]
 pub struct Crossing {
+    pub direction: Option<Direction>,
     #[serde(rename = "frequency_Hz")]
     pub hz: f64,
     #[serde(rename = "gain_dB")]
@@ -222,6 +234,8 @@ pub struct Margins {
     pub phase_margin: Option<f64>,
     #[serde(rename = "gainMargin_dB")]
     pub gain_margin: Option<f64>,
+    #[serde(rename = "gainMarginForDecrease")]
+    pub gain_margin_for_decrease: Option<bool>,
     #[serde(rename = "phaseMarginStatus")]
     pub phase_status: &'static str,
     #[serde(rename = "gainMarginStatus")]
@@ -239,7 +253,13 @@ pub struct Response {
 
 /// Interpolate in log frequency. Count an exact hit (or plateau) just once,
 /// at its first sample. A hit at the start of a trace needs no other sample.
-fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
+fn crossing(
+    a: Point,
+    b: Point,
+    x: f64,
+    y: f64,
+    after: impl Iterator<Item = f64>,
+) -> Option<Crossing> {
     let t = if y == 0. && (x != 0. || a.hz == b.hz) {
         1.
     } else if x * y < 0. {
@@ -249,6 +269,7 @@ fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
     };
     let lerp = |left: f64, right: f64| left + t * (right - left);
     Some(Crossing {
+        direction: crossing_direction(x, y, after),
         hz: if t == 1. {
             b.hz
         } else {
@@ -269,43 +290,187 @@ fn gain_offset(db: f64) -> f64 {
     if db.abs() <= tolerance_db { 0. } else { db }
 }
 
-/// Each contiguous segment starts on the measured (-180, 180] branch.
+// A verification tone must stay on the same turn as its grid bracket.
+fn phase_near(phase: f64, anchor: f64) -> f64 {
+    phase + 360. * ((anchor - phase) / 360.).round()
+}
+
+// At an exact hit, look past a plateau but never past a gap. Same-side
+// neighbors are a touch. Keep the signed margin if direction is unknown.
+fn crossing_direction(
+    left: f64,
+    mut right: f64,
+    mut after: impl Iterator<Item = f64>,
+) -> Option<Direction> {
+    if right == 0. {
+        right = after.find(|&x| x != 0.).unwrap_or(0.);
+    }
+    if left * right > 0. || left == right {
+        None
+    } else if right > left {
+        Some(Direction::Rising)
+    } else {
+        Some(Direction::Falling)
+    }
+}
+
+fn margin(direction: Option<Direction>, signed: f64) -> f64 {
+    if direction == Some(Direction::Rising) {
+        signed.abs()
+    } else {
+        signed
+    }
+}
+
+fn phase_margin(direction: Option<Direction>, phase: f64) -> f64 {
+    // Signed distance to the nearest negative real axis in (-180, 180].
+    margin(direction, 180. - (-phase).rem_euclid(360.))
+}
+
+impl Direction {
+    fn from_value(value: &serde_json::Value) -> Option<Self> {
+        match value.as_str()? {
+            "falling" => Some(Self::Falling),
+            "rising" => Some(Self::Rising),
+            _ => None,
+        }
+    }
+}
+
+// Positive-frequency intersections to the left of -1. A touch does
+// not change the winding. Only compare counts over the same band.
+fn contribution(direction: Option<Direction>, gain_db: f64) -> i32 {
+    if gain_offset(gain_db) <= 0. {
+        return 0;
+    }
+    match direction {
+        Some(Direction::Falling) => 1,
+        Some(Direction::Rising) => -1,
+        None => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GainReference {
+    Settled(i32),
+    Unverified,
+}
+
+impl GainReference {
+    fn negative(self, count: i32) -> bool {
+        match self {
+            Self::Settled(reference) => count != reference,
+            Self::Unverified => count > 0,
+        }
+    }
+}
+
+fn gain_margin(gain_db: f64, negative: bool) -> (f64, bool) {
+    let distance = gain_offset(gain_db).abs();
+    if negative {
+        (-distance, false)
+    } else {
+        (distance, gain_offset(gain_db) > 0.)
+    }
+}
+
+impl Response {
+    /// Compare a prediction with the settled loop measured over the same band.
+    /// A changed count is significant even if no phase crossing remains.
+    pub fn compare_to_measured(&mut self, measured: &Self) -> bool {
+        self.compare_gain(GainReference::Settled(measured.count()))
+    }
+
+    fn count(&self) -> i32 {
+        self.phase_crossings
+            .iter()
+            .map(|c| contribution(c.direction, c.gain_db))
+            .sum()
+    }
+
+    fn compare_gain(&mut self, reference: GainReference) -> bool {
+        let negative = reference.negative(self.count());
+        if let Some(hit) = self
+            .phase_crossings
+            .iter()
+            .min_by(|a, b| a.gain_db.abs().total_cmp(&b.gain_db.abs()))
+        {
+            let (margin, decrease) = gain_margin(hit.gain_db, negative);
+            self.summary.gain_margin = Some(margin);
+            self.summary.gain_margin_for_decrease = Some(decrease);
+            self.summary.phase_crossover = Some(hit.hz);
+            self.summary.warned |= hit.warned.contains(&true);
+        }
+        negative
+    }
+}
+
+impl Crossing {
+    fn phase_margin(&self) -> f64 {
+        phase_margin(self.direction, self.phase_deg)
+    }
+}
+
+fn minimum_phase_margin(hits: &[Crossing]) -> Option<&Crossing> {
+    hits.iter()
+        .min_by(|a, b| a.phase_margin().total_cmp(&b.phase_margin()))
+}
+
+// Adjacent unwrapped samples span at most half a turn. At most one
+// negative-real-axis crossing can therefore lie in their bracket.
+fn phase_level(a: f64, b: f64) -> f64 {
+    phase_near(-180., a.midpoint(b))
+}
+
+/// Restart the plotted phase at the measured value after each gap.
+/// A bare trace has no known stable reference. Use the net count until
+/// a sweep supplies that reference for a prediction.
 pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
     let mut phases = Vec::new();
     let mut gain_crossings = Vec::new();
     let mut phase_crossings = Vec::new();
-    let mut previous = None;
-    for point in points {
+    let mut previous: Option<Point> = None;
+    let points: Vec<_> = points.into_iter().collect();
+    for (i, &point) in points.iter().enumerate() {
         let Some(mut b) = point else {
             previous = None;
             phases.push(None);
             continue;
         };
         let a = previous.unwrap_or(b);
-        b.phase_deg += 360. * ((a.phase_deg - b.phase_deg) / 360.).round();
+        b.phase_deg = phase_near(b.phase_deg, a.phase_deg);
         phases.push(Some(b.phase_deg));
-        if let Some(mut hit) = crossing(a, b, gain_offset(a.gain_db), gain_offset(b.gain_db)) {
+        let after = || points[i + 1..].iter().map_while(|p| *p);
+        if let Some(mut hit) = crossing(
+            a,
+            b,
+            gain_offset(a.gain_db),
+            gain_offset(b.gain_db),
+            after().map(|p| gain_offset(p.gain_db)),
+        ) {
             hit.gain_db = 0.;
             gain_crossings.push(hit);
         }
-        if loop_gain && let Some(mut hit) = crossing(a, b, a.phase_deg + 180., b.phase_deg + 180.) {
-            hit.phase_deg = -180.;
+        if loop_gain
+            && let level = phase_level(a.phase_deg, b.phase_deg)
+            && let Some(mut hit) = crossing(
+                a,
+                b,
+                a.phase_deg - level,
+                b.phase_deg - level,
+                after().map(|p| phase_near(p.phase_deg, level) - level),
+            )
+        {
+            hit.phase_deg = level;
             phase_crossings.push(hit);
         }
         previous = Some(b);
     }
-    // The two signed minima can occur at unrelated frequencies. A transfer
-    // ratio has no phase margin, so keep its first 0 dB crossing.
     let gain = if loop_gain {
-        gain_crossings
-            .iter()
-            .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
+        minimum_phase_margin(&gain_crossings)
     } else {
         gain_crossings.first()
     };
-    let phase = phase_crossings
-        .iter()
-        .min_by(|a, b| (-a.gain_db).total_cmp(&-b.gain_db));
     let status = |found| {
         if !loop_gain {
             "notApplicable"
@@ -317,20 +482,20 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
     };
     let summary = Margins {
         gain_crossover: gain.map(|c| c.hz),
-        phase_crossover: phase.map(|c| c.hz),
-        phase_margin: gain.filter(|_| loop_gain).map(|c| 180. + c.phase_deg),
-        gain_margin: phase.map(|c| -c.gain_db),
+        phase_crossover: None,
+        phase_margin: gain.filter(|_| loop_gain).map(Crossing::phase_margin),
+        gain_margin: None,
+        gain_margin_for_decrease: None,
         phase_status: status(gain.is_some()),
-        gain_status: status(phase.is_some()),
-        warned: gain
-            .into_iter()
-            .chain(phase)
-            .any(|c| c.warned.contains(&true)),
+        gain_status: status(!phase_crossings.is_empty()),
+        warned: gain.into_iter().any(|c| c.warned.contains(&true)),
     };
-    Response {
+    let mut result = Response {
         phases,
         gain_crossings,
         phase_crossings,
         summary,
-    }
+    };
+    result.compare_gain(GainReference::Unverified);
+    result
 }

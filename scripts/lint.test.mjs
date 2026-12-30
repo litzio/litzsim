@@ -30,7 +30,7 @@ test('screen calls include interpolation, React aliases and optional calls, not 
 test('only screen entries can call Host APIs directly, Node stays in host.mjs', () => {
   const source = 'invoke(); props.pickPath?.(); openScreen(); adapter.openScreen(); adapter.setUnsaved?.();';
   assert.deepEqual(rules(screen, 'plugin/view.jsx', source), ['litzio', 'litzio', 'litzio']);
-  assert.deepEqual(rules(screen, 'plugin/step-screen.jsx', source), []);
+  assert.deepEqual(rules(screen, 'plugin/response-screen.jsx', source), []);
   assert.deepEqual(rules(screen, 'plugin/other-screen.jsx', 'import "@litzio/sdk"; window.litzio;'), ['litzio', 'litzio']);
   for (const code of ['import fs from "fs";', 'import("node:path")', 'require("os")', 'process.env', 'Buffer.from(s)']) {
     assert.deepEqual(rules(screen, 'plugin/screen.jsx', code), ['node']);

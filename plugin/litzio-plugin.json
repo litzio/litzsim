@@ -8,8 +8,7 @@
   "entry": "host.mjs",
   "screen": "screen.jsx",
   "screens": [
-    { "id": "bode", "title": "보드선도", "icon": "ChartColumn", "entry": "bode-screen.jsx" },
-    { "id": "step", "title": "계단 응답", "icon": "ChartColumn", "entry": "step-screen.jsx" },
+    { "id": "response", "title": "응답", "icon": "ChartColumn", "entry": "response-screen.jsx" },
     { "id": "waveform", "title": "파형", "icon": "AudioWaveform", "entry": "waveform-screen.jsx" }
   ],
   "fileActions": [

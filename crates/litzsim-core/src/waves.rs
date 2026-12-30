@@ -2070,7 +2070,7 @@ impl ChannelSummary {
 /// Exact weights for a straight segment, common to all requested channels.
 /// Around its midpoint the mean multiplies sinc(z), and the half-difference
 /// multiplies i * sinc'(z), where z is half the phase swept by the segment.
-struct FourierWeights {
+pub(crate) struct FourierWeights {
     cos: f64,
     sin: f64,
     sinc: f64,
@@ -2078,12 +2078,25 @@ struct FourierWeights {
 }
 
 impl FourierWeights {
+    pub(crate) fn basis(hz: f64, start: f64, h: f64) -> [[f64; 2]; 2] {
+        let w = Self::new(hz, start, h);
+        let (x, y) = (w.sinc * w.cos, w.sinc * w.sin);
+        let (dx, dy) = (w.derivative * w.cos, w.derivative * w.sin);
+        [[x + dy, y - dx], [x - dy, y + dx]]
+    }
+
+    pub(crate) fn segment(hz: f64, start: f64, h: f64, a: f64, b: f64) -> [f64; 2] {
+        let w = Self::new(hz, start, h);
+        let real = (a + b) * w.sinc;
+        let imag = (b - a) * w.derivative;
+        [real * w.cos - imag * w.sin, real * w.sin + imag * w.cos]
+    }
     fn new(hz: f64, start: f64, h: f64) -> Self {
         use std::f64::consts::{PI, TAU};
         let z = PI * hz * h;
         let (sin, cos) = (-TAU * hz * (start + h / 2.0)).sin_cos();
         // Avoid cancellation in (cos(z) - sinc(z)) / z for short segments.
-        let (sinc, derivative) = if z < 1e-3 {
+        let (sinc, derivative) = if z.abs() < 1e-3 {
             let z2 = z * z;
             (
                 1.0 - z2 / 6.0 + z2 * z2 / 120.0,
@@ -2114,38 +2127,6 @@ struct Interval {
     minimum: f64,
     maximum: f64,
     integral: Fundamental,
-}
-
-/// Integrate constant segments, including partial holds at both boundaries.
-/// Removing the first level reduces DC cancellation over whole cycles.
-pub(crate) fn held_tone(
-    samples: &[(f64, f64)],
-    hz: f64,
-    start: f64,
-    end: f64,
-) -> Option<(Fundamental, f64)> {
-    let first = samples
-        .partition_point(|&(t, _)| t <= start)
-        .checked_sub(1)?;
-    let offset = samples[first].1;
-    let mut interval = Interval::new(0.);
-    let mut left = start;
-    for (i, &(time, level)) in samples.iter().enumerate().skip(first) {
-        if time >= end {
-            break;
-        }
-        let right = samples.get(i + 1).map_or(end, |s| s.0.min(end));
-        let h = right - left;
-        if h > 0. {
-            let value = level - offset;
-            interval.previous = value;
-            interval.add(h, value, Some(&FourierWeights::new(hz, left, h)));
-        }
-        left = right;
-    }
-    let width = end - start;
-    let ac_power = interval.square / width - (interval.area / width).powi(2);
-    Some((interval.fundamental(width), ac_power))
 }
 
 impl Interval {

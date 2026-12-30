@@ -5642,8 +5642,8 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     loop {
         let live = request(json!({"op":"acSweepStatus","sweepId":id}));
         assert_eq!(live["done"], false, "{live}");
-        assert_eq!(live["rows"][1]["status"], "notRun");
-        if live["rows"][0]["status"] == "running" {
+        assert_eq!(live["summary"]["phaseMarginStatus"], "unchecked");
+        if live["event"]["simulated_s"].as_f64().unwrap() > 0. {
             break;
         }
         assert!(std::time::Instant::now() < deadline);
@@ -5657,10 +5657,8 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     drop(gate);
     assert!(serve.wait().unwrap().success());
     let saved = folder.run(&["runs", "other/buck.litzsim", "--sweep", id], true);
-    let rows = &saved["sweep"]["rows"];
-    assert_eq!(rows[1]["status"], "notRun");
-    assert!(rows[1]["runId"].is_null());
-    assert_eq!(rows[0]["status"], "canceled");
+    assert_eq!(saved["sweep"]["state"], "canceled");
+    assert_eq!(saved["sweep"]["rows"], json!([]));
     let run = started["runDirectory"].as_str().unwrap();
     let canceled = folder.run(&["status", run], true);
     assert_eq!(canceled["state"], "canceled");
@@ -7135,9 +7133,12 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     let info = request(preview.clone());
     assert_eq!(info["candidates"], json!({"INJ":null}));
     assert_eq!(info["channels"]["VC_V"], "V");
-    assert_eq!(info["channels"]["INJ_in"], "1");
+    assert_eq!(
+        info["channels"]["INJ_in"],
+        info["selection"]["signals"]["INJ_in"]["unit"]
+    );
     assert_eq!(info["reference_Hz"], 10000.);
-    assert_eq!(info["count"], 11);
+    assert_eq!(info["count"], 21);
     let folded = request(
         json!({"op":"apply","document":buck,"expectedRevision":info["revision"],
         "ops":[{"op":"createSubcircuit","ids":["INJ","ZOH_V"],"name":"Loop"}]}),
@@ -7145,7 +7146,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     let mut nested = folded["document"].clone();
     assert_eq!(
         request(json!({"op":"acSweepPreview","document":nested,"settings":{"blockId":"X1/INJ"}}))["count"],
-        11,
+        21,
         "{folded}"
     );
     nested["parts"]["X1"]["state"] = json!("disabled");
@@ -7155,13 +7156,12 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     );
     preview["document"]["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(500);
     let low = request(preview.clone());
-    assert_eq!(low["defaults"]["validRange"], false, "{low}");
+    assert_eq!(low["defaults"]["from_Hz"], 5., "{low}");
     assert_eq!(low["defaults"]["to_Hz"], 50.);
-    assert_eq!(low["error"]["code"], "invalidRequest");
+    assert_eq!(low["count"], 21);
     preview["settings"]["from_Hz"] = json!(50);
     assert_eq!(request(preview)["count"], 1);
-    let target =
-        json!({"target":{"blockId":"PI"},"from_Hz":100,"to_Hz":400,"points":3,"minSettle_s":0});
+    let target = json!({"target":{"blockId":"PI"},"from_Hz":100,"to_Hz":400,"points":3});
     let grid = request(json!({"op":"acSweepPreview","document":buck,"settings":target}));
     assert_eq!(grid["count"], 3);
     assert_eq!(grid["frequencies_Hz"][0], 100.);
@@ -7174,70 +7174,58 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         request(json!({"op":"acSweepPreview","document":buck,"settings":conflict}))["error"]["code"],
         "invalidRequest"
     );
-    let partial = json!({"blockId":"INJ","from_Hz":4000,"to_Hz":5000,"minSettle_s":0});
+    let partial = json!({"blockId":"INJ","from_Hz":4000,"to_Hz":5000,"points":2});
     let band = request(json!({"op":"acSweepPreview","settings":partial,"document":buck}));
-    assert_eq!(band["aboveRecommendedBand"], json!([4000., 5000.]));
     assert_eq!(band["frequencyOutOfRange"], json!([5000.]));
+    assert_eq!(band["error"]["path"], "/settings/to_Hz");
     let mut start = json!({"op":"acSweepStart","file":file,"document":buck,"expectedRevision":"stale","settings":partial});
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
-    assert!(!folder.0.join("runs").exists());
     start["expectedRevision"] = info["revision"].clone();
-    // Long simulations keep each stage observable until an explicit stop.
+    assert_eq!(request(start.clone())["error"]["code"], "invalidGrid");
+    assert!(!folder.0.join("runs").exists());
     for (stage, settings) in [
-        ("warmup", json!({"blockId":"INJ","warmup_s":100})),
+        ("startup", json!({"blockId":"INJ","jobs":1})),
         (
-            "points",
-            json!({"blockId":"INJ","peak":0.05,"warmup_s":100,"jobs":1}),
+            "high",
+            json!({"blockId":"INJ","jobs":1,"peak":0.05,"from_Hz":10,"to_Hz":1000}),
         ),
-        ("partial", partial),
         ("target", target),
-        ("complete", json!({"blockId":"INJ","to_Hz":126})),
+        (
+            "complete",
+            json!({"blockId":"INJ","from_Hz":100,"to_Hz":400,"points":3}),
+        ),
     ] {
         start["settings"] = settings;
         let accepted = request(start.clone());
         assert_eq!(accepted["ok"], true, "{accepted}");
         let id = &accepted["sweepId"];
         let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
-        if matches!(stage, "complete" | "target") {
-            // Remove a waveform after publication but before the final poll.
-            let summary = folder
-                .0
-                .join("runs/buck/sweeps")
-                .join(format!("{}.json", id.as_str().unwrap()));
-            while !summary.is_file() {
-                assert!(std::time::Instant::now() < deadline);
-                std::thread::yield_now();
-            }
-            let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
-            let first = &saved["sweep"]["rows"][0];
-            assert!(first["runDirectory"].is_string());
-            let status = request(json!({"op":"status","runId":first["runId"]}));
-            assert_eq!(status["circuit"], "buck.litzsim", "{status}");
-            let deleted =
-                request(json!({"op":"delete","directory":folder.0,"runId":first["runId"]}));
-            assert_eq!(deleted["ok"], true, "{deleted}");
-        }
         let mut stopped = false;
+        let mut seq = 0;
         let result = loop {
             let status = request(json!({"op":"acSweepStatus","sweepId":id}));
             assert!(status.get("measuredDocument").is_none());
             assert_eq!(status["ok"], true, "{status}");
+            let event = &status["event"];
+            assert!(event["seq"].as_u64().unwrap() >= seq);
+            seq = event["seq"].as_u64().unwrap();
+            assert_eq!(event["totalPoints"], status["settings"]["points"]);
+            assert!(event["highPoints"].as_u64().unwrap() > 0);
             if status["done"] == true {
                 break status;
             }
-            if !stopped
-                && (stage == "warmup" || (stage == "points" && status["counts"]["running"] == 1))
-            {
-                assert_eq!(status["stage"], stage);
-                assert_eq!(status["summary"]["gainMarginStatus"], "measuring");
-                if stage == "points" {
-                    assert!(status["rows"][0]["simulatedTime"].is_number());
-                    assert!(status["rows"][0]["stopTime"].as_f64().unwrap() > 100.);
-                    assert_eq!(status["peakSelection"]["method"], "explicit");
-                } else {
-                    assert!(status["peak"].is_null());
-                }
+            if !stopped && event["type"] == stage && matches!(stage, "startup" | "high") {
+                assert_eq!(status["summary"]["phaseMarginStatus"], "unchecked");
                 assert_eq!(request(start.clone())["error"]["code"], "runInProgress");
+                let listed = request(json!({"op":"runs","file":file,"sweeps":true}));
+                assert_eq!(listed["sweeps"][0]["sweepId"], *id);
+                assert_eq!(listed["sweeps"][0]["state"], "running");
+                assert_eq!(
+                    request(
+                        json!({"op":"acResponse","file":file,"sweepId":id,"pair":{"output":"INJ_in","reference":"INJ_out"}})
+                    )["error"]["code"],
+                    "sweepNotReady"
+                );
                 assert_eq!(
                     request(json!({"op":"acSweepStop","sweepId":id}))["ok"],
                     true
@@ -7247,36 +7235,29 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
             assert!(std::time::Instant::now() < deadline, "{status}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        assert_eq!(result["stage"], "done");
         assert_eq!(result["baseRevision"], info["revision"]);
-        match stage {
-            "partial" => {
-                assert_eq!(result["state"], "failed");
-                assert_eq!(result["counts"]["completed"], 1);
-                assert_eq!(result["rows"][0]["settleMethod"], "explicit");
-                assert_eq!(result["rows"][1]["error"]["code"], "frequencyOutOfRange");
-            }
-            "target" => {
-                // The file on disk is still the RC circuit. Only the measured
-                // working document can resolve the saved PI and its cut.
-                let projected = request(json!({"op":"acResponse","file":file,"sweepId":id,
-                    "pair":{"output":"L1_A","reference":"PI_out"}}));
-                let sweep = &projected["sweep"];
-                assert_eq!(sweep["baseRevision"], info["revision"], "{projected}");
-                assert_eq!(sweep["rows"][0]["runDirectoryReason"], "pruned");
-                assert!(sweep["rows"][0]["gain_dB"].is_number());
-                assert_eq!(sweep["summary"]["phaseMarginStatus"], "notApplicable");
-                assert_eq!(sweep["selection"]["selected"]["kind"], "custom");
-                assert!(sweep.get("measuredDocument").is_none());
-                assert_eq!(std::fs::read(&file).unwrap(), disk);
-            }
-            "complete" => {
-                assert_eq!(result["state"], "completed");
-                assert!(result["rows"][0]["runDirectory"].is_null());
-                assert_eq!(result["rows"][0]["runDirectoryReason"], "pruned");
-                assert_eq!(result["summary"]["phaseMarginStatus"], "available");
-                assert_eq!(std::fs::read(&file).unwrap(), disk);
-                std::fs::write(&file, source).unwrap();
+        assert_eq!(result["event"]["type"], result["state"]);
+        if matches!(stage, "startup" | "high") {
+            assert!(stopped);
+            assert_eq!(result["state"], "canceled");
+            assert_eq!(
+                result["rows"].as_array().unwrap().len(),
+                if stage == "startup" { 0 } else { 11 }
+            );
+        } else {
+            assert_eq!(result["state"], "completed", "{result}");
+            let response = request(
+                json!({"op":"acResponse","file":file,"sweepId":id,"pair":{"output":"L1_A","reference":"PI_out"}}),
+            );
+            let sweep = &response["sweep"];
+            assert_eq!(sweep["baseRevision"], info["revision"], "{response}");
+            assert!(sweep["rows"][0]["gain_dB"].is_number());
+            assert_eq!(sweep["summary"]["phaseMarginStatus"], "notApplicable");
+            assert_eq!(sweep["selection"]["selected"]["kind"], "custom");
+            assert!(sweep.get("measuredDocument").is_none());
+            assert_eq!(std::fs::read(&file).unwrap(), disk);
+            if stage == "complete" {
+                std::fs::write(&file, buck.to_string()).unwrap();
                 let cli = folder.run(
                     &[
                         "ac-sweep",
@@ -7284,39 +7265,43 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
                         "--inject",
                         "INJ",
                         "--loop",
+                        "--from-hz",
+                        "100",
                         "--to-hz",
-                        "126",
+                        "400",
+                        "--points",
+                        "3",
                     ],
                     true,
                 );
                 assert_eq!(result["summary"], cli["summary"]);
-                assert_eq!(
-                    request(json!({"op":"acResponse","file":file,"sweepId":id,
-                    "pair":{"output":"VC_V","reference":"PI_out"}}))["error"]["code"],
-                    "responseUnavailable"
-                );
-            }
-            _ => {
-                assert!(stopped);
-                assert_eq!(result["state"], "canceled");
-                let n = usize::from(stage == "points");
-                assert_eq!(result["counts"]["canceled"], n);
-                assert_eq!(result["counts"]["notRun"], 11 - n);
+                assert_eq!(result["rows"], cli["rows"]);
             }
         }
-        assert!(
-            request(json!({"op":"runs","file":file,"sweeps":true}))["sweeps"]
-                .as_array()
-                .unwrap()
-                .contains(id)
-        );
+        let list = request(json!({"op":"runs","file":file,"sweeps":true}));
+        let entry = list["sweeps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["sweepId"] == *id)
+            .unwrap();
+        for k in ["summary", "blockId", "startedAt", "state", "gains"] {
+            assert_eq!(entry[k], result[k]);
+        }
         let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
         assert!(saved["sweep"].get("measuredDocument").is_none());
-        for key in ["rows", "baseRevision", "summary", "state"] {
-            assert_eq!(saved["sweep"][key], result[key], "{key}");
+        for k in ["rows", "extra", "event", "summary", "state", "baseRevision"] {
+            assert_eq!(saved["sweep"][k], result[k], "{k}")
         }
+        assert!(
+            result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("spectrum").is_none() && r.get("runId").is_none())
+        );
     }
-    start["settings"] = json!({"blockId":"INJ","warmup_s":100});
+    start["settings"] = json!({"blockId":"INJ","jobs":1});
     let uncollected = request(start);
     drop(input);
     assert!(serve.wait().unwrap().success());
@@ -7333,7 +7318,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
 }
 
 #[test]
-fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
+fn ac_sweep_target_checks_each_projected_pair_and_held_command() {
     let folder = TestDirectory::new("multi-response");
     let file = "inner.litzsim";
     std::fs::write(
@@ -7341,9 +7326,7 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         include_bytes!("../../../examples/buck-dual-loop.litzsim"),
     )
     .unwrap();
-    // At 7100 Hz the two half windows of the loop gain differ by 0.155 dB and
-    // 1.6 degrees and those of the plant by 0.34 dB, at one, one half and one
-    // quarter of the example's step. The limits are 0.2 dB and 2 degrees.
+    // The window check belongs to each selected response.
     let sweep = folder.run(
         &[
             "ac-sweep",
@@ -7359,7 +7342,7 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         ],
         true,
     );
-    assert_eq!(sweep["rows"][0]["retryCount"], 3);
+    assert_eq!(sweep["rows"][0]["windowDelta"].as_array().unwrap().len(), 2);
     assert_eq!(sweep["rows"][0]["warnings"], json!([]));
     assert!(sweep["operatingPoint"]["value"].is_number());
     let response = |file: &str, sweep: &Value, output: &str, reference: &str| {
@@ -7379,8 +7362,17 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
             .take()
     };
     let plant = response(file, &sweep, "CS_out", "PI_I_out");
-    assert_eq!(plant["rows"][0]["warnings"], json!(["unsettled"]));
-    assert_eq!(plant["rows"][0]["runId"], sweep["rows"][0]["runId"]);
+    let windows = plant["rows"][0]["windowDelta"].as_array().unwrap();
+    assert_eq!(
+        plant["rows"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unsettled")),
+        windows
+            .iter()
+            .any(|d| d[0].as_f64().unwrap() > 0.08 || d[1].as_f64().unwrap() > 0.8)
+    );
+    assert_eq!(plant["rows"][0]["id"], sweep["rows"][0]["id"]);
     let inner = folder.run(
         &[
             "tuning-candidates",
@@ -7396,7 +7388,7 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     assert_eq!(inner["advisory"], "sampledRipple");
     assert!(!inner.to_string().contains("TuneRef"));
 
-    let check_outer = |file: &str, warnings: Value, gain: f64, phase: f64| {
+    let check_outer = |file: &str| {
         let result = folder.run(
             &[
                 "ac-sweep",
@@ -7409,22 +7401,36 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
                 "4000",
                 "--peak",
                 "0.06",
-                "--min-settle-s",
-                "0.009",
             ],
             true,
         );
-        let row = &result["rows"][0];
-        assert_eq!(row["sampleAt"], "ERR_I.in1");
-        assert_eq!(row["warnings"], warnings);
-        assert!((row["gain_dB"].as_f64().unwrap() - gain).abs() < 1e-6);
-        assert!((row["phase_deg"].as_f64().unwrap() - phase).abs() < 1e-6);
+        result
     };
-    // Integrate the command held at the 200 PI ticks in [21, 23) ms.
-    check_outer(file, json!([]), -14.580992827, -108.567066212);
-
-    // The PI now reads an error captured half a cycle earlier. Expect
-    // the continuous response from #862 and its warning.
+    let outer = check_outer(file);
+    let row = &outer["rows"][0];
+    assert_eq!(row["sampleAt"], "ERR_I.in1");
+    assert_eq!(row["warnings"], json!([]));
+    let read = |stem: &str, result: &Value| -> Value {
+        let path = folder.0.join(format!(
+            "runs/{stem}/sweeps/{}.json",
+            result["sweepId"].as_str().unwrap()
+        ));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    // Reconstruct the complex quotient independently from the actual PI hold.
+    let stored = read("inner", &outer);
+    let phasor = |z: &Value| (z[0].as_f64().unwrap(), z[1].as_f64().unwrap());
+    let (a, b) =
+        phasor(&stored["rows"][0]["heldSpectrum"][outer["settings"]["input"].as_str().unwrap()][0]);
+    let (c, d) =
+        phasor(&stored["rows"][0]["spectrum"][outer["settings"]["output"].as_str().unwrap()][0]);
+    let gain = 20. * (c.hypot(d) / a.hypot(b)).log10();
+    let phase = (a * d - b * c).atan2(a * c + b * d).to_degrees();
+    assert!((row["gain_dB"].as_f64().unwrap() - gain).abs() < 1e-6);
+    assert!((row["phase_deg"].as_f64().unwrap() - phase).abs() < 1e-6);
+    assert!((gain + 14.580992827).abs() <= 0.2 && (phase + 108.567066212).abs() <= 2.);
+    // The inner PI now reads a delayed error. A missing hold must fail
+    // rather than silently switching the denominator to a continuous one.
     let mut sampled: Value =
         serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
     sampled["parts"]["S_ERR"] = json!({
@@ -7436,12 +7442,9 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     sampled["nets"]["sampled_error"] = json!(["S_ERR.out", "PI_I.in"]);
     let file = "sampled.litzsim";
     std::fs::write(folder.0.join(file), sampled.to_string()).unwrap();
-    check_outer(
-        file,
-        json!(["continuousCommand"]),
-        -14.596655359,
-        -122.923643411,
-    );
+    let delayed = check_outer(file);
+    assert_eq!(delayed["state"], "failed");
+    assert_eq!(delayed["error"]["code"], "responseUnavailable");
 
     let file = "variable.litzsim";
     let mut variable: Value =
@@ -7463,13 +7466,29 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
             "4000",
             "--to-hz",
             "4000",
-            "--settle-cycles",
-            "27",
-            "--min-settle-s",
-            "0",
         ],
         true,
     );
+    assert_eq!(plant["state"], "completed");
+    assert_eq!(plant["reasons"], json!([]));
+    // The PWM sees only a few Hz per 12 mA at 4 kHz. Amplify both
+    // sizes before accepting a stationary but grid-locked response.
+    assert!(plant["rows"][0]["peak"].as_f64().unwrap() > 0.024);
+    assert_eq!(plant["rows"][0]["reasons"], json!([]));
+    // Replay the measured 4 kHz command from the eight-cycle feedback
+    // experiment. Keep all slots equal to isolate the 13 dB diagnostic.
+    let mut replay = read("variable", &plant);
+    let u = json!(vec![[-30.92165771319541, 1.4698409191342496]; 4]);
+    let y = json!(vec![[0.01096400561584, -0.00294676709618]; 4]);
+    replay["rows"] = json!([{"id":"g1","frequency_Hz":4000.,"peak":0.12007855,
+        "reasons":[],"warnings":[],"spectrum":{"FREQ_MON":u,"PI_out":u,"ERR_out":y,"CS_out":y},
+        "heldSpectrum":{},"residualRms":{"PI_out":10.29228346664,"FREQ_MON":10.29228346664}}]);
+    let path = folder.0.join(format!(
+        "runs/variable/sweeps/{}.json",
+        plant["sweepId"].as_str().unwrap()
+    ));
+    std::fs::write(path, replay.to_string()).unwrap();
+    let plant = response(file, &plant, "CS_out", "PI_out");
     assert_eq!(plant["rows"][0]["warnings"], json!(["weakCommand"]));
     assert!(
         plant["rows"][0]["commandSnr_dB"]["PI_out"]
@@ -7490,8 +7509,8 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         );
     }
 
-    // A pure phase sine has negligible residual before the variable
-    // PWM latch. Its staircase at 30 kHz must trigger the 13 dB check.
+    // The startup ripple is stationary. A weak phase command at 30 kHz
+    // must still carry both the physical reason and the grid diagnostic.
     let phase = folder.run(
         &[
             "ac-sweep",
@@ -7506,23 +7525,21 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
             "30000",
             "--to-hz",
             "30000",
-            "--min-settle-s",
-            "0",
         ],
         true,
     );
-    let channel = phase["selection"]["selected"]["reference"]
-        .as_str()
-        .unwrap();
-    let phase_output = response(file, &phase, channel, "CS_out");
-    for result in [&phase, &phase_output] {
-        let row = &result["rows"][0];
-        assert_eq!(row["sampleAt"], "PWM.phase");
-        assert!(row["commandSnr_dB"][channel].as_f64().unwrap() < 13.);
-        let warnings = row["warnings"].as_array().unwrap();
-        assert!(warnings.contains(&json!("weakCommand")));
-        assert!(!warnings.contains(&json!("continuousCommand")));
-    }
+    assert_eq!(phase["state"], "completed");
+    assert_eq!(phase["reasons"], json!([]));
+    let row = &phase["rows"][0];
+    assert_eq!(row["sampleAt"], "PWM.phase");
+    assert_eq!(row["reasons"], json!(["unsettled", "amplitude"]));
+    assert!(
+        row["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("gridSensitivity"))
+    );
+    assert!(row["sizeDelta"][0].as_f64().unwrap() > 0.12);
 
     let file = "direct.litzsim";
     let mut buck: Value =
@@ -7532,8 +7549,9 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     buck["nets"]["duty"] = json!(["PI.out", "AD.in"]);
     buck["nets"]["post"] = json!(["AD.out", "PWM.duty", "POST.p"]);
     std::fs::write(folder.0.join(file), buck.to_string()).unwrap();
-    // #834: same startup and 27-cycle wait, then eight cycles at 1 kHz.
-    let plant_at = |pin: &str, output: &str, reference: &str| {
+    // #834: each single period is checked against its own converged
+    // 8-period two-amplitude reference (40 ms startup and 40 ms wait).
+    let plant_at = |pin: &str, output: &str, reference: &str, from: &str| {
         folder.run(
             &[
                 "ac-sweep",
@@ -7545,36 +7563,41 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
                 "--reference",
                 reference,
                 "--from-hz",
-                "1000",
+                from,
                 "--to-hz",
                 "1000",
-                "--min-settle-s",
-                "0.027",
             ],
             true,
         )
     };
-    let feedback = plant_at("ZOH_V.in", "INJ_in", "PI_out");
-    let direct = plant_at("PWM.duty", "VC_V", "AD_out");
+    for (pin, y, u, g, p) in [
+        ("ZOH_V.in", "INJ_in", "PI_out", 4.539539278, -168.051270169),
+        ("PWM.duty", "VC_V", "AD_out", 4.539648734, -167.967635764),
+    ] {
+        let single = plant_at(pin, y, u, "1000");
+        let r = &single["rows"][0];
+        assert!((r["gain_dB"].as_f64().unwrap() - g).abs() <= 0.2);
+        assert!((r["phase_deg"].as_f64().unwrap() - p).abs() <= 0.5);
+    }
+    // Compare both sites at the same upper endpoint of the default grid.
+    let feedback = plant_at("ZOH_V.in", "INJ_in", "PI_out", "100");
+    let direct = plant_at("PWM.duty", "VC_V", "AD_out", "100");
     let probe = response(file, &direct, "VC_V", "POST");
     assert_eq!(probe["selection"]["signals"]["POST"]["pin"], "POST.p");
-    let row = &probe["rows"][0];
+    let row = &probe["rows"][20];
     assert_eq!(row["sampleAt"], "PWM.duty");
     assert_eq!(row["warnings"], json!([]));
-    assert_eq!(row["warnings"], direct["rows"][0]["warnings"]);
+    assert_eq!(row["warnings"], direct["rows"][20]["warnings"]);
     let diff = |key: &str| {
-        assert_eq!(row[key], direct["rows"][0][key]);
-        row[key].as_f64().unwrap() - feedback["rows"][0][key].as_f64().unwrap()
+        assert_eq!(row[key], direct["rows"][20][key]);
+        row[key].as_f64().unwrap() - feedback["rows"][20][key].as_f64().unwrap()
     };
     assert!(diff("gain_dB").abs() <= 0.2);
     assert!(((diff("phase_deg") + 180.).rem_euclid(360.) - 180.).abs() <= 0.5);
-    assert_eq!(
-        row["halfWindowDifference"],
-        direct["rows"][0]["halfWindowDifference"]
-    );
+    assert_eq!(row["windowDelta"], direct["rows"][20]["windowDelta"]);
     let output = response(file, &direct, "POST", "AD_out");
     assert_eq!(
-        output["rows"][0]["responseAmplitude"],
+        output["rows"][20]["responseAmplitude"],
         row["referenceAmplitude"]
     );
 
@@ -7586,10 +7609,22 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
         .join("runs/direct/sweeps")
         .join(format!("{}.json", direct["sweepId"].as_str().unwrap()));
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-    legacy["rows"][0]["warnings"] = json!(["continuousCommand"]);
+    legacy["schemaVersion"] = json!(1);
     std::fs::write(saved, legacy.to_string()).unwrap();
-    let old = response(file, &direct, "VC_V", "POST");
-    assert_eq!(old["rows"][0]["warnings"], json!(["continuousCommand"]));
+    let old = folder.run(
+        &[
+            "ac-response",
+            file,
+            "--sweep",
+            direct["sweepId"].as_str().unwrap(),
+            "--output",
+            "VC_V",
+            "--reference",
+            "POST",
+        ],
+        false,
+    );
+    assert_eq!(old["error"]["code"], "unsupportedSweepVersion");
 }
 
 #[test]
@@ -7649,10 +7684,12 @@ fn ac_sweep_measures_the_phase_a_third_leg_applies() {
     let gain = 10f64.powf(row["gain_dB"].as_f64().unwrap() / 20.);
     assert!((gain / 0.1 - 1.).abs() <= 0.01, "{gain} A/deg");
     assert!(row["phase_deg"].as_f64().unwrap().abs() > 175.);
-    // The leg wraps past 180 degrees, but the accepted command has no jump.
-    let row = sweep(175., "10");
+    // The first pair crosses 180 degrees. The bridge transfer folds there,
+    // so the accepted tone must shrink to the distance from the fold.
+    let row = sweep(175., "20");
     let peak = row["referenceAmplitude"].as_f64().unwrap();
-    assert!((peak / 10. - 1.).abs() <= 0.01, "{peak} deg");
+    assert_eq!(row["peak"], 5.);
+    assert!((peak / 5. - 1.).abs() <= 0.01, "{peak} deg");
 }
 
 #[test]
@@ -7670,10 +7707,6 @@ fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
         "buck.litzsim",
         "--inject",
         "INJ",
-        "--warmup-s",
-        "0.03",
-        "--min-settle-s",
-        "0.02",
         "--from-hz",
         "100",
         "--to-hz",
@@ -7694,7 +7727,7 @@ fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
 }
 
 #[test]
-fn ac_sweep_retries_only_unsettled_points_and_saves_the_final_attempt() {
+fn ac_sweep_saves_verified_coherent_bands_without_creating_waveform_runs() {
     let folder = TestDirectory::new("ac-settle");
     let file = "buck.litzsim";
     std::fs::write(
@@ -7702,300 +7735,168 @@ fn ac_sweep_retries_only_unsettled_points_and_saves_the_final_attempt() {
         include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
     )
     .unwrap();
-    let args = [
-        "ac-sweep",
-        file,
-        "--inject",
-        "INJ",
-        "--loop",
-        "--from-hz",
-        "1000",
-    ];
-    let two = [&args[..], &["--to-hz", "4999.99", "--per-decade", "1"]].concat();
-    let output = folder
-        .command()
-        .current_dir(&folder.0)
-        .args(&two)
-        .output()
-        .unwrap();
-    let auto: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(output.status.success(), "{auto}");
-    let table = String::from_utf8(output.stderr).unwrap();
-    assert!(table.lines().nth(1).unwrap().contains("retries=2"));
-    assert!(table.lines().nth(2).unwrap().contains("retries=3"));
-    assert_eq!(auto["settleSelection"]["method"], "automatic");
-    let rows = auto["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    let point = &rows[0];
-    assert_eq!(point["frequency_Hz"], 1000.);
-    assert_eq!(point["settleMethod"], "automatic");
-    assert_eq!(point["retryCount"], 2);
-    assert_eq!(point["settle_s"], 0.027);
-    assert_eq!(point["warnings"], json!([]));
-    // Same circuit with 40 ms warmup and 40 ms minimum settling (#769).
-    assert!((point["gain_dB"].as_f64().unwrap() + 24.315413).abs() <= 0.2);
-    assert!((point["phase_deg"].as_f64().unwrap() - 142.370018).abs() <= 2.);
-    let capped = &rows[1];
-    assert_eq!(capped["frequency_Hz"], 4999.99);
-    assert_eq!(capped["retryCount"], 3);
-    assert_eq!(capped["settle_s"], json!(81. / 4999.99));
-    assert_eq!(
-        capped["warnings"],
-        json!(["aboveRecommendedBand", "weakResponse"])
-    );
-    assert!(
-        capped["halfWindowDifference"]["phase_deg"]
-            .as_f64()
-            .unwrap()
-            > 5.
-    );
-
-    let saved = folder.run(
-        &["runs", file, "--sweep", auto["sweepId"].as_str().unwrap()],
-        true,
-    );
-    assert_eq!(saved["sweep"], auto);
-    let runs = folder.run(&["runs", file], true);
-    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
-    let dir = Path::new(point["runDirectory"].as_str().unwrap());
-    let case: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("case.json")).unwrap()).unwrap();
-    let inj = &case["injection"];
-    assert_eq!(inj["settleCycles"], 27);
-    assert_eq!(inj["retryCount"], point["retryCount"]);
-    assert_eq!(inj["settle_s"], point["settle_s"]);
-    assert_eq!(case["window"]["from_s"], json!(0.01 + 0.027));
-    let serial = folder.run(&[&two[..], &["--jobs", "1"]].concat(), true);
-    for (i, row) in rows.iter().enumerate() {
-        for key in [
-            "frequency_Hz",
-            "gain_dB",
-            "phase_deg",
-            "settle_s",
-            "retryCount",
-            "warnings",
-        ] {
-            assert_eq!(serial["rows"][i][key], row[key]);
-        }
-    }
-}
-
-#[test]
-fn ac_sweep_explicit_zero_and_odd_windows_do_not_retry() {
-    let folder = TestDirectory::new("ac-manual");
-    std::fs::write(
-        folder.0.join("buck.litzsim"),
-        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
-    )
-    .unwrap();
-    let args = [
-        "ac-sweep",
-        "buck.litzsim",
-        "--inject",
-        "INJ",
-        "--loop",
-        "--from-hz",
-        "1000",
-        "--to-hz",
-        "1000",
-    ];
-    let manual = folder.run(&[&args[..], &["--min-settle-s", "0"]].concat(), true);
-    assert_eq!(manual["settleSelection"]["method"], "explicit");
-    let row = &manual["rows"][0];
-    assert_eq!(row["settleMethod"], "explicit");
-    assert_eq!(row["settle_s"], 0.003);
-    assert_eq!(row["retryCount"], 0);
-    assert_eq!(row["warnings"], json!(["weakResponse"]));
-    let odd = folder.run(&[&args[..], &["--cycles", "3"]].concat(), true);
-    let row = &odd["rows"][0];
-    assert!(row.get("halfWindowDifference").is_none());
-    assert_eq!(row["retryCount"], 0);
-    assert_eq!(row["settle_s"], 0.003);
-}
-
-#[test]
-fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
-    use std::fs;
-    let folder = TestDirectory::new("ac-order");
-    let mut buck: Value =
-        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
-    // Shorten this scheduling test without changing the example.
-    buck["simulation"] = json!({"timeStep_s":5e-6,"stopTime_s":0.001});
-    let original = buck.to_string();
-    fs::write(folder.0.join("buck.litzsim"), &original).unwrap();
-    let sweep = |jobs| {
-        let result = folder
-            .command()
-            .current_dir(&folder.0)
-            .args([
+    let run = |jobs| {
+        folder.run(
+            &[
                 "ac-sweep",
-                "buck.litzsim",
+                file,
                 "--inject",
                 "INJ",
                 "--loop",
                 "--from-hz",
                 "500",
                 "--to-hz",
-                "5100",
-                "--cycles",
-                "2",
-                "--settle-cycles",
-                "1",
+                "1000",
+                "--points",
+                "12",
                 "--jobs",
                 jobs,
-            ])
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        let table: String = String::from_utf8(result.stderr).unwrap();
-        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(data["ok"], false);
-        assert_eq!(data["peakSelection"]["method"], "operatingPoint");
-        assert_eq!(data["peakSelection"]["fraction"], 0.02);
-        assert_eq!(data["state"], "failed");
-        assert!(table.contains("phaseMargin_deg") && table.contains("gainMargin_dB"));
-        let rows = data["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 12);
-        let first = &rows[0];
-        assert_eq!(first["frequency_Hz"], 500.);
-        assert_eq!(first["runDirectoryReason"], "pruned");
-        assert!(first["runDirectory"].is_null());
-        let line = table.lines().nth(1).unwrap();
-        assert!(line.contains("completed (pruned)"));
-        for key in ["gain_dB", "phase_deg"] {
-            assert!(line.contains(&format!("{:.5}", first[key].as_f64().unwrap())));
-        }
-        for r in &rows[10..] {
-            assert_eq!(r["error"]["code"], "frequencyOutOfRange");
-            assert_eq!(r["retryCount"], 0);
-            assert!(r["unwrappedPhase_deg"].is_null());
-            assert!(r["gain_dB"].is_null() && r["phase_deg"].is_null());
-            assert_eq!(r["warnings"], json!(["aboveRecommendedBand"]));
-        }
-        data
+            ],
+            true,
+        )
     };
-    let serial = sweep("1");
-    let parallel = sweep("3");
-    let ids = folder.run(&["runs", "buck.litzsim", "--sweeps"], true);
+    let parallel = run("4");
+    let serial = run("1");
+    assert_eq!(parallel["state"], "completed", "{parallel}");
+    for k in [
+        "rows",
+        "extra",
+        "crossings",
+        "summary",
+        "basePeak",
+        "operating",
+    ] {
+        assert_eq!(parallel[k], serial[k], "{k}");
+    }
+    let rows = parallel["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 12);
+    assert!(
+        rows.windows(2)
+            .all(|p| p[0]["frequency_Hz"].as_f64() < p[1]["frequency_Hz"].as_f64())
+    );
+    for r in rows {
+        assert_eq!(r["status"], "completed");
+        assert!(r["windowDelta"][1][1].is_number() && r["sizeDelta"][1].is_number());
+        assert!(r.get("spectrum").is_none() && r.get("runDirectory").is_none());
+    }
+    let id = parallel["sweepId"].as_str().unwrap();
+    let saved = folder.run(&["runs", file, "--sweep", id], true);
+    let mut expected = parallel.clone();
+    expected.as_object_mut().unwrap().remove("ok");
+    assert_eq!(saved["sweep"], expected);
+    let runs = folder.run(&["runs", file], true);
+    assert_eq!(runs["runs"], json!([]));
+    let dir = folder.0.join("runs/buck/sweeps");
+    let raw: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(format!("{id}.json"))).unwrap()).unwrap();
     assert_eq!(
-        ids["sweeps"],
-        json!([parallel["sweepId"], serial["sweepId"]])
+        raw["rows"][0]["spectrum"]["INJ_out"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
-    let saved = folder.run(
-        &[
-            "runs",
-            "buck.litzsim",
-            "--sweep",
-            serial["sweepId"].as_str().unwrap(),
-        ],
-        true,
-    );
-    let mut pruned = serial.clone();
-    for row in pruned["rows"].as_array_mut().unwrap() {
-        row["runDirectory"] = Value::Null;
-        row["runDirectoryReason"] = json!("pruned");
-    }
-    assert_eq!(saved["sweep"], pruned);
-    for key in ["gainCrossings", "phaseCrossings", "summary"] {
-        assert_eq!(serial[key], parallel[key]);
-    }
-    for i in 0..12 {
-        for key in [
-            "frequency_Hz",
-            "gain_dB",
-            "phase_deg",
-            "unwrappedPhase_deg",
-            "status",
-            "warnings",
-            "error",
-            "runDirectoryReason",
-        ] {
-            assert_eq!(serial["rows"][i][key], parallel["rows"][i][key]);
-        }
-    }
-    let point = &parallel["rows"][8];
-    let path = Path::new(point["runDirectory"].as_str().unwrap());
-    let wave = litzsim_core::waves::read(&path.join("result.litzwave")).unwrap();
-    let names: Vec<_> = wave.channels().iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["time", "INJ_out", "PI_out", "INJ_in"]);
-    let record: Value = serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
-    let inj = &record["injection"];
-    assert_eq!(record["baseRevision"], parallel["baseRevision"]);
-    assert_eq!(inj["start_s"], 0.001);
-    assert_eq!(inj["frequency_Hz"], point["frequency_Hz"]);
-    assert_eq!(inj["peak"], parallel["peak"]);
-    let f = inj["frequency_Hz"].to_string();
-    let again = folder.run(
-        &[
-            "ac-sweep",
-            path.join("circuit.litzsim").to_str().unwrap(),
-            "--inject",
-            inj["blockId"].as_str().unwrap(),
-            "--loop",
-            "--from-hz",
-            &f,
-            "--to-hz",
-            &f,
-            "--peak",
-            &inj["peak"].to_string(),
-            "--warmup-s",
-            &inj["start_s"].to_string(),
-            "--min-settle-s",
-            &inj["minSettle_s"].to_string(),
-            "--settle-cycles",
-            &inj["settleCycles"].to_string(),
-            "--cycles",
-            &inj["cycles"].to_string(),
-        ],
-        true,
-    );
-    assert_eq!(again["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(again["summary"]["phaseMarginStatus"], "none");
-    assert_eq!(again["summary"]["gainMarginStatus"], "none");
-    assert_eq!(again["gainCrossings"], json!([]));
-    assert_eq!(again["phaseCrossings"], json!([]));
-    for key in ["gain_dB", "phase_deg"] {
-        assert_eq!(point[key], again["rows"][0][key]);
-    }
-    let transfer = folder.run(
-        &[
-            "ac-sweep",
-            "buck.litzsim",
-            "--inject",
-            "INJ",
-            "--input",
-            "INJ_out",
-            "--output",
-            "INJ_in",
-            "--from-hz",
-            &f,
-            "--to-hz",
-            &f,
-            "--peak",
-            &inj["peak"].to_string(),
-            "--settle-cycles",
-            "1",
-            "--cycles",
-            "2",
-        ],
-        true,
-    );
-    assert_eq!(transfer["summary"]["phaseMarginStatus"], "notApplicable");
-    assert_eq!(transfer["summary"]["gainMarginStatus"], "notApplicable");
-    let ratio = &transfer["rows"][0];
-    assert_eq!(point["gain_dB"], ratio["gain_dB"]);
-    let delta = point["phase_deg"].as_f64().unwrap() - ratio["phase_deg"].as_f64().unwrap();
-    assert!((delta.abs() - 180.).abs() < 1e-10);
+    assert!(!dir.join(format!("{id}.jsonl")).exists());
     assert_eq!(
-        fs::read_to_string(folder.0.join("buck.litzsim")).unwrap(),
-        original
+        raw["measuredDocument"]["parts"]["INJ"]["type"],
+        "acInjection"
     );
 }
 
 #[test]
-fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points() {
-    use std::io::Write;
+fn ac_sweep_rejects_replaced_options_even_at_zero() {
+    let folder = TestDirectory::new("ac-old");
+    let file = "buck.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    for arg in [
+        "--cycles",
+        "--settle-cycles",
+        "--min-settle-s",
+        "--warmup-s",
+        "--per-decade",
+    ] {
+        let r = folder.run(
+            &["ac-sweep", file, "--inject", "INJ", "--loop", arg, "0"],
+            false,
+        );
+        assert_eq!(r["error"]["path"], format!("/settings/{arg}"));
+    }
+    assert!(!folder.0.join("runs").exists());
+}
 
+#[test]
+fn ac_sweep_preserves_order_and_single_point_replay() {
+    let folder = TestDirectory::new("ac-order");
+    let file = "buck.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let run = |jobs| {
+        folder.run(
+            &[
+                "ac-sweep",
+                file,
+                "--inject",
+                "INJ",
+                "--loop",
+                "--from-hz",
+                "1000",
+                "--to-hz",
+                "1000",
+                "--jobs",
+                jobs,
+            ],
+            true,
+        )
+    };
+    let parallel = run("4");
+    let serial = run("1");
+    assert_eq!(parallel["rows"], serial["rows"]);
+    assert_eq!(parallel["summary"]["phaseMarginStatus"], "unchecked");
+    assert_eq!(parallel["summary"]["gainMarginStatus"], "unchecked");
+    assert_eq!(parallel["crossings"], json!([]));
+    let row = &parallel["rows"][0];
+    assert_eq!(row["frequency_Hz"], 1000.);
+    // Independent converged reference for the example at 1 kHz (#769).
+    assert!((row["gain_dB"].as_f64().unwrap() + 24.315413).abs() <= 0.2);
+    assert!((row["phase_deg"].as_f64().unwrap() - 142.370018).abs() <= 2.);
+    let id = parallel["sweepId"].as_str().unwrap();
+    let transfer = folder.run(
+        &[
+            "ac-response",
+            file,
+            "--sweep",
+            id,
+            "--output",
+            "INJ_in",
+            "--reference",
+            "INJ_out",
+            "--sign",
+            "1",
+        ],
+        true,
+    );
+    let t = &transfer["sweep"];
+    assert_eq!(t["summary"]["phaseMarginStatus"], "notApplicable");
+    assert_eq!(t["summary"]["gainMarginStatus"], "notApplicable");
+    assert_eq!(t["rows"][0]["gain_dB"], row["gain_dB"]);
+    let delta = t["rows"][0]["phase_deg"].as_f64().unwrap() - row["phase_deg"].as_f64().unwrap();
+    assert!((delta.abs() - 180.).abs() < 1e-10);
+    assert_eq!(
+        folder.run(&["runs", file, "--sweep", id], true)["sweep"]["rows"],
+        parallel["rows"]
+    );
+}
+
+#[test]
+fn ac_sweep_recovers_last_whole_event_and_keeps_legacy_files_out_of_retention() {
+    use std::io::Write;
     let folder = TestDirectory::new("ac-interrupted");
     let file = "buck.litzsim";
     std::fs::write(
@@ -8005,47 +7906,56 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
     .unwrap();
     let root = folder.0.join("runs/buck/sweeps");
     std::fs::create_dir_all(&root).unwrap();
-    let rows: Vec<_> = (1..=5)
-        .map(|f| json!({"frequency_Hz":f,"status":"notRun"}))
-        .collect();
-    let mut header =
-        json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
-    header["measuredDocument"] =
-        serde_json::from_slice(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
-    let point = |hz, gain, phase| json!([hz-1, {"frequency_Hz":hz, "status":"completed", "gain_dB":gain, "phase_deg":phase}]);
-    let failed = json!([1, {"frequency_Hz":2, "status":"failed", "error":{"code":"noResponse"}}]);
-    // Termination cut off the last write, so the fourth point is unavailable.
-    let log = format!(
-        "{header}\n{}\n{failed}\n{}\n{}\n[3,",
-        point(3, -1, 158),
-        point(1, 1, -150),
-        point(5, 1, -150)
-    );
-    let mut journal = std::fs::File::create_new(root.join("42.jsonl")).unwrap();
+    std::fs::write(root.join("41.json"), r#"{"rows":[]}"#).unwrap();
     let list = || folder.run(&["runs", file, "--sweeps"], true)["sweeps"].clone();
-    // Pause the writer at creation and again inside the first line.
-    let (prefix, rest) = log.split_at(2);
-    for chunk in ["", prefix] {
-        journal.write_all(chunk.as_bytes()).unwrap();
-        assert_eq!(list(), json!([]));
-        let result = folder.run(&["runs", file, "--sweep", "42"], true);
-        assert_eq!(
-            result["sweep"],
-            json!({"sweepId":"42","state":"incomplete","ok":false,"rows":[]})
-        );
+    let mut journal = std::fs::File::create_new(root.join("42.jsonl")).unwrap();
+    let mut header = json!({"sweepId":"42","schemaVersion":2,"state":"running","event":{"type":"startup","seq":1},
+ "measuredDocument":{},"settings":{"mode":"loop"},"rows":[],"extra":[],"crossings":[],"summary":{"phaseMarginStatus":"unchecked"}});
+    let text = header.to_string();
+    journal.write_all(&text.as_bytes()[..2]).unwrap();
+    assert_eq!(list(), json!([]));
+    journal.write_all(&text.as_bytes()[2..]).unwrap();
+    writeln!(journal).unwrap();
+    header["event"] = json!({"type":"curve","seq":4});
+    header["rows"] = json!([{"frequency_Hz":1,"status":"completed","gain_dB":1},{"frequency_Hz":2,"status":"failed","error":{"code":"noResponse"}},{"frequency_Hz":3,"status":"completed","gain_dB":-1}]);
+    write!(journal, "{header}\n{{").unwrap();
+    drop(journal);
+    let saved = folder.run(&["runs", file, "--sweep", "42"], true);
+    let s = &saved["sweep"];
+    assert_eq!(s["state"], "incomplete");
+    assert_eq!(s["event"]["seq"], 4);
+    assert_eq!(s["rows"], header["rows"]);
+    assert_eq!(s["crossings"], json!([]));
+    assert_eq!(s["summary"]["phaseMarginStatus"], "unchecked");
+    assert!(s.get("measuredDocument").is_none());
+    assert_eq!(list()[0]["sweepId"], "42");
+    assert_eq!(
+        folder.run(&["runs", file, "--sweep", "41"], false)["error"]["code"],
+        "unsupportedSweepVersion"
+    );
+    for i in 43..=52 {
+        header["sweepId"] = json!(i.to_string());
+        std::fs::write(root.join(format!("{i}.json")), header.to_string()).unwrap();
     }
-    journal.write_all(rest.as_bytes()).unwrap();
-    assert_eq!(list(), json!(["42"]));
-    let result = folder.run(&["runs", file, "--sweep", "42"], true);
-    let sweep = &result["sweep"];
-    assert!(sweep.get("measuredDocument").is_none());
-    assert_eq!(sweep["state"], "incomplete");
-    assert_eq!(sweep["rows"][1]["error"]["code"], "noResponse");
-    assert_eq!(sweep["rows"][2]["unwrappedPhase_deg"], 158.);
-    assert_eq!(sweep["rows"][3]["status"], "notRun");
-    assert_eq!(sweep["rows"][4]["unwrappedPhase_deg"], -150.);
-    assert_eq!(sweep["gainCrossings"], json!([]));
-    assert_eq!(sweep["phaseCrossings"], json!([]));
+    let next = folder.run(
+        &[
+            "ac-sweep",
+            file,
+            "--inject",
+            "INJ",
+            "--loop",
+            "--from-hz",
+            "1000",
+            "--to-hz",
+            "1000",
+        ],
+        true,
+    );
+    let latest = list();
+    assert_eq!(latest.as_array().unwrap().len(), 10);
+    assert_eq!(latest[0]["sweepId"], next["sweepId"]);
+    assert!(!root.join("42.jsonl").exists() && !root.join("43.json").exists());
+    assert!(root.join("41.json").exists());
 }
 
 #[test]
@@ -8064,10 +7974,8 @@ fn ac_sweep_recording_step_cannot_alias_switching_ripple_into_loop_gain() {
                 "--inject",
                 "INJ",
                 "--loop",
-                "--warmup-s",
-                "0.03",
-                "--min-settle-s",
-                "0.02",
+                "--from-hz",
+                "100",
                 "--to-hz",
                 "100",
                 "--peak",
@@ -8090,10 +7998,8 @@ fn ac_sweep_recording_step_cannot_alias_switching_ripple_into_loop_gain() {
     ] {
         assert_eq!(coarse[key], full[key], "{key}: {coarse}");
     }
-    let run = Path::new(coarse["runDirectory"].as_str().unwrap());
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(run.join("circuit.litzsim")).unwrap()).unwrap();
-    assert!(saved["simulation"].get("outputStep_s").is_none());
+    assert!(coarse.get("runDirectory").is_none());
+    assert!(coarse["gain_dB"].is_number());
 }
 
 #[test]
@@ -8123,21 +8029,402 @@ fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
                 "--inject",
                 "INJ",
                 "--loop",
-                "--warmup-s",
-                "0.06",
-                "--min-settle-s",
-                "0.02",
+                "--from-hz",
+                "100",
                 "--to-hz",
                 "100",
             ],
-            false,
+            true,
         );
-        assert_eq!(result["error"]["code"], "peakRequired");
+        // Physical startup failure takes precedence over a missing peak.
+        assert_eq!(result["state"], "blocked");
+        assert_eq!(result["reasons"], json!(["unsettled"]));
+        assert!(result["basePeak"].is_null());
+    }
+}
+
+fn boost_sweep_case(folder: &TestDirectory, mut doc: Value, args: &[&str]) -> Value {
+    let mut layout = json!({});
+    for (i, id) in doc["parts"].as_object().unwrap().keys().enumerate() {
+        layout[id] = json!({"x":8*(i%8),"y":8*(i/8)});
+    }
+    doc["layout"] = layout;
+    std::fs::write(folder.0.join("boost.litzsim"), doc.to_string()).unwrap();
+    folder.run(
+        &[&["ac-sweep", "boost.litzsim", "--jobs", "3"][..], args].concat(),
+        true,
+    )
+}
+
+fn ac_boost() -> Value {
+    json!({"version":36,"simulation":{"timeStep_s":1e-7,"stopTime_s":0.03},
+    "parts":{
+      "V":{"type":"dc","parameters":{"voltage_V":24}},
+      "L":{"type":"inductor","parameters":{"inductance_H":0.0001,"initialCurrent_A":9.716}},
+      "Q":{"type":"nmos","parameters":{}},
+      "D":{"type":"diode","parameters":{},"record":{"current":true}},
+      "C":{"type":"capacitor","parameters":{"capacitance_F":0.0001,"initialVoltage_V":48}},
+      "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+      "G":{"type":"ground","parameters":{}},
+      "VC":{"type":"voltmeter","parameters":{}},
+      "PWM":{"type":"dutyPwm","parameters":{"frequency_Hz":100000}},
+      "CMD":{"type":"constant","parameters":{"value":0.503}}
+    },"nets":{"in":["V.p","L.p"],"sw":["L.n","Q.d","D.a"],
+      "out":["D.k","C.p","R.p","VC.p"],"g":["V.n","Q.s","C.n","R.n","VC.n","G.ref"],
+      "duty":["CMD.out","PWM.duty"],"gate":["PWM.out","Q.g"]}})
+}
+
+#[test]
+fn ac_sweep_switching_voltage_keeps_the_esr_jump() {
+    let mut d = ac_boost();
+    d["parts"]["C"]["parameters"]["esr_ohm"] = json!(0.05);
+    let folder = TestDirectory::new("esr");
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--net",
+            "duty",
+            "--output",
+            "VC_V",
+            "--from-hz",
+            "10000",
+            "--to-hz",
+            "10000",
+        ],
+    );
+    let r = &v["rows"][0];
+    // Independent time-domain run with a held duty perturbation.
+    assert!((r["gain_dB"].as_f64().unwrap() - 4.92).abs() < 0.2);
+    assert!((r["phase_deg"].as_f64().unwrap() - 129.9).abs() < 2.);
+}
+
+fn boost_current_loop() -> Value {
+    let mut d = ac_boost();
+    d["parts"].as_object_mut().unwrap().remove("CMD");
+    d["parts"]["CS"] = json!({"type":"currentSensor","parameters":{"gain":1}});
+    d["parts"]["REF"] = json!({"type":"constant","parameters":{"value":24./4.97}});
+    d["parts"]["ERR"] = json!({"type":"sum","parameters":{"inputs":"|+-","iconShape":"round"}});
+    d["parts"]["PI"] = json!({"type":"pi","parameters":{"kp":0.02,"ki":20,"initialIntegral":0.503,"min":0,"max":0.9}});
+    d["nets"]["duty"] = json!(["PI.out", "PWM.duty"]);
+    d["nets"]["e"] = json!(["ERR.out", "PI.in"]);
+    d["nets"]["ref"] = json!(["REF.out", "ERR.in1"]);
+    d["nets"]["cs"] = json!(["CS.out", "FILTER.in"]);
+    d["nets"]["fb"] = json!(["FILTER.out", "ERR.in2"]);
+    d
+}
+
+#[test]
+fn ac_sweep_switching_current_preserves_both_margins() {
+    let mut d = boost_current_loop();
+    d["parts"]["FILTER"] =
+        json!({"type":"transferFunction","parameters":{"numerator":[1],"denominator":[3e-5,1]}});
+    d["nets"]["sw"] = json!(["L.n", "Q.d", "CS.p"]);
+    d["nets"]["dd"] = json!(["CS.n", "D.a"]);
+    let folder = TestDirectory::new("diode-loop");
+    let v = boost_sweep_case(&folder, d, &["--block", "PI", "--points", "11"]);
+    let s = &v["summary"];
+    assert_eq!(s["phaseMarginStatus"], "confirmed");
+    // Independent 40/20 mA runs at 100/50 ns. The ascending crossing
+    // has +25.67 degrees of phase, 154.33 degrees from the negative real axis.
+    assert_eq!(s["gainMarginForDecrease"], false);
+    for (hz, margin, direction) in [(494., 154.33, "rising"), (1271., 58.33, "falling")] {
+        assert!(v["crossings"].as_array().unwrap().iter().any(|c| {
+            c["status"] == "confirmed"
+                && c["direction"] == direction
+                && c["frequency_Hz"]
+                    .as_f64()
+                    .is_some_and(|f| (f / hz - 1.).abs() < 0.005)
+                && c["phaseMargin_deg"]
+                    .as_f64()
+                    .is_some_and(|m| (m - margin).abs() < 0.5)
+        }));
+    }
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() - 58.33).abs() < 0.5);
+    assert!((s["gainCrossover_Hz"].as_f64().unwrap() / 1271. - 1.).abs() < 0.005);
+    assert!((s["phaseCrossover_Hz"].as_f64().unwrap() / 3935. - 1.).abs() < 0.005);
+    assert!((s["gainMargin_dB"].as_f64().unwrap() - 12.76).abs() < 0.2);
+}
+
+#[test]
+fn ac_sweep_slow_bus_does_not_depend_on_the_meter_name() {
+    let mut d = boost_current_loop();
+    d["simulation"]["stopTime_s"] = json!(0.02);
+    d["parts"]["V"]["parameters"]["voltage_V"] = json!(200);
+    d["parts"]["L"]["parameters"] = json!({"inductance_H":0.0005,"initialCurrent_A":5});
+    d["parts"]["C"]["parameters"] = json!({"capacitance_F":0.001,"initialVoltage_V":380});
+    d["parts"]["R"]["parameters"]["resistance_ohm"] = json!(160);
+    d["parts"]["REF"]["parameters"]["value"] = json!(5);
+    d["parts"]["PI"]["parameters"] =
+        json!({"kp":0.01,"ki":30,"initialIntegral":1.-200./380.,"min":0,"max":0.95});
+    d["parts"]["FILTER"] =
+        json!({"type":"sampler","parameters":{"soc":{"mode":"pwm","pwm":"PWM","position":0}}});
+    d["nets"]["in"] = json!(["V.p", "CS.p"]);
+    d["nets"]["li"] = json!(["CS.n", "L.p"]);
+    let folder = TestDirectory::new("slow-bus");
+    for name in ["VC", "VBUS"] {
+        let case = serde_json::from_str(&d.to_string().replace("VC", name)).unwrap();
+        let v = boost_sweep_case(
+            &folder,
+            case,
+            &["--block", "PI", "--from-hz", "10000", "--to-hz", "10000"],
+        );
+        assert_eq!(v["reasons"], json!(["unsettled"]), "{name}");
+        assert_eq!(v["rows"], json!([]));
     }
 }
 
 #[test]
-fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
+fn ac_sweep_esr_buck_counts_both_sides_of_the_resonance() {
+    let folder = TestDirectory::new("esr-phase");
+    let d = json!({"version":36,"simulation":{"timeStep_s":2e-8,"stopTime_s":0.012},
+    "parts":{
+        "V1":{"type":"dc","parameters":{"voltage_V":12.0}},
+        "Q1":{"type":"nmos","parameters":{}},
+        "D1":{"type":"diode","parameters":{}},
+        "L1":{"type":"inductor","parameters":{"inductance_H":1e-05,"initialCurrent_A":5.0},"record":{"current":true}},
+        "C1":{"type":"capacitor","parameters":{"capacitance_F":0.001,"initialVoltage_V":5.0,"esr_ohm":0.015},"record":{"voltage":true}},
+        "R1":{"type":"resistor","parameters":{"resistance_ohm":1.0}},
+        "GND":{"type":"ground","parameters":{}},
+        "VO":{"type":"voltmeter","parameters":{}},
+        "K":{"type":"carrier","parameters":{"frequency_Hz":300000.0,"phase_deg":0.0,"amplitude_pp":1.0,"offset":0.5,"waveform":1.0}},
+        "M":{"type":"comparator","parameters":{}},
+        "VS":{"type":"voltageSensor","parameters":{"gain":1.0}},
+        "REF":{"type":"constant","parameters":{"value":5.0}},
+        "ERR":{"type":"sum","parameters":{"inputs":"|+-","iconShape":"round"}},
+        "PI":{"type":"pi","parameters":{"kp":4.0,"ki":40212.385965949354,"initialIntegral":0.4166666666666667,"min":0,"max":0.95}}
+    },"nets":{
+        "in":["V1.p","Q1.d"],
+        "sw":["Q1.s","D1.k","L1.p"],
+        "out":["L1.n","C1.p","R1.p","VO.p","VS.p"],
+        "g":["V1.n","D1.a","C1.n","R1.n","VO.n","GND.ref","VS.n"],
+        "duty":["PI.out","M.plus"],
+        "gate":["M.out","Q1.g"],
+        "vs":["VS.out","ERR.in2"],
+        "ref":["REF.out","ERR.in1"],
+        "e":["ERR.out","PI.in"],
+        "k":["K.out","M.minus"]
+    }});
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--block",
+            "PI",
+            "--points",
+            "21",
+            "--from-hz",
+            "200",
+            "--to-hz",
+            "30000",
+        ],
+    );
+    let s = &v["summary"];
+    assert_eq!(s["gainMarginStatus"], "confirmed");
+    assert_eq!(s["gainMarginForDecrease"], true);
+    assert!((s["gainMargin_dB"].as_f64().unwrap() - 24.2).abs() < 0.2);
+    assert!((s["phaseCrossover_Hz"].as_f64().unwrap() - 3287.).abs() < 10.);
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() - 47.8).abs() < 0.5);
+    let list = folder.run(
+        &[
+            "tuning-candidates",
+            "boost.litzsim",
+            "--sweep",
+            v["sweepId"].as_str().unwrap(),
+            "--expect",
+            v["baseRevision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(list.get("measuredWarning"), Some(&Value::Null));
+}
+
+#[test]
+fn ac_sweep_second_clock_snubber_is_not_a_periodic_load() {
+    let folder = TestDirectory::new("second-rail");
+    let mut d = ac_boost();
+    // 32.5 cycles of the second rail per half-millisecond startup bin.
+    let rail = json!({
+        "XP":{"type":"pwm","parameters":{"frequency_Hz":65000,"duty":0.25}},
+        "XQ":{"type":"nmos","parameters":{}},
+        "XD":{"type":"diode","parameters":{}},
+        "XL":{"type":"inductor","parameters":{"inductance_H":0.0001,"initialCurrent_A":0}},
+        "XC":{"type":"capacitor","parameters":{"capacitance_F":0.0001,"initialVoltage_V":0,"esr_ohm":0.01}},
+        "XR":{"type":"resistor","parameters":{"resistance_ohm":2}},
+        "RS":{"type":"resistor","parameters":{"resistance_ohm":10}},
+        "CS":{"type":"capacitor","parameters":{"capacitance_F":1e-9,"initialVoltage_V":0}}
+    });
+    d["parts"]
+        .as_object_mut()
+        .unwrap()
+        .extend(rail.as_object().unwrap().clone());
+    let n = &mut d["nets"];
+    n["in"].as_array_mut().unwrap().push(json!("XQ.d"));
+    n["g"]
+        .as_array_mut()
+        .unwrap()
+        .extend(["XD.a", "XC.n", "XR.n", "CS.n"].map(Value::from));
+    n["xg"] = json!(["XP.out", "XQ.g"]);
+    n["xs"] = json!(["XQ.s", "XD.k", "XL.p", "RS.p"]);
+    n["xo"] = json!(["XL.n", "XC.p", "XR.p"]);
+    n["snub"] = json!(["RS.n", "CS.p"]);
+    let result = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--net",
+            "duty",
+            "--output",
+            "VC_V",
+            "--from-hz",
+            "1000",
+            "--to-hz",
+            "1000",
+        ],
+    );
+    assert_eq!(result["state"], "completed");
+    assert!(result["operating"]["period_s"].is_null());
+    assert_eq!(result["rows"][0]["reasons"], json!([]));
+}
+
+#[test]
+fn ac_sweep_never_mixes_the_two_levels_of_a_slow_load() {
+    let folder = TestDirectory::new("slow-pulses");
+    let mut d: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    for hz in [25, 50] {
+        d["parts"]["LOAD"]["parameters"]["frequency_Hz"] = json!(hz);
+        std::fs::write(folder.0.join("slow.litzsim"), d.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "slow.litzsim",
+                "--block",
+                "PI_V",
+                "--points",
+                "11",
+                "--measure-periodic",
+            ],
+            true,
+        );
+        assert_eq!(v["state"], "blocked");
+        assert_eq!(v["reasons"], json!(["periodic"]));
+        assert_eq!(v["operating"]["period_s"], 1. / hz as f64);
+        assert_eq!(v["operating"]["periodicAvailable"], false);
+        assert_eq!(v["operating"]["loads"][0]["values"], json!([5., 2.5]));
+        assert_eq!(v["rows"], json!([]));
+        assert_eq!(v["crossings"], json!([]));
+        assert_eq!(v["summary"]["phaseMarginStatus"], "unchecked");
+    }
+}
+
+#[test]
+fn ac_sweep_load_change_cannot_split_the_curve() {
+    let folder = TestDirectory::new("late-load");
+    let mut d: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    d["simulation"]["stopTime_s"] = json!(0.04);
+    for at in [0.03, 0.05] {
+        d["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(at);
+        std::fs::write(folder.0.join("buck.litzsim"), d.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "buck.litzsim",
+                "--block",
+                "PI_V",
+                "--from-hz",
+                "100",
+                "--to-hz",
+                "1000",
+                "--points",
+                "2",
+            ],
+            true,
+        );
+        if at < 0.04 {
+            assert!(v["operating"]["to_s"].as_f64().unwrap() >= 0.04);
+            for (r, g) in v["rows"].as_array().unwrap().iter().zip([26.44, 4.26]) {
+                assert!((r["gain_dB"].as_f64().unwrap() - g).abs() < 0.2);
+            }
+        } else {
+            assert_eq!(v["error"]["code"], "operatingPointChange");
+            assert_eq!(v["error"]["targetId"], "LOAD");
+            assert_eq!(v["error"]["actual"], at);
+        }
+    }
+}
+
+#[test]
+fn ac_sweep_distinguishes_zero_bias_and_an_unexcited_reference() {
+    let folder = TestDirectory::new("ac-zero");
+    let mut d = ac_boost();
+    d["parts"]["ZERO"] = json!({"type":"constant","parameters":{"value":0}});
+    d["parts"]["INJ"] = json!({"type":"acInjection","parameters":{}});
+    d["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    d["nets"]["x"] = json!(["ZERO.out", "INJ.in"]);
+    d["nets"]["a"] = json!(["INJ.out", "ADD.in1"]);
+    d["nets"]["b"] = json!(["CMD.out", "ADD.in2"]);
+    d["nets"]["duty"] = json!(["ADD.out", "PWM.duty"]);
+    let args = &[
+        "--inject",
+        "INJ",
+        "--output",
+        "VC_V",
+        "--from-hz",
+        "1000",
+        "--to-hz",
+        "1000",
+    ][..];
+    let v = boost_sweep_case(&folder, d.clone(), args);
+    assert_eq!(v["error"]["code"], "peakRequired");
+    assert_eq!(v["error"]["path"], "/settings/peak");
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[args, &["--peak", "0.001", "--input", "CMD_out"]].concat(),
+    );
+    assert_eq!(v["rows"][0]["error"]["code"], "weakReference");
+    assert_eq!(v["rows"][0]["error"]["path"], "/settings/input");
+    assert!(v["rows"][0]["gain_dB"].is_null());
+}
+
+#[test]
+fn ac_sweep_observes_full_line_periods() {
+    let folder = TestDirectory::new("line-period");
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc-stage.litzsim")).unwrap();
+    for hz in [50., 60.] {
+        doc["parts"]["Vac"]["parameters"]["frequency_Hz"] = json!(hz);
+        std::fs::write(folder.0.join("line.litzsim"), doc.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "line.litzsim",
+                "--pin",
+                "X2/CS1.out",
+                "--from-hz",
+                "1000",
+                "--to-hz",
+                "1000",
+                "--jobs",
+                "3",
+                "--measure-periodic",
+            ],
+            true,
+        );
+        assert_eq!(v["state"], "completed");
+        assert_eq!(v["reasons"], json!(["periodic"]));
+        assert!((v["operating"]["period_s"].as_f64().unwrap() * hz - 1.).abs() < 1e-9);
+        let row = &v["rows"][0];
+        assert_eq!(row["status"], "completed");
+        let n = row["window_s"].as_f64().unwrap() * hz;
+        assert!(n >= 0.999999 && (n - n.round()).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn ac_sweep_checks_unrecorded_limits() {
     use std::fs;
     let folder = TestDirectory::new("ac-peak");
     let mut buck: Value =
@@ -8158,47 +8445,36 @@ fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
         "1000",
         "--from-hz",
         "1000",
-        "--cycles",
-        "1",
     ];
-    let missing = folder.run(&[&args[..], &["--loop"]].concat(), false);
-    assert_eq!(missing["error"]["code"], "peakRequired");
-    assert!(
-        missing["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("--peak")
-    );
-    let zero = folder.run(
-        &[
-            &args[..],
-            &["--peak", "0.05", "--input", "INJ_in", "--output", "VC_V"],
-        ]
-        .concat(),
-        false,
-    );
-    assert_eq!(zero["rows"][0]["error"]["code"], "noReference");
-    assert_eq!(zero["rows"][0]["retryCount"], 0);
-    assert!(zero["rows"][0]["gain_dB"].is_null());
-    assert_eq!(zero["rows"][0]["warnings"], json!(["clipped"]));
+    for flags in [&["--loop"][..], &["--peak", "0.05", "--output", "VC_V"]][..].iter() {
+        let result = folder.run(&[&args[..], flags].concat(), true);
+        assert_eq!(result["state"], "blocked", "{result}");
+        assert!(
+            result["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("limit"))
+        );
+        let hit = &result["limits"][0];
+        assert_eq!(hit["blockId"], "PI");
+        assert!(hit["output"] == hit["min"] || hit["output"] == hit["max"]);
+        assert_eq!(result["rows"], json!([]));
+        assert!(
+            (1..=600).contains(
+                &result["event"]["trace"]["samples"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            )
+        );
+    }
 
     // Even one saved sample per tone period must not thin the sweep.
     buck["parts"]["VS"]["parameters"]["gain"] = json!(1.);
     buck["simulation"]["outputStep_s"] = json!(0.001);
     fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
     let sparse = folder.run(
-        &[
-            &args[..],
-            &[
-                "--peak",
-                "0.05",
-                "--warmup-s",
-                "0.00025",
-                "--output",
-                "VC_V",
-            ],
-        ]
-        .concat(),
+        &[&args[..], &["--peak", "0.05", "--output", "VC_V"]].concat(),
         true,
     );
     assert_eq!(sparse["rows"][0]["warnings"], json!([]));
@@ -8217,17 +8493,13 @@ fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
             "4999.99",
             "--peak",
             "0.05",
-            "--warmup-s",
-            "0.03",
-            "--min-settle-s",
-            "0.02",
         ],
         true,
     );
-    assert_eq!(
-        weak["rows"][0]["warnings"],
-        json!(["aboveRecommendedBand", "weakResponse"])
-    );
+    assert_eq!(weak["rows"][0]["warnings"], json!(["aboveRecommendedBand"]));
+    assert_eq!(weak["rows"][0]["status"], "failed");
+    assert_eq!(weak["rows"][0]["error"]["code"], "noResponse");
+    assert!(weak["rows"][0]["gain_dB"].is_null());
 }
 
 #[test]
@@ -9724,12 +9996,6 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
             "2",
             "--peak",
             "0.01",
-            "--warmup-s",
-            "0.06",
-            "--min-settle-s",
-            "0.06",
-            "--cycles",
-            "12",
             "--jobs",
             "1",
         ];
@@ -9769,7 +10035,7 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
     let predicted = preview();
     assert_ne!(predicted["summary"]["incomplete"], true);
     let corrected = current && !center;
-    assert_eq!(table["rows"][0].get("sampledFeedback").is_some(), corrected);
+    assert_eq!(!table["rows"][0]["sampledFeedback"].is_null(), corrected);
     assert_eq!(
         predicted["predictionMethod"] == "sampledFeedback",
         corrected
@@ -9786,13 +10052,28 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
     assert!((value(&predicted, f) / value(&measured, f) - 1.).abs() <= 0.02);
     assert!((value(&predicted, pm) - value(&measured, pm)).abs() <= 2.);
     if !current {
-        let (hz, margin) = if analog {
-            (502.33914, 43.60327)
-        } else {
-            (513.38044, 41.01494)
-        };
-        assert!((value(&predicted, f) - hz).abs() < 0.01);
-        assert!((value(&predicted, pm) - margin).abs() < 0.01);
+        // Check the complex PI ratio at each original bin. The old
+        // two-point log interpolation was not a measured crossing.
+        let rows = predicted["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for (old, new) in table["rows"].as_array().unwrap().iter().zip(rows) {
+            let w = std::f64::consts::TAU * old["frequency_Hz"].as_f64().unwrap();
+            let (x, y) = if analog {
+                (0., -125. / w)
+            } else {
+                let h = 1. / 10000.;
+                (125. * h / 2., -125. * h / 2. / (w * h / 2.).tan())
+            };
+            let db = 20. * ((kp + x).hypot(y) / (0.025 + x).hypot(y)).log10();
+            let deg = (y.atan2(kp + x) - y.atan2(0.025 + x)).to_degrees();
+            assert!(
+                (new["gain_dB"].as_f64().unwrap() - old["gain_dB"].as_f64().unwrap() - db).abs()
+                    < 1e-8
+            );
+            let diff =
+                new["phase_deg"].as_f64().unwrap() - old["phase_deg"].as_f64().unwrap() - deg;
+            assert!(((diff + 180.).rem_euclid(360.) - 180.).abs() < 1e-8);
+        }
         return;
     }
     let goal = folder.run(
@@ -9831,15 +10112,15 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
             gap["warningMessages"][0]
                 .as_str()
                 .unwrap()
-                .contains("16 이상 짝수")
+                .contains("교란 크기")
         );
     }
     let mut odd = saved.clone();
     odd["rows"][0]["sampledFeedback"]["valid"] = json!(false);
-    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingHalfWindow");
-    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingHalfWindow");
+    odd["rows"][0]["sampledFeedback"]["reason"] = json!("missingWindow");
+    assert_eq!(check(&odd)["rows"][0]["error"]["code"], "missingWindow");
     let mut copy = saved.clone();
-    copy["rows"][0]["sampledFeedback"]["halfWindowDelta"] = json!(1.);
+    copy["rows"][0]["sampledFeedback"]["windowDelta"] = json!(1.);
     assert_eq!(
         check(&copy)["rows"][0]["error"]["code"],
         "uncertainFeedback"
@@ -9903,15 +10184,38 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
             "120",
             "--peak",
             "0.05",
-            "--warmup-s",
-            "0.04",
-            "--min-settle-s",
-            "0.04",
             "--jobs",
             "1",
         ]);
         folder.run(&args, true)
     };
+    // The grid alone predicts 6.003 dB. The confirmed 4.617 dB must
+    // trigger the warning even when the coarse grid misses it.
+    let coarse = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--block",
+            "PI",
+            "--points",
+            "11",
+        ],
+        true,
+    );
+    assert_eq!(coarse["summary"]["gainMarginStatus"], "confirmed");
+    assert!((coarse["summary"]["gainMargin_dB"].as_f64().unwrap() - 4.617).abs() < 0.02);
+    let candidates = folder.run(
+        &[
+            "tuning-candidates",
+            "buck.litzsim",
+            "--sweep",
+            coarse["sweepId"].as_str().unwrap(),
+            "--expect",
+            coarse["baseRevision"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert!(candidates["measuredWarning"].is_string());
     let table = sweep(&["--inject", "INJ", "--loop"]);
     let id = table["sweepId"].as_str().unwrap();
     let rev = table["baseRevision"].as_str().unwrap();
@@ -9924,7 +10228,9 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     };
     assert!(table.get("measuredDocument").is_none());
     let saved = folder.run(&["runs", "buck.litzsim", "--sweep", id], true);
-    assert_eq!(saved["sweep"], table);
+    let mut public = table.clone();
+    public.as_object_mut().unwrap().remove("ok");
+    assert_eq!(saved["sweep"], public);
     let path = folder.0.join("runs/buck/sweeps").join(format!("{id}.json"));
     let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let original = &stored["measuredDocument"];
@@ -10040,9 +10346,10 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     assert!(rejected["error"]["paths"].to_string().contains("R1"));
     drop(input);
     assert!(serve.wait().unwrap().success());
-    // The public table also has the shape of a legacy record.
-    std::fs::write(path, table.to_string()).unwrap();
-    assert_eq!(preview(next, false)["error"]["code"], "circuitChanged");
+    // Public data without the measured source cannot be used as a saved file.
+    std::fs::write(&path, table.to_string()).unwrap();
+    assert_eq!(preview(next, false)["error"]["code"], "ioError");
+    std::fs::write(&path, stored.to_string()).unwrap();
     std::fs::write(&file, original.to_string()).unwrap();
     assert_eq!(preview(rev, true), r);
 
@@ -10371,17 +10678,14 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         )
     };
     let invalid = json!({"sweep":{"from_Hz":500,"to_Hz":100}});
-    assert_eq!(
-        map(invalid.clone(), false)["error"]["code"],
-        "invalidRequest"
-    );
+    assert_eq!(map(invalid.clone(), false)["error"]["code"], "invalidGrid");
     preserved();
     let failed = map(json!({"step":{"duration_s":0.0005}}), false);
     assert_eq!(failed["error"]["code"], "unsettledBaseline");
     assert!(failed["before"]["runId"].is_null());
     preserved();
     let narrow = map(json!({"sweep":{"from_Hz":380,"to_Hz":680},"jobs":4}), true);
-    assert_eq!(narrow["pointsCompleted"], 4);
+    assert_eq!(narrow["pointsCompleted"], 21);
     assert_eq!(narrow["phaseMargins_deg"], json!([45., 60., 75.]));
     let hz = narrow["frequencies_Hz"].as_array().unwrap();
     assert_eq!(hz.len(), 3);
@@ -10402,13 +10706,22 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         true,
     );
     assert_eq!(manual["frequencies_Hz"], json!([420., 460., 500.]));
-    assert!(
-        manual["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["status"] == "completed")
-    );
+    // At 420 Hz the directly measured lower bound for nonnegative
+    // Kp is 49.06 degrees. Sparse interpolation used to admit 45.
+    let cells = manual["rows"].as_array().unwrap();
+    assert_eq!(cells.len(), 9);
+    for cell in cells {
+        let goal = &cell["goal"];
+        if goal["frequency_Hz"] == 420. && goal["phaseMargin_deg"] == 45. {
+            assert_eq!(cell["status"], "unavailable");
+            let error = &cell["error"];
+            assert_eq!(error["reason"], "phaseMarginOutOfRange");
+            assert!((error["phaseMarginRange_deg"]["min"].as_f64().unwrap() - 49.06).abs() < 0.5);
+        } else {
+            assert_eq!(cell["status"], "completed");
+            assert_eq!(cell["summary"]["basis"], "estimated");
+        }
+    }
     assert_eq!(manual["before"]["reused"], true);
     preserved();
 
@@ -10424,10 +10737,10 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
         "expectedRevision":narrow["baseRevision"],"blockId":"PI"});
     for bad in [
         invalid,
-        json!({"sweep":{"cycles":0}}),
+        json!({"sweep":{"points":1,"from_Hz":100,"to_Hz":200}}),
         json!({"sweep":{"to_Hz":5000}}),
         json!({"sweep":{"peak":0}}),
-        json!({"sweep":{"perDecade":0}}),
+        json!({"sweep":{"points":0}}),
         json!({"step":{"channel":"unknown"}}),
         json!({"step":{"tolerance":0}}),
         json!({"step":{"start_s":0.0001}}),
@@ -10442,7 +10755,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
     // Keep a sweep point running until stop, and a baseline until EOF.
     for stage in ["sweep", "baseline"] {
         start["settings"] = if stage == "sweep" {
-            json!({"sweep":{"peak":0.05,"warmup_s":1.},"jobs":1})
+            json!({"sweep":{"peak":0.05,"from_Hz":20},"jobs":1})
         } else {
             json!({"step":{"duration_s":1.}})
         };
@@ -10454,7 +10767,15 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
             let state = request(status.clone());
             assert_eq!(state["done"], false);
             assert!(std::time::Instant::now() < deadline);
-            if state["stage"] == stage
+            if stage == "sweep"
+                && state["stage"] == stage
+                && state["pointsCompleted"].as_u64().unwrap() > 0
+            {
+                assert_eq!(state["pointsTotal"], 21);
+                break;
+            }
+            if stage == "baseline"
+                && state["stage"] == stage
                 && fs::read_dir(&root)
                     .unwrap()
                     .flatten()
@@ -11126,10 +11447,10 @@ fn periodic_event_limit_checks_each_batch_case_and_sweep_point() {
             "--jobs",
             "1",
         ],
-        false,
+        true,
     );
-    let rows = &sweep["rows"];
-    let error = &rows[0]["error"];
+    assert_eq!(sweep["state"], "failed");
+    let error = &sweep["error"];
     assert_eq!(error["reason"], "periodicEventLimitExceeded");
     assert_eq!(error["actual"]["acSweep"], true);
     assert!(
@@ -11138,7 +11459,7 @@ fn periodic_event_limit_checks_each_batch_case_and_sweep_point() {
             .unwrap()
             .contains("raise the minimum sweep frequency")
     );
-    assert_eq!(rows[1]["status"], "completed");
+    assert_eq!(sweep["rows"], json!([]));
 }
 
 #[test]

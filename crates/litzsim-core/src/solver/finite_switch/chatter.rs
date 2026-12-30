@@ -24,6 +24,7 @@ pub(super) struct Chatter {
     /// Comparators without a warning yet, so each is reported once.
     unreported: Vec<Tally>,
     pub warnings: Vec<Warning>,
+    pub abort_on_chatter: bool,
 }
 
 impl Chatter {
@@ -40,13 +41,20 @@ impl Chatter {
                 })
                 .collect(),
             warnings: Vec::new(),
+            abort_on_chatter: false,
         }
     }
 
     /// Compare the outputs accepted at `time` with the previous ones. This also
     /// sees a comparator that only follows another one and has no crossing of
     /// its own. The observer of the run hears of chatter as soon as it is found.
-    pub fn update(&mut self, control: &Control, time: f64, step: f64, wave: &Waveform) {
+    pub fn update(
+        &mut self,
+        control: &Control,
+        time: f64,
+        step: f64,
+        wave: &Waveform,
+    ) -> Result<(), Error> {
         let current = (time / step) as u64;
         let warnings = &mut self.warnings;
         self.unreported.retain_mut(|tally| {
@@ -80,5 +88,14 @@ impl Chatter {
             warnings.push(warning);
             false
         });
+        if self.abort_on_chatter
+            && let Some(warning) = warnings.first()
+        {
+            let mut error = Error::new("comparatorChatter", &warning.message)
+                .with_hint("Reduce the AC perturbation amplitude or check comparator hysteresis.");
+            error.target_id = warning.part_ids.first().cloned();
+            return Err(error);
+        }
+        Ok(())
     }
 }

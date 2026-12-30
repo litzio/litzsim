@@ -177,7 +177,12 @@ pub(super) fn pi_range(
         return Err(invalid());
     }
     let high = 180. + phase - old.im.atan2(old.re).to_degrees();
-    let low = high + b.im.atan2(b.re).to_degrees();
+    // The continuous PI interval is at most 90 degrees wide. Choose its
+    // equivalent turn nearest the 0..180 degree design targets, regardless
+    // of how many turns the plotted trace accumulated before this column.
+    let shift = b.im.atan2(b.re).to_degrees();
+    let high = super::super::phase_near(high, 90. - shift / 2.);
+    let low = high + shift;
     Ok((low, high, b))
 }
 

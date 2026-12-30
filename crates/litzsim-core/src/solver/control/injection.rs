@@ -50,8 +50,9 @@ pub(in crate::solver) fn problem(
     error
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::solver) struct Tone {
+    spectrum: Box<[(f64, f64, f64)]>,
     omega: f64,
     peak: f64,
     start: f64,
@@ -63,15 +64,57 @@ impl Tone {
             omega: TAU * request.frequency_hz,
             peak: request.peak,
             start: request.start_s,
+            spectrum: Box::default(),
         }
     }
 
-    pub(super) fn add(self, time: f64, input: f64) -> f64 {
+    // Do not duplicate the spectrum loop in each instantiation of the
+    // control evaluator, including ordinary runs without an injection.
+    #[inline(never)]
+    pub(super) fn add(&self, time: f64, input: f64) -> f64 {
         if time <= self.start {
             input
+        } else if !self.spectrum.is_empty() {
+            let t = time - self.start;
+            input
+                + self.peak
+                    * self
+                        .spectrum
+                        .iter()
+                        .map(|(omega, phase, weight)| weight * (omega * t + phase).sin())
+                        .sum::<f64>()
         } else {
             input + self.peak * (self.omega * (time - self.start)).sin()
         }
+    }
+}
+
+impl Control<'_> {
+    pub(in crate::solver) fn excite(
+        &mut self,
+        id: &str,
+        start: f64,
+        scale: f64,
+        hz: &[f64],
+        peaks: &[f64],
+    ) {
+        let index = self.output_index(id);
+        let super::Equation::Injection(tone) = &mut self.blocks[index].equation else {
+            unreachable!("compiled injection")
+        };
+        tone.start = start;
+        tone.peak = scale * peaks[0];
+        tone.spectrum = hz
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                (
+                    TAU * f,
+                    TAU * 0.5 * (k * k) as f64 / hz.len() as f64,
+                    peaks[k] / peaks[0],
+                )
+            })
+            .collect();
     }
 }
 
@@ -82,6 +125,65 @@ pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Erro
     Ok(sweep_control(document, None, id)?.reference_hz)
 }
 
+/// Only stateless paths with exactly one binary source. Resolve inputs
+/// from the same expanded, ordered graph that evaluates the circuit.
+pub(crate) fn load_levels(document: &Document) -> Result<Vec<(&str, &str, [f64; 2])>, Error> {
+    use super::Equation;
+    fn levels<'a>(
+        blocks: &[Block<'a>],
+        i: usize,
+        seen: &mut [bool],
+    ) -> Option<(Option<&'a str>, [f64; 2])> {
+        let b = &blocks[i];
+        match &b.equation {
+            Equation::Pwm => return Some((Some(b.id), [0., 1.])),
+            Equation::Constant(v) => return Some((None, [*v; 2])),
+            Equation::Sum(_) | Equation::Product(_) | Equation::Gain(_) => (),
+            Equation::MathFunction(e)
+                if b.inputs.len() == 1 && e.motion(|_| true) == crate::circuit::Motion::Steady =>
+            {
+                ()
+            }
+            _ => return None,
+        }
+        if b.clock.is_some() || std::mem::replace(&mut seen[i], true) {
+            return None;
+        }
+        let mut source = None;
+        let mut inputs = Vec::new();
+        for &j in &b.inputs {
+            let (driver, value) = levels(blocks, j, seen)?;
+            if let Some(id) = driver
+                && source.replace(id).is_some()
+            {
+                return None;
+            }
+            inputs.push(value);
+        }
+        let eval = |k: usize| {
+            b.equation
+                .combinational_value(b.id, 0., |j| inputs[j][k], inputs.len())
+                .ok()
+        };
+        Some((source, [eval(0)?, eval(1)?]))
+    }
+    let nets = document.circuit().connections();
+    let Some(graph) = Control::compile(document, &nets, &nets.signal_probes())? else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![];
+    for (&id, &(pin, index)) in &graph.power_inputs {
+        if let Some((Some(driver), v)) =
+            levels(&graph.blocks, index, &mut vec![false; graph.blocks.len()])
+            && v[0] != v[1]
+            && v.iter().all(|x| x.is_finite() && (pin != "r" || *x > 0.))
+        {
+            out.push((id, driver, v));
+        }
+    }
+    Ok(out)
+}
+
 /// One validated injection. Only tuning needs the nominal block and SOC periods.
 pub(crate) struct SweepControl<'a> {
     document: &'a Document,
@@ -90,6 +192,39 @@ pub(crate) struct SweepControl<'a> {
 }
 
 impl<'a> SweepControl<'a> {
+    // Only follow consumers of the injection. Other inputs to the
+    // same network (e.g. an independent oscillator) are not modulated.
+    pub(crate) fn modulator(&self, id: &str) -> Option<String> {
+        let blocks = &self.control.blocks;
+        if !blocks
+            .iter()
+            .any(|b| matches!(b.equation, super::Equation::PhaseShiftPwm { .. }))
+        {
+            return None;
+        }
+        let mut reached = vec![false; blocks.len()];
+        reached[self.control.outputs[id]] = true;
+        loop {
+            let mut changed = false;
+            for (i, b) in blocks.iter().enumerate() {
+                if reached[i] {
+                    continue;
+                }
+                if let Some(j) = b.inputs.iter().position(|&k| reached[k]) {
+                    if matches!(b.equation, super::Equation::PhaseShiftPwm { .. }) {
+                        let input = crate::circuit::phase_shift::inputs(b.inputs.len()).nth(j)?;
+                        return Some(format!("{}.{input}", b.id));
+                    }
+                    reached[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return None;
+            }
+        }
+    }
+
     pub(crate) fn periods(&self) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
         let control = &self.control;
         let document = self.document;

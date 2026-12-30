@@ -123,7 +123,7 @@ pub(super) enum Equation {
     /// Whether each input divides, in terminal order.
     Product(Vec<bool>),
     MathFunction(Box<ScalarEvaluator>),
-    Injection(Tone),
+    Injection(Box<Tone>),
     Sin,
     Cos,
     Atan2,
@@ -1615,7 +1615,7 @@ impl<'a> Control<'a> {
             let index = indices[request.block_id];
             request.validate(injection::reference(document, &blocks, index)?)?;
             let block = &mut blocks[index];
-            block.equation = Equation::Injection(Tone::new(request));
+            block.equation = Equation::Injection(Box::new(Tone::new(request)));
             let input = block.inputs[0];
             if !recorded.contains(&index) {
                 recorded.push(index);

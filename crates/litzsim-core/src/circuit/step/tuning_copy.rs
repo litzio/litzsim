@@ -200,7 +200,7 @@ impl<'a> Network<'a> {
     }
 
     // Moving the driver cuts the whole net. Moving an input only cuts that branch.
-    pub(super) fn splice(
+    pub(in crate::circuit) fn splice(
         &self,
         doc: &mut Document,
         id: &str,
@@ -234,6 +234,20 @@ impl<'a> Network<'a> {
             };
             *pin = format!("{fresh}.{near}");
             sheet.routes.remove(net);
+            if receiver && value.is_some() {
+                // Disconnect just this sink. Leave all other users of the
+                // resolved signal (including labels) on the original net.
+                let old = net.clone();
+                let pins = sheet.nets.get_mut(&old).unwrap();
+                pins.retain(|x| x != &format!("{fresh}.in"));
+                if pins.len() < 2 {
+                    sheet.nets.remove(&old);
+                }
+                sheet.nets.insert(
+                    fresh.clone(),
+                    vec![endpoint.clone(), format!("{fresh}.out")],
+                );
+            }
             let mut part = Part {
                 kind: kind.into(),
                 parameters: Default::default(),

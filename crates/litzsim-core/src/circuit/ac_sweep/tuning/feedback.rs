@@ -118,7 +118,7 @@ impl Site {
         }
         if saved["valid"] != true {
             return Err(match saved["reason"].as_str() {
-                Some("missingHalfWindow") => "missingHalfWindow",
+                Some("missingWindow") => "missingWindow",
                 Some("missingMeasurement") => "missingMeasurement",
                 Some("nonFinite") => "nonFinite",
                 _ => "invalidSampledFeedback",
@@ -126,10 +126,10 @@ impl Site {
         }
         let q: Fundamental =
             serde_json::from_value(saved["q"].clone()).map_err(|_| "invalidSampledFeedback")?;
-        let delta = saved["halfWindowDelta"]
+        let delta = saved["windowDelta"]
             .as_f64()
             .filter(|v| *v >= 0.)
-            .ok_or("missingHalfWindow")?;
+            .ok_or("missingWindow")?;
         let mag = 10f64.powf(ratio.gain_db.ok_or(ratio.status)? / 20.);
         let (sin, cos) = ratio.phase_deg.ok_or(ratio.status)?.to_radians().sin_cos();
         // D = 1 + (r - 1)(1 - Q). The point already includes r.

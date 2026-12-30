@@ -1,51 +1,30 @@
-import { autoRange } from "./plot.js";
+import { formatSI } from "./parts.js";
 import { matchesCircuit, startupWarningText } from "./rules.js";
 import { stepMessage } from "./step-response.js";
 
-export function bodeRange(rows, key, reference) {
-  const range = rows.map(r => [r[key] ?? null, r[key] ?? null]);
-  if (reference != null) range.push([reference, reference]);
-  return autoRange(range);
-}
-
-const missing = { none: "교차 없음", measuring: "측정 중", notApplicable: "해당 없음" };
-
-export function crossingStatus(status, incomplete) {
-  return incomplete ? "확정 불가" : missing[status] ?? "교차 없음";
-}
-
+const refusals = {
+  "invalidGrid/settings/from_Hz": "시작 주파수에 0보다 큰 수를 입력하세요.",
+  "invalidGrid/settings/to_Hz": "끝 주파수는 시작 주파수 이상이고 기준 주파수의 절반보다 낮아야 합니다.",
+  "invalidGrid/settings/points": "이 범위를 그 측정점 수로 나눌 수 없습니다. 2–10,000점을 입력하고, 한 점은 시작과 끝을 같게 하세요.",
+  "invalidFixedLoad/settings/fixedLoad": "부하를 그 값으로 고정할 수 없습니다. 회로의 부하 값을 확인하세요.",
+  sweepNotReady: "전체 곡선을 잰 뒤에 볼 수 있습니다.",
+  responseUnavailable: "이 신호를 잰 자료가 없습니다. 다시 재세요.",
+};
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
   if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
+  if (error.code === "operatingPointChange") {
+    return `${error.targetId}의 값이 ${formatSI(error.actual, { unit: "s", digits: 3 })}부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 재세요.`;
+  }
+  if (error.code === "comparatorChatter") {
+    return `비교기 ${error.targetId}가 해석 간격 하나에서 5,000번 넘게 바뀌어 측정을 멈췄습니다. 교란 크기를 크게 넣었다면 줄이세요. 그래도 멈추면 비교기의 히스테리시스와 입력 신호의 샘플링을 확인하세요.`;
+  }
   // Keep AC-specific guidance when the core already supplies it in Korean.
   if (/^[가-힣]/.test(error.message)) return error.message;
+  const refusal = refusals[error.code + (error.path ?? "")] ?? refusals[error.code];
+  if (refusal) return refusal;
   const message = stepMessage(error);
   return /[가-힣]/.test(message) ? message : fallback;
-}
-
-/** Whether two core previews describe the same sweep: its points, defaults, location and warnings. */
-export function samePreview(shown, next) {
-  const conditions = ({ document, key, revision, ...reply }) => JSON.stringify(reply);
-  return !shown.error && !next.error && conditions(shown) === conditions(next);
-}
-
-export const initialAcForm = { points: "21" };
-
-export function acSettings(form, target) {
-  const settings = { target };
-  for (const key of ["from_Hz", "to_Hz", "points", "jobs", "warmup_s", "settleCycles", "cycles", "peak", "minSettle_s"]) {
-    if (key === "peak" && !form.manualPeak || key === "minSettle_s" && !form.manualSettle) continue;
-    const text = form[key]?.trim();
-    if (!text && !["peak", "minSettle_s", "points"].includes(key)) continue;
-    if (!text || !Number.isFinite(Number(text))) return null;
-    settings[key] = Number(text) / (key.endsWith("_s") ? 1000 : 1);
-  }
-  return settings;
-}
-
-export function acBlock(candidates, selected) {
-  const enabled = Object.keys(candidates).filter(id => candidates[id] === null);
-  return enabled.includes(selected) ? selected : enabled.length === 1 ? enabled[0] : "";
 }
 
 export const responseNames = { loopGain: "루프 이득", plant: "전력단", compensator: "보상기", custom: "직접 선택", output: "출력 응답" };
@@ -116,37 +95,7 @@ export function pointWarnings(row) {
     .map(w => warnings[w.code ?? w] ?? startupWarningText(w) ?? acMessage(w, "측정 경고")).join(" · ");
 }
 
-const stages = { warmup: "기동", settling: "정착", measurement: "측정" };
-export function pointState(row) {
-  if (row.status === "running") return (row.retryCount ? "재측정 " + row.retryCount + "회 · " : "") +
-    (stages[row.pointStage] ?? "실행 중");
-  if (row.status === "failed") {
-    const reason = { frequencyOutOfRange: "기준 주파수의 절반 이상", noReference: "기준의 기본파가 없음",
-      noResponse: "출력의 기본파가 없음" }[row.error?.code];
-    return "실패 · " + (reason ?? acMessage(row.error));
-  }
-  if (row.status === "completed") return row.retryCount ? "재측정 " + row.retryCount + "회" : "";
-  return row.status === "canceled" ? "중지됨" : "미실행";
-}
-
 export function matchesAcCircuit(result, revision, simulationRevision) {
   return matchesCircuit({ revision: result.baseRevision, simulationRevision: result.simulationRevision },
     revision, simulationRevision);
-}
-
-export const peakRequiredText = "자동 피크를 정할 수 없습니다. 기동 시간을 늘리거나 교란 피크를 직접 지정하세요.";
-
-export function acState(result) {
-  if (result.state === "failed") {
-    // Saved summaries omit live progress counts.
-    const completed = result.counts?.completed ?? result.rows.filter(r => r.status === "completed").length;
-    const failed = result.counts?.failed ?? result.rows.filter(r => r.status === "failed").length;
-    return completed ? `완료 ${completed} · 실패 ${failed}` : "실패";
-  }
-  if (!result.done && result.selection?.heldCommand && !result.operatingPoint && result.state === "running") {
-    return "기동 · 고정 지령 측정 중";
-  }
-  if (result.stage === "warmup") return "기동 · 피크 결정 중";
-  return { running: "실행 중", stopping: "중지하는 중", completed: "완료",
-    canceled: "중지됨", incomplete: result.interrupted ? "실행 연결 끊김 · 미완료" : "미완료" }[result.state];
 }

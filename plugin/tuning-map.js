@@ -1,3 +1,4 @@
+import { acMessage } from "./ac-sweep.js";
 import { stepMessage } from "./step-response.js";
 
 export const concise = n => Number.isFinite(n) ? String(Number(n.toPrecision(6))) : "—";
@@ -18,6 +19,7 @@ export function mapReason(error) {
     runInProgress: "진행 중인 실행을 먼저 중지하세요.",
   }[error.reason ?? error.code];
   if (reason) return reason;
+  if (["operatingPointChange", "comparatorChatter"].includes(error.code)) return acMessage(error);
   const message = stepMessage(error);
   return /[가-힣]/.test(message) ? message : "회로 연결과 실행 조건을 확인하세요.";
 }

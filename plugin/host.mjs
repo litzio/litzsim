@@ -521,10 +521,17 @@ export async function activate({ storage } = {}) {
     return readTuningDraft({ file, expectedRevision });
   }
 
+  // Only the core that measures a sweep knows it before the end. Its points are asked there.
+  function askSweep(op, payload) {
+    const session = acSweeps.get(sweepKey(payload.file));
+    const running = payload.sweepId && session?.sweepId === payload.sweepId && !session.result;
+    return (running ? invoke : interactive.invoke)(op, payload);
+  }
+
   async function tuningCandidates(payload) {
     const state = tuningState(payload.file);
     const source = { ...payload, document: state.revision === payload.expectedRevision ? state.document : undefined };
-    const reply = await interactive.invoke("tuningCandidates", source);
+    const reply = await askSweep("tuningCandidates", source);
     return { ...reply, ...(!reply.ok ? {} : readTuningDraft(payload)) };
   }
 
@@ -537,7 +544,7 @@ export async function activate({ storage } = {}) {
     const document = state.revision === revision ? state.document : undefined;
     let reply;
     if (payload.sweepId) {
-      reply = await interactive.invoke("tuningPreview", { ...payload, ...input, document });
+      reply = await askSweep("tuningPreview", { ...payload, ...input, document });
       if (!reply.ok || !reply.ops) return reply;
     }
     if (sum) {
@@ -570,7 +577,8 @@ export async function activate({ storage } = {}) {
 
   const maps = mapSessions({ enqueue, request, askJob, current: owner.current }, interactive, tuningState);
   const steps = new Map();
-  async function stepPreview({ file, expectedRevision, editor }) {
+  /** The document the open editor shared just before, or the saved file. */
+  async function tuningDocument({ file, expectedRevision, editor }) {
     const state = tuningState(file);
     if (!editor) {
       const saved = await interactive.invoke("inspect", { file, only: "document,revision" });
@@ -578,7 +586,16 @@ export async function activate({ storage } = {}) {
       if (saved.revision === expectedRevision) Object.assign(state, { revision: saved.revision, document: saved.document });
     }
     if (state.revision !== expectedRevision) throw Error("회로가 바뀌었습니다.");
-    return interactive.invoke("stepResponsePreview", { document: state.document });
+    return { ok: true, document: state.document };
+  }
+  async function stepPreview(payload) {
+    const { document, ...reply } = await tuningDocument(payload);
+    return document ? interactive.invoke("stepResponsePreview", { document }) : reply;
+  }
+  /** What the core would measure under these conditions, without starting. */
+  async function acPreview({ settings, ...payload }) {
+    const { document, ...reply } = await tuningDocument(payload);
+    return document ? interactive.invoke("acSweepPreview", { document, settings }) : reply;
   }
 
   /** Compares saved runs with the editor's document, shared just before, or with the saved file. */
@@ -651,7 +668,7 @@ export async function activate({ storage } = {}) {
     return status;
   }
 
-  function startSweep({ snapshot, comparison, ...payload }, ac = false) {
+  function startSweep({ snapshot, ...payload }, ac = false) {
     return enqueue(async () => {
       const key = sweepKey(payload.file);
       const sessions = ac ? acSweeps : sweeps;
@@ -662,14 +679,10 @@ export async function activate({ storage } = {}) {
           return { ok: false, error: { code: "runInProgress", message: "이미 스윕이 실행 중입니다." } };
         }
       }
-      const preview = ac && comparison && tuningPlan({ ...comparison, file: payload.file, revision: payload.expectedRevision });
-      if (preview && (preview.draftRevision !== payload.expectedRevision || previous?.sweepId !== preview.sweepId)) {
-        throw Error("적용한 회로와 예상이 다릅니다.");
-      }
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
       if (reply.ok) saved.remember(payload.file);
       if (reply.ok) sessions.set(key, ac
-        ? { core: owner.current(), sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
+        ? { core: owner.current(), sweepId: reply.sweepId, snapshot }
         : { core: owner.current(), batchId: reply.batchId, snapshot });
       return reply;
     });
@@ -688,15 +701,16 @@ export async function activate({ storage } = {}) {
   async function savedAcSweep(file, sweepId) {
     const saved = await interactive.invoke("runs", { file, sweepId });
     if (!saved.ok) return saved;
-    return { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true };
+    return { ...saved.sweep, ok: true, done: true };
   }
 
   function canRecoverAcSweep(result, file, sweepId) {
     if (!result.ok || result.sweepId !== sweepId || !sameFile(result.circuit, path.basename(file))) return false;
-    if (!["completed", "failed", "canceled", "incomplete"].includes(result.state)) return false;
+    if (!["completed", "failed", "canceled", "blocked", "incomplete"].includes(result.state)) return false;
     const { rows } = result;
-    if (!Array.isArray(rows) || !rows.length || !rows.every(row => Number.isFinite(row?.frequency_Hz))) return false;
-    return result.state !== "completed" || (result.sweepOk && rows.every(row => row.status === "completed"));
+    if (!Array.isArray(rows) || !rows.every(row => Number.isFinite(row?.frequency_Hz))) return false;
+    // A sweep that stopped before its first point is a result too. A finished one has points.
+    return result.state !== "completed" || rows.length > 0;
   }
 
   async function recoverAcSweep(file, { sweepId, result: { error } }) {
@@ -718,7 +732,7 @@ export async function activate({ storage } = {}) {
     if (!acSweeps.has(key)) {
       const list = await interactive.invoke("runs", { file, sweeps: true });
       if (!list.ok) return list;
-      const sweepId = list.sweeps[0];
+      const sweepId = list.sweeps[0]?.sweepId;
       if (sweepId) {
         const result = await savedAcSweep(file, sweepId);
         if (!result.ok) return result;
@@ -742,11 +756,7 @@ export async function activate({ storage } = {}) {
         session.published = sweep.done ? null : sweep;
         session.publishedAt = Date.now();
       }
-      const open = Boolean(editor && session.openPending &&
-        (sweep.done || sweep.counts.completed || sweep.counts.failed));
-      if (open) session.openPending = false;
-      return { ok: true, sweep, snapshot: session.snapshot, open,
-        ...(!editor && sweep.done && session.comparison && { comparison: session.comparison }) };
+      return { ok: true, sweep, snapshot: session.snapshot };
     });
     const { lost } = reply;
     if (!lost) return reply;
@@ -860,8 +870,8 @@ export async function activate({ storage } = {}) {
       tuningPreview: payload => respond(tuningPreview(payload)),
       tuningPlan: payload => respond(tuningPlan(payload)),
       acTarget: payload => respond(interactive.invoke("acTarget", payload)),
-      acResponse: payload => respond(interactive.invoke("acResponse", payload)),
-      acSweepPreview: payload => respond(interactive.invoke("acSweepPreview", payload)),
+      acResponse: payload => respond(askSweep("acResponse", payload)),
+      acSweepPreview: payload => respond(acPreview(payload)),
       acSweepStart: payload => respond(startSweep(payload, true)),
       readAcSweep: payload => respond(readAcSweep(payload)),
       acSweepStop: payload => respond(stopJob("acSweepStop", payload)),

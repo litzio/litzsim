@@ -1,4 +1,4 @@
-"""Build two independent PSIM 2026.1 schematics and run native AC Sweep."""
+"""Compare AC responses with independent PSIM 2026.1 schematics."""
 import json
 from pathlib import Path
 import sys
@@ -101,11 +101,123 @@ def measure(api, kind, points, folder):
     return result, messages
 
 
+def gate_train(case, n, peak):
+    """One repeating modulation cycle. Integrate the actual held input."""
+    import cmath
+    from math import sin, tau
+    f = 100000 / n
+    for _ in range(12):
+        t, line = 0., 0j
+        gates = {"GateN": [], "GateP": []} if case == "clllc" else {"Switch": []}
+        for i in range(n):
+            u = peak * sin(tau * f * t)
+            if case == "clllc":
+                period = 1 / (100000 + u)
+                gates["GateN"].extend([t + 2e-7, t + period / 2])
+                gates["GateP"].extend([t + period / 2 + 2e-7, t + period])
+            else:
+                period = 1e-5
+                gates["Switch"].extend([t, t + (.5 + u) * period])
+            w = -1j * tau * f
+            line += 2 * f * u * cmath.exp(w*t) * (cmath.exp(w*period)-1) / w
+            t += period
+        if abs(f*t-1) < 1e-12:
+            return f, {k: ",".join(f"{360*x*f:.12g}" for x in v) for k, v in gates.items()}, line
+        f = 1/t
+    raise ValueError("Non-repeating PWM")
+
+
+def transient(api, path, step, stop, case, f, peak, gates):
+    if case == "clllc":
+        from cllc_427 import create_cllc
+        create_cllc(api, path, gating=(f, gates), step=step, stop=stop)
+        return
+    s = Schematic(api, step, stop)
+    index = 0
+    vertical = ((0, 0), (0, 50))
+
+    def add(kind, name, nets, shape=((0, 0), (50, 0)), **params):
+        nonlocal index
+        x, y = 120 + 180*(index % 5), 120 + 120*(index // 5)
+        index += 1
+        pins = [(x+a, y+b) for a, b in shape]
+        s.element(kind, name, PORTS=[v for p in pins for v in p], **params)
+        for label, p in zip(nets.split(), pins, strict=True):
+            s.element("Ground" if label == "g" else "LABEL", label, PORTS=list(p))
+
+    boost = case == "boost"
+    add("VDC", "Vin", "vin g", vertical, Amplitude=24 if boost else 12)
+    add("L", "L1", "vin sw" if boost else "sw out", Inductance=1e-4, Initial_Current=0, Current_Flag=1)
+    add("MULTI_MOSFET", "Q", "sw g gate" if boost else "vin sw gate", (*vertical, (-20, 30)),
+        SubType="Ideal", On_Resistance=0, Rd=0, Diode_Voltage_Drop=0)
+    add("MULTI_DIODE", "D", "sw out" if boost else "g sw",
+        SubType="Ideal", Rd=0, Diode_Voltage_Drop=0)
+    add("C", "C1", "out g", Capacitance=1e-4 if boost else 220e-6, Init__Cap__Voltage=0 if boost else 5)
+    add("R", "R1", "out g", Resistance=10 if boost else 5/3)
+    if boost:
+        add("GATING", "Drive", "gate", ((0, 0),), Frequency=f, NoOfPoints=len(gates["Switch"].split(",")), Switching_Points=gates["Switch"])
+    else:
+        add("VSEN", "Sense", "out g sense", ((0, 0), (0, 20), (50, 10)), Gain=1)
+        add("VDC", "Ref", "ref g", vertical, Amplitude=5)
+        add("SUM2", "Error", "ref sense error", ((0, 0), (20, 20), (40, 0)))
+        # Shift the integrator origin and both limits by the initial duty.
+        add("PI", "PI1", "error before", Gain=.02, Time_Constant=.0004, Vlower=.05-5/12, Vupper=.95-5/12)
+        add("VSIN", "Inject", "test g", vertical, Peak_Amplitude=abs(peak), DC_Offset=5/12,
+            Frequency=f, Phase_Angle=0 if peak > 0 else 180, Tstart=0)
+        add("SUM2P", "Add", "before test after", ((0, 0), (20, 20), (40, 0)))
+        add("VTRI", "Ramp", "tri g", vertical, Duty_Cycle=1, Frequency=100000,
+            Phase_Delay=0, Tstart=0, V_peak_to_peak=1, DC_Offset=0)
+        add("COMP", "Cmp", "after tri cmd", ((0, 0), (0, 20), (50, 10)), Vlower=0, Vupper=1)
+        add("ONCTRL", "Ctrl", "cmd gate", ((0, 0), (0, -30)))
+        for key in ["before", "after"]:
+            add("VP", "V"+key, key, ((0, 0),))
+    s.save(path)
+
+
+def compare_transient(api, folder, case, n):
+    import numpy as np
+    step, peak = {"analog": (7.8125e-8, .004), "boost": (1e-7, .02), "clllc": (2e-8, 1000.)}[case]
+    folder.mkdir(exist_ok=True, parents=True)
+    tones = []
+    for sign in [1, -1]:
+        f, gates, u = gate_train(case, n, peak * sign)
+        stop = .024 if case == "boost" else .012
+        sch = folder / f"test{sign}.psimsch"
+        graph = sch.with_suffix(".smv")
+        transient(api, sch, step, stop, case, f, peak*sign, gates)
+        with sch.with_suffix(".log").open("wb") as log:
+            subprocess.run([INSTALL / "PsimCmd.exe", "-i", sch, "-o", graph,
+                            "-m", sch.with_suffix(".txt")], cwd=folder, stdout=log,
+                           stderr=subprocess.STDOUT, timeout=60, check=True)
+        if "Simulation Successful" not in sch.with_suffix(".log").read_text(errors="replace"):
+            raise RuntimeError(f"Check {sch.stem}.log")
+        raw = read_psim(api, graph)
+        t = np.asarray(raw["Time"])
+        mask = t > stop - .004 + step/2
+        kernel = np.exp(-2j*np.pi*f*t[mask])*np.hanning(mask.sum())
+        kernel *= 2 / np.abs(kernel).sum()
+        def line(name):
+            return kernel @ np.asarray(raw[name])[mask]
+        if case == "analog":
+            tones.append([-line("Vbefore"), line("Vafter")])
+        else:
+            tones.append([line("Ibat" if case == "clllc" else "I(L1)"), u])
+    y, x = np.subtract(*tones)
+    result = dict(hz=f, peak=peak, gain=float(20*np.log10(abs(y/x))), phase=float(np.angle(y/x, deg=True)))
+    print(case, result, flush=True)
+    (folder / "result.json").write_text(json.dumps(result), encoding="utf8")
+
+
+
 if __name__ == "__main__":
     api = load_api(INSTALL)
     print(api.get_psim_version_name())
     for case in sys.argv[1:] or ["plant", "loop", "independent"]:
         work = ROOT / "tmp/ac-sweep" / ("psim-" + case)
+        if case in ("boost", "analog", "clllc"):
+            for count in (50, 20, 10):
+                compare_transient(api, work / str(count), case, count)
+            continue
         if case == "independent":
             # A one-point request returned a zero frequency. Request two identical
             # endpoints, always use the first, and retain warnings from both.

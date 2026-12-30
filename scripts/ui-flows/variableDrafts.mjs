@@ -4,7 +4,7 @@ import { button, holdOperation, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "변수 초안과 저장·실행 순서";
 export const expected = "보기를 바꾼 뒤 남은 초안도 저장·실행 전에 적용하고, 거절된 초안은 그 변수로 돌아가 막으며, 앞선 적용 응답이 새로 친 값을 지우지 않고, 초안이 남은 회로 탭은 확인을 받아 저장하거나 버린 뒤 닫는다";
-export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js", "plugin/tuning-map.jsx"];
+export const files = ["plugin/editor.jsx", "plugin/editor-commands.js", "plugin/variable-panel.jsx", "plugin/field-edits.js", "plugin/rules.js", "plugin/ac-editor.jsx"];
 
 export async function run(page, work, log, expect) {
   const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");

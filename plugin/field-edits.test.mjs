@@ -104,14 +104,13 @@ test("tuning refuses unsubmitted fields and drafts started while awaiting the pl
   const screenRoot = { current: { querySelector: selector => selector === "[data-circuit-draft]" && field } };
   const adapter = { async call() { plans++; field = true; return { ops: [] }; } };
   const run = message => runTuningCommand(message, {
-    latest, screenRoot, file, adapter, ac: { result: { done: true, sweepId } },
+    latest, screenRoot, file, adapter,
     withCommittedInputs: task => task(), refreshDisk: async () => true,
     applyNow: () => assert.fail("applied while a draft was pending"),
   });
 
   for (const request of [
     { type: "applyTuning", file, revision, sweepId },
-    { type: "repeatTuning", file, revision, sweepId },
     { type: "applyTuning", file, revision, sweepId: null },
   ]) {
     const before = plans;

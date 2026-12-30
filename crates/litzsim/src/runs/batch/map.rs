@@ -1,7 +1,5 @@
 //! One circuit lease spans operating point, baseline, sweep and parallel steps.
-use super::{
-    Progress, RunGroup, admit_record, build_info, default_jobs, parallel_rows, step, sweep,
-};
+use super::{Progress, RunGroup, ac, admit_record, build_info, default_jobs, parallel_rows, step};
 use crate::runs::{self, Response, error, sweeps};
 use litzsim_core::{
     circuit::{
@@ -44,7 +42,7 @@ struct Setup {
     sampler: Option<(String, waves::StepSample)>,
     request: Value,
     baseline: step::Plan,
-    sweep: Option<sweep::Plan>,
+    sweep: Option<ac::Plan>,
 }
 
 fn invalid(message: &str) -> Value {
@@ -77,19 +75,11 @@ pub(super) fn plan(
             k.as_str(),
             "stimulus" | "channel" | "start_s" | "duration_s" | "tolerance"
         )
-    }) || settings.sweep.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "from_Hz"
-                | "to_Hz"
-                | "perDecade"
-                | "peak"
-                | "warmup_s"
-                | "minSettle_s"
-                | "settleCycles"
-                | "cycles"
-        )
-    }) {
+    }) || settings
+        .sweep
+        .keys()
+        .any(|k| !matches!(k.as_str(), "from_Hz" | "to_Hz" | "points" | "peak"))
+    {
         return Err(invalid("Unknown map step or sweep option"));
     }
     let saved = if let Some(id) = &settings.sweep_id {
@@ -233,12 +223,12 @@ fn cell(
     block: &str,
     analysis: &Analysis<'_>,
     steps: &StepAnalysis<'_>,
-    points: &[Option<ac_sweep::Point>],
+    (points, sweep): (&[Option<ac_sweep::Point>], &Value),
     goal: Goal,
     step_request: &Value,
     row: &mut Value,
 ) -> Result<Document, Value> {
-    let preview = analysis.preview_goal(block, points, goal)?;
+    let preview = analysis.preview_sweep_goal(block, points, goal, Some(sweep))?;
     for key in [
         "summary",
         "goalCrossing",
@@ -304,8 +294,16 @@ fn setup(
         if options.get("from_Hz").is_none() {
             options["from_Hz"] = json!((reference / 500.).max(100.).min(reference / 20.));
         }
-        let plan = sweep::map_plan(&copies.sweep, &options.to_string(), reference)?;
-        plan.validate_map(settings.frequencies.is_empty())?;
+        let plan = ac::working_plan(
+            &copies.sweep,
+            &copies.sweep.revision(),
+            &options.to_string(),
+        )?;
+        if settings.frequencies.is_empty()
+            && plan.table["settings"]["from_Hz"].as_f64().unwrap() > reference / 10.
+        {
+            return Err(invalid("Sweep outside the available map frequency range"));
+        }
         Some(plan)
     };
     let mut request = Value::Object(settings.step.clone());
@@ -470,7 +468,7 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         sweeps::Journal::reserve(&group, &mut plan.table, |_| false)?;
         progress.begin_stage(&plan.table);
         let start = Instant::now();
-        let measured = sweep::run_in(plan, &group, progress)?;
+        let measured = ac::run_in(plan, &group, progress)?;
         table["sweep_s"] = json!(start.elapsed().as_secs_f64());
         measured
     } else {
@@ -485,7 +483,7 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         .as_array()
         .ok_or_else(|| invalid("Missing sweep rows"))?
         .iter()
-        .map(sweep::measured_point)
+        .map(ac_sweep::measurement::measured_point)
         .collect();
     table["pointsTotal"] = json!(points.len());
     table["pointsCompleted"] = json!(points.iter().flatten().count());
@@ -493,22 +491,31 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
         .as_array()
         .unwrap()
         .iter()
-        .filter(|r| sweep::measured_point(r).is_none_or(|p| p.warned))
+        .filter(|r| ac_sweep::measurement::measured_point(r).is_none_or(|p| p.warned))
         .map(|r| {
             json!({"frequency_Hz":r["frequency_Hz"],"warnings":r["warnings"],
-                 "solverWarnings":r["solverWarnings"],"error":r["error"]})
+                 "reasons":r["reasons"],"solverWarnings":r["solverWarnings"],"error":r["error"]})
         })
         .collect();
     if progress.stopping() || sweep["state"] == "canceled" {
         return finish(table, "canceled", &group);
     }
-    if let Some(err) = sweep.get("error") {
+    if sweep["state"] == "blocked" {
+        table["error"] =
+            json!({"code":"sweepBlocked","reasons":sweep["reasons"],"limits":sweep["limits"]});
+        return finish(table, "failed", &group);
+    }
+    if let Some(err) = sweep.get("error").filter(|e| !e.is_null()) {
         table["error"] = err.clone();
         return finish(table, "failed", &group);
     }
     let start = Instant::now();
     let analysis =
         Analysis::new(&copies.sweep, &copies.selection.injection).map_err(|e| json!(e))?;
+    let checks: Vec<_> = ac_sweep::measurement::confirmed(&sweep)
+        .filter_map(ac_sweep::measurement::measured_point)
+        .collect();
+    let points = ac_sweep::measurement::augmented(&points, &checks);
     let (frequencies, margins) =
         match analysis.grid(&block, &points, settings.frequencies, settings.margins) {
             Ok(grid) => grid,
@@ -534,7 +541,15 @@ pub(super) fn run(source: Document, plan: Plan, group: RunGroup, progress: &Prog
             let doc = if progress.stopping() {
                 None
             } else {
-                match cell(&block, &analysis, &steps, &points, goal, &request, &mut row) {
+                match cell(
+                    &block,
+                    &analysis,
+                    &steps,
+                    (&points, &sweep),
+                    goal,
+                    &request,
+                    &mut row,
+                ) {
                     Ok(d) => Some(d),
                     Err(err) => {
                         row["status"] = json!("unavailable");
@@ -572,7 +587,7 @@ pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {
         let points = table["rows"].as_array().unwrap();
         let completed = points.iter().filter(|r| r["status"] == "completed").count();
         table = json!({"baseRevision":table["mapRevision"],"stage":"sweep","sweepId":table["sweepId"],
-            "pointsCompleted":completed,"pointsTotal":points.len(),"rows":[]});
+            "pointsCompleted":completed,"pointsTotal":table["event"]["totalPoints"],"rows":[]});
     }
     if !done {
         table["state"] = json!(if stopping { "stopping" } else { "running" });

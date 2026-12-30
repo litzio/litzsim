@@ -46,6 +46,8 @@ pub struct Selection {
     pub signals: BTreeMap<String, Signal>,
     // The command terminal is on the error sum, but the inner PI owns the clock.
     #[serde(skip)]
+    pub(crate) modulator: Option<String>,
+    #[serde(skip)]
     pub(crate) inner_pi: Option<String>,
     /// Power-stage feedback joins the PI output here, preventing a plant/controller split.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,16 +332,57 @@ fn resolve(
     r: &Request,
     stop: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<Prepared, Error> {
-    build(source, r, stop).map_err(|mut error| {
+    build(source, r, stop, true).map_err(|mut error| {
         error.reason.get_or_insert(error.code);
         error
     })
+}
+
+/// An explicit injection preserves the original feedback paths, including
+/// an outer loop that would be opened by an automatic inner PI selection.
+pub fn explicit(
+    source: &Document,
+    id: &str,
+    output: &str,
+    reference: &str,
+    loop_gain: bool,
+) -> Result<Prepared, Error> {
+    let request = Request {
+        pin: Some(format!("{id}.out")),
+        output: Some(output.into()),
+        reference: Some(reference.into()),
+        ..Default::default()
+    };
+    let mut p = build(source, &request, None, false)?;
+    if p.selection.injection != id {
+        return Err(refusal(
+            id,
+            "invalidInjection",
+            "Expected an active injection",
+        ));
+    }
+    if loop_gain {
+        if output != Channel::part_name(id, "in") || reference != out(id) {
+            return Err(refusal(
+                id,
+                "invalidTarget",
+                "Expected the injection input and output",
+            ));
+        }
+        let pair = Response::new("loopGain", output, reference);
+        p.selection.selected = pair.clone();
+        p.selection.responses.retain(|r| !r.loop_gain);
+        p.selection.responses.insert(0, pair);
+        p.selection.default_response = "loopGain";
+    }
+    Ok(p)
 }
 
 fn build(
     source: &Document,
     r: &Request,
     stop: Option<&mut dyn FnMut() -> bool>,
+    infer: bool,
 ) -> Result<Prepared, Error> {
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
@@ -420,7 +463,9 @@ fn build(
     let mut control = None;
     if let Some((selected, hold)) = chosen {
         let pi = selected.pi;
-        if let Some(inner) = hold {
+        if let Some(inner) = hold
+            && infer
+        {
             let command = format!("{}.out", inner.feedback.reference);
             held_command = sites.get(&command).cloned();
             let clock = pi_clock(&path, pi)?;
@@ -463,6 +508,7 @@ fn build(
     } else {
         (&path, compile(path.numeric, &path.nets)?)
     };
+    let modulator = clock.modulator(&injection);
     let reference_hz = clock.reference_hz;
     let mut signals = signals::catalog(&path, &sites, &site, &injection);
     let responses = signals::responses(
@@ -516,6 +562,7 @@ fn build(
         [Channel::part_name(&injection, "in")].into(),
     )?;
     let selection = Selection {
+        modulator,
         block_id: control.as_ref().map(|c| c.pi.into()),
         feedback_merge: control
             .as_ref()

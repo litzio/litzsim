@@ -34,7 +34,7 @@ export function clippy(output, report) {
   }
 }
 
-const adapters = new Set(['screen.jsx', 'bode-screen.jsx', 'step-screen.jsx', 'waveform-screen.jsx']);
+const adapters = new Set(['screen.jsx', 'response-screen.jsx', 'waveform-screen.jsx']);
 const calls = new Set(['useEffect', 'useLayoutEffect', 'setTimeout', 'setInterval', 'requestAnimationFrame']);
 
 // Only module specifiers and computed member names give strings meaning here.

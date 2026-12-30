@@ -7,6 +7,7 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
+pub(crate) use control::injection::load_levels;
 pub use control::injection::{AcInjection, injection_reference_hz};
 pub(crate) use control::injection::{SweepControl, sweep_control};
 mod digital_pwm;
@@ -20,7 +21,7 @@ mod resonance;
 mod side_tests;
 
 pub use finite_switch::BranchPoint;
-pub(crate) use finite_switch::branch_tick;
+pub(crate) use finite_switch::{ac, branch_tick};
 pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
 

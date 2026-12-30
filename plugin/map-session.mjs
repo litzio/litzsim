@@ -61,11 +61,12 @@ export function mapSessions({ enqueue, request, askJob, current: currentCore }, 
     });
   }
 
-  function leave({ file, mapId, back }) {
+  /** Goes back from the closer look to the map it was made from. */
+  function leave({ file, mapId }) {
     return enqueue(() => {
       const session = current(file, mapId);
       if (!session.result?.done) throw Error("계산을 먼저 중지하세요.");
-      tuningState(file).map = back ? session.previous : null;
+      tuningState(file).map = session.previous;
       return { ok: true };
     });
   }
