@@ -200,8 +200,57 @@ pub(super) fn project(
     s: &Selection,
     w: &Window,
     slot: usize,
+    feedback: Option<&Site>,
+    edge_rows: bool,
 ) -> Result<(), Error> {
     let (a, b) = (&pair[0], &pair[1]);
+    if edge_rows {
+        // The two signs have different event times. Integrate separately
+        // before differencing and retain duplicate (left/right) rows.
+        let left = a.wave.rows().collect::<Vec<_>>();
+        let right = b.wave.rows().collect::<Vec<_>>();
+        let (lines, rms) = held(&a.holds, &b.holds, w, slot == 0).ok_or_else(unavailable)?;
+        for ((&f, result), z) in w.hz.iter().zip(out.iter_mut()).zip(lines) {
+            let mut values = vec![[0., 0.]; a.wave.channels().len() - 1];
+            for (rows, sign) in [(&left, 1.), (&right, -1.)] {
+                if rows.is_empty()
+                    || rows[0][0] > w.from + w.dt * 1e-6
+                    || rows.last().unwrap()[0] < w.from + w.width - w.dt * 1e-6
+                {
+                    return Err(unavailable());
+                }
+                for p in rows.windows(2) {
+                    let t = p[0][0];
+                    let h = p[1][0] - t;
+                    let lo = t.max(w.from);
+                    let hi = p[1][0].min(w.from + w.width);
+                    if hi <= lo {
+                        continue;
+                    }
+                    let l = (lo - t) / h;
+                    let r = (hi - t) / h;
+                    let x = segment(f, lo - w.from, hi - lo, 1. - l, 1. - r, w);
+                    let y = segment(f, lo - w.from, hi - lo, l, r, w);
+                    for (j, v) in values.iter_mut().enumerate() {
+                        for k in 0..2 {
+                            v[k] +=
+                                sign * (p[0][j + 1] * x[k] + p[1][j + 1] * y[k]) / (2. * w.width)
+                        }
+                    }
+                }
+            }
+            for (c, value) in a.wave.channels()[1..].iter().zip(values) {
+                result.spectrum.entry(c.name.clone()).or_default()[slot] = value;
+            }
+            for (name, _) in s.signals.iter().filter(|(_, x)| x.sample_at.is_some()) {
+                result.held_spectrum.entry(name.clone()).or_default()[slot] = z;
+                if slot == 0 {
+                    result.residual_rms.insert(name.clone(), rms);
+                }
+            }
+        }
+        return Ok(());
+    }
     let left = startup::right_rows(&a.wave);
     let right = startup::right_rows(&b.wave);
     let channels = a.wave.channels();
@@ -287,6 +336,13 @@ pub(super) fn project(
             }
         }
     }
+    if let Some(site) = feedback
+        && let Some((lines, _)) = held(&a.holds, &b.holds, w, false)
+    {
+        for (result, z) in out.iter_mut().zip(lines) {
+            result.held_spectrum.entry(site.channel()).or_default()[slot] = z;
+        }
+    }
     let mut sampled = s
         .signals
         .iter()
@@ -357,4 +413,43 @@ fn asynchronous_holds_start_before_window_and_use_each_edge() {
         assert!((x[0] - y[0]).abs().max((x[1] - y[1]).abs()) < 1e-12);
     }
     assert!(held(&[], &[], &w, true).is_none());
+}
+
+impl Spectrum {
+    pub(super) fn feedback(&self, site: &Site, hz: f64, r: &Reading) -> Value {
+        let mut saved = json!(site);
+        let h = std::f64::consts::PI * hz * site.period;
+        let ratios = || {
+            let u = self.spectrum.get(&site.reference)?;
+            let y = self.held_spectrum.get(&site.channel())?;
+            let mut q = [[0.; 2]; 4];
+            for i in 0..4 {
+                let [a, b] = u[i];
+                let [c, d] = y[i];
+                let (s, t) = h.sin_cos();
+                let scale = h / (s * (a * a + b * b));
+                let re = (c * a + d * b) * scale;
+                let im = (d * a - c * b) * scale;
+                q[i] = [re * t - im * s, im * t + re * s];
+                if !q[i].iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+            }
+            Some(q)
+        };
+        let mut reason = super::super::tuning::feedback::invalid(&json!(r), hz, site.period);
+        if !r.trustworthy() {
+            reason = Some("uncertainFeedback")
+        }
+        if let Some(q) = ratios() {
+            let delta = |i: usize| (q[i][0] - q[i + 1][0]).hypot(q[i][1] - q[i + 1][1]);
+            saved["q"] = json!({"re":q[0][0],"im":q[0][1]});
+            saved["windowDelta"] = json!(delta(0).max(delta(2)));
+        } else {
+            reason = Some("missingMeasurement")
+        }
+        saved["valid"] = json!(reason.is_none());
+        saved["reason"] = json!(reason);
+        saved
+    }
 }

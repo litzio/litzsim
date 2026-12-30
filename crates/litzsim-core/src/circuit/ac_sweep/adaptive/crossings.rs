@@ -107,6 +107,7 @@ struct Hit {
 }
 
 struct Candidate {
+    id: usize,
     kind: Kind,
     lo: f64,
     hi: f64,
@@ -126,6 +127,13 @@ fn fraction(a: f64, b: f64) -> f64 {
 }
 
 impl Candidate {
+    fn estimate(&self, i: usize) -> Value {
+        json!({"id":format!("c{}",i+1),"kind":self.kind.name(),"status":"estimated",
+            "frequency_Hz":self.next,"range_Hz":null,"phaseMargin_deg":(self.kind==Gain).then_some(self.priority),
+            "gainMargin_dB":(self.kind==Phase).then_some(self.priority),"pointIds":[],"marginPointId":null,
+            "reasons":[],"diagnostic":null})
+    }
+
     fn new(points: &[Vertex], i: usize, kind: Kind) -> Option<Self> {
         let (lo, x) = points[i];
         let (hi, y) = points[i + 1];
@@ -150,6 +158,7 @@ impl Candidate {
             next = f
         }
         Some(Self {
+            id: 0,
             kind,
             lo,
             hi,
@@ -268,6 +277,7 @@ fn observe(
 
 fn publish(
     out: &mut ResultSet,
+    slot: Option<usize>,
     kind: Kind,
     indices: &[usize],
     hit: Option<Hit>,
@@ -292,14 +302,20 @@ fn publish(
     } else {
         "confirmed"
     };
-    out.crossings.push(json!({
-        "id":format!("c{}",out.crossings.len()+1),"kind":kind.name(),"status":status,
+    let index = slot.unwrap_or(out.crossings.len());
+    let value = json!({
+        "id":format!("c{}",index+1),"kind":kind.name(),"status":status,
         "diagnostic":diagnostic,"reasons":reasons,"frequency_Hz":hit.filter(|_|range.is_none()).map(|x|x.f),
         "range_Hz":range.filter(|_|hit.is_some()),"phaseMargin_deg":hit.filter(|_|kind==Gain).map(|x|x.margin),
         "gainMargin_dB":hit.filter(|_|kind==Phase).map(|x|x.margin),
         "pointIds":indices.iter().map(|&i|&out.extra[i].id).collect::<Vec<_>>(),
         "marginPointId":hit.map(|h|&out.extra[h.index].id)
-    }));
+    });
+    if let Some(i) = slot {
+        out.crossings[i] = value
+    } else {
+        out.crossings.push(value)
+    }
 }
 
 pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
@@ -315,7 +331,7 @@ pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
                 .iter()
                 .filter(|x| x["kind"] == kind.name() || kind == Gain && x["kind"] == "touch")
             {
-                if row["status"] == "unchecked" {
+                if row["status"] == "unchecked" || row["status"] == "estimated" {
                     status = "unchecked";
                     best = None;
                     break;
@@ -330,11 +346,44 @@ pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
         let b = best.unwrap_or(&Value::Null);
         v[format!("{prefix}Id")] = b["id"].clone();
         v[freq] = b["frequency_Hz"].clone();
+        if status == "range" {
+            v[format!("{}Range_Hz", freq.trim_end_matches("_Hz"))] = b["range_Hz"].clone();
+        }
         v[field] = b[field].clone();
     }
     v
 }
 
+fn candidates(points: &[Vertex]) -> Vec<Candidate> {
+    let mut pending = vec![];
+    for kind in [Gain, Phase] {
+        for i in 0..points.len() - 1 {
+            if let Some(c) = Candidate::new(points, i, kind) {
+                pending.push(c)
+            }
+        }
+    }
+    pending.sort_by(|a, b| a.priority.total_cmp(&b.priority));
+    pending
+}
+fn estimates(points: &[Vertex], offset: usize) -> Vec<Value> {
+    candidates(points)
+        .iter()
+        .enumerate()
+        .map(|(i, c)| c.estimate(i + offset))
+        .collect()
+}
+pub(super) fn grid_estimates(out: &ResultSet, s: &Selection) -> Vec<Value> {
+    let Some(pair) = s.responses.iter().find(|p| p.loop_gain) else {
+        return vec![];
+    };
+    let v: Option<Vec<_>> = out
+        .rows
+        .iter()
+        .map(|r| Some((r.hz, r.project(s, pair).values()?)))
+        .collect();
+    v.map_or_else(Vec::new, |points| estimates(&points, 0))
+}
 pub(super) fn locate(
     session: &Session,
     out: &mut ResultSet,
@@ -357,6 +406,11 @@ pub(super) fn locate(
         points.push((row.hz, v));
     }
     let turns = points.windows(3).filter_map(turn).collect::<Vec<_>>();
+    if !turns.is_empty() {
+        out.crossings = estimates(&points, 0);
+        notify(Event::Crossings(out));
+        out.crossings.clear();
+    }
     for group in turns.chunks(2) {
         for index in observe(session, group, "turn", out)? {
             let row = &out.extra[index];
@@ -372,6 +426,7 @@ pub(super) fn locate(
             {
                 publish(
                     out,
+                    None,
                     Touch,
                     &[index],
                     None,
@@ -381,18 +436,18 @@ pub(super) fn locate(
                 );
             }
         }
+        let n = out.crossings.len();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.crossings.extend(estimates(&points, n));
         notify(Event::Crossings(out));
+        out.crossings.truncate(n);
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut pending = vec![];
-    for kind in [Gain, Phase] {
-        for i in 0..points.len() - 1 {
-            if let Some(c) = Candidate::new(&points, i, kind) {
-                pending.push(c)
-            }
-        }
+    let mut pending = candidates(&points);
+    for c in &mut pending {
+        c.id = out.crossings.len();
+        out.crossings.push(c.estimate(c.id));
     }
-    pending.sort_by(|a, b| a.priority.total_cmp(&b.priority));
     out.remaining = Some(pending.len());
     notify(Event::Crossings(out));
     while !pending.is_empty() {
@@ -430,6 +485,7 @@ pub(super) fn locate(
             }
             publish(
                 out,
+                Some(c.id),
                 c.kind,
                 &c.indices,
                 c.last,

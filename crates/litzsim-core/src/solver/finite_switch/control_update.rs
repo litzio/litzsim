@@ -366,7 +366,14 @@ fn observe_command(
     digital: &[usize],
     time: f64,
 ) {
-    if let Some(value) = control.take_command_read() {
+    // A bare block ID is the optional feedback sampler, after the
+    // simultaneous capture. Equal values extend the current hold.
+    if !trace.pin.contains('.') {
+        let value = control.signal_value(control.output_index(trace.pin));
+        if trace.samples.last().is_none_or(|x| x.1 != value) {
+            trace.record(time, value)
+        }
+    } else if let Some(value) = control.take_command_read() {
         trace.record(time, value);
     } else if let Some(id) = trace.pin.strip_suffix(".duty")
         && let Some(&index) = digital.iter().find(|&&i| clocks[i].id == id)

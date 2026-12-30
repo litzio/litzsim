@@ -80,7 +80,7 @@ impl Session<'_> {
                 }
                 t.end = t.from + 2. * r.width + t.gap;
                 let aligned = (r.width / dt - (r.width / dt).round()).abs() < 1e-6;
-                let until = if aligned {
+                let until = if aligned && !self.plan.edge_rows {
                     (t.end / dt).round() * dt
                 } else {
                     ((t.end / dt).ceil() + 1.) * dt
@@ -125,13 +125,17 @@ impl Session<'_> {
     fn inspect(&self, t: &mut Trial, segments: &[Segment]) -> Result<(), Error> {
         let s = self.plan.selection;
         let r = t.request;
-        let mut hit = false;
+        let mut limits = vec![];
         let mut changed = false;
         for part in segments {
             let (limit, mode) = self
                 .watch
                 .inspect(&startup::right_rows(&part.wave), self.plan.dt);
-            hit |= limit;
+            for l in limit {
+                if !limits.iter().any(|v: &Value| v["blockId"] == l["blockId"]) {
+                    limits.push(l)
+                }
+            }
             changed |= mode != self.start.mode;
         }
         let hann = self.period.is_some() && r.band.is_none();
@@ -151,6 +155,8 @@ impl Session<'_> {
                         dt: self.plan.dt,
                     },
                     2 * i + j,
+                    self.plan.feedback.as_ref(),
+                    self.plan.edge_rows,
                 )?;
             }
         }
@@ -163,6 +169,7 @@ impl Session<'_> {
             unsettled |= reading.reasons.contains(&"unsettled");
             amplitude |= reading.reasons.contains(&"amplitude");
         }
+        let hit = !limits.is_empty();
         let contact = hit || changed;
         if !contact
             && unsettled
@@ -190,6 +197,9 @@ impl Session<'_> {
             if self.period.is_some() {
                 reading.reason("periodic")
             }
+            if hz > s.recommended_max_hz {
+                reading.warnings.push("aboveRecommendedBand")
+            }
             if hit {
                 reading.reason("limit")
             }
@@ -204,9 +214,14 @@ impl Session<'_> {
                 hz,
                 width: r.width,
                 peak: t.peak,
-                reading,
                 solver_warnings: warnings.clone(),
-                sampled_feedback: None,
+                limits: limits.clone(),
+                sampled_feedback: self
+                    .plan
+                    .feedback
+                    .as_ref()
+                    .map(|site| components.feedback(site, hz, &reading)),
+                reading,
                 components,
             });
         }

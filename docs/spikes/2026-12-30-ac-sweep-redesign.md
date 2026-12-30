@@ -2,7 +2,7 @@
 
 ## 결정
 
-[#1326](https://github.com/litzio/litzsim/issues/1326)의 2026-12-30 결정에 따라 **한 번 기동한 회로에서 고역, 전체 곡선, 단일톤 교차 확인 순으로 잰다.** 첫 PR은 코어와 CLI, 둘째 PR은 응답 탭이다. 두 변경을 합친 앱을 소유자가 확인한 뒤 함께 전환하는 안을 추천한다. 이 문서는 구현 전 계약이다.
+[#1326](https://github.com/litzio/litzsim/issues/1326)의 2026-12-30 결정에 따라 **한 번 기동한 회로에서 고역, 전체 곡선, 단일톤 교차 확인 순으로 잰다.** 첫 PR은 코어와 CLI, 둘째 PR은 응답 탭이다. 두 변경을 합친 앱을 소유자가 확인한 뒤 함께 전환하는 안을 추천한다. 이 문서는 측정과 조회 계약이다.
 
 아래 시간은 별도 표시가 없으면 연구용 시제품 `082a3576`의 세 번 중앙값이며 시작부터 누적했다. 경고 수는 기록이 있는 표본만 센다. ‘추가 0’은 형식이나 표시만 바꾸는 선택에서 새 판정을 만들지 않는다는 뜻이다.
 
@@ -51,11 +51,11 @@
 {"seq":1,"type":"startup","elapsed_s":0.13,"simulated_s":0.004,"trace":{"channel":"VC_V","unit":"V","samples":[[0.00005,0.31],[0.00015,0.79]]},"confirmed":0,"remaining":null}
 ```
 
-위는 `event` 한 개의 모양을 보이는 가상 발췌다. `seq`는 같은 ID에서 발행할 때마다 증가한다. 같은 조회를 반복하면 그대로다. 더 오래된 응답은 버리고 번호가 건너뛰어도 받은 배열로 통째로 갱신한다. 빠른 실행에서 중간 화면을 건너뛸 수 있다. `elapsed_s`는 접수 후 실제 경과, `simulated_s`는 공통 기동에서 도달한 회로 시각이다. 이후 병렬 분기의 시간을 합산하지 않는다.
+위는 `event` 한 개의 모양을 보이는 가상 발췌다. 첫 사건부터 계획한 고역 점 수 `highPoints`와 전체 점 수 `totalPoints`도 준다. `seq`는 같은 ID에서 발행할 때마다 증가한다. 같은 조회를 반복하면 그대로다. 더 오래된 응답은 버리고 번호가 건너뛰어도 받은 배열로 통째로 갱신한다. 빠른 실행에서 중간 화면을 건너뛸 수 있다. `elapsed_s`는 접수 후 실제 경과, `simulated_s`는 공통 기동에서 도달한 회로 시각이다. 이후 병렬 분기의 시간을 합산하지 않는다.
 
 | `event.type` | `state`와 `done` | 표시할 내용 |
 | --- | --- | --- |
-| `startup` | `running`, false | `trace.samples`는 시작부터 100 µs 구간별 [중앙 시각 s, 평균] 최대 600개. 출력이 정해지기 전에는 `trace:null`. 이후 사건에서는 null이고 보관하지 않는다 |
+| `startup` | `running`, false | `trace.samples`는 시작부터 100 µs 구간별 [중앙 시각 s, 평균] 최대 600개. 출력이 정해지기 전에는 `trace:null`. 이후 측정 사건에서는 null이다. 기동에서 멈춘 경우에는 마지막 파형을 종료 사건에도 보관한다 |
 | `high` | `running`, false | 완료된 고역 `rows`. 부분 묶음도 확정할 때마다 발행 |
 | `curve` | `running`, false | 고역과 지금까지의 저역을 함께 싣는다. `rows.length == settings.points`면 전체 격자 종료. 단일점은 이 사건으로 바로 간다 |
 | `crossings` | `running`, false | `extra`에 추가 실측, `crossings`에 판정한 후보. `confirmed`는 확정·범위 합계, `remaining`은 아직 처리 중이거나 대기 중인 후보 수. 극값 검사 전에는 null |
@@ -81,9 +81,15 @@
 | `operatingPoint` | 기존 안쪽 PI의 외부 지령 고정 자료만 둔다. `from_s,to_s,value,saturated,held` 그대로, 해당 없으면 null. 위 출력 평균과 구별한다 |
 | `state,done,event,reasons,error` | 위 사건 계약. `error`는 오류가 없으면 null |
 | `rows,extra,crossings,summary` | 오름차순 격자, 취득 순서의 추가 단일톤, 교차 판정, 선택한 응답의 여유 |
+| `blockId,gains` | 측정한 보상기와 계산된 계수. PI는 `{Kp,Ki}`, 이득은 `{gain}`, 전달함수는 `{numerator,denominator}`다. 특정하지 못하면 null이다. 주입 블록은 `settings.blockId`다 |
+| `limits` | 기동 중 한계에 닿은 각 블록의 `blockId,output,min,max` 배열. 측정 중 접촉은 그 점의 `limits`에 같은 형식으로 준다 |
 | `measuredDocument` | 저장 파일에만 넣는 주입·고정 전 원본 작업본. 상태·조회 응답에서 제외한다 |
 
+고정해서 잰 경우에도 `operating.loads`는 고정 전 작업본의 후보를 담는다. `blocked`로 끝나면 `event.trace`에 기동 파형을 600점까지 남긴다. `runs FILE --sweeps`와 상주 `runs`의 `sweeps:true`는 최신순 최대 10개를 `sweeps` 배열로 돌려준다. 각 항목은 `sweepId,startedAt,state,blockId,gains,settings,summary`를 갖는다. 설정은 `fixedLoad,periodic`만 싣는다. 여유와 교차 범위는 결과의 요약과 같다.
+
 점은 `id`(실행 내 고유 문자열), `source`(grid, turn, cross, range), `band`(high, low 또는 추가점의 null), `frequency_Hz, window_s, peak`(해당 톤의 최종 큰 쪽 피크), `status`(completed, failed), `gain_dB, phase_deg, sizeDelta, windowDelta, reasons, warnings, solverWarnings, error, sampledFeedback`를 갖는다. 위상은 (−180°, 180°]로 저장하고 연속 구간만 주파수 순으로 펼친다. `sizeDelta`는 두 크기의 뒷창 차이 [절대 dB, 접은 절대 °], `windowDelta`는 큰 쪽과 절반 쪽 각각의 두 창 차이 두 쌍이다. 계산 실패는 관련 수치 null과 `error.code,path`를 남기며 아직 재지 않은 점은 배열에 넣지 않는다.
+
+점에 기준과 출력의 피크 `referenceAmplitude,responseAmplitude`, 읽는 단자 `sampleAt`, 계산할 수 있을 때 주파수·위상 지령의 `commandSnr_dB`를 준다.
 
 네 물리적 이유는 중복 없는 문자열 배열이다. 해소된 중간 원인은 최종 점에 붙이지 않는다.
 
@@ -106,13 +112,15 @@
 
 - `kind:"gain"`은 0 dB에서의 위상 여유, `"phase"`는 −180°에서의 이득 여유다. `pointIds`는 실측 순서로 `extra[].id`를 가리킨다. `marginPointId`는 여유를 실제로 읽은 점이다. 그 점의 이득·위상을 강제로 0이나 −180으로 바꾸지 않는다.
 - `status:"confirmed"`는 단일 주파수, `"range"`는 `frequency_Hz:null, range_Hz:[하한,상한]`이다. 구간에는 양 끝과 중앙 실측을 포함하고 세 값 중 최소 위상 여유만 낸다. 폭은 상한−하한이다. 연속 구간의 최솟값을 보장하지 않는다.
-- `status:"unchecked"`는 수치와 `marginPointId`가 null이다. `diagnostic`은 `possibleTouch`(kind는 touch), `unresolved`, `uncertain`, `missingMeasurement` 중 하나다. 탐색 도중 얻은 점은 남긴다. 아직 시작하지 않은 후보는 개수로만 센다. 판단을 끝내지 못한 후보가 있으면 해당 종류의 최소 여유도 미확인이다.
-- `summary`의 두 묶음은 각각 `phaseMarginStatus,phaseMargin_deg,gainCrossover_Hz,phaseMarginId`와 `gainMarginStatus,gainMargin_dB,phaseCrossover_Hz,gainMarginId`다. ID는 각각의 **부호 있는 최소** 여유를 준 교차다. 둘의 주파수는 다를 수 있다. `confirmed | range`일 때만 여유와 ID를 채운다. 범위일 때 주파수는 null이고 ID로 범위를 찾는다. 모든 후보가 끝나기까지 `unchecked`로 두고 개별 확인값은 즉시 표시한다. 점 공백·실패·미정착 등으로 최소를 확정할 수 없어도 `unchecked`다. 신호 대 잔차 등 진단 경고만 있는 점은 경고를 남기고 최소 판정에 쓴다. `periodic`만 있는 경우는 같은 주파수 성분의 조건부 실측으로 이유를 함께 보인다.
+- `status:"unchecked"`는 수치와 `marginPointId`가 null이다. `diagnostic`은 `possibleTouch`(kind는 touch), `unresolved`, `uncertain`, `missingMeasurement` 중 하나다. 탐색 도중 얻은 점은 남긴다. 격자를 마친 순간부터 확인 전 후보의 `status`는 `estimated`다. `frequency_Hz`와 해당 여유는 추정값이고 `marginPointId`는 null이다. 이 값은 `summary`에 넣지 않는다. 극값 실측으로 후보가 바뀔 수 있다. 후보가 정해진 후에는 같은 자리의 추정값을 확인 결과로 교체한다. 판단을 끝내지 못한 후보가 있으면 해당 종류의 최소 여유도 미확인이다.
+- `summary`의 두 묶음은 각각 `phaseMarginStatus,phaseMargin_deg,gainCrossover_Hz,phaseMarginId`와 `gainMarginStatus,gainMargin_dB,phaseCrossover_Hz,gainMarginId`다. ID는 각각의 **부호 있는 최소** 여유를 준 교차다. 둘의 주파수는 다를 수 있다. `confirmed | range`일 때만 여유와 ID를 채운다. 범위일 때 주파수는 null이고 ID와 함께 `gainCrossoverRange_Hz`에 범위를 준다. 모든 후보가 끝나기까지 `unchecked`로 두고 개별 확인값은 즉시 표시한다. 점 공백·실패·미정착 등으로 최소를 확정할 수 없어도 `unchecked`다. 신호 대 잔차 등 진단 경고만 있는 점은 경고를 남기고 최소 판정에 쓴다. `periodic`만 있는 경우는 같은 주파수 성분의 조건부 실측으로 이유를 함께 보인다.
 - `none`은 해당 탐색을 끝냈고 확인 대상이 없다는 뜻이다. 탐색하지 않은 단일점·기동 보류·중지는 `none`으로 만들지 않는다. 비루프 응답은 두 여유 모두 `notApplicable`이다. 전송비의 0 dB 위치가 필요하면 기존 `response`의 보간을 `estimated`로만 별도 표시한다. 직접 확인 목록에는 넣지 않는다.
 
 ### 다시 재지 않고 응답 바꾸기
 
 `ac-response FILE --sweep ID --output OUT --reference REF` 또는 상주 `acResponse`의 `pair:{output,reference,sign?}`를 쓴다. `measuredDocument`에서 사용처, 고정 조건, 교란 위치, 단자 극성과 `injectionBetween`을 재검사한다. `selection.responses`에 제시된 부호를 쓰고 직접 고른 쌍의 기본 부호는 +1이다. 제시한 루프의 −직전/직후만 안정 여유를 가진다. 부호를 뒤집으면 custom이다. 원본 표와 현재 회로는 그대로 둔다.
+
+전체 격자를 마치면 종료 전에도 같은 상주 연결에서 `acResponse`, `tuningCandidates`, `tuningPreview`가 해당 ID의 메모리 표를 읽는다. 격자를 마치기 전이면 `sweepNotReady`와 `/sweepId`로 거절한다. 표를 읽어도 중지 요청이나 종료 조회를 대신하지 않는다.
 
 저장 파일의 **모든 격자점과 추가점**에는 다음 두 맵을 둔다. 상태·조회에서는 두 맵을 빼고 새 쌍으로 계산한 값을 반환한다.
 
@@ -149,7 +157,7 @@
 2. 고역 첫 칸은 `j=min(K-H+1, ceil((L+1)×a/D))`다. 저역 마지막 허용 칸은 `m=min(2^p+L-1, ceil(jD/d)-1)`을 우선 쓴다. 이때 L칸을 못 넣으면 p를 늘린다. **좁은 대역에서 p>0이면** 여유가 있는 만큼 m을 `max(m, floor((j-2)D/d))`까지 넓힌다. 저역 첫 칸은 `2^p`다. L=1이면 a만 쓴다.
 3. 각 대역의 첫 칸에서 마지막 칸까지 로그 등간격 목표를 반올림한다. 앞에서부터 직전 칸+1 이상, 끝 칸−남은 점 수 이하로 제한한다. 양 끝을 고정한다. 최종 f64 변환 뒤 개수·순서·범위·정수 주기·시간 전진·사건 수 한도를 다시 검사한다. 수치적으로 구별할 수 없으면 `invalidGrid`와 `points` 또는 범위 필드로 거절한다. 무한히 p를 늘리거나 점 수를 몰래 줄이지 않는다.
 4. 매우 넓은 범위에서 빠른 첫 곡선을 보존하려고 `b/a ≥ 1000`이면 먼저 고역의 1–50칸에 시제품 비율 `1,2,3,4,6,9,13,18,25,36,50`을 쓴다(D=b/50). H가 다르면 이 11개 칸의 로그를 인덱스 방향으로 선형 보간해 H개로 만들고 위 제한을 적용한다. H>50 또는 저역 a,2a,…,La와 겹치면 1–3으로 돌아간다. 따라서 10–10,000 Hz 21점은 고역 200–10,000 Hz 5 ms와 저역 10–100 Hz 100 ms다.
-5. 창이 관측 간격의 정수 배이면 시제품의 표본 투영을 쓴다. 그렇지 않으면 창 끝을 해석 격자까지 포함해 풀고 **정확한 W 경계**에서 잘라 기존 파형의 구간 적분을 쓴다. 유지값은 항상 실제 유지 구간을 적분한다. 해석 시각이나 주파수 끝값을 임의로 옮기지 않는다. 경계 양쪽 표본, 최초 기동의 100 µs 구간, 연장 시 재개 틱도 검사한다. 이 비정렬 경로는 두 묶음 외 별도 대조가 필요하다.
+5. 창이 관측 간격의 정수 배이면 시제품의 표본 투영을 쓴다. 그렇지 않으면 창 끝을 해석 격자까지 포함해 풀고 **정확한 W 경계**에서 잘라 기존 파형의 구간 적분을 쓴다. 유지값은 항상 실제 유지 구간을 적분한다. 위상 이동 PWM의 위상 교란은 에지 변화량이 관측 간격보다 작을 수 있다. 이때는 양 부호의 스위칭 사건 양쪽을 각각 적분한 후 반차를 구한다. 100 kHz 브리지의 1 kHz 위상 교란에서 관측 격자만 쓰면 0.1 A/°가 1.83 A/°로 보이고 크기 의존성이 검출됐다. 사건 기록 비용은 이 경로에만 든다. 해석 시각이나 주파수 끝값을 임의로 옮기지 않는다. 경계 양쪽 표본, 최초 기동의 100 µs 구간, 연장 시 재개 틱도 검사한다. 이 비정렬 경로는 두 묶음 외 별도 대조가 필요하다.
 
 | a–b, N | 저역 Hz | 고역 Hz | 창 저역 / 고역 |
 | --- | --- | --- | --- |

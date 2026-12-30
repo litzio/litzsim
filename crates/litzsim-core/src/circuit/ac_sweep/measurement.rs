@@ -452,6 +452,9 @@ fn unavailable() -> Value {
 }
 
 pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
+    if table["schemaVersion"] == 2 {
+        return super::adaptive::select(table, pair);
+    }
     let mut request: ac_target::Request =
         serde_json::from_value(table["target"].clone()).map_err(|_| unavailable())?;
     request.output = Some(pair.output);
@@ -554,7 +557,7 @@ pub fn measured_point(r: &Value) -> Option<Point> {
         hz: r["frequency_Hz"].as_f64()?,
         gain_db: r["gain_dB"].as_f64()?,
         phase_deg: r["phase_deg"].as_f64()?,
-        warned: ["warnings", "solverWarnings"]
+        warned: ["warnings", "solverWarnings", "reasons"]
             .iter()
             .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
     })

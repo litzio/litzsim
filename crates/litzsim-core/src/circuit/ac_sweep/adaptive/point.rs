@@ -5,6 +5,11 @@ use super::*;
 pub struct Reading {
     #[serde(rename = "gain_dB")]
     pub gain: Option<f64>,
+    pub reference_amplitude: Option<f64>,
+    pub response_amplitude: Option<f64>,
+    pub sample_at: Option<String>,
+    #[serde(rename = "commandSnr_dB", skip_serializing_if = "Option::is_none")]
+    pub snr: Option<Value>,
     #[serde(rename = "phase_deg")]
     pub phase: Option<f64>,
     pub size_delta: Option<[f64; 2]>,
@@ -56,6 +61,13 @@ impl Spectrum {
                 self.spectrum.get(key)
             }
         };
+        r.reference_amplitude = get(&p.reference).map(|x| norm(x[0]));
+        r.response_amplitude = get(&p.output).map(|x| norm(x[0]));
+        r.sample_at = s
+            .signals
+            .get(&p.reference)
+            .and_then(|x| x.sample_at.clone())
+            .or_else(|| s.signals.get(&p.output).and_then(|x| x.sample_at.clone()));
         let compute = || {
             let x = get(&p.reference).ok_or("responseUnavailable")?;
             let y = get(&p.output).ok_or("responseUnavailable")?;
@@ -112,11 +124,15 @@ impl Spectrum {
                             .and_then(|x| x.rsplit_once('.'))
                             .is_some_and(|(_, pin)| crate::circuit::phase_shift::is_input(pin)))
                         && let Some(&rms) = self.residual_rms.get(key)
-                        && norm(get(key).unwrap()[0])
-                            < rms * std::f64::consts::SQRT_2 * 10_f64.powf(13. / 20.)
-                        && !r.warnings.contains(&"weakCommand")
+                        && rms > 0.
                     {
-                        r.warnings.push("weakCommand");
+                        let snr = 20.
+                            * ((norm(get(key).unwrap()[0]) / std::f64::consts::SQRT_2).log10()
+                                - rms.log10());
+                        r.snr.get_or_insert_with(|| json!({}))[key] = json!(snr);
+                        if snr < 13. && !r.warnings.contains(&"weakCommand") {
+                            r.warnings.push("weakCommand");
+                        }
                     }
                 }
             }
@@ -138,6 +154,7 @@ pub struct Sample {
     pub peak: f64,
     #[serde(flatten)]
     pub reading: Reading,
+    pub limits: Vec<Value>,
     pub solver_warnings: Vec<solver::Warning>,
     pub sampled_feedback: Option<Value>,
     #[serde(flatten)]
@@ -154,6 +171,9 @@ impl Sample {
             if matches!(reason, "periodic" | "limit") {
                 r.reason(reason)
             }
+        }
+        if self.hz > s.recommended_max_hz {
+            r.warnings.push("aboveRecommendedBand")
         }
         if self.reading.warnings.contains(&"conductionChanged") {
             r.reason("amplitude");

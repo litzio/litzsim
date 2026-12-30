@@ -33,6 +33,10 @@ fn loads(doc: &Document) -> Result<Vec<Load>, Error> {
     Ok(out)
 }
 
+pub fn load_candidates(doc: &Document) -> Result<Value, Error> {
+    Ok(json!(loads(AnalysisView::new(doc)?.numeric())?))
+}
+
 pub fn fix_load(doc: &Document, pin: &str, value: f64) -> Result<Document, Error> {
     let view = AnalysisView::new(doc)?;
     let candidates = loads(view.numeric())?;
@@ -78,6 +82,7 @@ pub(super) struct Start<'a> {
     pub reasons: Vec<&'static str>,
     pub peak: Option<f64>,
     pub mode: Option<Mode>,
+    pub limits: Vec<Value>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,7 +92,7 @@ pub(super) enum Mode {
     Mixed,
 }
 pub(super) struct Watch {
-    pub limits: Vec<(usize, f64, f64)>,
+    pub limits: Vec<(usize, String, f64, f64)>,
     pub coil: Option<(usize, f64)>,
 }
 
@@ -101,7 +106,7 @@ impl Watch {
         };
         let limits = limits
             .iter()
-            .map(|l| Ok((find(&l.channel)?, l.min, l.max)))
+            .map(|l| Ok((find(&l.channel)?, l.block_id.clone(), l.min, l.max)))
             .collect::<Result<_, Error>>()?;
         let parts = &doc.circuit().parts;
         let mut coils = parts.iter().filter(|(_, p)| p.kind() == PartKind::Inductor);
@@ -122,12 +127,17 @@ impl Watch {
         Ok(Self { limits, coil })
     }
 
-    pub fn inspect(&self, rows: &[&[f64]], dt: f64) -> (bool, Option<Mode>) {
-        let hit = rows.iter().any(|r| {
-            self.limits
-                .iter()
-                .any(|&(i, l, h)| r[i] <= l + 1e-10 || r[i] >= h - 1e-10)
-        });
+    pub fn inspect(&self, rows: &[&[f64]], dt: f64) -> (Vec<Value>, Option<Mode>) {
+        let hit = self
+            .limits
+            .iter()
+            .filter_map(|&(i, ref id, l, h)| {
+                let r = rows
+                    .iter()
+                    .find(|r| r[i] <= l + 1e-10 || r[i] >= h - 1e-10)?;
+                Some(json!({"blockId":id,"output":r[i],"min":l,"max":h}))
+            })
+            .collect();
         let mode = self.coil.and_then(|(col, hz)| {
             let mut on = false;
             let mut off = false;
@@ -221,7 +231,7 @@ fn aligned(width: f64, hz: f64, dt: f64) -> usize {
 
 pub(super) fn warm<'a>(
     doc: &'a Document,
-    plan: &Plan<'a>,
+    plan: &'a Plan<'a>,
     limits: &[Limit],
     stop: &Stop,
     notify: &mut impl FnMut(Event),
@@ -232,7 +242,12 @@ pub(super) fn warm<'a>(
         .signals
         .values()
         .find_map(|x| x.sample_at.as_deref())
-        .map(|p| (p, s.inner_pi.as_deref()));
+        .map(|p| (p, s.inner_pi.as_deref()))
+        .or_else(|| {
+            plan.feedback
+                .as_ref()
+                .map(|site| (site.sampler.as_str(), None))
+        });
     let mut stream = Stream::new(doc, &s.injection, plan.bands[0].hz[0], reader)?;
     let before = Channel::part_name(&s.injection, "in");
     let output = if s.selected.loop_gain {
@@ -278,7 +293,10 @@ pub(super) fn warm<'a>(
         let y = col(output).ok_or_else(unavailable)?;
         let vc = col("VC_V").unwrap_or(input);
         let unit = w.channels()[y].unit.clone();
-        let rows = right_rows(w);
+        let mut rows = right_rows(w);
+        if plan.edge_rows {
+            rows.retain(|r| crate::same_clock_time(r[0], (r[0] / dt).round() * dt))
+        }
         if rows.len() != next - count {
             return Err(unavailable());
         }
@@ -332,7 +350,7 @@ pub(super) fn warm<'a>(
         }
         let watch = Watch::new(w, limits, doc)?;
         let (hit, mode) = watch.inspect(tail, dt);
-        if hit {
+        if !hit.is_empty() {
             reasons.push("limit")
         }
         let peak = plan.peak.or_else(|| {
@@ -362,6 +380,7 @@ pub(super) fn warm<'a>(
                 reasons,
                 peak,
                 mode,
+                limits: hit,
             },
             watch,
         ));

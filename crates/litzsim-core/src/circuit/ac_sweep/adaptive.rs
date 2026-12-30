@@ -17,7 +17,9 @@ pub use point::{Reading, Sample};
 use serde::Serialize;
 use serde_json::{Value, json};
 pub use spectrum::Spectrum;
-pub use startup::{Operating, fix_load};
+pub use startup::{Operating, fix_load, load_candidates};
+mod saved;
+pub use saved::{metadata, select};
 use startup::{Start, Watch};
 
 type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
@@ -50,6 +52,7 @@ pub struct ResultSet {
     pub operating: Operating,
     pub base_peak: Option<f64>,
     pub reasons: Vec<&'static str>,
+    pub limits: Vec<Value>,
     pub rows: Vec<Sample>,
     pub extra: Vec<Sample>,
     pub crossings: Vec<Value>,
@@ -57,7 +60,10 @@ pub struct ResultSet {
     pub remaining: Option<usize>,
 }
 
+use super::tuning::feedback::Site;
 struct Plan<'a> {
+    feedback: Option<Site>,
+    edge_rows: bool,
     selection: &'a Selection,
     reference: f64,
     bands: Vec<Band>,
@@ -79,6 +85,23 @@ fn check(stop: &Stop) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+pub fn pending_summary(loop_gain: bool) -> Value {
+    crossings::summary(
+        &[],
+        if loop_gain {
+            "unchecked"
+        } else {
+            "notApplicable"
+        },
+    )
+}
+
+pub fn grid_for(p: &Prepared, s: &Settings) -> Result<Vec<Band>, Error> {
+    let step = p.sweep.numeric().circuit().simulation.time_step()?;
+    let dt = step * (1e-7 / step).round_ties_even().max(1.);
+    bands(s.from, s.to, s.points, p.reference_hz, dt)
 }
 
 pub fn measure(
@@ -112,13 +135,32 @@ pub fn measure(
     let longest = bands.iter().map(|b| b.window_s).fold(0.04, f64::max);
     let sim = &mut doc.0.simulation;
     sim.output_start_s = None;
-    sim.output_step_s = Some(Interval::Seconds(dt));
+    // A phase edge can move less than one observation tick. Keep both
+    // sides of these switching events instead of quantizing pulse width.
+    let edge_rows = s.signals.values().any(|x| {
+        x.sample_at
+            .as_deref()
+            .and_then(|pin| pin.rsplit_once('.'))
+            .is_some_and(|(_, input)| crate::circuit::phase_shift::PHASES.contains(&input))
+    });
+    sim.output_step_s = (!edge_rows).then_some(Interval::Seconds(dt));
     // Include the final complete pair even when its end exceeds the retry budget.
     sim.stop_time_s = cap + 0.25 + 6. * longest;
     doc.refresh_projection()?;
     let flat = doc.flatten()?;
     let doc = flat.numeric();
+    let feedback = if s.responses.iter().any(|p| p.loop_gain)
+        && !s.signals.values().any(|x| x.sample_at.is_some())
+    {
+        super::tuning::candidates(&prepared.sweep, &s.injection)
+            .ok()
+            .and_then(|v| v.feedback)
+    } else {
+        None
+    };
     let plan = Plan {
+        feedback,
+        edge_rows,
         selection: s,
         reference,
         bands,
@@ -137,12 +179,13 @@ pub fn measure(
         operating: std::mem::take(&mut start.operating),
         base_peak: start.peak,
         reasons: start.reasons.clone(),
+        limits: std::mem::take(&mut start.limits),
         rows: vec![],
         extra: vec![],
         crossings: vec![],
         summary: crossings::summary(
             &[],
-            if s.selected.loop_gain {
+            if s.responses.iter().any(|r| r.loop_gain) {
                 "unchecked"
             } else {
                 "notApplicable"
@@ -188,6 +231,9 @@ pub fn measure(
                 out.rows.push(row);
             }
             out.rows.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+            if out.rows.len() == settings.points && settings.points > 1 {
+                out.crossings = crossings::grid_estimates(&out, s);
+            }
             notify(if band.band == "high" && settings.points > 1 {
                 Event::High(&out)
             } else {
@@ -195,6 +241,7 @@ pub fn measure(
             });
         }
     }
+    out.crossings.clear();
     crossings::locate(&session, &mut out, &mut notify)?;
     Ok(out)
 }

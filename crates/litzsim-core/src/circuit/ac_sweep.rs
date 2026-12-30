@@ -10,6 +10,7 @@ use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Limit {
+    pub block_id: String,
     pub channel: String,
     pub min: f64,
     pub max: f64,
@@ -59,7 +60,12 @@ pub fn recording_for(
         if !parts[name].record.output {
             additional.insert(channel.clone());
         }
-        limits.push(Limit { channel, min, max });
+        limits.push(Limit {
+            block_id: name.into(),
+            channel,
+            min,
+            max,
+        });
     };
     for ((name, part), included) in parts.iter().zip(path) {
         if !included {
