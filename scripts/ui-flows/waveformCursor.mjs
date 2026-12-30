@@ -49,7 +49,7 @@ export async function run(page, work, log, expect, evidence) {
   log(`Cursor A ${beforeTime} s ${beforeValue} -> ${await time()} s ${await value.innerText()}`);
 
   const first = await runPicker(wave).getAttribute("data-run-id");
-  const status = JSON.parse(readFileSync(join(work, "runs", first, "status.json"), "utf8"));
+  const status = JSON.parse(readFileSync(join(work, "runs", "buck", first, "status.json"), "utf8"));
   expect(status.recording.keptChannels).toEqual([]);
   await expect(wave.getByRole("table", { name: "커서 값" }).getByRole("img")).toHaveCount(0);
   const history = await openRuns(wave);

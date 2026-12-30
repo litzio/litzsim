@@ -73,7 +73,7 @@ export async function run(page, work, log, expect, evidence) {
   await name.fill("Imax 10 기준");
   await shot("name-1920");
   await name.press("Enter");
-  const label = join(work, "runs", ids[3], "label.json");
+  const label = join(work, "runs", "buck-dual-loop", ids[3], "label.json");
   await expect.poll(() => existsSync(label) && JSON.parse(readFileSync(label, "utf8")).name, { message: "저장한 이름" }).toBe("Imax 10 기준");
   await name.fill("버릴 이름");
   await name.press("Escape");

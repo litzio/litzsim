@@ -74,19 +74,16 @@ fn ids(root: &Path, published_only: bool) -> io::Result<Vec<String>> {
 // A map sweep measures an injected copy. Never make that copy the
 // latest Bode sweep of the original circuit.
 fn journal_root(group: &RunGroup, header: &Value) -> PathBuf {
-    group
-        .root
-        .join(if header.get("mapRevision").is_some() {
-            "map-sweeps"
-        } else {
-            "sweeps"
-        })
-        .join(&group.circuit)
+    group.root.join(if header.get("mapRevision").is_some() {
+        "map-sweeps"
+    } else {
+        "sweeps"
+    })
 }
 
 pub(super) fn map_sweep(file: &Path, id: &str) -> Response {
-    let (dir, circuit) = circuit_file(file)?;
-    load(&dir.join("runs/map-sweeps").join(circuit), id)
+    let (root, _) = circuit_file(file)?;
+    load(&root.join("map-sweeps"), id)
 }
 
 impl Journal {
@@ -181,31 +178,31 @@ impl Journal {
 }
 
 pub fn query(file: &Path, id: Option<&str>) -> Response {
-    let (dir, circuit) = circuit_file(file)?;
-    let root = dir.join("runs/sweeps").join(circuit);
+    let (root, _) = circuit_file(file)?;
+    let sweeps = root.join("sweeps");
     let Some(id) = id else {
-        return Ok(json!({"ok":true,"sweeps":ids(&root, true).map_err(io_error)?}));
+        return Ok(json!({"ok":true,"sweeps":ids(&sweeps, true).map_err(io_error)?}));
     };
-    let mut table = load(&root, id)?;
+    let mut table = load(&sweeps, id)?;
     if let Some(fields) = table.as_object_mut() {
         fields.remove("measuredDocument");
     }
-    refresh_directories(&dir, &mut table);
+    refresh_directories(&root, &mut table);
     Ok(json!({"ok":true,"sweep":table}))
 }
 
 pub fn response(file: &Path, id: &str, pair: Pair) -> Response {
-    let (dir, circuit) = circuit_file(file)?;
-    let mut table = load(&dir.join("runs/sweeps").join(circuit), id)?;
+    let (root, _) = circuit_file(file)?;
+    let mut table = load(&root.join("sweeps"), id)?;
     measurement::select(&mut table, pair)?;
     table.as_object_mut().unwrap().remove("measuredDocument");
-    refresh_directories(&dir, &mut table);
+    refresh_directories(&root, &mut table);
     Ok(json!({"ok":true,"sweep":table}))
 }
 
 pub(crate) fn for_tuning(file: &Path, id: &str) -> Response {
-    let (dir, circuit) = circuit_file(file)?;
-    load(&dir.join("runs/sweeps").join(circuit), id)
+    let (root, _) = circuit_file(file)?;
+    load(&root.join("sweeps"), id)
 }
 
 fn load(root: &Path, id: &str) -> Response {
@@ -230,10 +227,10 @@ fn load(root: &Path, id: &str) -> Response {
     Ok(table)
 }
 
-pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {
+pub(super) fn refresh_directories(root: &Path, table: &mut Value) {
     let refresh = |row: &mut Value| {
         if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
-            let path = dir.join("runs").join(run);
+            let path = root.join(run);
             if !path.is_dir() {
                 row["runDirectory"] = Value::Null;
                 row["runDirectoryReason"] = json!("pruned");

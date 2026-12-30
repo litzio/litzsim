@@ -272,7 +272,7 @@ fn finish(mut table: Value, state: &str, group: &RunGroup) -> Response {
     table["ok"] = json!(state == "completed");
     table["state"] = json!(state);
     table["stage"] = json!("done");
-    sweeps::refresh_directories(group.root.parent().unwrap(), &mut table);
+    sweeps::refresh_directories(&group.root, &mut table);
     Ok(table)
 }
 

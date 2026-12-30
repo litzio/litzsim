@@ -309,8 +309,6 @@ pub(super) fn run(
     } = plan;
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     let build = build_info()?;
-    let dir = group.root.parent().unwrap();
-    let file = dir.join(&group.circuit);
     let key = json!({
         "simulationRevision":table["simulationRevision"],"snapshot":prepared.original.simulation_revision(),
         "build":build,"sum":table["sum"],"stimulus":table["stimulus"],"channel":prepared.channel,
@@ -324,7 +322,7 @@ pub(super) fn run(
             .0
             .lock()
             .unwrap()
-            .get(&file)
+            .get(&group.root)
             .filter(|saved| saved.key == key)
     {
         rows[0] = saved.row.clone();
@@ -384,7 +382,7 @@ pub(super) fn run(
                         && let Some(cache) = &cache
                     {
                         cache.0.lock().unwrap().insert(
-                            file.clone(),
+                            group.root.clone(),
                             Baseline {
                                 key: key.clone(),
                                 row: row.clone(),
@@ -423,7 +421,7 @@ pub(super) fn run(
         "failed"
     });
     table["rows"] = Value::Array(rows);
-    runs::sweeps::refresh_directories(dir, &mut table);
+    runs::sweeps::refresh_directories(&group.root, &mut table);
     Ok(table)
 }
 

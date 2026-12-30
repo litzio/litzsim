@@ -57,7 +57,7 @@ test("recent paths are published before one shared-folder scan and focus only po
   const folderScan = Promise.withResolvers();
   const entries = [entry("FIRST"), { ...entry("second"), directory: "c:\\workspace\\circuits" }];
   const active = run("2", "first.litzsim", "running");
-  const another = run("3", "SECOND.LITZSIM", "running");
+  const another = run("2", "SECOND.LITZSIM", "running");
   const previous = run("1", "first.litzsim");
   let scanCount = 0;
   let terminal = false;
@@ -80,14 +80,15 @@ test("recent paths are published before one shared-folder scan and focus only po
   assert.deepEqual(publications[0].map(row => row.runsLoading), [true, true]);
   await view.advance(0);
   assert.equal(scanCount, 1);
-  folderScan.resolve({ runs: [active, another, previous, run("9", null)] });
+  folderScan.resolve({ runs: [active, another, previous] });
   await settle();
-  assert.deepEqual(publications.at(-1).map(row => row.runs.map(run => run.runId)), [["2", "1"], ["3"]]);
+  assert.deepEqual(publications.at(-1).map(row => row.runs.map(run => run.runId)), [["2", "1"], ["2"]]);
   view.window.dispatchEvent(new Event("focus"));
   await settle();
   await view.advance(0);
   assert.equal(scanCount, 1);
-  assert.deepEqual(calls.filter(([op]) => op === "status").map(([, p]) => p.runId), ["2", "3"]);
+  assert.deepEqual(calls.filter(([op]) => op === "status").map(([, p]) => p),
+    entries.map(({ file }) => ({ file, runId: "2" })));
   terminal = true;
   await view.advance(1500);
   await view.advance(0);

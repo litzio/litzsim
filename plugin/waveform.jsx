@@ -1876,7 +1876,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state],
       size: Number.isFinite(size) ? formatValue(size, "B", 3) : undefined,
       marks: [resultIssue(item), matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
-        item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean),
+        item.pinned && "고정"].filter(Boolean),
     };
   }
   const editingIndex = graphs.findIndex(graph => graph.id === editing);

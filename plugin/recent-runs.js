@@ -20,7 +20,6 @@ async function readFolder(call, { directory, stamp }) {
   try {
     const { runs } = await call("runs", { directory });
     for (const run of runs) {
-      if (typeof run.circuit !== "string" || !run.circuit) continue;
       const key = fileKey(run.circuit);
       if (!byCircuit.has(key)) byCircuit.set(key, []);
       byCircuit.get(key).push(run);
@@ -35,13 +34,13 @@ async function refreshFolder(call, folder, cached, visible) {
   if (!cached || cached.unavailable || cached.stamp !== folder.stamp) return readFolder(call, folder);
   const active = folder.entries.map(entry => {
     const key = circuitKey(entry);
-    return [key, cached.byCircuit.get(key)];
+    return [key, cached.byCircuit.get(key), entry.file];
   }).filter(([, runs]) => activeRun(runs?.[0]));
   if (!active.length) return cached;
 
-  const updated = await Promise.all(active.map(async ([key, [run, ...older]]) => {
+  const updated = await Promise.all(active.map(async ([key, [run, ...older], file]) => {
     try {
-      const status = await call("status", { directory: folder.directory, runId: run.runId });
+      const status = await call("status", { file, runId: run.runId });
       // Once recording starts or the run ends, the core list supplies the new channel metadata.
       if (!activeRun(status) || (!run.channels?.length && status.writtenTime != null)) return null;
       return [key, [{ ...run, ...status }, ...older]];

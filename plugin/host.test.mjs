@@ -162,6 +162,18 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   const expected = paths.slice(2).reverse();
   assert.deepEqual(values.get("recentCircuitPaths").paths, expected);
 
+  // An external CLI changes the contents of an existing circuit folder only.
+  const root = path.join(folder, "runs", "21");
+  mkdirSync(root, { recursive: true });
+  const stamp = async () => (await list()).entries[0].runsStamp;
+  const empty = await stamp();
+  const run = path.join(root, "20261230-101500");
+  mkdirSync(run);
+  const admitted = await stamp();
+  assert.notEqual(admitted, empty);
+  rmSync(run, { recursive: true });
+  assert.notEqual(await stamp(), admitted);
+
   const [recent, reopened] = expected;
   rmSync(recent);
   const [result] = await Promise.all([list(), remember({ file: paths[0] }), remember({ file: reopened })]);
@@ -890,7 +902,7 @@ test("runs compare with the shared document of the asked revision or with the sa
   const opened = await call("inspect", { file });
   // A finished run as saved. A real one would still be writing here when the test compares or cleans up.
   const runId = "20261222-120000";
-  const runFolder = path.join(folder, "runs", runId);
+  const runFolder = path.join(folder, "runs", "rc", runId);
   mkdirSync(runFolder, { recursive: true });
   writeFileSync(path.join(runFolder, "circuit.litzsim"), JSON.stringify(opened.document));
   writeFileSync(path.join(runFolder, "status.lock"), "");

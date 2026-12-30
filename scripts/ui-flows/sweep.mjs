@@ -49,7 +49,7 @@ export async function run(page, work, log, expect) {
     log(`Case ${row} average ${average} A`);
   }
 
-  await checkRunRefresh(page, work, expect, button(cell(1, 4), "열기"), cell(1, 3).getByText("정리됨"));
+  await checkRunRefresh(page, work, "buck", expect, button(cell(1, 4), "열기"), cell(1, 3).getByText("정리됨"));
   await button(cell(1, 4), "열기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   log(await checkTrace(page, wave, log, "L1_A"));

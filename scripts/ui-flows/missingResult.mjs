@@ -12,7 +12,7 @@ export async function run(page, work, log, expect, evidence) {
   const wave = page.getByRole("tabpanel", { name: "파형 · buck.litzsim" });
   const picker = runPicker(wave);
   const id = () => picker.getAttribute("data-run-id");
-  const result = key => join(work, "runs", key, "result.litzwave");
+  const result = key => join(work, "runs", "buck", key, "result.litzwave");
   const shot = name => page.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
   await button(circuit, "부품").click();
   await button(circuit, "실행").click();
@@ -80,6 +80,6 @@ export async function run(page, work, log, expect, evidence) {
   await button(page, "실행 삭제").click();
   await button(page.getByRole("alertdialog").or(page.getByRole("dialog")), "삭제").click();
   await expect(picker).toHaveAttribute("data-run-id", healthy);
-  expect(existsSync(join(work, "runs", missing))).toBe(false);
+  expect(existsSync(join(work, "runs", "buck", missing))).toBe(false);
   await expect(button(wave, "그래프 1 그림 복사")).toBeEnabled();
 }

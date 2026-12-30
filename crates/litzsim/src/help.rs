@@ -253,7 +253,7 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "start",
         "FILE",
-        "Start a background simulation. Pass the returned runDirectory to status.",
+        "Start a background simulation in runs/<circuit stem>/<runId>/ beside FILE. Pass the returned runDirectory to status.",
     ),
     (
         "status",
@@ -303,7 +303,7 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "runs",
         "DIR|FILE [--current | --sweeps | --sweep ID]",
-        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows. Named runs include name.
+        "List background runs in a circuit folder or for a specific circuit file. Each circuit has its own runs/<circuit stem>/ folder and run IDs. AC sweep tables are in its sweeps/ subfolder. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows. Named runs include name.
 For FILE, previous has the changes since the run before it. relation is first, immediate, remaining (runs between them may have been removed) or unknown. unavailable replaces changes when a run or its circuit snapshot cannot be read. case has the values a sweep applied.
 For FILE, --current gives the changes from each run to the saved circuit, by run ID.
 For FILE, --sweeps lists saved AC sweep IDs newest first and --sweep ID reads a table.",

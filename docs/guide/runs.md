@@ -4,7 +4,11 @@ CLI에서 실행을 시작·조회·중지하고 완료된 실행을 보관하�
 
 [CLI 빌드와 빠른 시작](../../README.md#cli-빌드와-빠른-시작)을 참고합니다.
 
-`start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)입니다. 같은 초에 다시 접수하면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
+`start`는 저장한 회로 파일 옆 `runs/<회로 이름>/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)입니다. 같은 회로에서 같은 초에 다시 접수하면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
+
+회로 이름은 파일에서 확장자를 뺀 이름입니다. 예를 들어 `buck.litzsim`의 실행은 `runs/buck/20261230-101500/`에 저장됩니다. 확장자를 뺀 이름이 비어 있거나 점이나 공백으로 끝나면 파일 이름 전체를 `~`로 감쌉니다. 예를 들어 `buck..litzsim`은 `runs/~buck..litzsim~/`에 저장됩니다. 이름 자체가 `~`로 시작하고 끝나는 경우나 CLI에서 다른 확장자의 회로를 읽은 경우도 같은 방식으로 구분합니다.
+
+실행을 모두 마치고 `runs/buck/`을 지우면 고정하거나 이름을 붙인 결과, 스윕 기록과 실행 순번까지 사라집니다. 다음 실행에서 폴더를 다시 만듭니다. 이전 구조의 실행과 스윕은 목록에 나오지 않고 보관 한도에도 포함되지 않습니다. 프로그램은 이 기록을 옮기거나 지우지 않습니다.
 
 ## 여러 회로의 동시 계산
 
@@ -22,9 +26,9 @@ Windows에서는 계산 스레드의 CPU 우선순위를 낮추고 상태 조회
 
 화면에서 시작한 스윕을 포함해 측정 대상(`target`)이 있는 AC 스윕은 파일 형식 버전만 올라가면 보드선도에는 현재 결과로 표시되지만, 응답을 전환하거나 보상기를 조정하려면 다시 측정해야 합니다.
 
-`start`와 `batch`는 같은 폴더의 `runs/run-sequence.json`에 발급한 시각과 순번을 기록합니다. 실행 폴더가 정리되거나 삭제돼도 그 번호를 다시 쓰지 않습니다. 로컬 시계가 뒤로 돌아가면 지금까지 발급한 가장 큰 순번 다음부터 붙입니다. 회로 파일마다 마지막으로 접수한 실행 ID도 이 파일에 남겨, 새 실행의 `status.json`에 앞 실행 `previous`를 기록합니다.
+`start`와 `batch`는 회로별 `runs/<회로 이름>/run-sequence.json`에 발급한 시각과 순번을 기록합니다. 개별 실행 폴더가 정리되거나 삭제돼도 그 번호를 다시 쓰지 않습니다. 로컬 시계가 뒤로 돌아가면 지금까지 발급한 가장 큰 순번 다음부터 붙입니다. 회로 파일마다 마지막으로 접수한 실행 ID도 이 파일에 남겨, 새 실행의 `status.json`에 앞 실행 `previous`를 기록합니다.
 
-`runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
+회로별 폴더의 잠금 파일(예: `runs/buck/admission.lock`, `runs/buck/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
 
 Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교체가 일시적으로 거부될 수 있습니다. 이때 최대 4회 다시 시도하며, 그동안 해당 실행의 상태 조회나 중지 요청이 잠시 늦어질 수 있습니다.
@@ -50,7 +54,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 }
 ```
 
-`runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행과 회로를 알 수 없는 이전 형식 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`(이전 형식은 `null`), 고정 여부 `pinned`를 가집니다. 완료된 실행과 파형이 있는 진행 중 또는 중지된 실행에는 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다. 중지된 실행의 목록에도 `writtenTime`이 남고 `timeRange`의 끝은 그 시각입니다.
+`runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`, 고정 여부 `pinned`를 가집니다. 완료된 실행과 파형이 있는 진행 중 또는 중지된 실행에는 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다. 중지된 실행의 목록에도 `writtenTime`이 남고 `timeRange`의 끝은 그 시각입니다.
 
 실행 목록과 지금 회로와의 비교, 일괄 실행·스윕의 진행 표는 다른 프로세스가 `status.lock`을 쥐고 있어도 기다리지 않고 마지막으로 기록된 `status.json`을 읽습니다. 잠긴 실행의 비정상 종료 여부는 잠금을 얻은 다음 목록 조회에서 확인합니다.
 
@@ -167,7 +171,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 함께 보기 · [조건별 실행 폴더에서 해석 간격과 파형 비교하기](compare-runs.md)
 
-[batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
+[batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<회로 이름>/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
 
 `case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다.
 
@@ -210,11 +214,11 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 - 직전 20주기가 모두 허용대에 있어야 칸의 `comparisonReady`가 참입니다. 관찰 끝까지 연속 10주기 이상 허용대에 머문 마지막 구간의 시작이 `settled_s`입니다. 미정착이면 `null`입니다. 지령 상승 시 `overRatio`에 100을 곱하면 오버슈트 백분율입니다. 부하 변경은 `under`와 `over`를 출력 단위로 봅니다.
 - `preAverages`, `averages`와 마지막 원파형 범위 `rawRange`는 항상 실제 출력 기준입니다. 표본을 쓰면 `meanMetrics`에서 평균 기준 지표와 경고도 확인합니다. `meanOutsideBand`는 제어기 표본이 허용대에 들어와도 평균이 벗어날 수 있다는 안내입니다.
-- 지도용 주입 사본은 보드선도와 분리해 `runs/map-sweeps/<회로 파일 이름>/`에 최근 스윕 10개를 저장합니다. 같은 원본·PI의 완료된 측정을 다시 쓸 때 빌드와 계단 조건도 같으면 `before.reused`가 참입니다. 안쪽 PI는 동작점을 다시 확인합니다. 조정 전 응답과 각 칸의 `runId`와 `runDirectory`는 `null`입니다. 다시 그릴 때는 최종 응답의 지표와 주기 평균·표본 열을 사용하세요. 저장한 스윕은 확대에 쓰며 지도 전체를 저장하지는 않습니다.
+- 지도용 주입 사본은 보드선도와 분리해 `runs/<회로 이름>/map-sweeps/`에 최근 스윕 10개를 저장합니다. 같은 원본·PI의 완료된 측정을 다시 쓸 때 빌드와 계단 조건도 같으면 `before.reused`가 참입니다. 안쪽 PI는 동작점을 다시 확인합니다. 조정 전 응답과 각 칸의 `runId`와 `runDirectory`는 `null`입니다. 다시 그릴 때는 최종 응답의 지표와 주기 평균·표본 열을 사용하세요. 저장한 스윕은 확대에 쓰며 지도 전체를 저장하지는 않습니다.
 
 ## AC 스윕 요약
 
-[AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/sweeps/<회로 파일 이름>/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.
+[AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/<회로 이름>/sweeps/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.
 
 ```powershell
 $file = "examples/buck-ac-sweep.litzsim"
@@ -273,7 +277,7 @@ $saved.rows[0]
 
 미리보기에 `settings.blockId`를 지정하면 주입 직전·직후 채널, `reference_Hz`, `defaults`, 끝점을 포함한 `frequencies_Hz`와 `count`를 받습니다. `aboveRecommendedBand`는 기준의 1/10 초과, `frequencyOutOfRange`는 절반 이상인 주파수 목록(Hz)입니다. 후자는 실행하면 그 점만 실패합니다. 설정 오류는 미리보기 응답의 `error`에 있습니다. `defaults.validRange`가 거짓이면 기본 끝값이 100 Hz보다 작으므로 `from_Hz` 또는 `to_Hz`를 바꿉니다.
 
-진행 중인 스윕이 같은 폴더의 다른 작업 때문에 실행 기록을 만들거나 정리할 차례를 기다리는 동안에도 상태를 조회하고 중지를 요청할 수 있습니다. 이때 중지하면 접수를 기다리던 점은 실행 기록을 만들지 않고 `notRun`으로 남습니다. 이미 측정한 점의 기록 정리가 끝날 때까지 최종 응답은 늦어질 수 있습니다.
+진행 중인 스윕이 같은 회로의 다른 측정점 때문에 실행 기록을 만들거나 정리할 차례를 기다리는 동안에도 상태를 조회하고 중지를 요청할 수 있습니다. 이때 중지하면 접수를 기다리던 점은 실행 기록을 만들지 않고 `notRun`으로 남습니다. 이미 측정한 점의 기록 정리가 끝날 때까지 최종 응답은 늦어질 수 있습니다.
 
 상태 응답의 `stage`는 자동 피크 결정 중 `warmup`, 점 실행 중 `points`, 종료 후 `done`입니다. `peak`와 `peakSelection`은 결정 전까지 `null`입니다. `rows`는 주파수 순서이며 `counts`는 `completed`, `running`, `notRun`, `failed`, `canceled`별 점 수입니다. 실행 중인 행에는 `simulatedTime`과 `stopTime`(초), `pointStage`(`warmup`·`settling`·`measurement`), 재측정 횟수 `retryCount`가 있습니다. 완료된 행은 명령행 JSON과 같습니다.
 
@@ -297,7 +301,7 @@ $saved.rows[0]
 
 응답 지도의 조정 전 실행, 스윕의 각 측정점, 후보 계단 응답은 임시 폴더에서 계산합니다. 측정이 끝나면 원파형을 지우고, 중지·오류·상주 연결 종료 때도 부분 파형을 정리합니다. 이 실행들은 `runs` 목록이나 아래의 보관 개수·용량에 포함되지 않습니다. 직접 실행한 `ac-sweep`과 `step-response`는 기존 보관 규칙을 따릅니다.
 
-회로 파일마다 고정하지도 이름을 붙이지도 않은 실행을 최근 10개까지, 합계 2 GB(2,000,000,000바이트) 이하로 보관합니다. 크기에는 파형과 회로 스냅샷 등 실행 폴더 안의 파일이 모두 포함됩니다. 새 실행을 접수할 때와 종료되어 결과가 확정될 때 같은 회로 파일 이름(`circuit`)의 그런 실행을 `startedAt` 순으로 비교해, 두 상한을 만족할 때까지 오래된 실행부터 지웁니다. 새 실행과 진행 중(`running`, `stopping`)인 실행은 개수와 크기에 포함하며 삭제 대상에서 제외합니다. 새 실행 하나가 2 GB를 넘으면 그 실행을 남깁니다. 고정한 실행, 이름을 붙인 실행, 다른 회로 파일의 실행, `circuit`이 없는 이전 형식 실행(`나노초-pid-순번` 형식 폴더, 예: `1764300000000000000-12345-0`)은 상한 계산과 자동 정리에서 제외합니다. 보관 개수와 용량 상한은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.
+회로 파일마다 고정하지도 이름을 붙이지도 않은 실행을 최근 10개까지, 합계 2 GB(2,000,000,000바이트) 이하로 보관합니다. 크기에는 파형과 회로 스냅샷 등 실행 폴더 안의 파일이 모두 포함됩니다. 새 실행을 접수할 때와 종료되어 결과가 확정될 때 같은 회로 파일 이름(`circuit`)의 그런 실행을 `startedAt` 순으로 비교해, 두 상한을 만족할 때까지 오래된 실행부터 지웁니다. 새 실행과 진행 중(`running`, `stopping`)인 실행은 개수와 크기에 포함하며 삭제 대상에서 제외합니다. 새 실행 하나가 2 GB를 넘으면 그 실행을 남깁니다. 고정한 실행, 이름을 붙인 실행, 다른 회로 파일의 실행은 상한 계산과 자동 정리에서 제외합니다. 보관 개수와 용량 상한은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.
 
 실행을 지울 때는 `<runId>.deleting` 폴더를 새로 만들고 실행 ID와 파일 시스템의 폴더 식별값을 표식으로 남긴 뒤, 실행 폴더를 그 안의 `run`으로 옮겨 지웁니다. 같은 자리에 이미 파일이나 폴더가 있으면 원래 실행과 기존 항목을 모두 남깁니다.
 
@@ -323,24 +327,20 @@ Windows에서는 폴더 안 파일을 다른 프로그램이 열고 있으면 �
 
 | `op` | 필드 |
 | --- | --- |
-| `start` | 저장한 회로 파일 `file`, 작업본 `document`, `expectedRevision`. 실행은 `file` 옆 `runs/`에 만들고 `file`의 이름을 기록합니다. |
-| `status`, `stop` | `runId`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
-| `pin`, `unpin`, `delete` | `runId`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
-| `nameRun` | `runId`, `name`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
+| `start` | 저장한 회로 파일 `file`, 작업본 `document`, `expectedRevision`. 실행은 `file` 옆 `runs/<회로 이름>/`에 만들고 `file`의 이름을 기록합니다. |
+| `status`, `stop` | `runId`. 회로 파일 `file`을 함께 전달합니다. |
+| `pin`, `unpin`, `delete` | `runId`. 회로 파일 `file`을 함께 전달합니다. |
+| `nameRun` | `runId`, `name`. 회로 파일 `file`을 함께 전달합니다. |
 | `compareRuns` | 회로 파일 `file`, 비교할 작업본 `document`(생략하면 저장된 회로). 비교한 회로의 `revision`과 실행 ID별 `changes`를 반환합니다. |
-| `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행과 이전 형식 실행) |
-| `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |
-| `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). [주파수 성분과 두 신호의 비](#주파수-성분과-두-신호의-비)를 구할 때는 `fundamentalFrequency_Hz`도 지정합니다. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
-| `waveInfo` | 파형 파일 경로 `waveFile`. 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)를 반환합니다. |
+| `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행) |
+| `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 회로 파일 `file`을 함께 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |
+| `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). [주파수 성분과 두 신호의 비](#주파수-성분과-두-신호의-비)를 구할 때는 `fundamentalFrequency_Hz`도 지정합니다. 회로 파일 `file`을 함께 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
+| `waveInfo` | 파형 파일 경로 `waveFile`. 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)를 반환합니다. 실행 폴더의 결과에서 회로를 확인하면 `circuit`도 반환합니다. |
 
 `wave`와 `measure`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
 
-실행 ID는 회로 폴더별로 발급합니다. 한 상주 CLI 연결에서 단일 실행, 일괄 실행, AC 스윕, 계단 응답을 통틀어 서로 다른 폴더에 같은 `runId`가 발급된 적이 있으면 회로 폴더 `directory`를 함께 지정하세요. 폴더를 생략하면 `ambiguousRunId` 오류가 나며, `error.targetId`에 겹친 ID가 담깁니다.
+실행 ID는 회로 파일마다 따로 발급합니다. 같은 폴더의 두 회로를 같은 초에 시작하면 `runId`가 같을 수 있습니다. 플러그인은 실행 조회·중지·이름·고정·삭제·파형 요청에 회로 파일 `file`을 함께 보냅니다. 예를 들어 `{"op":"status","file":"buck.litzsim","runId":"20261230-101500"}`으로 조회합니다.
 
-한 폴더에서만 발급된 실행을 삭제하면 그 ID로 조회할 때 `unknownRun`이 반환됩니다. 이후 다른 폴더에 같은 ID가 발급되면 앞선 실행의 삭제 시점에 관계없이 폴더를 지정해야 합니다.
-
-플러그인에서 `runId`로 실행 상태나 파형을 조회할 때(`status`, `wave`, `measure`)는 같은 세션에서 시작한 실행도 회로 파일 `file` 또는 회로 폴더 `directory`를 함께 전달해야 합니다.
-
-플러그인 Host는 `status`, `stop`, `nameRun`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.
+상주 CLI에서는 해당 폴더에서 실행이 하나로 정해지면 `file` 대신 `directory`를 쓸 수 있습니다. 같은 연결에서 시작한 실행이 하나로 정해지면 `runId`만 줘도 됩니다. 여러 회로가 같은 ID를 받았다면 `ambiguousRunId` 오류와 함께 `error.targetId`에 겹친 ID가 담깁니다. 이 연결에서 발급한 ID는 실행을 삭제해도 구분에 사용합니다. 삭제한 실행을 `file`과 함께 조회하면 `unknownRun`을 반환합니다.
 
 플러그인 Host는 파형 조회(`wave`, `measure`)와 배경에서 폴더 전체를 읽는 실행 목록 조회(`runs`에 `directory` 지정)에 코어 응답을 최대 60초 기다립니다. 실행의 시작과 스윕·계단 응답·AC 스윕·응답 지도의 시작, 상태 조회, 중지는 작업을 실행하는 전용 코어로 보내며 역시 60초를 기다립니다. 이 코어를 끝내면 진행 중인 작업도 끝나기 때문입니다. 실행의 `status`와 `stop`은 기록 파일만 쓰므로 편집을 맡는 코어로 보냅니다. 편집·저장과 회로 파일별 `runs`를 포함한 다른 요청의 응답 제한은 3초입니다.

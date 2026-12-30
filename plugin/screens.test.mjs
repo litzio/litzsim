@@ -928,12 +928,10 @@ test("file association routes circuit and waveform files to their own screens", 
   assert.equal(sameFile("C:\\work\\buck.litzsim", "C:\\work\\buck2.litzsim"), false);
   assert.equal(sameFile(null, "C:\\work\\buck.litzsim"), false);
   // The run list keeps the runs of a circuit's file name: one notice counts those of the old name.
-  // Runs of unknown circuit stay listed under any name and are not counted.
   const oldRuns = [
     { runId: "a", circuit: "buck.litzsim", pinned: true },
     { runId: "b", circuit: "Buck.litzsim", pinned: false, name: "기준" },
     { runId: "c", circuit: "pfc.litzsim", pinned: false },
-    { runId: "d", circuit: null, pinned: false },
   ];
   const moved = movedRunsNotice(circuit.path, renamed.path, oldRuns);
   assert.equal(moved.severity, "warning");
@@ -957,7 +955,9 @@ test("a waveform file is read by the same core view and measurement as the run i
     assert.equal((await finished(file, started.runId)).state, "completed");
     const [run] = (await call("runs", { file })).runs;
     const waveFile = path.join(folder, "copy of result.litzwave");
-    copyFileSync(path.join(folder, "runs", run.runId, "result.litzwave"), waveFile);
+    const managed = path.join(folder, "runs", "rc", run.runId, "result.litzwave");
+    assert.equal(await recordedCircuit(call, managed), file);
+    copyFileSync(managed, waveFile);
 
     const info = await call("waveInfo", { waveFile });
     assert.deepEqual([info.rows, info.timeRange, info.channels],
@@ -1640,15 +1640,15 @@ test("dragging defers visible traces and extrema through partial, completed and 
 test("a managed waveform locates its recorded circuit without changing the Host's path spelling", async () => {
   const runId = "20261211-101500-12";
   for (const directory of ["C:/Project/Root/", "D:\\", "\\\\Share\\Project\\Mixed/"]) {
+    const waveFile = directory + "Runs\\Pfc.Circuit/" + runId + "/Result.LitzWave";
     const load = async (operation, args) => {
-      assert.equal(operation, "status");
-      assert.deepEqual(args, { directory, runId });
+      assert.equal(operation, "waveInfo");
+      assert.deepEqual(args, { waveFile });
       return { circuit: "Pfc.Circuit.litzsim" };
     };
-    assert.equal(await recordedCircuit(load, directory + "Runs\\" + runId + "/Result.LitzWave"),
-      directory + "Pfc.Circuit.litzsim");
+    assert.equal(await recordedCircuit(load, waveFile), directory + "Pfc.Circuit.litzsim");
   }
-  const waveform = "D:/runs/" + runId + "/result.litzwave";
+  const waveform = "D:/runs/Pfc.Circuit/" + runId + "/result.litzwave";
   for (const circuit of [undefined, "", "../other.litzsim", "other\\Pfc.litzsim", "C:other.litzsim"]) {
     assert.equal(await recordedCircuit(async () => ({ circuit }), waveform), null);
   }

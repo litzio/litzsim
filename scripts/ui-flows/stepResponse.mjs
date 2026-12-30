@@ -18,7 +18,7 @@ export async function run(page, work, log, expect, evidence) {
   await checkCurves(step.getByRole("img", { name: "출력의 주기 평균과 목표 대비 편차" }), expect, "계단 응답과 편차 곡선");
 
   const open = button(step, "현재 회로 파형");
-  await checkRunRefresh(page, work, expect, open, button(step, "현재 회로 원본 없음"));
+  await checkRunRefresh(page, work, "buck-ac-sweep", expect, open, button(step, "현재 회로 원본 없음"));
   await open.click();
   const wave = page.getByRole("tabpanel", { name: /^파형 · buck-ac-sweep/ });
   await expect(wave.getByText(/개 신호 · 원본 .*행/), "계단 응답 원본 파형 열기").toBeVisible();

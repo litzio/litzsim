@@ -1534,7 +1534,11 @@ fn batch_branches_keep_the_chatter_warning_of_their_common_interval() {
                 chatter(run);
             }
             for run in runs.as_array().unwrap() {
-                let path = folder.0.join("runs").join(run["runId"].as_str().unwrap());
+                let path = folder
+                    .0
+                    .join("runs")
+                    .join(name)
+                    .join(run["runId"].as_str().unwrap());
                 folder.run(&["stop", path.to_str().unwrap()], true);
             }
         }
@@ -4322,7 +4326,7 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
     }
 
     // Admitting a third circuit prunes only its own runs while both keep running.
-    let root = folder.0.join("runs");
+    let root = folder.0.join("runs/rc");
     for second in 0..10 {
         let id = format!("20000101-0000{second:02}");
         fs::create_dir_all(root.join(&id)).unwrap();
@@ -4341,8 +4345,15 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
     terminal(&folder, rc["runDirectory"].as_str().unwrap(), "completed");
     let running: Vec<_> = admitted
         .iter()
-        .map(|(_, response)| {
+        .map(|(file, response)| {
             let path = response["runDirectory"].as_str().unwrap();
+            let stem = Path::new(file).file_stem().unwrap();
+            assert!(
+                Path::new(path)
+                    .parent()
+                    .unwrap()
+                    .ends_with(Path::new("runs").join(stem))
+            );
             let deadline = std::time::Instant::now() + SOLVER_WAIT_TIMEOUT;
             let status = loop {
                 let st = folder.run(&["status", path], true);
@@ -4400,7 +4411,7 @@ fn reserved_supervisor(
 ) -> (PathBuf, std::fs::File, std::process::Child) {
     use std::fs::{self, File, OpenOptions};
 
-    let root = folder.0.join("runs");
+    let root = folder.0.join("runs/rc");
     let run = root.join("1-2-0");
     fs::create_dir_all(&run).unwrap();
     fs::write(
@@ -4412,7 +4423,7 @@ fn reserved_supervisor(
     fs::write(
         run.join("status.json"),
         json!({
-            "runId": "1-2-0", "circuit": "rc.litzsim", "revision": "fixture",
+            "runId": "1-2-0", "circuit": "rc.litzsim", "startedAt": 0, "revision": "fixture",
             "state": "running", "simulatedTime": 0, "stopTime": 0.01, "solverPid": null,
         })
         .to_string(),
@@ -4486,7 +4497,7 @@ fn queued_single_prunes_on_stop_and_owner_eof_without_solver_permission() {
     use std::fs;
     for stop in [true, false] {
         let folder = TestDirectory::new("queued-stop");
-        let root = folder.0.join("runs");
+        let root = folder.0.join("runs/rc");
         for second in 0..=10 {
             let id = format!("20000101-0000{second:02}");
             let dir = root.join(&id);
@@ -5238,14 +5249,19 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     assert!(flushed_time < edge_time);
 
     let run_id = "20000101-000000";
-    let partial_run = folder.0.join("runs").join(run_id);
+    let partial_run = folder.0.join("runs/partial").join(run_id);
     std::fs::create_dir_all(&partial_run).unwrap();
     let active_lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(folder.0.join("runs").join("partial.litzsim.active.lock"))
+        .open(
+            folder
+                .0
+                .join("runs/partial")
+                .join("partial.litzsim.active.lock"),
+        )
         .unwrap();
     active_lock.lock().unwrap();
     std::fs::File::create_new(partial_run.join("status.lock")).unwrap();
@@ -5254,7 +5270,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             partial_run.join("status.json"),
             json!({
                 "runId": run_id,
-                "circuit": "partial.litzsim",
+                "circuit": "partial.litzsim", "startedAt": 0,
                 "revision": "fixture",
                 "state": state,
                 "simulatedTime": written,
@@ -5593,7 +5609,7 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let gate = std::fs::File::options()
         .read(true)
         .write(true)
-        .open(folder.0.join("runs/admission.lock"))
+        .open(folder.0.join("runs/rc/admission.lock"))
         .unwrap();
     gate.lock().unwrap();
     let other = folder.0.join("other");
@@ -5617,9 +5633,7 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
         assert!(std::time::Instant::now() < deadline);
     }
     drop(input);
-    let summary = other
-        .join("runs/sweeps/buck.litzsim")
-        .join(format!("{id}.json"));
+    let summary = other.join("runs/buck/sweeps").join(format!("{id}.json"));
     while !summary.is_file() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
@@ -5679,13 +5693,13 @@ fn deleting_recovery_keeps_a_different_pinned_run_and_warns() {
     )
     .unwrap();
     let id = "20261211-100001";
-    let trash = folder.0.join("runs").join(format!("{id}.deleting"));
+    let trash = folder.0.join("runs/rc").join(format!("{id}.deleting"));
     let copy = trash.join("run");
     fs::create_dir_all(&copy).unwrap();
     mark_interrupted_deletion(&trash, id);
     fs::rename(&copy, folder.0.join("interrupted")).unwrap();
     fs::create_dir(&copy).unwrap();
-    let status = json!({ "runId": "20261211-100002", "revision": "r", "state": "completed",
+    let status = json!({ "runId": "20261211-100002", "circuit":"rc.litzsim", "startedAt":0, "revision": "r", "state": "completed",
         "simulatedTime": 1, "stopTime": 1, "solverPid": null })
     .to_string();
     fs::write(copy.join("status.json"), &status).unwrap();
@@ -5721,7 +5735,7 @@ fn deleting_recovery_keeps_a_different_pinned_run_and_warns() {
 fn deleting_recovery_only_removes_the_marked_run_even_after_status_is_gone() {
     use std::fs;
     let folder = TestDirectory::new("deleting-recovery");
-    let root = folder.0.join("runs");
+    let root = folder.0.join("runs/rc");
     fs::write(
         folder.0.join("rc.litzsim"),
         include_bytes!("../../../examples/rc.litzsim"),
@@ -5781,10 +5795,10 @@ fn deleting_a_run_refuses_an_existing_destination_and_allows_a_clean_retry() {
     use std::fs;
     let folder = TestDirectory::new("deleting-collision");
     let id = "20261211-100001";
-    let run = folder.0.join("runs").join(id);
+    let run = folder.0.join("runs/rc").join(id);
     let trash = run.with_extension("deleting");
     fs::create_dir_all(&run).unwrap();
-    let status = json!({ "runId": id, "revision": "r", "state": "completed",
+    let status = json!({ "runId": id, "circuit":"rc.litzsim", "startedAt":0, "revision": "r", "state": "completed",
         "simulatedTime": 1, "stopTime": 1, "solverPid": null })
     .to_string();
     fs::write(run.join("status.json"), &status).unwrap();
@@ -5809,26 +5823,14 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
     let rc = include_bytes!("../../../examples/rc.litzsim");
     fs::write(folder.0.join("a.litzsim"), rc).unwrap();
     fs::write(folder.0.join("b.litzsim"), rc).unwrap();
-    let root = folder.0.join("runs");
-    // A run from before circuits were recorded, and an old run of `a` left
-    // marked running. Neither may be removed by admission.
-    let (legacy, stale) = ("1-2-0", "20000101-000000");
-    for (id, status) in [
-        (
-            legacy,
-            json!({ "runId": legacy, "revision": "old", "state": "canceled",
-                    "simulatedTime": 0, "stopTime": 1, "solverPid": null }),
-        ),
-        (
-            stale,
-            json!({ "runId": stale, "circuit": "a.litzsim", "startedAt": 0, "revision": "old",
-                    "state": "running", "simulatedTime": 0, "stopTime": 1, "solverPid": null }),
-        ),
-    ] {
-        fs::create_dir_all(root.join(id)).unwrap();
-        fs::write(root.join(id).join("status.json"), status.to_string()).unwrap();
-        fs::File::create_new(root.join(id).join("status.lock")).unwrap();
-    }
+    let root = folder.0.join("runs/a");
+    // An old run left marked running must not be removed by admission.
+    let stale = "20000101-000000";
+    let status = json!({ "runId": stale, "circuit": "a.litzsim", "startedAt": 0, "revision": "old",
+        "state": "running", "simulatedTime": 0, "stopTime": 1, "solverPid": null });
+    fs::create_dir_all(root.join(stale)).unwrap();
+    fs::write(root.join(stale).join("status.json"), status.to_string()).unwrap();
+    fs::File::create_new(root.join(stale).join("status.lock")).unwrap();
     let start = |file: &str| {
         let started = folder.run(&["start", file], true);
         let id = started["runId"].as_str().unwrap();
@@ -5865,12 +5867,12 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
         assert_eq!(started["pruned"], json!(expected), "run {count}");
         unpinned.push(started);
     }
-    assert!(root.join(stale).is_dir() && root.join(legacy).is_dir());
+    assert!(root.join(stale).is_dir());
     for gone in &unpinned[..2] {
         assert!(!PathBuf::from(gone["runDirectory"].as_str().unwrap()).exists());
     }
 
-    // The circuit's runs, newest first, and runs of unknown circuit; not those of `b`.
+    // The circuit's runs, newest first, not those of `b`.
     let listed = folder.run(&["runs", "a.litzsim"], true);
     let listed = listed["runs"].as_array().unwrap();
     let mut expected = ids(&unpinned[2..]);
@@ -5879,7 +5881,6 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
         named["runId"].clone(),
         pinned["runId"].clone(),
         json!(stale),
-        json!(legacy),
     ]);
     assert_eq!(ids(listed), expected);
     let latest_dir = unpinned.last().unwrap()["runDirectory"].as_str().unwrap();
@@ -5892,17 +5893,17 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
     assert_eq!(listed[10]["pinned"], false);
     assert_eq!(listed[11]["pinned"], true);
     assert_eq!(listed[12]["circuit"], "a.litzsim");
-    assert_eq!(listed[13]["circuit"], Value::Null);
-    assert_eq!(listed[13]["startedAt"], 0.0);
-    assert!(listed[13].get("build").is_none());
-    let old = folder.run(&["status", root.join(legacy).to_str().unwrap()], true);
-    assert_eq!(old["state"], "canceled");
-    assert!(old.get("build").is_none());
     // Listing settled the stale run as failed; it is now an old, finished run.
     assert_eq!(listed[12]["state"], "failed");
     let all = folder.run(&["runs", "."], true);
-    assert_eq!(all["runs"].as_array().unwrap().len(), 15);
-    assert!(ids(all["runs"].as_array().unwrap()).contains(&other["runId"]));
+    assert_eq!(all["runs"].as_array().unwrap().len(), 14);
+    assert!(
+        all["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["circuit"] == "b.litzsim" && r["runId"] == other["runId"])
+    );
 
     // A run whose files another program holds open stays; admission goes on.
     let oldest = unpinned[2]["runDirectory"].as_str().unwrap().to_owned();
@@ -5958,9 +5959,6 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
     // Unpinning and deleting by hand; deleted runs leave no folder behind.
     assert_eq!(folder.run(&["unpin", pinned_dir], true)["pinned"], false);
     assert_eq!(folder.run(&["unpin", pinned_dir], true)["pinned"], false);
-    let legacy_dir = root.join(legacy);
-    let deleted = folder.run(&["delete", legacy_dir.to_str().unwrap()], true);
-    assert_eq!(deleted["runId"], legacy);
     folder.run(&["pin", pinned_dir], true);
     folder.run(&["delete", pinned_dir], true);
     let missing = folder.run(&["delete", pinned_dir], false);
@@ -5971,7 +5969,8 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| !name.ends_with(".lock") && name != "run-sequence.json")
         .collect();
-    assert_eq!(left.len(), 11, "{left:?}");
+    assert_eq!(left.len(), 10, "{left:?}");
+    assert!(Path::new(other["runDirectory"].as_str().unwrap()).is_dir());
     assert!(left.iter().all(|name| is_run_name(name)), "{left:?}");
 }
 
@@ -6089,14 +6088,14 @@ fn check_shared_run_id(delete_first: bool) {
         drop(input);
         assert!(serve.wait().unwrap().success());
         assert_eq!(
-            red_dir.join("runs").join(id).is_dir(),
+            red_dir.join("runs/Red").join(id).is_dir(),
             !delete_first,
             "status: {}, delete: {}",
             replies[0],
             replies[7]
         );
         assert!(
-            blue_dir.join("runs").join(id).is_dir(),
+            blue_dir.join("runs/Blue").join(id).is_dir(),
             "status: {}, delete: {}",
             replies[0],
             replies[7]
@@ -6447,7 +6446,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
             // Remove a waveform after publication but before the final poll.
             let summary = folder
                 .0
-                .join("runs/sweeps/buck.litzsim")
+                .join("runs/buck/sweeps")
                 .join(format!("{}.json", id.as_str().unwrap()));
             while !summary.is_file() {
                 assert!(std::time::Instant::now() < deadline);
@@ -6828,8 +6827,7 @@ fn ac_sweep_target_retries_the_plant_and_marks_only_the_affected_pairs() {
     // Older spectra carried sampleAt and the warning together.
     let saved = folder
         .0
-        .join("runs/sweeps")
-        .join(file)
+        .join("runs/direct/sweeps")
         .join(format!("{}.json", direct["sweepId"].as_str().unwrap()));
     let mut legacy: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
     legacy["rows"][0]["warnings"] = json!(["continuousCommand"]);
@@ -7249,7 +7247,7 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
         include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
     )
     .unwrap();
-    let root = folder.0.join("runs/sweeps").join(file);
+    let root = folder.0.join("runs/buck/sweeps");
     std::fs::create_dir_all(&root).unwrap();
     let rows: Vec<_> = (1..=5)
         .map(|f| json!({"frequency_Hz":f,"status":"notRun"}))
@@ -7533,7 +7531,7 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     let second = run(25..=25);
     let new = &second["rows"][0];
     assert!(rows.iter().all(|r| r["runId"] != new["runId"]));
-    let root = folder.0.join("runs");
+    let root = folder.0.join("runs/rc");
     assert!(!root.join(old["runId"].as_str().unwrap()).exists());
     assert!(!Path::new(rows[2]["runDirectory"].as_str().unwrap()).exists());
     assert!(old["runDirectory"].is_null());
@@ -9050,10 +9048,7 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
         true,
     );
     assert_eq!(goal["predictionMethod"], "responseRatio");
-    let path = folder
-        .0
-        .join("runs/sweeps/base.litzsim")
-        .join(format!("{id}.json"));
+    let path = folder.0.join("runs/base/sweeps").join(format!("{id}.json"));
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let check = |copy: &Value| {
         std::fs::write(&path, copy.to_string()).unwrap();
@@ -9165,10 +9160,7 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     assert!(table.get("measuredDocument").is_none());
     let saved = folder.run(&["runs", "buck.litzsim", "--sweep", id], true);
     assert_eq!(saved["sweep"], table);
-    let path = folder
-        .0
-        .join("runs/sweeps/buck.litzsim")
-        .join(format!("{id}.json"));
+    let path = folder.0.join("runs/buck/sweeps").join(format!("{id}.json"));
     let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let original = &stored["measuredDocument"];
     assert!(original.is_object());
@@ -9306,10 +9298,7 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     assert_eq!(plant["settings"]["mode"], "transfer");
     let id = plant["sweepId"].as_str().unwrap();
     let rev = plant["baseRevision"].as_str().unwrap();
-    let saved = folder
-        .0
-        .join("runs/sweeps/buck.litzsim")
-        .join(format!("{id}.json"));
+    let saved = folder.0.join("runs/buck/sweeps").join(format!("{id}.json"));
     let bytes = std::fs::read(&saved).unwrap();
     let candidates = folder.run(
         &[
@@ -9567,7 +9556,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
     let file = dir.0.join("buck.litzsim");
     let bytes = include_bytes!("../../../examples/buck-voltage-loop.litzsim");
     fs::write(&file, bytes).unwrap();
-    let root = dir.0.join("runs");
+    let root = dir.0.join("runs/buck");
     for _ in 0..10 {
         dir.run(&["step-response", "buck.litzsim"], true);
     }
@@ -9744,7 +9733,7 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
 fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     use std::fs;
     let folder = TestDirectory::new("history");
-    let root = folder.0.join("runs");
+    let root = folder.0.join("runs/rc");
     let source: Value =
         serde_json::from_slice(include_bytes!("../../../tests/fixtures/v24/rc.litzsim")).unwrap();
     let write = |version: i32, resistance: f64| {

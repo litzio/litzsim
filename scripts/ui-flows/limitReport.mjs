@@ -187,7 +187,7 @@ export async function run(page, work, log, expect, evidence) {
   const wave = waveOf("held");
   const newest = () => runPicker(wave).getAttribute("data-run-id");
   const editStatus = (runId, change) => {
-    const path = join(work, "runs", runId, "status.json");
+    const path = join(work, "runs", "held", runId, "status.json");
     const status = JSON.parse(readFileSync(path, "utf8"));
     change(status);
     writeFileSync(path, JSON.stringify(status));
