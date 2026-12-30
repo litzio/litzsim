@@ -143,6 +143,7 @@ impl Spectrum {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Default))]
 pub struct Sample {
     pub id: String,
     pub source: &'static str,
@@ -164,9 +165,9 @@ pub struct Sample {
 impl Sample {
     pub fn project(&self, s: &Selection, p: &Response) -> Reading {
         let periodic = self.reading.reasons.contains(&"periodic");
-        let mut r = self
-            .components
-            .read(s, p, self.peak, periodic && self.band.is_none());
+        let cycles = self.hz * self.width;
+        let tapered = periodic && (self.band.is_none() || (cycles - cycles.round()).abs() > 1e-8);
+        let mut r = self.components.read(s, p, self.peak, tapered);
         for &reason in &self.reading.reasons {
             if matches!(reason, "periodic" | "limit") {
                 r.reason(reason)

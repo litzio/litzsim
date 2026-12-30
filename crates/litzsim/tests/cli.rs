@@ -8043,8 +8043,241 @@ fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
     }
 }
 
+fn boost_sweep_case(folder: &TestDirectory, mut doc: Value, args: &[&str]) -> Value {
+    let mut layout = json!({});
+    for (i, id) in doc["parts"].as_object().unwrap().keys().enumerate() {
+        layout[id] = json!({"x":8*(i%8),"y":8*(i/8)});
+    }
+    doc["layout"] = layout;
+    std::fs::write(folder.0.join("boost.litzsim"), doc.to_string()).unwrap();
+    folder.run(
+        &[&["ac-sweep", "boost.litzsim", "--jobs", "3"][..], args].concat(),
+        true,
+    )
+}
+
+fn ac_boost() -> Value {
+    json!({"version":36,"simulation":{"timeStep_s":1e-7,"stopTime_s":0.03},
+    "parts":{
+      "V":{"type":"dc","parameters":{"voltage_V":24}},
+      "L":{"type":"inductor","parameters":{"inductance_H":0.0001,"initialCurrent_A":9.716}},
+      "Q":{"type":"nmos","parameters":{}},
+      "D":{"type":"diode","parameters":{},"record":{"current":true}},
+      "C":{"type":"capacitor","parameters":{"capacitance_F":0.0001,"initialVoltage_V":48}},
+      "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+      "G":{"type":"ground","parameters":{}},
+      "VC":{"type":"voltmeter","parameters":{}},
+      "PWM":{"type":"dutyPwm","parameters":{"frequency_Hz":100000}},
+      "CMD":{"type":"constant","parameters":{"value":0.503}}
+    },"nets":{"in":["V.p","L.p"],"sw":["L.n","Q.d","D.a"],
+      "out":["D.k","C.p","R.p","VC.p"],"g":["V.n","Q.s","C.n","R.n","VC.n","G.ref"],
+      "duty":["CMD.out","PWM.duty"],"gate":["PWM.out","Q.g"]}})
+}
+
 #[test]
-fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
+fn ac_sweep_switching_voltage_keeps_the_esr_jump() {
+    let mut d = ac_boost();
+    d["parts"]["C"]["parameters"]["esr_ohm"] = json!(0.05);
+    let folder = TestDirectory::new("esr");
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--net",
+            "duty",
+            "--output",
+            "VC_V",
+            "--from-hz",
+            "10000",
+            "--to-hz",
+            "10000",
+        ],
+    );
+    let r = &v["rows"][0];
+    // Independent time-domain run with a held duty perturbation.
+    assert!((r["gain_dB"].as_f64().unwrap() - 4.92).abs() < 0.2);
+    assert!((r["phase_deg"].as_f64().unwrap() - 129.9).abs() < 2.);
+}
+
+fn boost_current_loop() -> Value {
+    let mut d = ac_boost();
+    d["parts"].as_object_mut().unwrap().remove("CMD");
+    d["parts"]["CS"] = json!({"type":"currentSensor","parameters":{"gain":1}});
+    d["parts"]["REF"] = json!({"type":"constant","parameters":{"value":24./4.97}});
+    d["parts"]["ERR"] = json!({"type":"sum","parameters":{"inputs":"|+-","iconShape":"round"}});
+    d["parts"]["PI"] = json!({"type":"pi","parameters":{"kp":0.02,"ki":20,"initialIntegral":0.503,"min":0,"max":0.9}});
+    d["nets"]["duty"] = json!(["PI.out", "PWM.duty"]);
+    d["nets"]["e"] = json!(["ERR.out", "PI.in"]);
+    d["nets"]["ref"] = json!(["REF.out", "ERR.in1"]);
+    d["nets"]["cs"] = json!(["CS.out", "FILTER.in"]);
+    d["nets"]["fb"] = json!(["FILTER.out", "ERR.in2"]);
+    d
+}
+
+#[test]
+fn ac_sweep_switching_current_preserves_both_margins() {
+    let mut d = boost_current_loop();
+    d["parts"]["FILTER"] =
+        json!({"type":"transferFunction","parameters":{"numerator":[1],"denominator":[3e-5,1]}});
+    d["nets"]["sw"] = json!(["L.n", "Q.d", "CS.p"]);
+    d["nets"]["dd"] = json!(["CS.n", "D.a"]);
+    let folder = TestDirectory::new("diode-loop");
+    let v = boost_sweep_case(&folder, d, &["--block", "PI", "--points", "11"]);
+    let s = &v["summary"];
+    assert_eq!(s["phaseMarginStatus"], "confirmed");
+    // Independent 40/20 mA runs at 100/50 ns. The ascending crossing
+    // has +25.67 degrees of phase, hence a signed margin of -154.33.
+    for (hz, margin) in [(494., -154.33), (1271., 58.33)] {
+        assert!(v["crossings"].as_array().unwrap().iter().any(|c| {
+            c["status"] == "confirmed"
+                && c["frequency_Hz"]
+                    .as_f64()
+                    .is_some_and(|f| (f / hz - 1.).abs() < 0.005)
+                && c["phaseMargin_deg"]
+                    .as_f64()
+                    .is_some_and(|m| (m - margin).abs() < 0.5)
+        }));
+    }
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() + 154.33).abs() < 0.5);
+    assert!((s["phaseCrossover_Hz"].as_f64().unwrap() / 3935. - 1.).abs() < 0.005);
+    assert!((s["gainMargin_dB"].as_f64().unwrap() - 12.76).abs() < 0.2);
+}
+
+#[test]
+fn ac_sweep_slow_bus_does_not_depend_on_the_meter_name() {
+    let mut d = boost_current_loop();
+    d["simulation"]["stopTime_s"] = json!(0.02);
+    d["parts"]["V"]["parameters"]["voltage_V"] = json!(200);
+    d["parts"]["L"]["parameters"] = json!({"inductance_H":0.0005,"initialCurrent_A":5});
+    d["parts"]["C"]["parameters"] = json!({"capacitance_F":0.001,"initialVoltage_V":380});
+    d["parts"]["R"]["parameters"]["resistance_ohm"] = json!(160);
+    d["parts"]["REF"]["parameters"]["value"] = json!(5);
+    d["parts"]["PI"]["parameters"] =
+        json!({"kp":0.01,"ki":30,"initialIntegral":1.-200./380.,"min":0,"max":0.95});
+    d["parts"]["FILTER"] =
+        json!({"type":"sampler","parameters":{"soc":{"mode":"pwm","pwm":"PWM","position":0}}});
+    d["nets"]["in"] = json!(["V.p", "CS.p"]);
+    d["nets"]["li"] = json!(["CS.n", "L.p"]);
+    let folder = TestDirectory::new("slow-bus");
+    for name in ["VC", "VBUS"] {
+        let case = serde_json::from_str(&d.to_string().replace("VC", name)).unwrap();
+        let v = boost_sweep_case(
+            &folder,
+            case,
+            &["--block", "PI", "--from-hz", "10000", "--to-hz", "10000"],
+        );
+        assert_eq!(v["reasons"], json!(["unsettled"]), "{name}");
+        assert_eq!(v["rows"], json!([]));
+    }
+}
+
+#[test]
+fn ac_sweep_load_change_cannot_split_the_curve() {
+    let folder = TestDirectory::new("late-load");
+    let mut d: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    d["simulation"]["stopTime_s"] = json!(0.04);
+    for at in [0.03, 0.05] {
+        d["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(at);
+        std::fs::write(folder.0.join("buck.litzsim"), d.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "buck.litzsim",
+                "--block",
+                "PI_V",
+                "--from-hz",
+                "100",
+                "--to-hz",
+                "1000",
+                "--points",
+                "2",
+            ],
+            true,
+        );
+        if at < 0.04 {
+            assert!(v["operating"]["to_s"].as_f64().unwrap() >= 0.04);
+            for (r, g) in v["rows"].as_array().unwrap().iter().zip([26.44, 4.26]) {
+                assert!((r["gain_dB"].as_f64().unwrap() - g).abs() < 0.2);
+            }
+        } else {
+            assert_eq!(v["error"]["code"], "operatingPointChange");
+            assert_eq!(v["error"]["targetId"], "LOAD");
+            assert_eq!(v["error"]["actual"], at);
+        }
+    }
+}
+
+#[test]
+fn ac_sweep_distinguishes_zero_bias_and_an_unexcited_reference() {
+    let folder = TestDirectory::new("ac-zero");
+    let mut d = ac_boost();
+    d["parts"]["ZERO"] = json!({"type":"constant","parameters":{"value":0}});
+    d["parts"]["INJ"] = json!({"type":"acInjection","parameters":{}});
+    d["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    d["nets"]["x"] = json!(["ZERO.out", "INJ.in"]);
+    d["nets"]["a"] = json!(["INJ.out", "ADD.in1"]);
+    d["nets"]["b"] = json!(["CMD.out", "ADD.in2"]);
+    d["nets"]["duty"] = json!(["ADD.out", "PWM.duty"]);
+    let args = &[
+        "--inject",
+        "INJ",
+        "--output",
+        "VC_V",
+        "--from-hz",
+        "1000",
+        "--to-hz",
+        "1000",
+    ][..];
+    let v = boost_sweep_case(&folder, d.clone(), args);
+    assert_eq!(v["error"]["code"], "peakRequired");
+    assert_eq!(v["error"]["path"], "/settings/peak");
+    let v = boost_sweep_case(
+        &folder,
+        d,
+        &[args, &["--peak", "0.001", "--input", "CMD_out"]].concat(),
+    );
+    assert_eq!(v["rows"][0]["error"]["code"], "weakReference");
+    assert_eq!(v["rows"][0]["error"]["path"], "/settings/input");
+    assert!(v["rows"][0]["gain_dB"].is_null());
+}
+
+#[test]
+fn ac_sweep_observes_full_line_periods() {
+    let folder = TestDirectory::new("line-period");
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc-stage.litzsim")).unwrap();
+    for hz in [50., 60.] {
+        doc["parts"]["Vac"]["parameters"]["frequency_Hz"] = json!(hz);
+        std::fs::write(folder.0.join("line.litzsim"), doc.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "line.litzsim",
+                "--pin",
+                "X2/CS1.out",
+                "--from-hz",
+                "1000",
+                "--to-hz",
+                "1000",
+                "--jobs",
+                "3",
+                "--measure-periodic",
+            ],
+            true,
+        );
+        assert_eq!(v["state"], "completed");
+        assert_eq!(v["reasons"], json!(["periodic"]));
+        assert!((v["operating"]["period_s"].as_f64().unwrap() * hz - 1.).abs() < 1e-9);
+        let row = &v["rows"][0];
+        assert_eq!(row["status"], "completed");
+        let n = row["window_s"].as_f64().unwrap() * hz;
+        assert!(n >= 0.999999 && (n - n.round()).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn ac_sweep_checks_unrecorded_limits() {
     use std::fs;
     let folder = TestDirectory::new("ac-peak");
     let mut buck: Value =

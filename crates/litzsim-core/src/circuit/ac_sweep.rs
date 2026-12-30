@@ -138,6 +138,13 @@ pub fn recording_for(
             _ => unreachable!(),
         }
     };
+    for (name, part) in parts {
+        match part.kind() {
+            PartKind::Capacitor => enable(name, "voltage"),
+            PartKind::Inductor => enable(name, "current"),
+            _ => {}
+        }
+    }
     for name in record {
         enable(name, "output");
     }

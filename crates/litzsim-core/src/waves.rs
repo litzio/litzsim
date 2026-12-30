@@ -2078,6 +2078,13 @@ pub(crate) struct FourierWeights {
 }
 
 impl FourierWeights {
+    pub(crate) fn basis(hz: f64, start: f64, h: f64) -> [[f64; 2]; 2] {
+        let w = Self::new(hz, start, h);
+        let (x, y) = (w.sinc * w.cos, w.sinc * w.sin);
+        let (dx, dy) = (w.derivative * w.cos, w.derivative * w.sin);
+        [[x + dy, y - dx], [x - dy, y + dx]]
+    }
+
     pub(crate) fn segment(hz: f64, start: f64, h: f64, a: f64, b: f64) -> [f64; 2] {
         let w = Self::new(hz, start, h);
         let real = (a + b) * w.sinc;

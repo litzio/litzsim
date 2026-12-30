@@ -4,7 +4,7 @@
 
 ## AC 스윕
 
-**응답 → 보드선도**에서 바로 측정할 수 있다. CLI는 `ac-target FILE --block PI`로 위치와 식을 확인하고 `ac-sweep FILE --block PI`로 시작한다. 사용처 경로를 포함한 실제 보상기 ID를 쓴다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`으로 선택한다. 기존 주입 블록에는 `--inject INJ --loop`를 쓴다. 한 번 기동해 고역·전체 격자·교차 순으로 잰다. 점별 파형은 저장하지 않는다.
+**응답 → 보드선도**에서 바로 측정할 수 있다. CLI는 `ac-target FILE --block PI`로 위치와 식을 확인하고 `ac-sweep FILE --block PI`로 시작한다. 사용처 경로를 포함한 실제 보상기 ID를 쓴다. 신호선은 `--net NET`, 단자는 `--pin PART.PIN`으로 선택한다. 기존 주입 블록에는 `--inject INJ --loop`를 쓴다. 회로 종료 시각까지 기동하고 정착 후 고역·전체 격자·교차 순으로 잰다. `operatingPointChange`이면 `error.targetId`와 `error.actual`(초)을 확인해 변경 후 정착할 수 있게 종료 시각을 늘린다. 수식 안의 시간 변화는 따로 확인한다. 점별 파형은 저장하지 않는다.
 
 - 루프 이득은 −교란 직전 ÷ 직후다. 측정 위치는 `selection.site`에 있다. 변경할 때만 `--inject-at PART.PIN`을 준다. 전력단이 목적이면 처음부터 `--output OUT --reference REF`로 요청한다. PWM에 바로 넣으면 갱신 때 읽어 유지한 지령으로 계산한다.
 - 기본 21점이다. 필요하면 `--from-hz`, `--to-hz`, `--points`, `--peak`, `--jobs`를 정한다. `peakRequired`이면 신호 단위의 양수를 지정한다.

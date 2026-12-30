@@ -263,7 +263,7 @@ $saved.rows[0]
 
 `settings`에는 `{"target":{"blockId":"PI"}}`처럼 자리를 지정하거나 기존 주입 블록에 `{"blockId":"INJ","mode":"loop"}`를 씁니다. 전송비는 `mode`를 `transfer`로 정하고 `output`과 필요하면 `input`을 지정합니다. 범위와 교란, 병렬도는 `from_Hz`, `to_Hz`, `points`, `peak`, `jobs`로 정합니다. `periodic`은 기본 `stop`이며 `measure`로 바꿀 수 있습니다. `fixedLoad`는 `{"pin":"RLOAD.r","value":5}`처럼 지정합니다. 변동을 유지하는 선택과 함께 쓸 수 없습니다.
 
-미리보기에는 `bands`와 `frequencies_Hz`, `count`, `selection`, `defaults`가 나옵니다. `error`가 있으면 대상과 설정을 수정하세요. 기동 이후 `event.type`이 `startup`, `high`, `curve`, `crossings`에서 종료 상태로 바뀝니다. `seq`와 `totalPoints`, `highPoints`, `confirmed`와 `remaining`을 읽습니다. `blocked`이면 `event.trace`와 `reasons`를 확인합니다.
+미리보기에는 `bands`와 `frequencies_Hz`, `count`, `selection`, `defaults`가 나옵니다. `error`가 있으면 대상과 설정을 수정하세요. 기동 이후 `event.type`이 `startup`, `high`, `curve`, `crossings`에서 종료 상태로 바뀝니다. `seq`와 `totalPoints`, `highPoints`, `confirmed`와 `remaining`을 읽습니다. `blocked`이면 `event.trace`와 `reasons`를 확인합니다. `failed`이고 `error.code`가 `operatingPointChange`이면 `error.targetId` 부품의 전환이나 램프가 측정과 겹쳤습니다. `error.actual`은 전환 또는 램프 시작 시각(초)입니다.
 
 ```jsonl
 {"op":"acResponse","file":"buck.litzsim","sweepId":"…","pair":{"output":"L1_A","reference":"PI_out","sign":1}}
