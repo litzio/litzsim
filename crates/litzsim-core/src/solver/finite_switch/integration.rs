@@ -656,7 +656,7 @@ impl<'a> Integration<'a> {
             control.retain_observation_event(&trial, cursor, next);
             controls
                 .chatter
-                .update(control, next, rows.step, &recorder.wave);
+                .update(control, next, rows.step, &recorder.wave)?;
             limits_reached.commit(control, next);
             let at = Reading {
                 devices,

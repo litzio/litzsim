@@ -1848,7 +1848,9 @@ fn advance<'a>(
         solver.update_control(&mut electrical, &events, grid, &mut updates)?;
         let controls = &mut updates.state;
         if let Some(control) = &controls.graph {
-            controls.chatter.update(control, time, step, &recorder.wave);
+            controls
+                .chatter
+                .update(control, time, step, &recorder.wave)?;
         }
         let (interval, switched) = solver.right_limit(
             &mut electrical,
