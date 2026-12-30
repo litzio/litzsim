@@ -50,8 +50,9 @@ pub(in crate::solver) fn problem(
     error
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::solver) struct Tone {
+    spectrum: Box<[(f64, f64)]>,
     omega: f64,
     peak: f64,
     start: f64,
@@ -63,15 +64,41 @@ impl Tone {
             omega: TAU * request.frequency_hz,
             peak: request.peak,
             start: request.start_s,
+            spectrum: Box::default(),
         }
     }
 
-    pub(super) fn add(self, time: f64, input: f64) -> f64 {
+    pub(super) fn add(&self, time: f64, input: f64) -> f64 {
         if time <= self.start {
             input
+        } else if !self.spectrum.is_empty() {
+            let t = time - self.start;
+            input
+                + self.peak
+                    * self
+                        .spectrum
+                        .iter()
+                        .map(|(omega, phase)| (omega * t + phase).sin())
+                        .sum::<f64>()
         } else {
             input + self.peak * (self.omega * (time - self.start)).sin()
         }
+    }
+}
+
+impl Control<'_> {
+    pub(in crate::solver) fn excite(&mut self, id: &str, start: f64, peak: f64, hz: &[f64]) {
+        let index = self.output_index(id);
+        let super::Equation::Injection(tone) = &mut self.blocks[index].equation else {
+            unreachable!("compiled injection")
+        };
+        tone.start = start;
+        tone.peak = peak;
+        tone.spectrum = hz
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (TAU * f, TAU * 0.5 * (k * k) as f64 / hz.len() as f64))
+            .collect();
     }
 }
 
