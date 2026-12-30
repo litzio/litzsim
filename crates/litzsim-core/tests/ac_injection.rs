@@ -382,6 +382,7 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
     assert_eq!(result.summary.gain_margin, Some(-1.));
     assert!(result.summary.warned);
     let transfer = response(points, false);
+    assert_eq!(transfer.phases[4], Some(158.));
     assert_eq!(transfer.gain_crossings.len(), 3);
     assert!(transfer.phase_crossings.is_empty());
     assert!(transfer.summary.phase_margin.is_none() && transfer.summary.gain_margin.is_none());
@@ -394,6 +395,28 @@ fn sample(hz: f64, gain_db: f64, phase_deg: f64) -> Option<Point> {
         phase_deg,
         warned: false,
     })
+}
+
+#[test]
+fn ac_sweep_preserves_the_negative_margin_of_an_unstable_three_pole_loop() {
+    // L(s) = K / (1 + s)^3. The complex closed-loop poles have real
+    // part cbrt(K)/2 - 1. Choose K for a falling 0 dB hit at -200 deg.
+    let wc = (200_f64 / 3.).to_radians().tan();
+    let k = wc.hypot(1.).powi(3);
+    assert!(k.cbrt() / 2. - 1. > 0.);
+    let points = [1., 3_f64.sqrt(), wc, 4.].map(|w| {
+        let gain = 20. * (k / w.hypot(1.).powi(3)).log10();
+        let phase = -3. * w.atan().to_degrees();
+        sample(
+            w / std::f64::consts::TAU,
+            gain,
+            if phase <= -180. { phase + 360. } else { phase },
+        )
+    });
+    let result = response(points, true);
+    assert_eq!(result.gain_crossings.len(), 1);
+    assert!((result.summary.phase_margin.unwrap() + 20.).abs() < 1e-10);
+    assert!(result.summary.gain_margin.unwrap() < 0.);
 }
 
 #[test]
@@ -472,7 +495,7 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
 }
 
 #[test]
-fn tuning_margins_minimize_signed_values_independently() {
+fn tuning_margins_minimize_directional_distances_independently() {
     let points = [
         sample(1., -2., -170.),
         sample(4., -1., 170.),
@@ -481,12 +504,13 @@ fn tuning_margins_minimize_signed_values_independently() {
     ];
     let result = response(points, true);
     assert_eq!(result.phase_crossings.len(), 3);
-    assert_eq!(result.summary.gain_margin, Some(-3.));
-    assert!((result.summary.phase_crossover.unwrap() - 8.).abs() < 1e-10);
-    assert_eq!(result.summary.phase_margin, Some(-7.5));
+    assert_eq!(result.summary.gain_margin, Some(-1.));
+    assert_eq!(result.summary.gain_margin_for_decrease, Some(false));
+    assert!((result.summary.phase_crossover.unwrap() - 32.).abs() < 1e-10);
+    assert!((result.summary.phase_margin.unwrap() + 10. / 6.).abs() < 1e-10);
     assert_eq!(
         result.summary.gain_crossover,
-        Some(result.gain_crossings[0].hz)
+        Some(result.gain_crossings[1].hz)
     );
     assert_eq!(
         response(points, false).summary.gain_crossover,
@@ -1299,6 +1323,15 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
         assert!(e.get("ops").is_none());
     }
     let r = run(&rows, Some(94.)).unwrap();
+    // A preceding phase lead can put the same design point one full turn
+    // higher on the plot. It must still admit the same PI coefficients.
+    let mut lead = vec![sample(50., 6., 95.), sample(80., 3., 170.)];
+    lead.extend(rows);
+    let shifted = run(&lead, Some(94.)).unwrap();
+    for i in [0, 1] {
+        let coefficient = |v: &serde_json::Value| v["ops"][i]["value"].as_f64().unwrap();
+        assert!((coefficient(&shifted) - coefficient(&r)).abs() < 1e-10);
+    }
     assert!((r["ops"][0]["value"].as_f64().unwrap() - 0.02762199).abs() < 1e-7);
     assert!((r["ops"][1]["value"].as_f64().unwrap() - 140.363).abs() < 0.001);
     assert!(

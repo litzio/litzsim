@@ -576,7 +576,7 @@ fn refined(grid: &[Result<Point, &str>], interior: &[Result<Point, &str>]) -> su
             (k.abs() <= (z - x).abs()).then_some(move |t: f64| x + t * (z - x + k * (t - 1.)))
         };
         let x = result.phases[i].unwrap();
-        let y = m.phase_deg + 360. * ((x - m.phase_deg) / 360.).round();
+        let y = super::super::phase_near(m.phase_deg, x);
         let Some(phase) = curve(x, y, result.phases[i + 1].unwrap()) else {
             continue;
         };
@@ -596,13 +596,9 @@ fn refined(grid: &[Result<Point, &str>], interior: &[Result<Point, &str>]) -> su
         hit.hz = a.hz + r * (b.hz - a.hz);
         hit.phase_deg = phase(r);
     }
-    if let Some(hit) = result
-        .gain_crossings
-        .iter()
-        .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
-    {
+    if let Some(hit) = super::super::minimum_phase_margin(&result.gain_crossings) {
         result.summary.gain_crossover = Some(hit.hz);
-        result.summary.phase_margin = Some(180. + hit.phase_deg);
+        result.summary.phase_margin = Some(hit.phase_margin());
     }
     result
 }

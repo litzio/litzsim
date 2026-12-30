@@ -173,11 +173,10 @@ pub(crate) fn load_levels(document: &Document) -> Result<Vec<(&str, &str, [f64; 
     };
     let mut out = vec![];
     for (&id, &(pin, index)) in &graph.power_inputs {
-        if pin == "r"
-            && let Some((Some(driver), v)) =
-                levels(&graph.blocks, index, &mut vec![false; graph.blocks.len()])
+        if let Some((Some(driver), v)) =
+            levels(&graph.blocks, index, &mut vec![false; graph.blocks.len()])
             && v[0] != v[1]
-            && v.iter().all(|x| x.is_finite() && *x > 0.)
+            && v.iter().all(|x| x.is_finite() && (pin != "r" || *x > 0.))
         {
             out.push((id, driver, v));
         }

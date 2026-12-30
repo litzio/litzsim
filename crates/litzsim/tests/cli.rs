@@ -8126,10 +8126,12 @@ fn ac_sweep_switching_current_preserves_both_margins() {
     let s = &v["summary"];
     assert_eq!(s["phaseMarginStatus"], "confirmed");
     // Independent 40/20 mA runs at 100/50 ns. The ascending crossing
-    // has +25.67 degrees of phase, hence a signed margin of -154.33.
-    for (hz, margin) in [(494., -154.33), (1271., 58.33)] {
+    // has +25.67 degrees of phase, 154.33 degrees from the negative real axis.
+    assert_eq!(s["gainMarginForDecrease"], false);
+    for (hz, margin, direction) in [(494., 154.33, "rising"), (1271., 58.33, "falling")] {
         assert!(v["crossings"].as_array().unwrap().iter().any(|c| {
             c["status"] == "confirmed"
+                && c["direction"] == direction
                 && c["frequency_Hz"]
                     .as_f64()
                     .is_some_and(|f| (f / hz - 1.).abs() < 0.005)
@@ -8138,7 +8140,8 @@ fn ac_sweep_switching_current_preserves_both_margins() {
                     .is_some_and(|m| (m - margin).abs() < 0.5)
         }));
     }
-    assert!((s["phaseMargin_deg"].as_f64().unwrap() + 154.33).abs() < 0.5);
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() - 58.33).abs() < 0.5);
+    assert!((s["gainCrossover_Hz"].as_f64().unwrap() / 1271. - 1.).abs() < 0.005);
     assert!((s["phaseCrossover_Hz"].as_f64().unwrap() / 3935. - 1.).abs() < 0.005);
     assert!((s["gainMargin_dB"].as_f64().unwrap() - 12.76).abs() < 0.2);
 }
@@ -8168,6 +8171,85 @@ fn ac_sweep_slow_bus_does_not_depend_on_the_meter_name() {
         );
         assert_eq!(v["reasons"], json!(["unsettled"]), "{name}");
         assert_eq!(v["rows"], json!([]));
+    }
+}
+
+#[test]
+fn ac_sweep_second_clock_snubber_is_not_a_periodic_load() {
+    let folder = TestDirectory::new("second-rail");
+    let mut d = ac_boost();
+    // 32.5 cycles of the second rail per half-millisecond startup bin.
+    let rail = json!({
+        "XP":{"type":"pwm","parameters":{"frequency_Hz":65000,"duty":0.25}},
+        "XQ":{"type":"nmos","parameters":{}},
+        "XD":{"type":"diode","parameters":{}},
+        "XL":{"type":"inductor","parameters":{"inductance_H":0.0001,"initialCurrent_A":0}},
+        "XC":{"type":"capacitor","parameters":{"capacitance_F":0.0001,"initialVoltage_V":0,"esr_ohm":0.01}},
+        "XR":{"type":"resistor","parameters":{"resistance_ohm":2}},
+        "RS":{"type":"resistor","parameters":{"resistance_ohm":10}},
+        "CS":{"type":"capacitor","parameters":{"capacitance_F":1e-9,"initialVoltage_V":0}}
+    });
+    d["parts"]
+        .as_object_mut()
+        .unwrap()
+        .extend(rail.as_object().unwrap().clone());
+    let n = &mut d["nets"];
+    n["in"].as_array_mut().unwrap().push(json!("XQ.d"));
+    n["g"]
+        .as_array_mut()
+        .unwrap()
+        .extend(["XD.a", "XC.n", "XR.n", "CS.n"].map(Value::from));
+    n["xg"] = json!(["XP.out", "XQ.g"]);
+    n["xs"] = json!(["XQ.s", "XD.k", "XL.p", "RS.p"]);
+    n["xo"] = json!(["XL.n", "XC.p", "XR.p"]);
+    n["snub"] = json!(["RS.n", "CS.p"]);
+    let result = boost_sweep_case(
+        &folder,
+        d,
+        &[
+            "--net",
+            "duty",
+            "--output",
+            "VC_V",
+            "--from-hz",
+            "1000",
+            "--to-hz",
+            "1000",
+        ],
+    );
+    assert_eq!(result["state"], "completed");
+    assert!(result["operating"]["period_s"].is_null());
+    assert_eq!(result["rows"][0]["reasons"], json!([]));
+}
+
+#[test]
+fn ac_sweep_never_mixes_the_two_levels_of_a_slow_load() {
+    let folder = TestDirectory::new("slow-pulses");
+    let mut d: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    for hz in [25, 50] {
+        d["parts"]["LOAD"]["parameters"]["frequency_Hz"] = json!(hz);
+        std::fs::write(folder.0.join("slow.litzsim"), d.to_string()).unwrap();
+        let v = folder.run(
+            &[
+                "ac-sweep",
+                "slow.litzsim",
+                "--block",
+                "PI_V",
+                "--points",
+                "11",
+                "--measure-periodic",
+            ],
+            true,
+        );
+        assert_eq!(v["state"], "blocked");
+        assert_eq!(v["reasons"], json!(["periodic"]));
+        assert_eq!(v["operating"]["period_s"], 1. / hz as f64);
+        assert_eq!(v["operating"]["periodicAvailable"], false);
+        assert_eq!(v["operating"]["loads"][0]["values"], json!([5., 2.5]));
+        assert_eq!(v["rows"], json!([]));
+        assert_eq!(v["crossings"], json!([]));
+        assert_eq!(v["summary"]["phaseMarginStatus"], "unchecked");
     }
 }
 

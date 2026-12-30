@@ -14,22 +14,34 @@ pub struct Load {
     period: f64,
 }
 
-fn loads(doc: &Document) -> Result<Vec<Load>, Error> {
+fn sources(doc: &Document) -> Result<(Vec<Load>, Vec<f64>), Error> {
+    let mut periods = vec![];
     let mut out = vec![];
     for (id, source, values) in load_levels(doc)? {
         let p = &doc.circuit().parts[source].parameters;
         let duty = slot_number(&p["duty"]).unwrap();
         if duty > 0. && duty < 1. {
+            let period = 1. / slot_number(&p["frequency_Hz"]).unwrap();
+            periods.push(period);
+            // Current and voltage drives also impose an external period,
+            // but only resistances have a fixed-load edit.
+            if doc.circuit().parts[id].kind() != PartKind::VariableResistor {
+                continue;
+            }
             out.push(Load {
                 pin: format!("{id}.r"),
                 source: format!("{source}.out"),
                 unit: "Ω",
-                period: 1. / slot_number(&p["frequency_Hz"]).unwrap(),
+                period,
                 values,
             });
         }
     }
-    Ok(out)
+    Ok((out, periods))
+}
+
+fn loads(doc: &Document) -> Result<Vec<Load>, Error> {
+    Ok(sources(doc)?.0)
 }
 
 pub fn load_candidates(doc: &Document) -> Result<Value, Error> {
@@ -71,8 +83,12 @@ pub struct Operating {
     pub channel: String,
     pub unit: String,
     pub period_s: Option<f64>,
+    #[serde(rename = "periodicAvailable", skip_serializing_if = "Option::is_none")]
+    pub periodic_available: Option<bool>,
     pub loads: Vec<Load>,
     pub drift: Vec<[f64; 2]>,
+    #[serde(rename = "projectedDrift", skip_serializing_if = "Option::is_none")]
+    pub projected_drift: Option<f64>,
 }
 
 pub(super) struct Start<'a> {
@@ -132,49 +148,90 @@ impl Watch {
         }
         Ok(Self { limits, coils })
     }
+}
 
-    pub fn inspect(&self, rows: &[&[f64]], dt: f64) -> (Vec<Value>, Vec<Mode>) {
-        let hit = self
-            .limits
-            .iter()
-            .filter_map(|&(i, ref id, l, h)| {
-                let r = rows
-                    .iter()
-                    .find(|r| r[i] <= l + 1e-10 || r[i] >= h - 1e-10)?;
-                Some(json!({"blockId":id,"output":r[i],"min":l,"max":h}))
-            })
-            .collect();
+// Complete a carrier cycle only once. Carry the partial cycle and the
+// preceding observation across chunks, including coincident event rows.
+#[derive(Default)]
+struct Coil {
+    cycle: u64,
+    previous: Option<(f64, bool)>,
+    off: bool,
+    mode: Option<Mode>,
+}
+impl Coil {
+    fn close(&mut self) {
+        let next = if self.off {
+            Mode::Discontinuous
+        } else {
+            Mode::Continuous
+        };
+        self.mode = Some(if self.mode.is_some_and(|m| m != next) {
+            Mode::Mixed
+        } else {
+            next
+        });
+        self.off = false;
+        self.previous = None;
+        self.cycle += 1;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scan {
+    hits: Vec<Option<Value>>,
+    coils: Vec<Coil>,
+    end: Option<f64>,
+}
+impl Scan {
+    pub fn push<'a>(&mut self, watch: &Watch, rows: impl Iterator<Item = &'a [f64]> + Clone) {
+        self.hits.resize_with(watch.limits.len(), || None);
+        self.coils.resize_with(watch.coils.len(), Coil::default);
+        for (hit, &(i, ref id, l, h)) in self.hits.iter_mut().zip(&watch.limits) {
+            if hit.is_none()
+                && let Some(r) = rows
+                    .clone()
+                    .find(|r| r[i] <= l + 1e-10 || r[i] >= h - 1e-10)
+            {
+                *hit = Some(json!({"blockId":id,"output":r[i],"min":l,"max":h}));
+            }
+        }
+        let initial = self.end.is_none();
+        for (c, &(col, hz)) in self.coils.iter_mut().zip(&watch.coils) {
+            let mut first = initial;
+            for r in rows.clone() {
+                let t = r[0];
+                if first {
+                    c.cycle = (t * hz - 1e-8).ceil() as u64;
+                    first = false;
+                }
+                while t * hz >= (c.cycle + 1) as f64 - 1e-8 {
+                    c.close();
+                }
+                if t * hz >= c.cycle as f64 - 1e-8 {
+                    let zero = r[col].abs() < 1e-5;
+                    c.off |= zero && c.previous.is_some_and(|(prev, z)| z && t > prev);
+                    c.previous = Some((t, zero));
+                }
+                self.end = Some(t);
+            }
+        }
+    }
+
+    pub fn finish(mut self, watch: &Watch, dt: f64) -> (Vec<Value>, Vec<Mode>) {
         let mode = self
             .coils
-            .iter()
-            .filter_map(|&(col, hz)| {
-                let mut on = false;
-                let mut off = false;
-                let first = (rows.first()?[0] * hz - 1e-8).ceil() as u64;
-                let end = ((rows.last()?[0] + dt) * hz + 1e-8).floor() as u64;
-                let index = |i: u64| rows.partition_point(|r| r[0] * hz < i as f64 - 1e-8);
-                for i in first..end {
-                    let cycle = &rows[index(i)..index(i + 1)];
-                    // Duplicate event rows have zero duration. Require a real
-                    // near-zero interval instead of two coincident samples.
-                    if cycle
-                        .windows(2)
-                        .any(|p| p[1][0] > p[0][0] && p.iter().all(|r| r[col].abs() < 1e-5))
-                    {
-                        off = true
-                    } else {
-                        on = true
-                    }
+            .iter_mut()
+            .zip(&watch.coils)
+            .filter_map(|(c, &(_, hz))| {
+                let end = ((self.end? + dt) * hz + 1e-8).floor() as u64;
+                while c.cycle < end {
+                    c.close();
                 }
-                match (on, off) {
-                    (true, true) => Some(Mode::Mixed),
-                    (true, false) => Some(Mode::Continuous),
-                    (false, true) => Some(Mode::Discontinuous),
-                    _ => None,
-                }
+                c.mode
             })
             .collect();
-        (hit, mode)
+        (self.hits.into_iter().flatten().collect(), mode)
     }
 }
 
@@ -212,29 +269,42 @@ pub(super) fn changes(doc: &Document, stop: f64) -> (f64, Option<(String, f64)>)
 
 // Integrate the piecewise linear waveform, retaining both limits at every
 // edge. A bin may cut through an integration step. Never count rows as time.
-fn moments(rows: &[&[f64]], i: usize, start: f64, end: f64, hann: bool) -> [f64; 2] {
-    let a = rows.partition_point(|r| r[0] <= start).saturating_sub(1);
-    let b = (rows.partition_point(|r| r[0] < end) + 1).min(rows.len());
-    let (mut sum, mut power, mut mass) = (0., 0., 0.);
-    for p in rows[a..b].windows(2) {
-        let t = p[0][0];
-        let lo = t.max(start);
-        let hi = p[1][0].min(end);
-        if hi <= lo {
-            continue;
+#[derive(Clone, Copy, Default)]
+struct Moments {
+    sum: f64,
+    power: f64,
+    mass: f64,
+}
+impl Moments {
+    fn add(&mut self, rows: &[&[f64]], i: usize, start: f64, end: f64, hann: bool) {
+        if rows[0][0] >= end || rows.last().unwrap()[0] <= start {
+            return;
         }
-        let x = p[0][i];
-        let slope = (p[1][i] - x) / (p[1][0] - t);
-        let (u, v) = (x + slope * (lo - t), x + slope * (hi - t));
-        let mut h = hi - lo;
-        if hann {
-            h *= 1. - (std::f64::consts::PI * (lo + hi - 2. * start) / (end - start)).cos()
+        let a = rows.partition_point(|r| r[0] <= start).saturating_sub(1);
+        let b = (rows.partition_point(|r| r[0] < end) + 1).min(rows.len());
+
+        for p in rows[a..b].windows(2) {
+            let t = p[0][0];
+            let lo = t.max(start);
+            let hi = p[1][0].min(end);
+            if hi <= lo {
+                continue;
+            }
+            let x = p[0][i];
+            let slope = (p[1][i] - x) / (p[1][0] - t);
+            let (u, v) = (x + slope * (lo - t), x + slope * (hi - t));
+            let mut h = hi - lo;
+            if hann {
+                h *= 1. - (std::f64::consts::PI * (lo + hi - 2. * start) / (end - start)).cos()
+            }
+            self.mass += h;
+            self.sum += h * (u + v) * 0.5;
+            self.power += h * (u * u + u * v + v * v) / 3.;
         }
-        mass += h;
-        sum += h * (u + v) * 0.5;
-        power += h * (u * u + u * v + v * v) / 3.;
     }
-    [sum / mass, (power / mass).sqrt()]
+    fn read(&self) -> [f64; 2] {
+        [self.sum / self.mass, (self.power / self.mass).sqrt()]
+    }
 }
 
 // An exponential tail with adjacent increments d and r*d has
@@ -251,6 +321,20 @@ fn remaining(x: &[f64], scale: f64) -> f64 {
         return 1.;
     }
     (w.abs() / scale * r / (1. - r)).min(1.)
+}
+
+// A steady charging slope must persist across four complete windows.
+// A single nearly-linear quarter of a slow exponential is not enough.
+fn constant_slope(trend: &[f64], scale: f64, width: f64) -> Option<f64> {
+    if trend.len() != 5 {
+        return None;
+    }
+    let mean = (trend[4] - trend[0]) / 4.;
+    (mean != 0.
+        && trend
+            .windows(2)
+            .all(|w| (w[1] - w[0] - mean).abs() <= 0.002 * mean.abs()))
+    .then_some(mean.abs() / scale / width)
 }
 
 fn span(x: &[f64]) -> f64 {
@@ -337,7 +421,7 @@ pub(super) fn warm<'a>(
     } else {
         &s.selected.output
     };
-    let candidates = loads(doc)?;
+    let (candidates, drives) = sources(doc)?;
     let quarter = aligned(0.0005, plan.reference, dt);
     let width = 4 * quarter;
     let bin = aligned(0.0001, plan.reference, dt);
@@ -346,6 +430,30 @@ pub(super) fn warm<'a>(
         .parts
         .values()
         .any(|p| p.kind() == PartKind::PhaseShiftPwm);
+    // A second free-running rail can leave half a switching cycle in a
+    // rectangular statistic. Taper the statistics, not the injection.
+    let hann = variable
+        || doc.circuit().parts.iter().any(|(id, p)| {
+            matches!(
+                p.kind(),
+                PartKind::Pwm | PartKind::DutyPwm | PartKind::DigitalPwm | PartKind::Carrier
+            ) && p
+                .parameters
+                .get("frequency_Hz")
+                .and_then(slot_number)
+                .is_some_and(|f| {
+                    let ratio = f / plan.reference;
+                    (p.kind() != PartKind::Pwm
+                        || f > 2000.
+                        || doc.circuit().nets.values().any(|net| {
+                            net.iter().any(|pin| pin.ends_with(".g"))
+                                && net
+                                    .iter()
+                                    .any(|pin| pin.strip_suffix(".out") == Some(id.as_str()))
+                        }))
+                        && (ratio - ratio.round()).abs() > 1e-8
+                })
+        });
     let mut trace = vec![];
     let mut history = Vec::<Vec<f64>>::new();
     let mut drift = vec![];
@@ -358,8 +466,24 @@ pub(super) fn warm<'a>(
         .filter(|p| p.kind() == PartKind::Sine)
         .filter_map(|p| slot_number(&p.parameters["frequency_Hz"]))
         .map(f64::recip);
-    let external: Vec<_> = candidates.iter().map(|l| l.period).chain(line).collect();
+    let pulsed = drives.iter().any(|&p| p >= 0.0005);
+    let external: Vec<_> = drives
+        .into_iter()
+        .chain(line.filter(|&p| p >= 0.0005))
+        .collect();
     let known = external.iter().copied().reduce(f64::max);
+    // Out-of-range forcing cannot be measured on a verified cycle.
+    // For shorter periods require a complete observation, even when
+    // the last several bins all happen to lie on a flat part of a pulse.
+    let outside = known.is_some_and(|p| {
+        p > MAX_PERIOD
+            || external.iter().any(|&q| {
+                let n = p / q;
+                (n - n.round()).abs() > 1e-8
+            })
+    });
+    let horizon = 0.012 + 2. * plan.bands.iter().map(|b| b.window_s).fold(0.002, f64::max);
+    let mut trends = Vec::<Vec<f64>>::new();
     let cap = (plan.cap / dt - 1e-7).ceil() as usize;
     let step = bin as f64 * dt;
     let step = known
@@ -367,6 +491,12 @@ pub(super) fn warm<'a>(
         .map_or(step, |p| p / (p / step).round());
     let mut boundary = Vec::<Vec<f64>>::new();
     let mut bins = 0;
+    let mut discarded = 0;
+    let mut partial = Vec::<Moments>::new();
+    let mut watch = None;
+    let mut monitored = vec![];
+    let (mut input, mut y) = (0, 0);
+    let mut unit = String::new();
     loop {
         let mut next = count + if count == 0 { 2 * width } else { width };
         if next + width > cap {
@@ -374,51 +504,116 @@ pub(super) fn warm<'a>(
         }
         let t = next as f64 * dt;
         plan.check_change(t)?;
-        let (new, segment) = stream.run(t, stop)?;
-        stream = new;
-        let w = &segment.wave;
-        let col = |name: &str| {
-            w.channels()
-                .iter()
-                .position(|c| c.name == name)
-                .ok_or_else(unavailable)
-        };
-        let input = col(&before)?;
-        let y = col(output)?;
-        let mut monitored = vec![input, y, col(&s.selected.reference)?];
-        for (id, p) in &doc.circuit().parts {
-            if p.kind() == PartKind::Capacitor {
-                monitored.push(col(&Channel::part_name(id, "V"))?);
-            }
-        }
-        monitored.sort_unstable();
-        monitored.dedup();
-        if history.is_empty() {
-            history.resize_with(monitored.len(), Vec::new)
-        }
-        let unit = w.channels()[y].unit.clone();
-        let rows = boundary
-            .iter()
-            .map(Vec::as_slice)
-            .chain(w.rows())
-            .collect::<Vec<_>>();
-        let end = rows.last().ok_or_else(unavailable)?[0];
+        // Evaluate at the final complete observation tick. The same
+        // intervals enter the sums in the same order for any chunk size.
+        let end = (next - 1) as f64 * dt;
         let start = end - width as f64 * dt;
-        let tail = &rows[rows.partition_point(|r| r[0] < start)..];
+        let mut scan = Scan::default();
+        let mut stats = Vec::<[Moments; 5]>::new();
+        let mut dc = Moments::default();
+        let mut mean = Moments::default();
+        let mut extrema = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut first = None;
+        let mut tick = count;
+        while tick < next {
+            tick = (tick + CHUNK_TICKS).min(next);
+            let (new, segment) = stream.run(tick as f64 * dt, stop)?;
+            stream = new;
+            let w = &segment.wave;
+            if watch.is_none() {
+                watch = Some(Watch::new(w, limits, doc)?);
+                let col = |name: &str| {
+                    w.channels()
+                        .iter()
+                        .position(|c| c.name == name)
+                        .ok_or_else(unavailable)
+                };
+                input = col(&before)?;
+                y = col(output)?;
+                monitored = vec![input, y, col(&s.selected.reference)?];
+                for (id, p) in &doc.circuit().parts {
+                    if p.kind() == PartKind::Capacitor {
+                        monitored.push(col(&Channel::part_name(id, "V"))?);
+                    }
+                }
+                monitored.sort_unstable();
+                monitored.dedup();
+                history.resize_with(monitored.len(), Vec::new);
+                partial.resize_with(monitored.len(), Moments::default);
+                unit = w.channels()[y].unit.clone();
+            }
+            let rows = boundary
+                .iter()
+                .map(Vec::as_slice)
+                .chain(w.rows())
+                .collect::<Vec<_>>();
+            let through = rows.last().ok_or_else(unavailable)?[0];
+            stats.resize_with(monitored.len(), Default::default);
+            for (j, &i) in monitored.iter().enumerate() {
+                let stat = &mut stats[j];
+                stat[0].add(&rows, i, start, end, hann);
+                for (k, v) in stat[1..].iter_mut().enumerate() {
+                    let a = start + (k * quarter) as f64 * dt;
+                    v.add(&rows, i, a, a + quarter as f64 * dt, hann);
+                }
+                let h = &mut history[j];
+                loop {
+                    let a = (discarded + h.len()) as f64 * step;
+                    if a >= through {
+                        break;
+                    }
+                    partial[j].add(&rows, i, a, a + step, hann);
+                    if (discarded + h.len() + 1) as f64 * step > through
+                        && !crate::same_clock_time((discarded + h.len() + 1) as f64 * step, through)
+                    {
+                        break;
+                    }
+                    h.push(std::mem::take(&mut partial[j]).read()[0]);
+                }
+            }
+            let tail = &rows[rows.partition_point(|r| r[0] < start)..];
+            if let Some(r) = tail.first() {
+                first.get_or_insert(r[0]);
+            }
+            scan.push(
+                watch.as_ref().unwrap(),
+                tail.iter().copied().skip(usize::from(
+                    tick > count + CHUNK_TICKS && tail.len() == rows.len(),
+                )),
+            );
+            dc.add(&rows, input, start, end, false);
+            mean.add(&rows, y, start, end, false);
+            if variable {
+                for r in tail {
+                    extrema[0] = extrema[0].min(r[input]);
+                    extrema[1] = extrema[1].max(r[input]);
+                }
+            }
+            boundary = vec![rows.last().unwrap().to_vec()];
+        }
         let mut delta = 0_f64;
         let mut rest = 0_f64;
-        for (&i, h) in monitored.iter().zip(&mut history) {
-            let [avg, rms] = moments(&rows, i, start, end, variable);
+        let mut projection = 0_f64;
+        let mut raw_delta = 0_f64;
+        trends.resize_with(monitored.len(), Vec::new);
+        for (stat, trend) in stats.iter().zip(&mut trends) {
+            let [avg, rms] = stat[0].read();
             let scale = avg.abs().max(rms).max(1e-6);
-            let means = [0, 1, 2, 3].map(|j| {
-                let a = start + (j * quarter) as f64 * dt;
-                moments(&rows, i, a, a + quarter as f64 * dt, variable)[0]
-            });
-            delta = delta.max(span(&means) / scale);
-            rest = rest.max(remaining(&means, scale));
-            for k in bins..(end / step + 1e-8).floor() as usize {
-                let a = k as f64 * step;
-                h.push(moments(&rows, i, a, a + step, variable)[0]);
+            let means = [1, 2, 3, 4].map(|j| stat[j].read()[0]);
+            trend.push(avg);
+            if trend.len() > 5 {
+                trend.remove(0);
+            }
+            let change = span(&means) / scale;
+            raw_delta = raw_delta.max(change);
+            let tail = remaining(&means, scale);
+            if (change >= 0.0006 || tail >= 0.01)
+                && let Some(slope) = constant_slope(trend, scale, width as f64 * dt)
+            {
+                projection = projection.max(slope * horizon);
+            } else {
+                delta = delta.max(change);
+                rest = rest.max(tail);
             }
         }
         let idx = monitored.iter().position(|&i| i == y).unwrap();
@@ -428,7 +623,17 @@ pub(super) fn warm<'a>(
             .skip(bins)
             .take(600 - trace.len())
         {
-            trace.push([(j as f64 + 0.5) * step, v])
+            trace.push([((discarded + j) as f64 + 0.5) * step, v])
+        }
+        // Keep only the last three searchable periods. The first 600
+        // output bins for publication have their own bounded buffer.
+        let keep = 3 * (MAX_PERIOD / step).ceil() as usize;
+        let drop = history[idx].len().saturating_sub(keep);
+        if drop > 0 {
+            for h in &mut history {
+                h.drain(..drop);
+            }
+            discarded += drop;
         }
         bins = history[idx].len();
         notify(Event::Startup {
@@ -437,13 +642,34 @@ pub(super) fn warm<'a>(
             unit: &unit,
             samples: &trace,
         });
-        drift.push([t, delta]);
-        let ok = start + dt * 1.01 >= plan.last_change && delta < 0.0006 && rest < 0.01;
-        let stable = ok && last;
+        drift.push([t, raw_delta]);
+        let ok = start + dt * 1.01 >= plan.last_change
+            && delta < 0.0006
+            && rest < 0.01
+            && projection < 0.01;
+        let stable = ok
+            && last
+            && !outside
+            && !pulsed
+            && known.is_none_or(|p| {
+                let k = (p / step).round() as usize;
+                end >= plan.last_change + p
+                    && (k < 2
+                        || history.iter().all(|h| {
+                            if h.len() < k {
+                                return false;
+                            }
+                            let cycle = &h[h.len() - k..];
+                            span(cycle)
+                                <= 0.0006 * (cycle.iter().sum::<f64>() / k as f64).abs().max(1e-6)
+                        }))
+            });
         last = ok;
         count = next;
         let ready = t >= plan.stop_time || crate::same_clock_time(t, plan.stop_time);
-        let periodic = if ready && !stable && start >= plan.last_change {
+        let periodic = if outside {
+            known
+        } else if ready && !stable && start >= plan.last_change {
             if let Some(p) = known {
                 let k = (p / step).round() as usize;
                 if k >= 2 && history.iter().any(|h| matches_period(h, k)) {
@@ -461,38 +687,40 @@ pub(super) fn warm<'a>(
             None
         };
         if count < cap && (!ready || (!stable && periodic.is_none())) {
-            let first = rows
-                .partition_point(|r| r[0] < bins as f64 * step)
-                .saturating_sub(1);
-            boundary = rows[first..].iter().map(|r| r.to_vec()).collect();
             continue;
         }
+        // A known pulse is never DC. Without three matching cycles
+        // expose the period and fixed choices, but do not allow forcing.
+        let available = periodic.is_some() && !outside;
+        let periodic = periodic.or_else(|| known.filter(|_| pulsed));
         let mut reasons = vec![];
         if periodic.is_some() {
             reasons.push("periodic")
         } else if !stable {
             reasons.push("unsettled")
         }
-        let watch = Watch::new(w, limits, doc)?;
-        let (hit, mode) = watch.inspect(tail, dt);
+        let watch = watch.ok_or_else(unavailable)?;
+        let (hit, mode) = scan.finish(&watch, dt);
         if !hit.is_empty() {
             reasons.push("limit")
         }
-        let [dc, rms] = moments(&rows, input, start, end, false);
+        let [dc, rms] = dc.read();
         let peak = plan.peak.or_else(|| automatic(dc, rms));
         let loads = candidates
             .into_iter()
             .filter(|l| periodic.is_some_and(|p| (l.period - p).abs() < dt))
             .collect();
         let operating = Operating {
-            from: tail[0][0],
+            from: first.ok_or_else(unavailable)?,
             to: t,
             channel: output.clone(),
             unit,
-            mean: moments(&rows, y, start, end, false)[0],
+            mean: mean.read()[0],
             period_s: periodic,
+            periodic_available: periodic.map(|_| available),
             loads,
             drift,
+            projected_drift: (projection > 0.).then_some(projection),
         };
         return Ok((
             Start {
@@ -503,11 +731,41 @@ pub(super) fn warm<'a>(
                 mode,
                 // A moving carrier leaves different fractions of a cycle in
                 // the two signs. Taper if the injection sees switching ripple.
-                taper: variable && tail.iter().any(|r| (r[input] - dc).abs() > 0.01 * dc.abs()),
+                taper: variable && extrema.iter().any(|r| (r - dc).abs() > 0.01 * dc.abs()),
                 limits: hit,
             },
             watch,
         ));
+    }
+}
+
+#[test]
+fn a_ramp_requires_four_consistent_changes() {
+    assert!(constant_slope(&[1., 2., 3., 4.], 5., 0.002).is_none());
+    assert!(constant_slope(&[1., 2., 2.99, 3.97, 4.94], 5., 0.002).is_none());
+    assert_eq!(constant_slope(&[1., 2., 3., 4., 5.], 5., 0.002), Some(100.));
+}
+
+#[test]
+fn scan_carries_zero_interval_and_limit_across_chunk_boundary() {
+    let watch = Watch {
+        limits: vec![(2, "PI".into(), 0., 1.)],
+        coils: vec![(1, 1.)],
+    };
+    let rows = [
+        [0., 1., 0.5],
+        [0.25, 0., 0.5],
+        [0.5, 0., 1.],
+        [0.75, 1., 0.5],
+    ];
+    for split in 0..=rows.len() {
+        let mut scan = Scan::default();
+        for part in [&rows[..split], &rows[split..]] {
+            scan.push(&watch, part.iter().map(|r| r.as_slice()));
+        }
+        let (hits, modes) = scan.finish(&watch, 0.25);
+        assert_eq!(hits[0]["blockId"], "PI");
+        assert!(modes == [Mode::Discontinuous]);
     }
 }
 

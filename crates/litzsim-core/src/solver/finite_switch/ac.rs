@@ -76,7 +76,9 @@ impl<'a> Stream<'a> {
         let mut trace = self.reader.map(|(pin, inner_pi)| CommandTrace {
             pin,
             inner_pi,
-            start: self.time(),
+            // Keep the carry even when PWM reads a new command at the
+            // first tick. Pair removes exactly that carry on concatenation.
+            start: f64::NEG_INFINITY,
             samples: self.held.into_iter().collect(),
         });
         // Share the solver's callback type instead of specializing the
@@ -156,6 +158,12 @@ fn pausing_before_on_and_after_a_pwm_tick_preserves_both_limits() {
         let (_, all) = run().run(at(6.), &|| false).unwrap();
         let (resume, left) = run().run(until, &|| false).unwrap();
         let (_, right) = resume.run(at(6.), &|| false).unwrap();
+        assert_eq!(right.holds.first(), left.holds.last());
+        assert!(
+            all.holds
+                .iter()
+                .eq(left.holds.iter().chain(right.holds.iter().skip(1)))
+        );
         assert!(
             all.wave.rows().flatten().map(|x| x.to_bits()).eq(left
                 .wave

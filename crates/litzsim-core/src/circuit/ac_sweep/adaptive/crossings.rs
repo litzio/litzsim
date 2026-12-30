@@ -1,4 +1,8 @@
 //! Interpolation seeds a measurement. Only a measured tone can supply a margin.
+use super::super::{
+    Direction, crossing_direction, for_decrease, gain_offset, margin, phase_level, phase_margin,
+    phase_near,
+};
 use super::*;
 use std::collections::BTreeSet;
 use trial::{Request, Session};
@@ -19,9 +23,19 @@ impl Kind {
             Touch => "touch",
         }
     }
-    fn axes(self, [g, phi]: [f64; 2]) -> (f64, f64) {
-        let p = phi.rem_euclid(360.) - 180.;
-        if self == Phase { (p, -g) } else { (g, p) }
+    fn residual(self, [g, phase]: [f64; 2], level: f64) -> f64 {
+        if self == Phase {
+            phase_near(phase, level) - level
+        } else {
+            gain_offset(g)
+        }
+    }
+    fn margin(self, [g, phase]: [f64; 2], direction: Option<Direction>) -> f64 {
+        if self == Phase {
+            margin(direction, -g)
+        } else {
+            phase_margin(direction, phase)
+        }
     }
     fn uncertainty(self, r: &Reading) -> Option<f64> {
         let i = usize::from(self == Phase);
@@ -115,6 +129,8 @@ struct Candidate {
     b: f64,
     slope: f64,
     next: f64,
+    level: f64,
+    direction: Option<Direction>,
     priority: f64,
     last: Option<Hit>,
     indices: Vec<usize>,
@@ -128,7 +144,7 @@ fn fraction(a: f64, b: f64) -> f64 {
 
 impl Candidate {
     fn estimate(&self, i: usize) -> Value {
-        json!({"id":format!("c{}",i+1),"kind":self.kind.name(),"status":"estimated",
+        json!({"id":format!("c{}",i+1),"kind":self.kind.name(),"direction":self.direction,"status":"estimated",
             "frequency_Hz":self.next,"range_Hz":null,"phaseMargin_deg":(self.kind==Gain).then_some(self.priority),
             "gainMargin_dB":(self.kind==Phase).then_some(self.priority),"pointIds":[],"marginPointId":null,
             "reasons":[],"diagnostic":null})
@@ -136,16 +152,28 @@ impl Candidate {
 
     fn new(points: &[Vertex], i: usize, kind: Kind) -> Option<Self> {
         let (lo, x) = points[i];
-        let (hi, y) = points[i + 1];
-        let (a, p) = kind.axes(x);
-        let (b, q) = kind.axes(y);
-        if a * b > 0. || (kind == Phase && (a - b).abs() >= 180.) {
+        let (hi, mut y) = points[i + 1];
+        y[1] = phase_near(y[1], x[1]);
+        let level = phase_level(x[1], y[1]);
+        // Keep both grid points on the same local turn. Wrapping them
+        // separately around the level would make 0° look like ±180°.
+        let (a, b) = if kind == Phase {
+            (x[1] - level, y[1] - level)
+        } else {
+            (gain_offset(x[0]), gain_offset(y[0]))
+        };
+        if a * b > 0. {
             return None;
         }
         // Count a zero shared by two adjacent brackets just once.
-        if a == 0. && i > 0 && (kind != Phase || kind.axes(points[i - 1].1).0.abs() < 180.) {
+        if a == 0. && i > 0 {
             return None;
         }
+        let direction = crossing_direction(
+            a,
+            b,
+            points[i + 2..].iter().map(|p| kind.residual(p.1, level)),
+        );
         let slope = (b - a) / (hi / lo).ln();
         let t = fraction(a, b);
         let mut next = lo * (hi / lo).powf(t);
@@ -166,12 +194,24 @@ impl Candidate {
             b,
             slope,
             next,
-            priority: p + (q - p) * t,
+            level,
+            direction,
+            priority: kind.margin(
+                [x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t],
+                direction,
+            ),
             last: None,
             indices: vec![],
             range: None,
             diagnostic: None,
         })
+    }
+
+    fn observed(&self, v: [f64; 2]) -> (f64, f64) {
+        (
+            self.kind.residual(v, self.level),
+            self.kind.margin(v, self.direction),
+        )
     }
 
     fn narrow(&mut self, index: usize, f: f64, r: &Reading) -> bool {
@@ -184,7 +224,7 @@ impl Candidate {
             self.diagnostic = Some("unresolved");
             return true;
         }
-        let (residual, margin) = self.kind.axes(v);
+        let (residual, margin) = self.observed(v);
         let last = self.last.replace(Hit {
             f,
             residual,
@@ -280,14 +320,16 @@ fn observe(
 
 fn publish(
     out: &mut ResultSet,
-    slot: Option<usize>,
-    kind: Kind,
+    candidate: Option<&Candidate>,
     indices: &[usize],
     hit: Option<Hit>,
     range: Option<[f64; 2]>,
     diagnostic: Option<&str>,
     read: &impl Fn(&Sample) -> Reading,
 ) {
+    let slot = candidate.map(|c| c.id);
+    let kind = candidate.map_or(Touch, |c| c.kind);
+    let direction = candidate.and_then(|c| c.direction);
     let mut reasons = BTreeSet::new();
     let mut diagnostic = diagnostic;
     for &i in indices {
@@ -306,14 +348,23 @@ fn publish(
         "confirmed"
     };
     let index = slot.unwrap_or(out.crossings.len());
-    let value = json!({
-        "id":format!("c{}",index+1),"kind":kind.name(),"status":status,
+    let mut value = json!({
+        "id":format!("c{}",index+1),"kind":kind.name(),"direction":direction,"status":status,
         "diagnostic":diagnostic,"reasons":reasons,"frequency_Hz":hit.filter(|_|range.is_none()).map(|x|x.f),
         "range_Hz":range.filter(|_|hit.is_some()),"phaseMargin_deg":hit.filter(|_|kind==Gain).map(|x|x.margin),
         "gainMargin_dB":hit.filter(|_|kind==Phase).map(|x|x.margin),
         "pointIds":indices.iter().map(|&i|&out.extra[i].id).collect::<Vec<_>>(),
         "marginPointId":hit.map(|h|&out.extra[h.index].id)
     });
+    if kind == Phase
+        && let Some(h) = hit
+    {
+        value["gainMarginForDecrease"] = json!(
+            read(&out.extra[h.index])
+                .gain
+                .map(|g| for_decrease(direction, g))
+        );
+    }
     if let Some(i) = slot {
         out.crossings[i] = value
     } else {
@@ -353,6 +404,9 @@ pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
             v[format!("{}Range_Hz", freq.trim_end_matches("_Hz"))] = b["range_Hz"].clone();
         }
         v[field] = b[field].clone();
+        if kind == Phase {
+            v["gainMarginForDecrease"] = b["gainMarginForDecrease"].clone();
+        }
     }
     v
 }
@@ -441,7 +495,6 @@ fn resolve(
                 publish(
                     out,
                     None,
-                    Touch,
                     &[index],
                     None,
                     None,
@@ -482,7 +535,7 @@ fn resolve(
                         c.indices.push(j);
                         let row = &out.extra[j];
                         if let Some(v) = read(row).values() {
-                            let (residual, margin) = Gain.axes(v);
+                            let (residual, margin) = c.observed(v);
                             if margin < c.last.unwrap().margin {
                                 c.last = Some(Hit {
                                     f: row.hz,
@@ -499,8 +552,7 @@ fn resolve(
             }
             publish(
                 out,
-                Some(c.id),
-                c.kind,
+                Some(&c),
                 &c.indices,
                 c.last,
                 c.range,
@@ -590,6 +642,144 @@ fn follow_up_measurements_determine_range_minimum_and_unresolved_touch() {
                 json!([out.extra[2].hz, out.extra[3].hz])
             );
             assert!(out.summary["gainCrossover_Hz"].is_null());
+        }
+    }
+}
+
+#[test]
+fn measured_and_interpolated_margins_share_crossing_direction() {
+    use super::super::{Point, response};
+    // Log-linear traces give the same crossings by interpolation and
+    // direct verification. Only wrapped phases reach the sweep.
+    for (trace, pm, gm) in [
+        (&[(1., -181.), (-1., -181.)][..], Some(-1.), None),
+        (&[(1., -160.), (-1., -240.)], Some(-20.), Some(-0.5)),
+        (&[(-1., 20.), (1., 30.), (-1., -130.)], Some(130.), None),
+        // The second negative-real crossing (-540 degrees) is worse.
+        (
+            &[
+                (1., -100.),
+                (2., -260.),
+                (3., -420.),
+                (4., -500.),
+                (5., -580.),
+            ],
+            None,
+            Some(-4.5),
+        ),
+        (&[(1., 80.), (2., 170.), (3., 190.)], None, Some(2.5)),
+        (
+            &[(-1., 80.), (1., 100.), (2., 200.), (-2., 260.)],
+            Some(50.),
+            Some(1.8),
+        ),
+        (&[(0., 179.), (1., 179.)], Some(1.), None),
+        (&[(-1., 179.), (0., 179.), (-1., 179.)], Some(-1.), None),
+        (
+            &[(1., -190.), (2., -170.), (-2., -150.)],
+            Some(20.),
+            Some(1.5),
+        ),
+        (
+            &[(1., -170.), (-1., -190.), (2., -160.)],
+            Some(0.),
+            Some(0.),
+        ),
+    ] {
+        let sample = |hz, gain, phase: f64| Sample {
+            hz,
+            reading: Reading {
+                gain: Some(gain),
+                phase: Some(180. - (180. - phase).rem_euclid(360.)),
+                size_delta: Some([0.; 2]),
+                window_delta: Some([[0.; 2]; 2]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut out = ResultSet {
+            rows: trace
+                .iter()
+                .enumerate()
+                .map(|(j, &(g, p))| sample(4f64.powi(j as i32), g, p))
+                .collect(),
+            ..Default::default()
+        };
+        let expected = response(
+            out.rows.iter().map(|row| {
+                Some(Point {
+                    hz: row.hz,
+                    gain_db: row.reading.gain.unwrap(),
+                    phase_deg: row.reading.phase.unwrap(),
+                    warned: false,
+                })
+            }),
+            true,
+        );
+        assert_eq!(expected.summary.phase_margin, pm);
+        assert_eq!(expected.summary.gain_margin, gm);
+        resolve(
+            &mut out,
+            &mut |_| {},
+            |row| row.reading.clone(),
+            |targets, _, out| {
+                let start = out.extra.len();
+                for &f in targets {
+                    let t = f.log2() / 2.;
+                    let i = (t as usize).min(trace.len() - 2);
+                    let (a, x) = trace[i];
+                    let (b, y) = trace[i + 1];
+                    let u = t - i as f64;
+                    out.extra.push(sample(f, a + (b - a) * u, x + (y - x) * u));
+                }
+                Ok((start..out.extra.len()).collect())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out.crossings.len(),
+            expected.gain_crossings.len() + expected.phase_crossings.len()
+        );
+        let summary = json!(expected.summary);
+        if gm == Some(1.8) {
+            assert_eq!(summary["gainMarginForDecrease"], true);
+        }
+        assert_eq!(
+            out.summary["gainMarginForDecrease"],
+            summary["gainMarginForDecrease"]
+        );
+        for (kind, hits) in [
+            ("gain", expected.gain_crossings),
+            ("phase", expected.phase_crossings),
+        ] {
+            for hit in hits {
+                let row = out
+                    .crossings
+                    .iter()
+                    .find(|c| {
+                        c["kind"] == kind
+                            && c["frequency_Hz"]
+                                .as_f64()
+                                .is_some_and(|hz| (hz - hit.hz).abs() < 1e-8)
+                    })
+                    .unwrap();
+                assert_eq!(row["direction"], json!(hit.direction));
+            }
+        }
+        for key in [
+            "phaseMargin_deg",
+            "gainMargin_dB",
+            "gainCrossover_Hz",
+            "phaseCrossover_Hz",
+        ] {
+            if let Some(x) = summary[key].as_f64() {
+                assert!(
+                    (out.summary[key].as_f64().unwrap() - x).abs() < 1e-9,
+                    "{trace:?} {key}"
+                );
+            } else {
+                assert!(out.summary[key].is_null());
+            }
         }
     }
 }
