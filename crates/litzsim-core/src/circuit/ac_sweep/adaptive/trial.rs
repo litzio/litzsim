@@ -138,7 +138,7 @@ impl Session<'_> {
             }
             changed |= mode != self.start.mode;
         }
-        let hann = self.period.is_some() && r.band.is_none();
+        let periodic_tone = self.period.is_some() && r.band.is_none();
         let mut spectra = vec![Spectrum::default(); r.hz.len()];
         for (i, pair) in segments.chunks_exact(2).enumerate() {
             for (j, from) in [t.end - r.width, t.from].into_iter().enumerate() {
@@ -151,7 +151,7 @@ impl Session<'_> {
                         hz: r.hz,
                         from,
                         width: r.width,
-                        hann,
+                        hann: periodic_tone || self.start.taper,
                         dt: self.plan.dt,
                     },
                     2 * i + j,
@@ -165,7 +165,7 @@ impl Session<'_> {
         for data in &spectra {
             // Other responses use their own deltas on projection. They must
             // not change the excitation or windows of the requested pair.
-            let reading = data.read(s, &s.selected, t.peak, hann);
+            let reading = data.read(s, &s.selected, t.peak, periodic_tone);
             unsettled |= reading.reasons.contains(&"unsettled");
             amplitude |= reading.reasons.contains(&"amplitude");
         }
@@ -193,7 +193,7 @@ impl Session<'_> {
             }
         }
         for (&hz, components) in r.hz.iter().zip(spectra) {
-            let mut reading = components.read(s, &s.selected, t.peak, hann);
+            let mut reading = components.read(s, &s.selected, t.peak, periodic_tone);
             if self.period.is_some() {
                 reading.reason("periodic")
             }

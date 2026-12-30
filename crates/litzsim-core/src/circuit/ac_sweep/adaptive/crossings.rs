@@ -253,6 +253,11 @@ fn observe(
                 return ([f], 2. * p);
             }
             let cycles = (0.0015 * f).round_ties_even().max(1.);
+            let cycles = if session.start.taper {
+                cycles * 2.
+            } else {
+                cycles
+            };
             let width = (cycles / f / dt).round_ties_even() * dt;
             ([cycles / width], width)
         })
