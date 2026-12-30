@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { observeRun, runAction, runDisplay } from "./run-progress.js";
+import { observeRun, runAction, runDisplay, runPress } from "./run-progress.js";
 import { progressAfterResult, readSignal, resultPublisher, runSignal } from "./rules.js";
 
 const file = "test.litzsim";
@@ -36,6 +36,38 @@ test("command, circuit switch and click burst gates prevent duplicate start or a
   assert.equal(action({ run: initial, now: 1301 }), "stop");
   assert.equal(action({ run: { ...initial, state: "stopping" } }), null);
   assert.equal(action({ run: { ...initial, state: "completed" }, lockedUntil: 1300 }), null);
+});
+
+test("a press on the run button acts only if the button still does what it did when the press began", () => {
+  const press = runPress();
+  const key = (key, repeat = false) => ({ type: "keydown", key, repeat, prevented: false, preventDefault() { this.prevented = true; } });
+  const pointer = { type: "pointerdown" };
+  for (const down of [key(" "), key("Enter"), pointer]) {
+    // The run ended, or another one took its place, before the release.
+    for (const [began, now] of [["A", "start"], ["A", "B"], ["start", "A"]]) {
+      press.begin(down, began);
+      assert.equal(press.accepts(now), false, `${down.key ?? down.type} ${began} -> ${now}`);
+    }
+    for (const same of ["A", "start"]) {
+      press.begin(down, same);
+      assert.equal(press.accepts(same), true);
+    }
+  }
+  assert.equal(press.accepts("start"), true, "a click without a press, as from assistive technology");
+  press.begin(pointer, "A");
+  press.accepts("start");
+  assert.equal(press.accepts("start"), true, "a refused press is over");
+
+  // A held key repeats. Space keeps the action of its first press, Enter does not click again.
+  press.begin(key(" "), "A");
+  press.begin(key(" ", true), "start");
+  assert.equal(press.accepts("start"), false);
+  press.begin(pointer, "A");
+  press.begin(key("Tab"), "start");
+  assert.equal(press.accepts("A"), true, "other keys do not press");
+  const held = key("Enter", true);
+  press.begin(held, "start");
+  assert.equal(held.prevented, true);
 });
 
 test("short completion and other terminal outcomes keep the first observed duration", () => {

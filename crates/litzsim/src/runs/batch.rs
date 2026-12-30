@@ -370,6 +370,8 @@ fn admit_case(
     // if there is one (see `history::grouped`).
     if progress.session.is_none() {
         record["caseCount"] = json!(batch.cases.len());
+        // Tells other values of the same circuit from a circuit that changed.
+        record["baseSimulationRevision"] = json!(source.simulation_revision());
     }
     row.stage = Some("admission");
     let group = group.as_ref().map_err(Clone::clone)?;

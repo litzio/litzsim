@@ -12,7 +12,7 @@ import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitResult, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
@@ -26,7 +26,7 @@ import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariablePanel } from "./variable-panel.jsx";
 import { watchLatestRun } from "./recent-runs.js";
-import { activeRun, runAction, RUN_POLL_MS } from "./run-progress.js";
+import { activeRun, runAction, runPress, RUN_POLL_MS } from "./run-progress.js";
 import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -1953,7 +1953,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const root = screenRoot.current;
     const stopWatching = watchLatestRun(root, adapter, file, followOutsideRuns({
-      file, latestRun, runFile, updateRun, setStart,
+      file, latestRun, runFile, updateRun, setStart, readResult: () => circuitResult(adapter.call)(file),
       isBusy: () => command.current || circuitSwitches.current > 0 || analyzing.current || !!sweep.job.current
         || latest.current.storage.file !== file,
     }));
@@ -2158,7 +2158,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
   }
 
+  // What the run button does: pressed as last painted, clicked as the refs say now.
+  const press = useRef(null);
+  press.current ??= runPress();
+  const runTarget = (run, sweeping) => ac.active ? "ac" : sweeping ? "sweep" : activeRun(run) ? run.runId : "start";
+  const beginPress = event => press.current.begin(event, runTarget(run, sweep.active));
+
   function activateRun(event) {
+    if (!press.current.accepts(runTarget(latestRun.current, sweep.job.current || sweep.active))) return;
     if (ac.active) {
       if (display.visible && !display.stopping && event.detail <= 1) ac.stop();
       return;
@@ -3376,7 +3383,11 @@ export function Editor({ ui, adapter, fileOpen }) {
         <RunButton ui={ui} display={display}
           disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
           title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
-          onPointerDown={() => { valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']"); }}
+          onPointerDown={event => {
+            beginPress(event);
+            valueField.current = document.activeElement?.closest("[data-left-view='variables'] [data-variable-field='value']");
+          }}
+          onKeyDown={beginPress}
           onClick={runFromValue} />
       </div>
       {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}

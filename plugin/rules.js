@@ -1911,7 +1911,7 @@ export function matchesCircuit(run, circuitRevision, simulationRevision) {
 
 /**
  * The waveform header's run state: progress of an active run, a failure, and whether
- * the shown result is older than the circuit as it is now (`circuitRevision` is the
+ * the shown result is older than the circuit or of other values than it as it is now (`circuitRevision` is the
  * working revision of the result's circuit, or null when nobody knows it).
  */
 export function resultStatus({ run, circuitRevision, simulationRevision, progress, now }) {
@@ -1922,7 +1922,11 @@ export function resultStatus({ run, circuitRevision, simulationRevision, progres
       : progress.progress === null ? "실행 중" : `실행 중 ${Math.round(progress.progress * 100)}%` });
   } else if (progress?.state === "failed") status.push({ tone: "error", label: "실행 실패 · 이전 결과 표시" });
   if (matchesCircuit(run, circuitRevision, simulationRevision) === false) {
-    status.push({ tone: "warning", label: "이전 결과 · 회로가 바뀜" });
+    // A single run compares other values of the circuit it was started from.
+    const base = run.grouped ? null : run.case?.baseSimulationRevision;
+    status.push(text(base) && base === simulationRevision
+      ? { tone: "warning", label: "회로와 다른 값", detail: "저장된 회로와 다른 값으로 실행한 결과입니다." }
+      : { tone: "warning", label: "이전 결과 · 회로가 바뀜" });
   }
   return status;
 }

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { button, checkTrace, chooseFile, chooseRun, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "화면 밖에서 시작한 실행 표시와 새 결과 단추";
-export const expected = "CLI로 시작한 실행이 회로 단추에 진행률과 중지로 나타나고, 최신 결과를 보던 파형 탭은 따라가며, 지난 실행을 고른 탭은 그대로 두고 끝난 뒤 새 결과 단추 하나로 알린다. 닫힌 파형 탭은 열지 않고 다시 열면 최신 결과가 나온다. 조건이 하나인 일괄 실행은 똑같이 다루고 조건이 여럿이면 알리지 않는다";
+export const expected = "CLI로 시작한 실행이 회로 단추에 진행률과 중지로 나타나고, 최신 결과를 보던 파형 탭은 따라가며, 지난 실행을 고른 탭은 그대로 두고 끝난 뒤 새 결과 단추 하나로 알린다. 닫힌 파형 탭은 열지 않고 다시 열면 최신 결과가 나온다. 조건이 하나인 일괄 실행은 똑같이 다루고 조건이 여럿이면 알리지 않는다. 누르는 사이 뜻이 바뀐 단추와 지워진 결과는 아무것도 시작하거나 바꾸지 않는다";
 export const files = [
   "plugin/editor-commands.js", "plugin/editor.jsx", "plugin/waveform.jsx", "plugin/recent-runs.js", "plugin/run-progress.js",
   "plugin/plot.js", "plugin/rules.js", "plugin/host.mjs",
@@ -17,12 +17,13 @@ export async function run(page, work, log, expect, evidence) {
   const status = ({ runDirectory }) => core("status", runDirectory).state;
   const ended = outside => expect.poll(() => status(outside), { message: "바깥 실행의 끝", timeout: 60_000 }).toBe("completed");
   /** Change the saved circuit as the assistant does, then start it. */
+  const edit = operations => {
+    writeFileSync(join(work, "ops.json"), JSON.stringify(operations));
+    const { revision } = core("inspect", file, "--json", "--only", "revision");
+    core("apply", file, "--expect", revision, "--ops", join(work, "ops.json"), "--only", "receipt");
+  };
   const outsideRun = operations => {
-    if (operations) {
-      writeFileSync(join(work, "ops.json"), JSON.stringify(operations));
-      const { revision } = core("inspect", file, "--json", "--only", "revision");
-      core("apply", file, "--expect", revision, "--ops", join(work, "ops.json"), "--only", "receipt");
-    }
+    if (operations) edit(operations);
     return core("start", file);
   };
   const capacitance = value => ({ op: "setParameter", id: "C1", key: "capacitance_F", value });
@@ -103,7 +104,15 @@ export async function run(page, work, log, expect, evidence) {
   await expect(wave.getByText(/^기록 ([1-9].*)s까지$/), "채워지는 파형").toBeVisible();
   expect(status(followed), "실행 중에 알아챔").toBe("running");
   await shots("following-running");
+  // The run ends between the press and the release: the button now says 실행, but nothing starts.
+  await stop.focus();
+  await page.keyboard.down("Space");
   await waitForRun(circuit);
+  await expect(button(circuit, "실행"), "누르는 사이 바뀐 단추").toBeVisible();
+  await page.waitForTimeout(600);
+  await page.keyboard.up("Space");
+  await page.waitForTimeout(500);
+  expect(core("runs", file).runs[0].runId, "■ 중지를 눌러 시작된 실행 없음").toBe(followed.runId);
   await shows(followed);
   await expect(news).toHaveCount(0);
   await expect(button(circuit, "파형 보기")).toBeEnabled();
@@ -132,7 +141,9 @@ export async function run(page, work, log, expect, evidence) {
   await headerFits("1600");
 
   // The split of the introduction, where the waveform pane is about 480 px wide.
-  for (let width = 1100, i = 0; i < 4; i++) {
+  let narrow = 1100;
+  for (let width = narrow, i = 0; i < 4; i++) {
+    narrow = width;
     await page.setViewportSize({ width, height: 900 });
     await page.waitForTimeout(200);
     const pane = await wave.evaluate(element => element.clientWidth);
@@ -160,21 +171,33 @@ export async function run(page, work, log, expect, evidence) {
     core("name", row.runDirectory, `C1 = ${value * 1e6} µF`);
     return row;
   });
-  let [, second] = compare([47e-6, 94e-6]);
+  const state = wave.locator("[data-result-status]");
+  let [one, second] = compare([47e-6, 94e-6]);
   await shows(second, "비교의 마지막 조건");
   await expect(news).toHaveCount(0);
   await expect(circuit.getByRole("status").filter({ hasText: /^완료/ })).toBeAttached();
   await page.waitForTimeout(2500);
+  await expect(state, "저장된 회로와 다른 값의 결과").toContainText("회로와 다른 값");
+  await expect(state).toContainText("저장된 회로와 다른 값으로 실행한 결과입니다.");
+  await expect(state).not.toContainText("이전 결과");
   await shots("comparison-done");
-  log("Comparison header: " + await wave.locator("[data-wave-toolbar]").innerText());
-  await chooseRun(wave, first.runId);
+  await page.setViewportSize({ width: narrow, height: 900 });
+  await headerFits("comparison 480");
+  await shots("comparison-done-480");
+  await chooseRun(wave, one.runId);
   [, second] = compare([150e-6, 220e-6]);
   await expect(news).toHaveCount(1);
   await page.waitForTimeout(4500);
-  await shows(first);
+  await shows(one);
   await expect(news).toHaveCount(1);
+  await headerFits("comparison and new result 480");
+  await shots("comparison-new-480");
+  await page.setViewportSize({ width: 1600, height: 900 });
   await news.click();
   await shows(second, "비교 뒤 새 결과");
+  await expect(state).toContainText("회로와 다른 값");
+  edit([capacitance(300e-6)]);
+  await expect(state, "비교한 뒤 바뀐 회로").toContainText("이전 결과 · 회로가 바뀜");
 
   // The runs of a batch of several stay in the list only.
   cases([68e-6, 100e-6, 330e-6]);
@@ -203,18 +226,32 @@ export async function run(page, work, log, expect, evidence) {
       await page.getByRole("tab", { name, exact: true }).waitFor({ state: "detached" });
     }
   };
-  const reopen = async () => {
+  const reopenCircuit = async () => {
     await button(page, "열기…").click();
     await chooseFile(page, file);
     await circuit.locator('[data-part="R1"]').waitFor();
+  };
+  const reopen = async () => {
+    await reopenCircuit();
     await button(circuit, /^파형/).click();
   };
+  const finished = circuit.getByRole("status").filter({ hasText: /^완료/ });
   await closeBoth();
   const away = outsideRun([{ op: "setSimulation", key: "stopTime_s", value: 0.001 }]);
   await ended(away);
-  await reopen();
+  await reopenCircuit();
+  await expect(finished, "닫혀 있던 동안 끝난 실행의 완료 표시").toBeAttached();
+  await shots("reopened");
+  await button(circuit, "파형 보기").click();
   await shows(away, "닫혀 있던 동안 끝난 실행");
   await expect(news).toHaveCount(0);
+  // Once shown it is old, like a run of this screen.
+  await button(page, "buck.litzsim 닫기").click();
+  await page.getByRole("tab", { name: circuitName }).waitFor({ state: "detached" });
+  await reopenCircuit();
+  await page.waitForTimeout(3000);
+  await expect(button(circuit, "파형"), "이미 본 결과").toBeVisible();
+  await expect(finished).toHaveCount(0);
   // The tab stores its choice shortly after the last change.
   const stored = page.waitForResponse(response => {
     const { operation, input } = response.request().postDataJSON() ?? {};
@@ -230,6 +267,30 @@ export async function run(page, work, log, expect, evidence) {
   await expect(news, "닫혀 있던 동안의 새 결과").toHaveCount(1);
   await news.click();
   await shows(later);
+
+  // The result the button names was deleted: noticed within a reading, or by the click before that.
+  const drop = ({ runDirectory }) => core("delete", runDirectory);
+  const saved = [];
+  page.on("request", request => {
+    const { operation, input } = request.postDataJSON() ?? {};
+    if (operation?.endsWith(".saveWaveView")) saved.push(input.view.run?.runId);
+  });
+  await chooseRun(wave, first.runId);
+  let gone = outsideRun();
+  await expect(news).toBeVisible();
+  drop(gone);
+  await expect(news, "지워진 새 결과").toHaveCount(0);
+  await shows(first);
+  gone = outsideRun();
+  await expect(news).toBeVisible();
+  drop(gone);
+  await news.click();
+  await expect(news).toHaveCount(0);
+  await page.waitForTimeout(700);
+  await shows(first, "없는 결과를 누른 뒤의 선택");
+  expect(saved, "저장한 선택").not.toContain(gone.runId);
+  await expect(page.getByText("unknownRun")).toHaveCount(0);
+  await chooseRun(wave, later.runId);
 
   // The waveform tab alone.
   await button(page, "buck.litzsim 닫기").click();

@@ -178,13 +178,22 @@ export const LATEST_RUN_MS = 2000;
  */
 export function watchLatestRun(root, { call, channel }, file, update) {
   let last;
+  let reading = null;
   const state = run => `${run?.runId} ${run?.state}`;
   const poll = pollWhileShown(root, async visible => {
+    // Hiding the tab does not end a slow reading. Do not add one each time the tab is shown.
+    if (reading) {
+      await reading.catch(() => {});
+      if (!visible()) return;
+    }
     let reply;
     try {
-      reply = await call("latestRun", { file });
+      reading = call("latestRun", { file });
+      reply = await reading;
     } catch {
       return;
+    } finally {
+      reading = null;
     }
     // A run being admitted by a screen is not known as its own yet.
     if (!visible() || reply.starting) return;

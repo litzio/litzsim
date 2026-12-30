@@ -267,21 +267,57 @@ test("two tabs of a circuit read its last run once an interval and both hear a n
   assert.equal(tabs[0].reads, before[0]);
 });
 
-test("the circuit takes over runs started elsewhere, once each and only while it has none of its own", () => {
-  const status = (n, state, more = {}) => ({ runId: String(n), state, startedAt: n * 1000, stopTime: 2, simulatedTime: 1, ...more });
-  const latestRun = { current: null }, runFile = { current: null };
-  let busy = false;
-  const shown = [];
-  const updateRun = (run, file) => { latestRun.current = run; runFile.current = file; shown.push(`${run.runId} ${run.state}`); };
-  const watch = file => followOutsideRuns({ file, isBusy: () => busy, latestRun, runFile, updateRun, setStart() {} }, () => 50_000);
-  const observe = watch(circuit);
+test("a tab hidden and shown again and again waits for the reading under way and reads once more", async t => {
+  const view = tab();
+  const replies = [];
+  const seen = [];
+  const stop = watchLatestRun(view.root, { call: () => {
+    const reply = Promise.withResolvers();
+    replies.push(reply);
+    return reply.promise;
+  } }, circuit, run => seen.push(run.runId));
+  t.after(stop);
+  for (let i = 0; i < 10; i++) for (const hidden of [true, false]) view.setHidden(hidden);
+  await settle();
+  assert.equal(replies.length, 1);
+  replies[0].resolve({ run: { runId: "1", state: "running" } });
+  await settle();
+  assert.equal(replies.length, 2);
+  assert.deepEqual(seen, [], "the reply of an earlier showing is old");
+  replies[1].resolve({ run: { runId: "2", state: "running" } });
+  await settle();
+  assert.deepEqual([replies.length, seen, view.timers.size], [2, ["2"], 1]);
+});
+
+/** A circuit screen that follows the last run of its file. `stored` is the last result the Host kept for it. */
+function circuitScreen(stored = null) {
+  const screen = { latestRun: { current: null }, runFile: { current: null }, busy: false, shown: [], stored };
+  screen.reads = 0;
+  screen.watch = file => followOutsideRuns({
+    file, isBusy: () => screen.busy, latestRun: screen.latestRun, runFile: screen.runFile, setStart() {},
+    readResult: async () => { screen.reads += 1; return screen.stored; },
+    updateRun(run, file) {
+      screen.latestRun.current = run;
+      screen.runFile.current = file;
+      screen.shown.push(`${run.runId} ${run.state}`);
+    },
+  }, () => 50_000);
+  return screen;
+}
+const status = (n, state, more = {}) => ({ runId: String(n), state, startedAt: n * 1000, stopTime: 2, simulatedTime: 1, ...more });
+
+test("the circuit takes over runs started elsewhere, once each and only while it has none of its own", async () => {
+  const screen = circuitScreen({ runId: "1" });
+  const { latestRun, runFile, shown } = screen;
+  const observe = screen.watch(circuit);
 
   observe(status(1, "completed", { endedAt: 1500 }));
-  assert.deepEqual(shown, [], "a run that ended before the circuit was opened is old");
-  busy = true;
+  await settle();
+  assert.deepEqual(shown, [], "a result this circuit already showed is old");
+  screen.busy = true;
   observe(status(2, "running"));
   assert.deepEqual(shown, [], "a command of this screen goes first");
-  busy = false;
+  screen.busy = false;
   observe(status(2, "running"));
   observe(status(2, "running"));
   assert.deepEqual(shown, ["2 running"]);
@@ -312,13 +348,75 @@ test("the circuit takes over runs started elsewhere, once each and only while it
   // A run of another circuit still going stays in the button; a reopened circuit finds its own again.
   latestRun.current = observeRun(null, status(6, "running"), 6100);
   runFile.current = `${directory}/other.litzsim`;
-  const reopened = watch(circuit);
+  const reopened = screen.watch(circuit);
   reopened(status(6, "running", { own: true }));
   assert.equal(shown.at(-1), "5 failed");
   latestRun.current = null;
   reopened(status(6, "running", { own: true }));
   assert.equal(shown.at(-1), "6 running");
   latestRun.current = null;
-  watch(circuit)(null);
+  screen.watch(circuit)(null);
   assert.equal(latestRun.current, null);
+});
+
+test("a reading older than the run a screen tracks or finished is dropped", async () => {
+  // The reading that found run 1 is delivered after run 2 was started here and ended.
+  for (const before of [null, undefined]) {
+    const screen = circuitScreen();
+    const observe = screen.watch(circuit);
+    if (before === null) observe(null);
+    screen.runFile.current = circuit;
+    screen.latestRun.current = observeRun(null, { runId: "2", state: "running", attempt: { id: "a", at: 2000 } }, 2100, 2000);
+    observe(status(1, "completed", { endedAt: 1500 }));
+    screen.latestRun.current = observeRun(screen.latestRun.current, status(2, "completed"), 2300);
+    observe(status(1, "completed", { endedAt: 1500 }));
+    await settle();
+    observe(status(2, "completed", { own: true }));
+    await settle();
+    assert.deepEqual([screen.shown, screen.latestRun.current.runId], [[], "2"]);
+    observe(status(3, "running"));
+    assert.deepEqual(screen.shown, ["3 running"], "a later run is still followed");
+  }
+});
+
+test("a run that ended while its circuit was closed is shown once, and a result already shown stays old", async () => {
+  const screen = circuitScreen({ runId: "1" });
+  const ended = status(2, "completed", { endedAt: 2500 });
+  const first = screen.watch(circuit);
+  first(ended);
+  first(ended);
+  await settle();
+  first(ended);
+  assert.deepEqual([screen.shown, screen.reads], [["2 completed"], 1]);
+  assert.equal(runDisplay(screen.latestRun.current, 60_000).finish, "완료 · 0.5초");
+  assert.equal(runSignal(circuit, screen.latestRun.current).type, "result", "so the Host remembers it as shown");
+
+  const reopen = async (run, stored) => {
+    const again = circuitScreen(stored);
+    again.watch(circuit)(run);
+    await settle();
+    return again.shown;
+  };
+  assert.deepEqual(await reopen(ended, { runId: "2" }), []);
+  assert.deepEqual(await reopen({ ...ended, own: true }, null), [], "a run of a screen looks as before");
+  assert.deepEqual(await reopen(status(3, "failed"), { runId: "2" }), [], "nothing remembers a failure as shown");
+
+  // A run started here while the stored result was read goes first.
+  const late = circuitScreen();
+  late.watch(circuit)(ended);
+  late.runFile.current = circuit;
+  late.latestRun.current = observeRun(null, status(3, "running", { attempt: { id: "a", at: 3000 } }), 3100);
+  await settle();
+  assert.deepEqual(late.shown, []);
+  // A failed read is asked again with the next reading.
+  const retried = circuitScreen();
+  const watch = retried.watch(circuit);
+  Object.defineProperty(retried, "stored", { configurable: true, get() { throw new Error("offline"); } });
+  watch(ended);
+  await settle();
+  assert.deepEqual(retried.shown, []);
+  Object.defineProperty(retried, "stored", { value: null });
+  watch(ended);
+  await settle();
+  assert.deepEqual(retried.shown, ["2 completed"]);
 });

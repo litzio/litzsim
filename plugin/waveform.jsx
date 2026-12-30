@@ -3,7 +3,7 @@ import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, formatValue, keepSignals, niceStep, panRange,
+  LEFT_VALUE_HINT, addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, waveformChoices, formatValue, keepSignals, niceStep, outdatedList, panRange,
   plotChannelSelection, plotDragDelta, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, unseenResult, watchPlotTheme, zoomAxis, zoomRange,
 } from "./plot.js";
@@ -1251,7 +1251,15 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   /** The last run of the circuit, over and over. One the list does not show in this state was started elsewhere, or ended there. */
   function noticeRun(run) {
-    if (!run || run.own || !live.runs || !sameFile(live.source?.file, circuitFile)) return;
+    if (!live.runs || !sameFile(live.source?.file, circuitFile)) return;
+    if (outdatedList(live.runs, run)) {
+      // Once for each answer: the two can go on differing if the list cannot be read.
+      const answer = `${live.runs[0].runId} ${run?.runId}`;
+      if (live.outdated !== answer) void showRemaining(live.source, []);
+      live.outdated = answer;
+      return;
+    }
+    if (!run || run.own) return;
     const listed = live.runs.find(item => item.runId === run.runId);
     if (listed && (listed.state === run.state || !activeRun(listed))) return;
     const at = Date.now();
@@ -1397,11 +1405,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     if (live.closed || live.source !== shown) return false;
     const remaining = (listed?.runs ?? live.runs).filter(item => !removed.includes(item.runId));
     setLoaded(state => ({ ...state, source: shown, runs: remaining }));
-    if (!remaining.some(item => item.runId === live.selected?.runId)) {
-      setChoice(previous => chooseWaveformRun(remaining, {
-        current: { ...previous, previousId: null }, preferred: shown.runId, circuitFile, attemptId,
-      }));
-    }
+    // The list can also hold a run started elsewhere that the shown one gives way to.
+    setChoice(previous => chooseWaveformRun(remaining, {
+      current: remaining.some(item => item.runId === previous?.runId) ? previous : { ...previous, previousId: null },
+      preferred: shown.runId, circuitFile, attemptId: live.attemptId,
+    }));
     return true;
   }
   live.runsRemoved = () => { if (live.source?.file) void showRemaining(live.source, []); };
@@ -1934,6 +1942,22 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     requestedRun.current = null;
     setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
   }
+  /** Shows the result the header tells of, as the list is now: it can have been removed since the list was read. */
+  async function showNewResult() {
+    const [shown, previous] = [live.source, live.choice];
+    try {
+      const { runs: list } = await adapter.call("runs", { file: shown.file });
+      if (live.closed || live.source !== shown || live.choice !== previous) return;
+      const target = unseenResult(list, previous);
+      // The button leaves now. Keep the keyboard in the header.
+      const bar = toolbarRef.current;
+      if (bar?.contains(document.activeElement)) bar.querySelector('[aria-haspopup="dialog"]')?.focus();
+      setLoaded(state => ({ ...state, source: shown, runs: list }));
+      setChoice(chooseWaveformRun(list, { current: previous, requested: target?.runId, circuitFile, attemptId }));
+    } catch (failure) {
+      if (!live.closed) fail(failure);
+    }
+  }
   function describeRun(item) {
     const date = new Date(item.startedAt);
     const status = waveformRunSelection(item, file, attempt).status;
@@ -2019,6 +2043,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const duration = sameResult(progress, { file, runId }) ? progress.timing?.elapsedMs ?? storedDuration : storedDuration;
   const completeLabel = Number.isFinite(duration) ? `완료 · ${elapsedLabel(duration)}` : "완료";
   const compactCompletion = completeLabel !== "완료" && !wideHeader && status.length && headerWidth < 580;
+  // Beside "새 결과" a narrow tab has no room for all of "회로와 다른 값". Its hint says the rest.
+  const stateLabel = ({ label }) => wideHeader ? label
+    : unseen && headerWidth < 580 ? label.split(" · ")[0].replace("회로와 ", "") : label.split(" · ")[0];
   const toggleTimeAxes = () => setShowEachTimeAxis(shown => !shown);
   const timeAxisIcon = showEachTimeAxis ? WAVE_ICONS.Check : WAVE_ICONS.Square;
   const timeAxisToggle = { "aria-pressed": showEachTimeAxis, onClick: toggleTimeAxes };
@@ -2079,11 +2106,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
       <span role="status" style={{ display: "contents" }}>
         {unseen && <ui.Button size="sm" style={{ paddingInline: "var(--space-2)", color: "var(--id-color-text-selected)", backgroundColor: "var(--id-color-surface-selected)" }}
-          title="방금 끝난 실행의 결과로 바꿉니다." data-new-result="" onClick={() => {
-            // The button leaves with this click. Keep the keyboard in the header.
-            toolbarRef.current?.querySelector('[aria-haspopup="dialog"]')?.focus();
-            chooseRun(unseen.runId);
-          }}>새 결과</ui.Button>}
+          title="방금 끝난 실행의 결과로 바꿉니다." data-new-result="" onClick={showNewResult}>새 결과</ui.Button>}
       </span>
       {hasSelection && (selected.waveFile
         ? <HeaderDetail text={shownName}>{hintId =>
@@ -2099,8 +2122,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         {completion && (compactCompletion ? <HeaderDetail text={completeLabel}>{hintId =>
           <span tabIndex={0} aria-describedby={hintId}><ui.Status tone="ok" variant="plain" label="완료" /></span>
         }</HeaderDetail> : <ui.Status tone="ok" variant="plain" label={completeLabel} />)}
-        {status.map(item => <HeaderDetail key={item.label} text={item.label}>{hintId =>
-          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={wideHeader ? item.label : item.tone === "error" ? "실행 실패" : "이전 결과"} /></span>
+        {status.map(item => <HeaderDetail key={item.label} text={item.detail ?? item.label}>{hintId =>
+          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={stateLabel(item)} /></span>
         }</HeaderDetail>)}
       </div>
       {waveFile && !circuitTarget
@@ -2170,11 +2193,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-recording .litzsim-wave-hint { inset-block: auto 100%; font-weight: normal; }
       .litzsim-recording > :is(:hover, :focus) + .litzsim-wave-hint { visibility: visible; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
-      /* "새 결과" moves the rest to the right. The hint of the run still starts at the left end of the toolbar and the
-         hints of the state end with it, or they would widen a narrow tab. */
+      /* A hint past the right edge would widen a narrow tab: those of the state end with it, and beside "새 결과",
+         which moves the rest to the right, the hint of the run still starts at the left end of the toolbar. */
       [data-wave-toolbar]:has([data-new-result]) { position: relative; }
       :has(> [data-new-result]) + .litzsim-wave-detail { position: static; }
-      [data-wave-toolbar]:has([data-new-result]) [data-result-status] .litzsim-wave-hint { inset-inline: auto 0; }
+      [data-wave-toolbar] [data-result-status] .litzsim-wave-hint { inset-inline: auto 0; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);

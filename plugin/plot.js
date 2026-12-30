@@ -283,6 +283,15 @@ export function chooseWaveformRun(runs, { current, requested, preferred, circuit
   };
 }
 
+/**
+ * Whether the list (newest first) has a last run that `last`, the core's answer to `latestRun`,
+ * is older than: that run was removed elsewhere, or the answer is late. Reading the list tells.
+ */
+export function outdatedList(runs, last) {
+  const newest = runs.find(run => !run.grouped);
+  return Boolean(newest) && !(last?.startedAt >= newest.startedAt);
+}
+
 /** The last run started elsewhere that ended with a waveform while the user kept an older run in view. */
 export function unseenResult(runs, choice) {
   if (!choice?.picked) return null;

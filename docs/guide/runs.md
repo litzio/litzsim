@@ -149,7 +149,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 - `changes`는 바뀐 항목의 배열입니다. 종류 `kind`와 소자 `id`, 변수·정의·[시계 입력](file-format.md#서브회로-경계를-넘는-샘플링) 이름 `name`, 항목 `key`, 이전 값 `from`, 새 값 `to`로 나타냅니다. 서브회로 정의 안의 변경에는 정의 이름 `in`이 붙습니다. 배선은 `wiring` 한 항목입니다. 바뀐 것이 없으면 빈 배열입니다.
 - 비교할 수 없으면 `changes` 대신 이유 `unavailable`이 나옵니다. `removed`는 앞 실행이 정리되거나 삭제된 경우, `snapshot`과 `previousSnapshot`은 그 실행 또는 앞 실행의 스냅샷을 읽을 수 없거나 `status.json`의 `revision`과 맞지 않는 경우입니다. 이전 형식의 스냅샷은 변환하기 전 파일의 해시로 확인합니다. 나머지 실행은 그대로 비교합니다.
-- 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다. 서브회로 정의 안의 값이면 연산마다 정의 이름 `in`이 붙습니다. `case.json`의 형식이 맞지 않으면 `case`만 생략합니다.
+- 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다. 서브회로 정의 안의 값이면 연산마다 정의 이름 `in`이 붙습니다. 조건이 하나인 `batch` 실행에는 원본 회로의 해석 revision `baseSimulationRevision`도 있습니다. `case.json`의 형식이 맞지 않으면 `case`만 생략합니다.
 
 `runs FILE --current`는 저장된 회로와 비교해 `runs.<runId>.changes`(실행 값 `from` → 지금 값 `to`)를 반환합니다. 폴더를 주는 `runs DIR`은 비교하지 않습니다.
 
@@ -175,7 +175,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 [batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<회로 이름>/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
 
-`case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 한 번에 요청한 조건 수 `caseCount`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다. `caseCount`는 이 값을 남기지 않던 이전 버전의 기록과 상주 요청 `batchStart`(화면의 파라미터 스윕)의 기록에는 없습니다.
+`case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 한 번에 요청한 조건 수 `caseCount`, 원본의 해석 revision `baseSimulationRevision`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다. `caseCount`와 `baseSimulationRevision`은 이 값을 남기지 않던 이전 버전의 기록과 상주 요청 `batchStart`(화면의 파라미터 스윕)의 기록에는 없습니다.
 
 [`commonUntil_s`로 분기한 실행](cli.md#공통-구간-뒤-분기-실행)에는 원본 사본 `base.litzsim`도 있습니다. `case.json`의 `before`는 변경 전 축 값, `commonUntil_s`는 분기 시각, `build`는 실행 파일의 버전과 SHA-256입니다. `replay`에는 기울기를 제외한 한 행짜리 목록이 있습니다. 같은 빌드에서 이 목록을 JSON 파일로 저장하고 `litzsim batch base.litzsim --cases replay.json --expect REV`로 처음부터 재실행합니다. `REV`에는 `baseRevision`을 넣습니다. 후보 `circuit.litzsim`만 실행하면 처음부터 변경된 저항값을 씁니다.
 
@@ -369,7 +369,7 @@ $plan.circuits | Select-Object circuit, runs, sizeBytes, removeBytes
 | `runStorage` | 회로 파일 `file` 또는 폴더 `directory`. 회로별 크기와 지울 수 있는 실행 `removable`(`runId`, 폴더 식별값 `identity`, `sizeBytes`), 기본으로 남길 `lastRuns`를 반환합니다. 항상 남는 실행은 이유별로 `activeRuns`, `keptRuns`, `batchRuns`, `nestedRuns`에 셉니다. |
 | `clearRuns` | 회로 파일 `file`, 확인한 실행 `confirmed`(`runId`, `identity`), `keepLast`. `removed`, `sizeBytes`와 남은 실행의 이유 `left`를 반환합니다. |
 | `nameRun` | `runId`, `name`. 회로 파일 `file`을 함께 전달합니다. |
-| `latestRun` | 회로 파일 `file`. 묶음(`grouped`)에 속하지 않은 가장 최근 실행의 상태를 `run`으로 반환하고, 없으면 `null`입니다. 끝난 실행에는 끝난 시각 `endedAt`(Unix ms)도 있습니다. 열린 화면이 화면 밖에서 시작한 실행을 찾으려고 2초마다 부르므로 상태 파일 하나만 읽고 파형과 스냅샷은 읽지 않습니다. |
+| `latestRun` | 회로 파일 `file`. 묶음(`grouped`)에 속하지 않은 가장 최근 실행의 상태를 `run`으로 반환하고, 없으면 `null`입니다. 끝난 실행에는 끝난 시각 `endedAt`(Unix ms)도 있습니다. 순서는 `runs`처럼 시작 시각 `startedAt`을 따릅니다. 열린 화면이 화면 밖에서 시작한 실행을 찾으려고 2초마다 부르므로, 실행마다 시작 시각을 한 번만 읽어 두고 그 뒤에는 가장 최근 실행의 상태만 읽습니다. 파형과 스냅샷은 읽지 않습니다. |
 | `compareRuns` | 회로 파일 `file`, 비교할 작업본 `document`(생략하면 저장된 회로). 비교한 회로의 `revision`과 실행 ID별 `changes`를 반환합니다. |
 | `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행) |
 | `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 회로 파일 `file`을 함께 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |

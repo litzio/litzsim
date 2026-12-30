@@ -157,22 +157,42 @@ export async function runTuningCommand(message, {
 /**
  * Takes over a run of the shown circuit that this screen did not start: the assistant's, the
  * CLI's, or its own from before the tab was reopened. The answer is called with the last run
- * of `file`, over and over (see `watchLatestRun`), so one refused now is taken later. A run
- * that had ended when the circuit was first looked at is old and stays out.
+ * of `file`, over and over (see `watchLatestRun`), so one refused now is taken later. A
+ * reading can arrive late: one older than the run tracked here or heard of before is dropped.
+ * A run that had ended when the circuit was first looked at is taken only if it has a result
+ * no circuit screen showed yet. `readResult` answers the last one shown, which the Host keeps.
  */
-export function followOutsideRuns({ file, isBusy, latestRun, runFile, updateRun, setStart }, now = Date.now) {
+export function followOutsideRuns({ file, isBusy, latestRun, runFile, updateRun, setStart, readResult }, now = Date.now) {
   let known;
-  return run => {
-    if (isBusy()) return;
+  const isNews = run => {
     const tracked = latestRun.current;
-    const same = tracked?.runId === run?.runId && sameFile(runFile.current, file);
-    if (!same && activeRun(tracked)) return;
-    const before = known;
-    const newer = before === undefined || (run && run.startedAt > (before?.startedAt ?? -Infinity));
-    if (newer) known = run;
-    if (!run || same || !newer || (!activeRun(run) && (before === undefined || run.own))) return;
+    return !isBusy() && !activeRun(tracked)
+      && !(tracked && sameFile(runFile.current, file) && run.startedAt <= tracked.timing.startedAt);
+  };
+  function take(run) {
     setStart(null);
     updateRun(outsideRun(run, now()), file);
+  }
+  return async run => {
+    if (isBusy()) return;
+    const first = known === undefined;
+    if (!run) {
+      known ??= null;
+      return;
+    }
+    const same = latestRun.current?.runId === run.runId && sameFile(runFile.current, file);
+    if (!same && !isNews(run)) return;
+    if (known && run.startedAt <= known.startedAt) return;
+    known = run;
+    if (same || (!activeRun(run) && run.own)) return;
+    if (!first || activeRun(run)) return take(run);
+    if (run.state !== "completed") return;
+    try {
+      const shown = await readResult();
+      if (shown?.runId !== run.runId && known === run && isNews(run)) take(run);
+    } catch {
+      if (known === run) known = undefined;
+    }
   };
 }
 

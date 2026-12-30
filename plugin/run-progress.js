@@ -18,6 +18,33 @@ export function runAction({ run, now, lockedUntil, pending, switching, repeat })
   return activeRun(run) ? "stop" : "start";
 }
 
+/**
+ * A press on the run button, from its start to the click its release makes. The run can end
+ * or another can start in between, and the click would do something else than the button said.
+ * `target` is what the button does: "start", or what it stops (the run's ID or an analysis).
+ */
+export function runPress() {
+  let began = null;
+  return {
+    begin(event, target) {
+      if (event.type === "keydown") {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.repeat) {
+          // A held Enter would click again and again.
+          if (event.key === "Enter") event.preventDefault();
+          return;
+        }
+      }
+      began = target;
+    },
+    accepts(target) {
+      const same = began === null || began === target;
+      began = null;
+      return same;
+    },
+  };
+}
+
 export function observeRun(previous, status, at, requestedAt = at) {
   if (previous && (previous.runId !== status.runId || !activeRun(previous)
     || (previous.state === "stopping" && status.state === "running"))) return previous;

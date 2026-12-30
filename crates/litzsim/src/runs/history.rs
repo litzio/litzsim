@@ -8,6 +8,7 @@ use litzsim_core::circuit::{self, Document, RunInputs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -65,6 +66,8 @@ impl Snapshot {
 struct Case {
     #[serde(rename = "caseId")]
     case_id: Option<String>,
+    #[serde(rename = "baseSimulationRevision")]
+    base_simulation_revision: Option<String>,
     injection: Option<Injection>,
     stimulus: Option<serde_json::Map<String, Value>>,
     /// The definition a step response edits, written once for all of its operations.
@@ -133,6 +136,9 @@ fn case(path: &Path) -> Option<Value> {
         "batch"
     };
     let mut case = json!({ "kind": kind, "caseId": record.case_id });
+    if let Some(revision) = record.base_simulation_revision {
+        case["baseSimulationRevision"] = revision.into();
+    }
     if let Some(frequency) = record.injection.and_then(|injection| injection.frequency) {
         case["frequency_Hz"] = frequency.into();
     }
@@ -159,8 +165,9 @@ fn case(path: &Path) -> Option<Value> {
 /// Whether a run is one of a set: a condition of a batch of several, a row of a
 /// screen's sweep, or a point of an analysis. The screens show such a run only
 /// when asked. A batch of one condition is a run of its own, like `start`.
-/// Records from before `caseCount` do not tell, so they count as a set.
-pub(super) fn grouped(path: &Path) -> bool {
+/// Records from before `caseCount` or of another shape do not tell, so they count as a set.
+/// Admission writes the record before the status and nothing changes it later.
+pub(super) fn grouped(path: &Path) -> io::Result<bool> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Origin {
@@ -169,10 +176,14 @@ pub(super) fn grouped(path: &Path) -> bool {
         stimulus: Option<serde::de::IgnoredAny>,
     }
     match read_json::<Origin>(&path.join("case.json")) {
-        Ok(origin) => {
-            origin.case_count != Some(1) || origin.injection.is_some() || origin.stimulus.is_some()
-        }
-        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        Ok(origin) => Ok(origin.case_count != Some(1)
+            || origin.injection.is_some()
+            || origin.stimulus.is_some()),
+        Err(err) => match err.kind() {
+            io::ErrorKind::NotFound => Ok(false),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Ok(true),
+            _ => Err(err),
+        },
     }
 }
 
