@@ -563,7 +563,7 @@ litzsim ac-target examples/clllc-current-loop.litzsim --block PI
 - `signals`의 키가 `--output`과 `--reference`에 쓸 채널입니다. 각 항목은 원본의 표시 단자(`pin`, `returnPin`), 종류, 단위와 원래 기록 여부를 담습니다. 듀티는 0–1, CLLLC 주파수 지령은 Hz, 위상천이 PWM의 위상 지령(`phase`, `phase3`–`phase6`)은 도(°, `deg`)입니다. 기록이 꺼져 있어도 고를 수 있습니다.
 - 위상천이 PWM의 조작량은 `frequency`와 그 블록의 `legs`에 있는 모든 위상 입력입니다. `--pin PWM.phase3`은 셋째 레그만 교란합니다. 두 레그를 함께 옮기려면 공통 지령을 내보내는 단자를 `--pin`에 줍니다. `--block`으로 고른 PI가 `frequency`나 `phase` 없이 셋째 이후 위상을 둘 이상 움직이면 `ambiguousCommand`로 거절합니다. [고르는 위치에 따라 달라지는 교란](editor.md#위상천이-pwm의-위상에-교란하기)
 - 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요.
-- `sampleAt`은 지령을 읽는 대상 단자를 가리킵니다. 해당 채널을 기준이나 출력으로 고른 쌍은 [측정 결과](#한-번-측정하고-응답-바꾸기)의 `warnings`에 `continuousCommand`가 있으면 연속값으로, 없으면 유지값으로 계산한 것입니다.
+- `sampleAt`은 지령을 읽는 대상 단자입니다. 이 채널을 기준이나 출력으로 고르면 실제 읽은 값이 유지되는 구간을 적분합니다. 유지값을 관측할 수 없으면 `responseUnavailable`로 실패합니다.
 
 ```powershell
 $plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
@@ -609,8 +609,9 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 - `--from-hz` 기본은 100 Hz입니다. 상한이 100 Hz 이하면 상한의 1/10에서 시작합니다. `--to-hz` 기본은 [기준 주파수](control.md#ac-주입)의 1/10이며 절반 미만까지 지정할 수 있습니다. 권장 대역을 넘으면 `aboveRecommendedBand`가 붙습니다.
 - `--peak`은 신호 단위의 양수로 지정하는 교란 크기의 기준값입니다. 생략하면 기동 끝의 평균 절댓값의 0.4%를 씁니다. 평균 절댓값이 10⁻⁹ 이하이거나 실효값의 1% 이하면 `peakRequired`입니다. 실제 톤별 피크는 `rows[].peak`에서 확인합니다.
-- `--jobs`로 동시 실행 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고역부터 재고 저역을 더합니다. 기동과 대기, 측정 창은 자동으로 정합니다.
-- `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 후자는 모든 점에 `periodic`이 붙습니다.
+- `--jobs`로 동시 실행 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고역부터 재고 저역을 더합니다. 기동과 대기, 측정 창은 자동으로 정합니다. 회로 종료 시각까지 기동하고 선택 신호와 모든 커패시터 전압의 변화가 충분히 작아졌는지 확인합니다. 해석 중 스위칭 전후의 값은 사용자 기록 간격과 무관하게 모두 적분합니다.
+- 종료 뒤 계단·램프·시간 스위치가 측정에 겹치면 `operatingPointChange`로 실패합니다. `error.targetId`에서 부품을, `error.actual`에서 전환 또는 램프 시작 시각(초)을 확인하세요. 변경 후 충분히 정착하도록 회로 종료 시각을 늘리세요. 수식의 `t`로 만든 변화는 미리 검출할 수 없습니다.
+- `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 후자는 모든 점에 `periodic`이 붙습니다. 사인 전원이 있으면 그 주기를 확인하고, 측정 창은 검출한 주기의 정수배를 씁니다.
 
 ```powershell
 litzsim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5
