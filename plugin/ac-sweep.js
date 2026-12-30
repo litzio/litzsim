@@ -16,6 +16,9 @@ export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확�
   if (error.code === "operatingPointChange") {
     return `${error.targetId}의 값이 ${formatSI(error.actual, { unit: "s", digits: 3 })}부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 재세요.`;
   }
+  if (error.code === "comparatorChatter") {
+    return `비교기 ${error.targetId}가 해석 간격 하나에서 5,000번 넘게 바뀌어 측정을 멈췄습니다. 교란 크기를 크게 넣었다면 줄이세요. 그래도 멈추면 비교기의 히스테리시스와 입력 신호의 샘플링을 확인하세요.`;
+  }
   // Keep AC-specific guidance when the core already supplies it in Korean.
   if (/^[가-힣]/.test(error.message)) return error.message;
   const refusal = refusals[error.code + (error.path ?? "")] ?? refusals[error.code];

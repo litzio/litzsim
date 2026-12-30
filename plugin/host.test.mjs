@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acMessage, drawingChannels, drawingTarget, heldValue, pairOf, pointWarnings, signalName, directTarget, matchesAcCircuit } from "./ac-sweep.js";
 import { initialStep, restoreStep, stepLoadNotice, stepMessage, stepProblem, stepSelection, stepSettings, stepStale, stepTrace } from "./step-response.js";
-import { mapTrace, nearby, longerStep } from "./tuning-map.js";
+import { mapReason, mapTrace, nearby, longerStep } from "./tuning-map.js";
 import { activate } from "./host.mjs";
 import { circuitStates } from "./circuit-state.js";
 import { conditionForm, measureSettings } from "./response.js";
@@ -419,6 +419,9 @@ test("AC targets are named by their place and refusals in plain words", () => {
     "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
   const multi = { reason: "feedbackPwm", message: "여러 변조기로 이어집니다. 신호선을 선택하세요." };
   assert.equal(acMessage(multi), multi.message);
+  const chatter = { code: "comparatorChatter", targetId: "X1/CMP", message: "Comparator X1/CMP switched 5000 times" };
+  assert.match(acMessage(chatter), /^비교기 X1\/CMP가 .*교란 크기를 .*히스테리시스/);
+  assert.equal(mapReason(chatter), acMessage(chatter));
   assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
   const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };
   assert.equal(heldValue(held, { value: 3 }), "3");
