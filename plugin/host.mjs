@@ -9,6 +9,7 @@ import { CORE_STOPPED, fileKey, sameFile, WAVEFORM_OPEN_MS, WAVE_POINT } from ".
 import { circuitStates } from "./circuit-state.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
+import { runStorage } from "./run-storage.mjs";
 
 // Keep file for per-circuit run IDs and directory for folder cache invalidation.
 export function startRequest({ file, ...payload }) {
@@ -186,7 +187,8 @@ function spawnCore(executable, replyMs) {
       const line = await new Promise((resolve, reject) => {
         // Background folder scans can read many snapshots and waveform headers.
         const folderRuns = op === "runs" && typeof payload?.directory === "string";
-        limit ??= op === "wave" || op === "measure" || folderRuns ? 60_000 : replyMs;
+        const long = ["wave", "measure", "runStorage", "clearRuns"].includes(op) || folderRuns;
+        limit ??= long ? 60_000 : replyMs;
         pending.push({ resolve, reject, limit });
         if (pending.length === 1) watch();
         child.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
@@ -382,6 +384,8 @@ export async function activate({ storage } = {}) {
   const interactive = coreConnection(executable);
   const background = coreConnection(executable);
   const { enqueue } = owner;
+  // Clearing takes long for large runs. Owner jobs would end with a core that is silent too long.
+  const saved = runStorage(states, recent, background.invoke);
   let disposed = false;
 
   // Answer with the cause. A thrown error reaches the screens without its text and
@@ -418,6 +422,7 @@ export async function activate({ storage } = {}) {
   function startRun(payload) {
     return enqueue(async () => {
       const reply = await request("start", payload);
+      if (reply.ok) saved.remember(payload.file);
       if (reply.ok) runs.set(sweepKey(payload.file), { runId: reply.runId,
         lost: owner.current().ended("진행 중이던 실행이 중단되었습니다. 다시 실행하세요.") });
       return reply;
@@ -592,6 +597,7 @@ export async function activate({ storage } = {}) {
       const plan = comparison && tuningPlan({ ...comparison, file, revision: expectedRevision });
       const reply = await request("stepResponseStart", { file, document: state.document, expectedRevision,
         settings: { ...settings, averages: true, ...(plan && { compareOps: plan.ops, blockId: plan.blockId, in: plan.in }) } });
+      if (reply.ok) saved.remember(file);
       if (reply.ok) steps.set(key, { core: owner.current(), stepId: reply.stepId, snapshot, startedAt: Date.now(), id: randomUUID() });
       return reply;
     });
@@ -643,6 +649,7 @@ export async function activate({ storage } = {}) {
         throw Error("적용한 회로와 예상이 다릅니다.");
       }
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
+      if (reply.ok) saved.remember(payload.file);
       if (reply.ok) sessions.set(key, ac
         ? { core: owner.current(), sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
         : { core: owner.current(), batchId: reply.batchId, snapshot });
@@ -855,12 +862,18 @@ export async function activate({ storage } = {}) {
       pin: payload => respond(changePin("pin", payload)),
       unpin: payload => respond(changePin("unpin", payload)),
       delete: payload => respond(invoke("delete", startRequest(payload))),
+      runStorage: ({ file } = {}) => respond(file ? background.invoke("runStorage", { file }) : saved.list()),
+      clearRuns: payload => respond(saved.clear(payload)),
+      searchRunFolders: ({ directory }) => respond(saved.search(directory)),
+      readRunFolderSearch: ({ id }) => respond(saved.readSearch(id)),
+      stopRunFolderSearch: ({ id }) => respond(saved.stopSearch(id)),
       waveInfo: payload => respond(background.invoke("waveInfo", payload)),
       wave: payload => respond(wave(payload)),
       measure: payload => respond(background.invoke("measure", startRequest(payload))),
     },
     async dispose() {
       disposed = true;
+      saved.dispose();
       sweeps.clear();
       acSweeps.clear();
       tuning.clear();

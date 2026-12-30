@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { editorRequest } from "./compensator.jsx";
 import { isComposing } from "./field-edits.js";
 import { recordingDetail } from "./plot.js";
+import { sizeText } from "./run-clear.jsx";
 import { changesFromPrevious, changesToCurrent } from "./run-changes.js";
 
 const line = "var(--border-width) solid var(--id-color-border-subtle)";
@@ -11,6 +12,8 @@ const styles = {
   panel: { display: "grid", gridTemplateRows: "auto minmax(0, 1fr)", gap: "var(--space-1)", boxSizing: "border-box",
     width: "max-content", maxWidth: "min(44rem, calc(100vw - 2rem))", maxHeight: "min(40rem, 70vh)", fontSize: "var(--font-size-sm)" },
   bases: { display: "flex", flexWrap: "wrap", gap: "var(--space-1)", alignItems: "center" },
+  foot: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)",
+    borderTop: line, paddingTop: "var(--space-1)", fontVariantNumeric: "tabular-nums" },
   scroll: { overflow: "auto", minHeight: 0, scrollbarGutter: "stable" },
   table: { borderCollapse: "separate", borderSpacing: 0, fontVariantNumeric: "tabular-nums" },
   head: { ...cell, ...muted, fontWeight: "normal", position: "sticky", top: 0, zIndex: 1, background: "var(--id-color-surface)" },
@@ -91,7 +94,7 @@ function Changes({ described }) {
   </>;
 }
 
-function RunTable({ ui, adapter, runs, describe, runId, circuit, onChoose, onName, close }) {
+function RunTable({ ui, adapter, runs, describe, runId, circuit, onChoose, onName, onClear, close }) {
   const [base, setBase] = useState("previous");
   const [active, setActive] = useState(runId);
   const rows = useRef(new Map());
@@ -168,6 +171,10 @@ function RunTable({ ui, adapter, runs, describe, runId, circuit, onChoose, onNam
       <strong>{clock(activeId)} 파형 기록</strong>
       <div>{detail}</div>
     </div>}
+    <div style={styles.foot}>
+      <span style={muted}>{`실행 ${runs.length}개 · ${sizeText(runs.reduce((sum, run) => sum + (run.sizeBytes ?? 0), 0))}`}</span>
+      <ui.Button size="sm" onClick={onClear}>이 회로 비우기…</ui.Button>
+    </div>
   </div>;
 }
 
@@ -193,7 +200,8 @@ export function RunPicker({ ui, text, hintId, style, ...table }) {
       <span aria-hidden="true">▾</span>
     </ui.Button>
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side="bottom" align="start" compact label="실행 기록">
-      {open && <RunTable ui={ui} {...table} close={close} onChoose={id => { close(); table.onChoose(id); }} />}
+      {open && <RunTable ui={ui} {...table} close={close} onChoose={id => { close(); table.onChoose(id); }}
+        onClear={() => { close(); table.onClear(); }} />}
     </ui.Popover>
   </>;
 }

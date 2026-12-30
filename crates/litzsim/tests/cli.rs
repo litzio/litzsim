@@ -4535,6 +4535,30 @@ fn queued_single_prunes_on_stop_and_owner_eof_without_solver_permission() {
     }
 }
 
+/// Ends the supervisor of a solver and waits until the solver is gone too.
+#[cfg(windows)]
+fn kill_supervisor(solver: u64) {
+    let powershell = format!(
+        r"$ErrorActionPreference='Stop'
+            $worker = Get-Process -Id {solver}
+            $null = $worker.Handle
+            $entry = Get-CimInstance Win32_Process -Filter 'ProcessId={solver}'
+            $owner = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $entry.ParentProcessId)
+            if ($owner.CommandLine -notmatch '\s_supervise\s') {{ throw 'Unexpected solver parent' }}
+            Stop-Process -Id $entry.ParentProcessId -Force
+            if (!$worker.WaitForExit(10000)) {{ throw 'Solver survived supervisor exit' }}"
+    );
+    let result = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &powershell])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
@@ -4559,25 +4583,7 @@ fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(PathBuf::from(path).join("result.pending").is_file());
-        let powershell = format!(
-            r"$ErrorActionPreference='Stop'
-            $worker = Get-Process -Id {solver}
-            $null = $worker.Handle
-            $entry = Get-CimInstance Win32_Process -Filter 'ProcessId={solver}'
-            $owner = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $entry.ParentProcessId)
-            if ($owner.CommandLine -notmatch '\s_supervise\s') {{ throw 'Unexpected solver parent' }}
-            Stop-Process -Id $entry.ParentProcessId -Force
-            if (!$worker.WaitForExit(10000)) {{ throw 'Solver survived supervisor exit' }}"
-        );
-        let result = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &powershell])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        kill_supervisor(solver);
         let settled = folder.run(&[operation, path], true);
         assert!(!PathBuf::from(path).join("result.pending").exists());
         assert!(!PathBuf::from(path).join("result.pending.init").exists());
@@ -6003,6 +6009,611 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
             json!({})
         );
     }
+}
+
+/// Everything under a folder except lock files, with the bytes of each file.
+fn stored_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    fn walk(root: &Path, at: &Path, found: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            if path.is_dir() {
+                found.insert(format!("{name}/"), Vec::new());
+                walk(root, &path, found);
+            } else if !name.ends_with(".lock") {
+                found.insert(name, Sha256::digest(std::fs::read(&path).unwrap()).to_vec());
+            }
+        }
+    }
+    let mut found = std::collections::BTreeMap::new();
+    walk(root, root, &mut found);
+    found
+}
+
+fn without_runs(
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+    runs: &[&Path],
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = files.clone();
+    files.retain(|name, _| !runs.iter().any(|run| Path::new(name).starts_with(run)));
+    files
+}
+
+fn completed_run(folder: &TestDirectory, file: &str) -> String {
+    let started = folder.run(&["start", file], true);
+    terminal(
+        folder,
+        started["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
+    started["runId"].as_str().unwrap().to_owned()
+}
+
+fn write_run(root: &Path, id: &str, circuit: &str, state: &str, started: f64) {
+    let run = root.join(id);
+    std::fs::create_dir_all(&run).unwrap();
+    let status = json!({ "runId": id, "circuit": circuit, "startedAt": started, "revision": "r",
+        "state": state, "simulatedTime": 0, "stopTime": 1, "solverPid": null });
+    std::fs::write(run.join("status.json"), status.to_string()).unwrap();
+    std::fs::File::create_new(run.join("status.lock")).unwrap();
+}
+
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            // `mklink` reads a slash as the start of an option.
+            .args([link, target].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+fn unlink_folder(link: &Path) {
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(link).unwrap();
+}
+
+#[test]
+fn clear_removes_exactly_the_listed_runs_and_nothing_else() {
+    use std::fs;
+    let folder = TestDirectory::new("clear");
+    let rc = include_bytes!("../../../examples/rc.litzsim");
+    for name in ["a", "b", "gone"] {
+        fs::write(folder.0.join(format!("{name}.litzsim")), rc).unwrap();
+    }
+    let runs = folder.0.join("runs");
+    let run = |circuit: &str, id: &str| Path::new("runs").join(circuit).join(id);
+    let full = |path: &Path| folder.0.join(path).to_str().unwrap().to_owned();
+
+    let old: Vec<_> = (0..2)
+        .map(|_| completed_run(&folder, "a.litzsim"))
+        .collect();
+    let pinned = completed_run(&folder, "a.litzsim");
+    folder.run(&["pin", &full(&run("a", &pinned))], true);
+    let named = completed_run(&folder, "a.litzsim");
+    folder.run(&["name", &full(&run("a", &named)), "기준"], true);
+    let shown = completed_run(&folder, "a.litzsim");
+    // The last run started failed before it had a waveform.
+    let failed = "20991231-235959";
+    write_run(&runs.join("a"), failed, "a.litzsim", "failed", 4.0e12);
+    // A sweep table, and a run of the layout before circuits had folders.
+    fs::create_dir(runs.join("a/sweeps")).unwrap();
+    fs::write(runs.join("a/sweeps/20260101-000000.json"), "{}").unwrap();
+    write_run(&runs, "20260101-000000", "a.litzsim", "completed", 1.0);
+    let other = completed_run(&folder, "b.litzsim");
+    let orphan = completed_run(&folder, "gone.litzsim");
+    fs::remove_file(folder.0.join("gone.litzsim")).unwrap();
+
+    let before = stored_files(&folder.0);
+    let listed = folder.run(&["clear", "."], true);
+    assert_eq!(stored_files(&folder.0), before);
+    let circuits = listed["circuits"].as_array().unwrap();
+    let find = |name: &str| circuits.iter().find(|c| c["circuit"] == name).unwrap();
+    assert_eq!(circuits.len(), 3, "{listed}");
+    assert_eq!(listed["problems"], json!([]));
+    let a = find("a.litzsim");
+    assert_eq!((&a["runs"], &a["keptRuns"]), (&json!(6), &json!(2)));
+    assert_eq!(a["lastRuns"], json!([failed, shown]));
+    assert_eq!(a["remove"], json!([old[1], old[0]]));
+    let size: u64 = before
+        .keys()
+        .filter(|name| Path::new(name).starts_with("runs/a") && !name.ends_with('/'))
+        .filter(|name| !name.contains("sweeps") && !name.ends_with("run-sequence.json"))
+        .map(|name| fs::metadata(folder.0.join(name)).unwrap().len())
+        .sum();
+    assert_eq!(a["sizeBytes"], size);
+    assert_eq!(find("b.litzsim")["remove"], json!([]));
+    let gone = find("gone.litzsim");
+    assert_eq!(gone["fileState"], "missing");
+    assert_eq!(gone["remove"], json!([orphan]));
+    assert_eq!(listed["removeRuns"], 3);
+
+    // A run that finished after the list makes it a different removal.
+    let revision = listed["revision"].as_str().unwrap();
+    let newer = completed_run(&folder, "a.litzsim");
+    // Its waveform is older than the failed run, so `shown` can go now.
+    let before = stored_files(&folder.0);
+    let refused = folder.run(&["clear", ".", "--expect", revision], false);
+    assert_eq!(refused["error"]["code"], "runsChanged");
+    assert_eq!(stored_files(&folder.0), before);
+
+    let listed = folder.run(&["clear", "."], true);
+    let revision = listed["revision"].as_str().unwrap();
+    let cleared = folder.run(&["clear", ".", "--expect", revision], true);
+    assert_eq!(cleared["removedRuns"], 4);
+    assert_eq!(cleared["sizeBytes"], listed["removeBytes"]);
+    let mut gone = vec![run("gone", &orphan), run("a", &shown)];
+    gone.extend(old.iter().map(|id| run("a", id)));
+    let gone: Vec<_> = gone.iter().map(PathBuf::as_path).collect();
+    let after = stored_files(&folder.0);
+    assert_eq!(after, without_runs(&before, &gone));
+
+    // Giving up the last runs too still leaves what the user marked.
+    let listed = folder.run(&["clear", "a.litzsim", "--include-last"], true);
+    assert_eq!(listed["circuits"][0]["remove"], json!([failed, newer]));
+    let revision = listed["revision"].as_str().unwrap();
+    let wrong_scope = folder.run(&["clear", "a.litzsim", "--expect", revision], false);
+    assert_eq!(wrong_scope["error"]["code"], "runsChanged");
+    folder.run(
+        &["clear", "a.litzsim", "--include-last", "--expect", revision],
+        true,
+    );
+    let gone = [run("a", failed), run("a", &newer)];
+    let gone: Vec<_> = gone.iter().map(PathBuf::as_path).collect();
+    assert_eq!(stored_files(&folder.0), without_runs(&after, &gone));
+    assert!(runs.join("b").join(other).is_dir());
+
+    let missing = folder.run(&["clear", "typo.litzsim"], false);
+    assert_eq!(missing["error"]["code"], "ioError");
+}
+
+#[test]
+fn clearing_confirmed_runs_checks_each_one_again() {
+    use std::fs;
+    let folder = TestDirectory::new("clear-confirmed");
+    let rc = include_bytes!("../../../examples/rc.litzsim");
+    fs::write(folder.0.join("a.litzsim"), rc).unwrap();
+    write_long_rc(&folder);
+    let (mut child, mut input, mut output) = folder.serve();
+    let mut ask = |request: Value| -> Value {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let root = folder.0.join("runs/a");
+    let file = folder.0.join("a.litzsim");
+    let ids: Vec<_> = (0..5)
+        .map(|_| completed_run(&folder, "a.litzsim"))
+        .collect();
+    let listed = ask(json!({"op": "runStorage", "file": file}));
+    let removable = listed["circuits"][0]["removable"].as_array().unwrap();
+    assert_eq!(removable.len(), 5);
+    let shown = deletion_identity::read(&root.join(&ids[4])).unwrap();
+    assert_eq!(removable[0]["identity"], shown);
+    let confirmed: Vec<_> = removable
+        .iter()
+        .map(|run| json!({"runId": run["runId"], "identity": run["identity"]}))
+        .collect();
+
+    // After the user confirmed: one run is pinned, another is replaced by a
+    // folder of the same name, a third is open elsewhere, and a new one ends.
+    folder.run(&["pin", root.join(&ids[0]).to_str().unwrap()], true);
+    let aside = folder.0.join("aside");
+    fs::rename(root.join(&ids[1]), &aside).unwrap();
+    fs::create_dir(root.join(&ids[1])).unwrap();
+    for entry in fs::read_dir(&aside).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), root.join(&ids[1]).join(entry.file_name())).unwrap();
+    }
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join(&ids[2]).join("result.litzwave"))
+            .unwrap()
+    };
+    let newer = completed_run(&folder, "a.litzsim");
+    let before = stored_files_except(&folder.0, cfg!(windows).then_some(ids[2].as_str()));
+    let cleared =
+        ask(json!({"op": "clearRuns", "file": file, "confirmed": confirmed, "keepLast": true}));
+    #[cfg(windows)]
+    {
+        assert_eq!(cleared["removed"], json!([ids[3], ids[4]]), "{cleared}");
+        let left = cleared["left"].as_array().unwrap();
+        let reasons: Vec<_> = left
+            .iter()
+            .map(|run| (&run["runId"], &run["reason"]))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (&json!(ids[0]), &json!("kept")),
+                (&json!(ids[1]), &json!("changed")),
+                (&json!(ids[2]), &json!("inUse")),
+            ]
+        );
+        assert_eq!(left[2]["error"]["code"], "runInUse");
+        let gone = [&ids[3], &ids[4]].map(|id| Path::new("runs/a").join(id));
+        let gone: Vec<_> = gone.iter().map(PathBuf::as_path).collect();
+        assert_eq!(
+            stored_files_except(&folder.0, Some(&ids[2])),
+            without_runs(&before, &gone)
+        );
+        assert!(root.join(&ids[2]).join("status.json").is_file());
+        drop(held);
+        let retried = ask(json!({
+            "op": "clearRuns", "file": file, "confirmed": [confirmed[2]], "keepLast": true
+        }));
+        assert_eq!(retried["removed"], json!([ids[2]]));
+    }
+    #[cfg(not(windows))]
+    {
+        drop(before);
+        assert_eq!(cleared["removed"], json!([ids[2], ids[3], ids[4]]));
+    }
+    assert!(root.join(&newer).is_dir());
+
+    // A batch measures its run after it completed and still holds the circuit.
+    let extra = completed_run(&folder, "a.litzsim");
+    fs::write(root.join(&newer).join("case.json"), "{}").unwrap();
+    let batch = fs::File::options()
+        .write(true)
+        .open(root.join("a.litzsim.active.lock"))
+        .unwrap();
+    batch.lock().unwrap();
+    let listed = ask(json!({"op": "runStorage", "file": file}));
+    let shown = listed["circuits"][0]["removable"].as_array().unwrap();
+    assert!(shown.iter().all(|run| run["runId"] != newer), "{listed}");
+    let identity = deletion_identity::read(&root.join(&newer)).unwrap();
+    let request = json!({"op": "clearRuns", "file": file, "keepLast": false,
+        "confirmed": [{"runId": newer, "identity": identity}]});
+    assert_eq!(ask(request.clone())["left"][0]["reason"], "batch");
+    drop(batch);
+    assert_eq!(ask(request)["removed"], json!([newer]));
+    assert!(root.join(extra).is_dir());
+
+    // A running run stays, and so does the last one while it is to be kept.
+    let started = folder.run(&["start", "long.litzsim"], true);
+    let directory = started["runDirectory"].as_str().unwrap();
+    let long = folder.0.join("long.litzsim");
+    let listed = ask(json!({"op": "runStorage", "file": long}));
+    assert_eq!(listed["circuits"][0]["activeRuns"], 1);
+    assert_eq!(listed["circuits"][0]["removable"], json!([]));
+    let forced = json!([{"runId": started["runId"], "identity": "1-1"}]);
+    let request = json!({"op": "clearRuns", "file": long, "confirmed": forced, "keepLast": false});
+    assert_eq!(ask(request)["left"][0]["reason"], "running");
+    folder.run(&["stop", directory], true);
+    terminal(&folder, directory, "canceled");
+    let listed = ask(json!({"op": "runStorage", "file": long}));
+    let last = &listed["circuits"][0]["removable"][0];
+    let forced = json!([{"runId": last["runId"], "identity": last["identity"]}]);
+    let request = |keep: bool| json!({"op": "clearRuns", "file": long, "confirmed": forced, "keepLast": keep});
+    assert_eq!(ask(request(true))["left"][0]["reason"], "last");
+    assert_eq!(ask(request(false))["removed"], json!([started["runId"]]));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn clearing_keeps_a_run_whose_folder_holds_runs_of_its_own() {
+    use std::fs;
+    let folder = TestDirectory::new("clear-nested");
+    fs::write(
+        folder.0.join("a.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let root = folder.0.join("runs/a");
+    let ids: Vec<_> = (0..4)
+        .map(|_| completed_run(&folder, "a.litzsim"))
+        .collect();
+    let listed = folder.run(&["clear", "a.litzsim"], true);
+    let revision = listed["revision"].as_str().unwrap();
+    assert_eq!(listed["removeRuns"], 3);
+    let confirmed: Vec<_> = ids[..3]
+        .iter()
+        .map(
+            |id| json!({"runId": id, "identity": deletion_identity::read(&root.join(id)).unwrap()}),
+        )
+        .collect();
+
+    // After the user confirmed, the snapshot of a run is run again and kept.
+    let snapshot = format!("runs/a/{}/circuit.litzsim", ids[0]);
+    let inner = folder.run(&["start", &snapshot], true);
+    let inner = inner["runDirectory"].as_str().unwrap();
+    terminal(&folder, inner, "completed");
+    folder.run(&["pin", inner], true);
+    folder.run(&["name", inner, "baseline"], true);
+    // `runs` may also be a link, or something that is no folder at all.
+    let elsewhere = folder.0.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let link = root.join(&ids[1]).join("runs");
+    link_folder(&elsewhere, &link);
+    fs::remove_dir(&elsewhere).unwrap();
+    fs::write(root.join(&ids[2]).join("runs"), "").unwrap();
+
+    let before = stored_files_except(&folder.0, Some(&ids[1]));
+    let changed = folder.run(&["clear", "a.litzsim", "--expect", revision], false);
+    assert_eq!(changed["error"]["code"], "runsChanged", "{changed}");
+    let (mut child, mut input, mut output) = folder.serve();
+    let request = json!({"op": "clearRuns", "file": folder.0.join("a.litzsim"),
+        "confirmed": confirmed, "keepLast": true});
+    writeln!(input, "{request}").unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let cleared: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cleared["removed"], json!([]), "{cleared}");
+    let left = cleared["left"].as_array().unwrap();
+    assert!(left.len() == 3 && left.iter().all(|run| run["reason"] == "nested"));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    let listed = folder.run(&["clear", "a.litzsim"], true);
+    assert_eq!(listed["removeRuns"], 0);
+    assert_eq!(listed["circuits"][0]["nestedRuns"], 3);
+    let problems = listed["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .all(|p| p["error"]["code"] == "runHoldsRuns")
+    );
+    assert_eq!(problems.len(), 3);
+    assert_eq!(stored_files_except(&folder.0, Some(&ids[1])), before);
+    assert!(root.join(&ids[1]).join("status.json").is_file());
+    unlink_folder(&link);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_running_batch_keeps_its_rows_beside_a_run_that_lost_its_supervisor() {
+    use std::time::{Duration, Instant};
+    let folder = TestDirectory::new("clear-batch");
+    let write = |stop: f64, step: f64| {
+        let mut document: Value =
+            serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+        document["simulation"]["stopTime_s"] = json!(stop);
+        document["simulation"]["outputStep_s"] = json!(step);
+        std::fs::write(folder.0.join("rc.litzsim"), document.to_string()).unwrap();
+    };
+    write(100_000.0, 1.0);
+    let cases = [500, 1000, 1500].map(|r| json!({"caseId": r.to_string(), "values": {"r": r}}));
+    std::fs::write(
+        folder.0.join("cases.json"),
+        json!({"version": 1,
+            "targets": {"r": {"op": "setParameter", "id": "R1", "key": "resistance_ohm"}},
+            "cases": cases,
+            "measures": [{"id": "v", "channel": "VC_V", "stat": "average", "from_s": 4.0, "to_s": 5.0}]})
+        .to_string(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + SOLVER_WAIT_TIMEOUT;
+    let started = folder.run(&["start", "rc.litzsim"], true);
+    let lost = PathBuf::from(started["runDirectory"].as_str().unwrap());
+    // Read the file, not the status: a listing would settle the record.
+    let solver = loop {
+        let status: Option<Value> = std::fs::read(lost.join("status.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(pid) = status.as_ref().and_then(|s| s["solverPid"].as_u64()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "{status:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    kill_supervisor(solver);
+    write(5.0, 1e-5);
+
+    let mut batch = folder
+        .command()
+        .args([
+            "batch",
+            "rc.litzsim",
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "1",
+        ])
+        .current_dir(&folder.0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rows = || {
+        let entries = std::fs::read_dir(folder.0.join("runs/rc")).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths
+            .filter(|path| path.join("case.json").is_file())
+            .count()
+    };
+    while rows() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let listed = folder.run(&["clear", "rc.litzsim", "--include-last"], true);
+    assert!(batch.try_wait().unwrap().is_none(), "the batch ended early");
+    let status: Value =
+        serde_json::from_slice(&std::fs::read(lost.join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["state"], "running");
+    assert_eq!(listed["removeRuns"], 0, "{listed}");
+    assert_eq!(listed["circuits"][0]["batchRuns"], 1);
+    let output = batch.wait_with_output().unwrap();
+    let table: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["runDirectory"].is_string()));
+    let listed = folder.run(&["clear", "rc.litzsim", "--include-last"], true);
+    assert_eq!(listed["removeRuns"], 4, "{listed}");
+}
+
+fn stored_files_except(
+    root: &Path,
+    run: Option<&str>,
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    // Another program holds this run's waveform, so its bytes cannot be read.
+    let hidden = run.map(|id| root.join("runs/a").join(id));
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(root.join("runs/a")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && Some(&path) != hidden.as_ref() {
+            let id = path.file_name().unwrap().to_str().unwrap().to_owned();
+            for (name, bytes) in stored_files(&path) {
+                found.insert(format!("runs/a/{id}/{name}"), bytes);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn clear_follows_a_linked_runs_folder_but_no_other_link() {
+    use std::fs;
+    let folder = TestDirectory::new("clear-links");
+    let rc = include_bytes!("../../../examples/rc.litzsim");
+    let (first, second) = (folder.0.join("first"), folder.0.join("second"));
+    let (disk, spare) = (folder.0.join("disk"), folder.0.join("spare"));
+    for path in [&first, &second, &disk, &spare] {
+        fs::create_dir(path).unwrap();
+    }
+    // Two circuit folders keep their results on the same disk.
+    fs::write(first.join("a.litzsim"), rc).unwrap();
+    fs::write(second.join("b.litzsim"), rc).unwrap();
+    link_folder(&disk, &first.join("runs"));
+    link_folder(&disk, &second.join("runs"));
+    let a = [0, 1].map(|_| completed_run(&folder, "first/a.litzsim"));
+    let b = completed_run(&folder, "second/b.litzsim");
+    let (mut child, mut input, mut output) = folder.serve();
+    let mut ask = |request: Value| -> Value {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    // `b` is not beside `first`, which does not make its file gone. Both folders
+    // report the same folder for it, so the caller can count it once.
+    let from = |listed: &Value, name: &str| -> Value {
+        let circuits = listed["circuits"].as_array().unwrap();
+        circuits
+            .iter()
+            .find(|c| c["circuit"] == name)
+            .unwrap()
+            .clone()
+    };
+    let here = ask(json!({"op": "runStorage", "directory": first}));
+    let there = ask(json!({"op": "runStorage", "directory": second}));
+    assert_eq!(from(&here, "a.litzsim")["fileState"], "present");
+    assert_eq!(from(&there, "b.litzsim")["fileState"], "present");
+    let unknown = from(&here, "b.litzsim");
+    assert_eq!(unknown["fileState"], "unknown");
+    assert_eq!(unknown["lastRuns"], json!([b]));
+    assert_eq!(unknown["folderId"], from(&there, "b.litzsim")["folderId"]);
+    assert_ne!(unknown["folderId"], from(&here, "a.litzsim")["folderId"]);
+    let listed = folder.run(&["clear", "first"], true);
+    assert_eq!(listed["removeRuns"], 1);
+    assert_eq!(from(&listed, "a.litzsim")["remove"], json!([a[0]]));
+
+    // The link moves to another disk that holds a copy, or to nothing, after the
+    // user confirmed. The copy has the same IDs but is not what was shown.
+    let copy = spare.join("a");
+    fs::create_dir(&copy).unwrap();
+    for id in &a {
+        fs::create_dir(copy.join(id)).unwrap();
+        for entry in fs::read_dir(disk.join("a").join(id)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), copy.join(id).join(entry.file_name())).unwrap();
+        }
+    }
+    let run = from(&here, "a.litzsim")["removable"][1].clone();
+    assert_eq!(run["runId"], a[0]);
+    let clear = json!({"op": "clearRuns", "file": first.join("a.litzsim"), "keepLast": true,
+        "confirmed": [{"runId": run["runId"], "identity": run["identity"]}]});
+    let before = [stored_files(&disk), stored_files(&spare)];
+    unlink_folder(&first.join("runs"));
+    link_folder(&spare, &first.join("runs"));
+    let moved = ask(clear.clone());
+    assert_eq!(moved["removed"], json!([]));
+    assert_eq!(moved["left"][0]["reason"], "changed");
+    unlink_folder(&first.join("runs"));
+    let absent = folder.0.join("absent");
+    fs::create_dir(&absent).unwrap();
+    link_folder(&absent, &first.join("runs"));
+    fs::remove_dir(&absent).unwrap();
+    assert_eq!(ask(clear.clone())["error"]["code"], "ioError");
+    let broken = ask(json!({"op": "runStorage", "directory": first}));
+    assert_eq!(broken["error"]["code"], "ioError");
+    assert_eq!([stored_files(&disk), stored_files(&spare)], before);
+
+    // With the link back where it was, only the confirmed run goes.
+    unlink_folder(&first.join("runs"));
+    link_folder(&disk, &first.join("runs"));
+    assert_eq!(ask(clear)["removed"], json!([a[0]]));
+    let gone = Path::new("a").join(&a[0]);
+    assert_eq!(stored_files(&disk), without_runs(&before[0], &[&gone]));
+
+    // Links below `runs`, and results kept under another circuit's name.
+    let runs = second.join("runs");
+    link_folder(&copy, &runs.join("linked"));
+    link_folder(&copy.join(&a[0]), &runs.join("b").join("20260101-000000"));
+    fs::create_dir(runs.join("renamed")).unwrap();
+    write_run(
+        &runs.join("renamed"),
+        "20260101-000000",
+        "b.litzsim",
+        "completed",
+        1.0,
+    );
+    let before = [stored_files(&disk), stored_files(&spare)];
+    let listed = folder.run(&["clear", "second", "--include-last"], true);
+    let mut problems: Vec<_> = listed["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["folder"].as_str().unwrap(),
+                p["error"]["code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    problems.sort_unstable();
+    assert_eq!(
+        problems,
+        [
+            ("b", "runFolderLinked"),
+            ("linked", "runFolderLinked"),
+            ("renamed", "runFolderMismatch"),
+        ]
+    );
+    assert_eq!(listed["removeRuns"], 2);
+    for name in ["linked", "renamed"] {
+        let request = json!({"op": "clearRuns", "file": second.join(format!("{name}.litzsim")),
+            "confirmed": [{"runId": a[0], "identity": "1-1"},
+                {"runId": "20260101-000000", "identity": "1-1"}], "keepLast": false});
+        let refused = ask(request);
+        assert!(
+            refused["removed"].as_array().is_none_or(Vec::is_empty),
+            "{refused}"
+        );
+    }
+    assert_eq!([stored_files(&disk), stored_files(&spare)], before);
+    for link in [runs.join("linked"), runs.join("b").join("20260101-000000")] {
+        unlink_folder(&link);
+    }
+    unlink_folder(&first.join("runs"));
+    unlink_folder(&second.join("runs"));
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

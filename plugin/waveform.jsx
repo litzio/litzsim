@@ -16,6 +16,7 @@ import {
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { runSummary } from "./run-changes.js";
+import { ClearDialog, clearRuns, clearedText } from "./run-clear.jsx";
 import { RunPicker } from "./run-table.jsx";
 import { LimitLine, useLimitList } from "./limit-report.jsx";
 
@@ -921,6 +922,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // The remembered view was read, or the screen stopped waiting for it (see `VIEW_READ_WAIT_MS`).
   const [viewSettled, setViewSettled] = useState(false);
   const [viewNotice, setViewNotice] = useState(null);
+  const [clearNotice, setClearNotice] = useState(null);
+  const [clearing, setClearing] = useState(null);
   const [revision, setRevision] = useState(null);
   const [waveCircuit, setWaveCircuit] = useState(null);
   const [latestProgress, setProgress] = useState(null);
@@ -1059,6 +1062,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         pendingReveal.current = null;
         if (Date.now() < requested.expires) postSignal(adapter.channel, { type: "revealSignal", file: requested.file, partPath: requested.partPath });
       }
+      if (signal.type === "runsRemoved") live.runsRemoved?.();
       if (signal.type === "result") {
         session.receive(signal);
       } else if (signal.type === "progress") {
@@ -1357,13 +1361,50 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       });
       if (!confirmed || live.closed) return;
       await adapter.call("delete", request);
-      // The run after the deleted one no longer has a run to compare with.
-      const listed = await adapter.call("runs", { file: shown.file }).catch(() => null);
+      if (await showRemaining(shown, [current.runId])) setError("");
+    } catch (failure) {
+      if (!live.closed) fail(failure);
+    }
+  }
+
+  /** Lists the runs again after some were removed. If the shown one is gone, the default one takes its place. */
+  async function showRemaining(shown, removed) {
+    // The run after a deleted one no longer has a run to compare with.
+    const listed = await adapter.call("runs", { file: shown.file }).catch(() => null);
+    if (live.closed || live.source !== shown) return false;
+    const remaining = (listed?.runs ?? live.runs).filter(item => !removed.includes(item.runId));
+    setLoaded(state => ({ ...state, source: shown, runs: remaining }));
+    if (!remaining.some(item => item.runId === live.selected?.runId)) {
+      setChoice({ file: circuitFile, runId: defaultRun(remaining, shown.runId, circuitFile), attemptId });
+    }
+    return true;
+  }
+  live.runsRemoved = () => { if (live.source?.file) void showRemaining(live.source, []); };
+
+  /** Read what can go now, so the dialog shows runs that ended since the list was read. */
+  async function askClear() {
+    const shown = live.source;
+    try {
+      const { circuits } = await adapter.call("runStorage", { file: shown.file });
       if (live.closed || live.source !== shown) return;
       setError("");
-      const remaining = (listed?.runs ?? live.runs).filter(item => item.runId !== current.runId);
-      setLoaded(state => ({ ...state, source: shown, runs: remaining }));
-      setChoice({ file: circuitFile, runId: defaultRun(remaining, shown.runId, circuitFile), attemptId });
+      if (circuits.length) setClearing({ shown, circuits, keepLast: true });
+      else await showRemaining(shown, []);
+    } catch (failure) {
+      if (!live.closed) fail(failure);
+    }
+  }
+
+  async function clearCircuit(plans) {
+    const { shown, keepLast } = clearing;
+    setClearing(null);
+    try {
+      const results = await clearRuns(adapter, plans, keepLast);
+      if (live.closed) return;
+      const { text, failed } = clearedText(results);
+      setClearNotice({ id: `clear:${Date.now()}`, message: text, severity: failed ? "warning" : "info" });
+      for (const { file, removed } of results) if (removed.length) postSignal(adapter.channel, { type: "runsRemoved", file });
+      if (await showRemaining(shown, results.flatMap(item => item.removed))) setError("");
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
@@ -2012,7 +2053,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
           <RunPicker ui={ui} adapter={adapter} text={runText} hintId={hintId} runs={choices} describe={describeRun} runId={runId}
             circuit={{ file: revisionFile, value: circuitRevision, editor: Boolean(revision?.editor) }}
-            onName={nameRun} onChoose={value => {
+            onName={nameRun} onClear={askClear} onChoose={value => {
               requestedRun.current = null;
               setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
             }} style={{ width: wideHeader ? "15rem" : "100%" }} />
@@ -2117,7 +2158,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .litzsim-wave-legend-label:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       [data-graph] canvas:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
     `}</style>
-    <ui.Notifications items={[error, viewNotice].filter(Boolean)} />
+    <ui.Notifications items={[error, viewNotice, clearNotice].filter(Boolean)} />
+    {clearing && <ClearDialog ui={ui} circuits={clearing.circuits} keepLast={clearing.keepLast}
+      onKeepLast={clearing.circuits.some(row => row.lastRuns.length) ? keepLast => setClearing(state => ({ ...state, keepLast })) : undefined}
+      onClose={() => setClearing(null)} onConfirm={clearCircuit} />}
     <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>
       {content}
       {(!runs || !run) && display.active && display.visible && <footer style={{ ...styles.status, marginTop: "auto" }}>

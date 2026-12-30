@@ -36,6 +36,22 @@ pub fn open(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// The identity of a directory for display and comparison. It takes no rights
+/// that would hold up another program, unlike [`open`].
+pub fn read(path: &Path) -> io::Result<String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // BACKUP_SEMANTICS | OPEN_REPARSE_POINT, with FILE_READ_ATTRIBUTES.
+        options
+            .custom_flags(0x02000000 | 0x00200000)
+            .access_mode(0x80);
+    }
+    identity(&options.open(path)?)
+}
+
 #[cfg(windows)]
 pub fn identity(file: &File) -> io::Result<String> {
     use std::os::windows::io::{AsRawHandle, RawHandle};

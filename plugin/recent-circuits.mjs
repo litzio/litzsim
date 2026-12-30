@@ -6,8 +6,8 @@ import { fileKey } from "./rules.js";
 const LIMIT = 20;
 
 const validPath = file => typeof file === "string" && path.isAbsolute(file) && /\.litzsim$/i.test(file);
-const keyOf = file => process.platform === "win32" ? fileKey(path.normalize(file)) : path.normalize(file);
-const missing = error => error.code === "ENOENT" || error.code === "ENOTDIR";
+export const keyOf = file => process.platform === "win32" ? fileKey(path.normalize(file)) : path.normalize(file);
+export const missing = error => error.code === "ENOENT" || error.code === "ENOTDIR";
 
 async function fileInfo(file) {
   try {
@@ -63,7 +63,7 @@ async function freeName(directory, name) {
 }
 
 // Show only as many parent folders as two entries with the same circuit name need to differ.
-function folderLabels(entries) {
+export function folderLabels(entries) {
   const parts = entries.map(entry => entry.directory.split(/[\\/]+/).filter(Boolean));
   const depth = entries.map(() => 1);
   const label = i => depth[i] >= parts[i].length ? entries[i].directory : parts[i].slice(-depth[i]).join(path.sep);
@@ -134,6 +134,7 @@ export function recentCircuits(states) {
       }
       return { ok: true };
     }),
+    folders: () => serialize(async () => [...new Set(paths(await read()).map(file => path.dirname(file)))]),
     // Start a picker in the given folder, the open circuit's folder or the last used circuit's
     // folder. A name is made unique in that folder. Without a folder the Host's default applies.
     location: ({ directory, file, name } = {}) => serialize(async () => {

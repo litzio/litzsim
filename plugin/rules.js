@@ -1586,6 +1586,7 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision, message.simulationRevision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "runsRemoved": return text(message.file) ? { type: "runsRemoved", file: message.file } : null;
     case "waveReady": return text(message.file) ? { type: "waveReady", file: message.file } : null;
     case "waveQuery":
       return text(message.file) && text(message.partPath)
@@ -2144,4 +2145,35 @@ export function waveViewSession(call, file, ready) {
       return tail;
     },
   };
+}
+
+/** What clearing a circuit removes: the removable runs, without the last ones if they are to stay. */
+export function clearPlan(circuit, keepLast) {
+  const last = new Set(keepLast ? circuit.lastRuns : []);
+  const runs = circuit.removable.filter(run => !last.has(run.runId));
+  return { circuit, runs, sizeBytes: runs.reduce((total, run) => total + run.sizeBytes, 0), last: circuit.removable.length - runs.length };
+}
+
+/**
+ * What the clear dialog says beside the count: `removed` when a circuit without its file loses
+ * its last run although last runs are to stay, `kept` for the runs that stay. With `asksLast`
+ * the dialog has its own check box for the last run.
+ */
+export function clearNotes(plans, keepLast, asksLast) {
+  const total = field => plans.reduce((sum, plan) => sum + plan.circuit[field], 0);
+  const single = plans.length === 1;
+  const holds = [
+    ["keptRuns", "고정하거나 이름을 붙인 실행"], ["activeRuns", "진행 중인 실행"],
+    ["batchRuns", "회로가 실행 중이라 비울 수 없는 일괄 실행"], ["nestedRuns", "폴더 안에 따로 실행한 결과가 있는 실행"],
+  ].map(([field, label]) => ({ label, count: total(field) })).filter(item => item.count);
+  const gone = keepLast ? plans.filter(plan => plan.circuit.fileState === "missing" && plan.runs.length) : [];
+  // The last run itself may be one of those that always stay.
+  const sure = gone.every(({ circuit, runs, last }) => runs.length + last === circuit.runs);
+  const removed = gone.length ? `${single ? "회로 파일이 없어" : `회로 파일이 없는 회로 ${gone.length}개는`} 마지막 실행도 ${sure ? "지웁니다" : "따로 남기지 않습니다"}.` : "";
+  const items = [
+    !asksLast && plans.some(plan => plan.last) && { text: single ? "마지막 실행" : gone.length ? "나머지 회로의 마지막 실행" : "회로마다 마지막 실행", and: "과", ends: "은" },
+    ...holds.map(({ label, count }) => ({ text: `${label} ${count}개`, and: "와", ends: "는" })),
+  ].filter(Boolean);
+  const kept = items.map(({ text, and, ends }, i) => i === items.length - 1 ? `${text}${ends} 남깁니다.` : `${text}${and} `).join("");
+  return { removed, kept };
 }

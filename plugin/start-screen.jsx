@@ -6,6 +6,7 @@ import { exampleGroups, failureText, fileName } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 import { Schematic, contentBounds } from "./schematic.jsx";
 import { monitorRecentRuns } from "./recent-runs.js";
+import { RunStorage } from "./run-storage.jsx";
 
 const date = new Intl.DateTimeFormat("ko-KR", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -153,11 +154,14 @@ function Preview({ drawing }) {
   </div>;
 }
 
-function RailIcon({ recent }) {
-  // Lucide 1.47.0: Clock / Grid2X2, shared with the Host's icon family.
+const VIEWS = [["recent", "최근"], ["examples", "예제"], ["storage", "저장 공간"]];
+
+function RailIcon({ view }) {
+  // Lucide 1.47.0: Clock / Grid2X2 / HardDrive, shared with the Host's icon family.
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {recent ? <><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></>
+    {view === "recent" ? <><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></>
+      : view === "storage" ? <path d="M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM6 16h.01M10 16h.01" />
       : <><path d="M12 3v18M3 12h18" /><rect x="3" y="3" width="18" height="18" rx="2" /></>}
   </svg>;
 }
@@ -322,7 +326,7 @@ export function StartScreen({ ui, adapter, examplesRequest, openError, collapsed
       <ui.Button size="sm" onClick={pickWave}>파형 열기…</ui.Button>
     </div>
     <div className="search"><ui.Input compact aria-label="검색" value={query}
-      placeholder={isRecent ? "회로·폴더 검색" : "예제 검색"} onChange={event => setQuery(event.target.value)} /></div>
+      placeholder={view === "examples" ? "예제 검색" : "회로·폴더 검색"} onChange={event => setQuery(event.target.value)} /></div>
   </div>;
   const name = entry && fileName(entry.file);
 
@@ -332,15 +336,16 @@ export function StartScreen({ ui, adapter, examplesRequest, openError, collapsed
       {notices}
       <div className="workspace">
         <nav className="rail" aria-label="시작 화면 보기">
-          {[["recent", "최근"], ["examples", "예제"]].map(([key, label]) =>
+          {VIEWS.map(([key, label]) =>
             <ui.Button key={key} variant="ghost" aria-pressed={view === key} onClick={() => selectView(key)}>
-              <span className="rail-label"><RailIcon recent={key === "recent"} />{label}</span>
+              <span className="rail-label"><RailIcon view={key} />{label}</span>
             </ui.Button>)}
         </nav>
         <div className="content">
           {openError && <div className="note" role="alert">{openError}</div>}
           {(error || actionError) && <div className="note" role="alert">{error || actionError}</div>}
-          {!view ? !error && <p className="note">최근 회로를 불러오는 중…</p> : <>
+          {!view ? !error && <p className="note">최근 회로를 불러오는 중…</p>
+            : view === "storage" ? <RunStorage ui={ui} adapter={adapter} matches={matches} filtered={Boolean(filter)} stamp={stamp} /> : <>
             <div className="bar">
               <strong>{isRecent ? "최근 회로" : "예제 회로"}<span className="count">{visible.length}개</span>
                 {!isRecent && <span className="count">· 카드를 선택하면 사본을 저장할 위치를 묻습니다.</span>}

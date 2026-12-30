@@ -492,6 +492,20 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             }
             return crate::plot::export(path, out, options);
         }
+        [cmd, path, options @ ..] if cmd == "clear" => {
+            let (mut keep_last, mut expected) = (true, None);
+            let mut options = options.iter();
+            while let Some(flag) = options.next() {
+                match flag.to_str() {
+                    Some("--include-last") if keep_last => keep_last = false,
+                    Some("--expect") if expected.is_none() => {
+                        expected = Some(text_arg(options.next().ok_or_else(usage)?)?);
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            return runs::storage::command(Path::new(path), keep_last, expected);
+        }
         [cmd, path, options @ ..] if cmd == "wave" => return wave_file(path.into(), options),
         [cmd, path, options @ ..] if cmd == "measure" => {
             return measure_file(Path::new(path), options);
@@ -1062,6 +1076,9 @@ struct Request<'a> {
     target: Option<ac_target::Request>,
     pair: Option<Pair>,
     sweeps: Option<bool>,
+    /// The runs the user confirmed for clearing, and whether the last one stays.
+    confirmed: Option<Vec<runs::storage::Confirmed>>,
+    keep_last: Option<bool>,
     settings: Option<&'a RawValue>,
     batch: Option<&'a RawValue>,
     range: Option<[String; 3]>,
@@ -1511,6 +1528,17 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             (None, Some(directory)) => runs.list(&directory),
             _ => Err(request_error("runs requires either file or directory")),
         },
+        "runStorage" => match (request.file, request.directory) {
+            (Some(path), None) | (None, Some(path)) => runs::storage::list(&path),
+            _ => Err(request_error(
+                "runStorage requires either file or directory",
+            )),
+        },
+        "clearRuns" => runs.clear(
+            &required(request.file, "file")?,
+            &required(request.confirmed, "confirmed")?,
+            required(request.keep_last, "keepLast")?,
+        ),
         "compareRuns" => {
             let document = request.document.map(document).transpose()?;
             runs.compare(&required(request.file, "file")?, document)
