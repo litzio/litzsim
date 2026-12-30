@@ -253,7 +253,8 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "start",
         "FILE",
-        "Start a background simulation in runs/<circuit stem>/<runId>/ beside FILE. Pass the returned runDirectory to status.",
+        "Start a background simulation in runs/<circuit stem>/<runId>/ beside FILE. Pass the returned runDirectory to status.
+Automatic cleanup keeps up to 10 runs and 2 GB per circuit. Pinned or named runs and runs containing a runs entry are kept outside both limits.",
     ),
     (
         "status",
@@ -273,7 +274,7 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "unpin",
         "RUN_DIR",
-        "Remove the pin. The run can be removed automatically again unless it has a name.",
+        "Remove the pin. The run can be removed automatically again unless it has a name or contains a runs entry.",
     ),
     (
         "name",
@@ -283,14 +284,14 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     (
         "delete",
         "RUN_DIR",
-        "Delete a finished run and its results.",
+        "Delete a finished run and its results. A runs entry inside it (even empty, linked or unreadable) blocks deletion with runHoldsRuns. Only remove that inner runs folder yourself after all nested runs have stopped and you have checked for results and sweep tables you need.",
     ),
     (
         "clear",
         "FILE|DIR [--include-last] [--expect REV]",
         "Remove the finished runs of a circuit, or of every circuit in a folder. Without --expect nothing is removed: read circuits (runs, sizeBytes, remove, removeBytes), removeRuns, removeBytes and revision.
 Show the user the circuits, run count and size, and ask before removing them. Removal cannot be undone. Then pass the same options with --expect REV. REV stands for exactly the listed runs. If they changed, runsChanged is returned and nothing is removed.
-Pinned, named and running runs always stay. So do runs of batches while the circuit is running (batchRuns), and a run whose folder holds runs of its own, such as from starting its snapshot (nestedRuns, runHoldsRuns in problems). The last run started (lastRuns) stays too, along with the last run that has a waveform if it has none. --include-last removes these as well.
+Pinned, named and running runs always stay. So do runs of batches while the circuit is busy or its lock cannot be checked (batchRuns), and runs containing a runs entry, even empty, linked or unreadable (nestedRuns, runHoldsRuns in problems). The last run started (lastRuns) stays too, along with the last run that has a waveform if it has none. --include-last removes these as well.
 A circuit whose file is gone (fileState missing) keeps no last run. FILE may name such a circuit. fileState unknown means the file could not be checked, so its last run stays.
 Circuit files and AC sweep tables are never removed. left lists runs that stayed with a reason: inUse (open in another program), kept, running, batch, nested, last, changed or missing. Any left run or error exits nonzero.
 problems lists folders and runs that cannot be cleared, such as a linked runs/<circuit> folder. Do not delete them yourself.",

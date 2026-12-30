@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { button, checkTrace, chooseRun, openRuns, runPicker, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "저장 공간 보기와 파형 탭에서 실행 결과 비우기";
-export const expected = "회로별 실행 결과가 큰 순서로 보이고, 확인한 실행만 지워지며 고정·이름·마지막 실행, 안에 다른 실행이 있는 실행과 회로 파일은 남는다. 회로 파일이 없는 결과는 모두 비운다. 지운 실행을 보던 파형 탭은 남은 실행으로 바뀌고, 폴더에서 찾기로 다른 폴더의 결과를 더한다";
+export const expected = "회로별 실행 결과가 큰 순서로 보이고, 확인한 실행만 지워지며 고정·이름·마지막 실행, 안에 다른 실행이 있는 실행과 회로 파일은 남는다. 회로 파일이 없는 결과는 모두 비운다. 지운 실행을 보던 파형 탭은 남은 실행으로 바뀌고, 폴더에서 찾기로 다른 폴더의 결과를 더한다. 안에 다른 실행이 있으면 실행 삭제도 거절하고 이유를 알린다";
 export const files = [
   "plugin/run-storage.jsx", "plugin/run-storage.mjs", "plugin/run-clear.jsx", "plugin/run-table.jsx",
   "plugin/start-screen.jsx", "plugin/start-screen.css", "plugin/waveform.jsx", "plugin/screen.jsx",
@@ -177,5 +177,23 @@ export async function run(page, work, log, expect, evidence) {
   await shots("storage-nested");
   expect(existsSync(resolve(work, inner.runDirectory))).toBe(true);
   expect(stored(join(work, "runs", "llc-stage"))).toEqual(whole);
+
+  // A direct delete must refuse even a pinned run when its snapshot was run again.
+  const child = await finish(join(pinned.runDirectory, "circuit.litzsim"));
+  core("pin", child.runDirectory);
+  const saved = stored(pinned.runDirectory);
+  await page.getByRole("tab", { name: "파형 · buck.litzsim", exact: true }).click();
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", pinned.runId);
+  await button(wave, "파형 도구").click();
+  await button(page, "실행 삭제").click();
+  await button(page.getByRole("alertdialog").or(page.getByRole("dialog")), "삭제").click();
+  await expect(page.getByText(/따로 실행한 결과가 있어 삭제할 수 없습니다.*안쪽 runs 폴더/)).toBeVisible();
+  // The error opens the notification list, including the earlier clear receipt.
+  const cleared = page.getByRole("listitem").filter({ hasText: /실행 2개, .+를 비웠습니다\./ });
+  await button(cleared, "알림 닫기").click();
+  await expect(cleared).toBeHidden();
+  await shots("delete-nested");
+  await expect(runPicker(wave)).toHaveAttribute("data-run-id", pinned.runId);
+  expect(stored(pinned.runDirectory)).toEqual(saved);
   return "비우기 전후 파일과 해시가 일치함";
 }

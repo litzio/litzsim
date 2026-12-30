@@ -9,16 +9,17 @@ const FILE_STATES = {
   unknown: ["회로 파일 확인 불가", "이 폴더에 회로 파일이 없지만 결과 폴더가 다른 위치에 연결되어 있거나 파일을 읽을 수 없어, 지운 회로인지 알 수 없습니다. 마지막 실행은 남길 수 있습니다."],
 };
 
-const problemText = ({ error }) => ["runFolderLinked", "runFolderMismatch", "runHoldsRuns"].includes(error.code) ? error.message : failureText(error);
+const problemText = ({ error }) => ["runFolderLinked", "runFolderMismatch"].includes(error.code) ? error.message : failureText(error);
 const lastFolder = directory => directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
 
 function searchText({ stopped, found, added, unread, skipped }) {
   return [
     stopped && "찾기를 중지했습니다.",
-    !found ? "실행 결과가 있는 폴더를 찾지 못했습니다."
-      : added ? `실행 결과가 있는 폴더 ${added}개를 더했습니다.` : `찾은 폴더 ${found}개는 이미 목록에 있습니다.`,
+    !found && "실행 결과가 있는 폴더를 찾지 못했습니다.",
+    added > 0 && `실행 결과가 있는 폴더 ${added}개를 더했습니다.`,
+    !added && found > skipped && `찾은 폴더 ${found - skipped}개는 이미 목록에 있습니다.`,
     unread > 0 && `폴더 ${unread}개는 읽지 못했습니다.`,
-    skipped > 0 && `기억할 수 있는 수를 넘어 ${skipped}개는 더하지 못했습니다.`,
+    skipped > 0 && `폴더 ${skipped}개는 목록에 저장하지 못했습니다.`,
   ].filter(Boolean).join(" ");
 }
 

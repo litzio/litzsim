@@ -868,6 +868,7 @@ function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], a
 }
 
 export function failureText(failure) {
+  if (failure?.code === "runHoldsRuns" && failure.message) return failure.message;
   const known = failure && (circuitProblem(failure) ?? clockFailureText(failure) ?? structureFailureText(failure));
   if (known) return known;
   const message = failure?.message || "알 수 없는 오류가 발생했습니다.";

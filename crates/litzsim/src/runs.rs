@@ -1026,8 +1026,8 @@ fn holds_runs(path: &Path) -> bool {
 }
 
 /// Removes the circuit's oldest runs to meet the count and size limits, which
-/// leave out runs the user keeps. The caller holds the admission lock, as pinning
-/// and naming do, so a run cannot gain a mark during the pass. The new run and
+/// leave out kept runs and runs containing other results. The caller holds the
+/// admission lock, as pinning and naming do, so marks stay stable. The new run and
 /// runs in progress count but stay. A run whose status lock another owner holds
 /// is left out of the pass without waiting. It, folders in use and `*.deleting`
 /// folders are retried at later admissions and completions.
@@ -1046,7 +1046,7 @@ fn prune_except(
         return Vec::new();
     };
     let current = root.join(current_id);
-    let (slots, bytes) = if kept(&current) {
+    let (slots, bytes) = if kept(&current) || holds_runs(&current) {
         (KEEP, Some(0))
     } else {
         (KEEP - 1, directory_size(&current).ok())
@@ -1061,7 +1061,7 @@ fn prune_except(
             finish_deletion(&path, run_id);
             continue;
         }
-        if id == current_id || !valid_run_id(&id) || kept(&path) {
+        if id == current_id || !valid_run_id(&id) || kept(&path) || holds_runs(&path) {
             continue;
         }
         // A finishing run prunes with its own status locked, and the owner of
@@ -1134,11 +1134,23 @@ fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Orde
     b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1))
 }
 
+#[derive(Debug)]
+enum RemovalError {
+    Nested,
+    Io(io::Error),
+}
+
+impl From<io::Error> for RemovalError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
 /// Moves the run out of the listing, then deletes it. On Windows the rename
 /// fails while any file in the folder is open, so nothing is deleted then.
-/// With `confirmed` only the folder of that identity goes, and only while it
-/// holds no runs of its own.
-fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> {
+/// With `confirmed` only the folder of that identity goes. A snapshot can
+/// start its own runs without taking the outer circuit's admission lock.
+fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> Result<(), RemovalError> {
     let source = root.join(id);
     let identity = {
         let directory = deletion_identity::open(&source)?;
@@ -1146,7 +1158,7 @@ fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> 
         deletion_identity::identity(&directory)?
     };
     if confirmed.is_some_and(|confirmed| confirmed != identity) {
-        return Err(io::Error::other("run directory was replaced"));
+        return Err(io::Error::other("run directory was replaced").into());
     }
     let trash = root.join(format!("{id}{DELETING}"));
     // Reserve an empty destination exclusively, even on systems where rename
@@ -1158,12 +1170,14 @@ fn remove_run(root: &Path, id: &str, confirmed: Option<&str>) -> io::Result<()> 
     })?;
     let written = file.write_all(format!("{id}\n{identity}").as_bytes());
     drop(file);
-    let moved = written.and_then(|()| {
-        if confirmed.is_some() && holds_runs(&source) {
-            return Err(io::Error::other("run directory holds other runs"));
+    let moved = (|| {
+        written?;
+        if holds_runs(&source) {
+            return Err(RemovalError::Nested);
         }
-        fs::rename(&source, trash.join(DELETE_PAYLOAD))
-    });
+        fs::rename(&source, trash.join(DELETE_PAYLOAD))?;
+        Ok(())
+    })();
     if let Err(err) = moved {
         let _ = fs::remove_file(marker);
         let _ = fs::remove_dir(&trash);
@@ -1228,6 +1242,10 @@ fn remove_marked_run(trash: &Path, id: &str) -> io::Result<()> {
             }
             let path = deletion_path(&payload, &directory);
             check_deletion_status(&path, id, true)?;
+            // Also cover a snapshot started across the rename or during an interruption.
+            if holds_runs(&path) {
+                return Err(io::Error::other("run directory holds other runs"));
+            }
             // Never reopen the checked directory for recursive removal.
             for entry in fs::read_dir(&path)? {
                 let entry = entry?;
@@ -1380,7 +1398,13 @@ pub fn delete(path: &Path) -> Response {
     Ok(ok(json!({ "runId": status.run_id })))
 }
 
-fn deletion_error(id: &str, err: io::Error) -> Value {
+fn deletion_error(id: &str, err: RemovalError) -> Value {
+    let RemovalError::Io(err) = err else {
+        return error(
+            "runHoldsRuns",
+            "실행 폴더 안에 따로 실행한 결과가 있어 삭제할 수 없습니다. 안쪽 실행이 모두 끝났고 필요한 결과가 없다면 안쪽 runs 폴더를 지운 뒤 다시 시도하세요.",
+        );
+    };
     if err.kind() == io::ErrorKind::AlreadyExists {
         return error(
             "runInUse",
@@ -2756,6 +2780,10 @@ mod tests {
         assert_eq!(fs::read(run.join("notes.csv")).unwrap(), b"keep");
         fs::rename(&run, root.join("copy")).unwrap();
         fs::rename(original, &run).unwrap();
+        // A run created across the rename must also survive resumed deletion.
+        fs::create_dir(run.join("runs")).unwrap();
+        assert!(remove_marked_run(&trash, id).is_err());
+        fs::remove_dir(run.join("runs")).unwrap();
         fs::write(run.join(RESULT), "partial").unwrap();
         #[cfg(windows)]
         {
@@ -2825,6 +2853,27 @@ mod tests {
         // without displacing a newer result that will fit after measurement.
         assert!(prune_except(&root, circuit, &current_id, cap, |p, _| p == old).is_empty());
         assert!(old.is_dir() && newer.is_dir());
+        // A nested result may appear after the scan, just before eviction.
+        let nested = old.join("runs");
+        assert!(
+            prune_except(&root, circuit, &current_id, cap, |path, _| {
+                assert_eq!(path, old);
+                fs::create_dir(&nested).unwrap();
+                false
+            })
+            .is_empty()
+        );
+        assert!(nested.is_dir() && newer.is_dir());
+        fs::remove_dir(nested).unwrap();
+        // Even the finishing run itself can now hold another result.
+        let nested = current.join("runs");
+        let without_current =
+            cap - directory_size(&current).unwrap() + directory_size(&old).unwrap();
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("sweep.json"), [0; 1024]).unwrap();
+        assert!(prune(&root, circuit, &current_id, without_current).is_empty());
+        assert!(old.is_dir() && newer.is_dir());
+        fs::remove_dir_all(nested).unwrap();
         #[cfg(windows)]
         {
             let reader = File::open(old.join("extra/data")).unwrap();
