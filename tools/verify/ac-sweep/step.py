@@ -28,7 +28,7 @@ def simulate(cli, work, name, doc, *args):
     result = json.loads(subprocess.check_output([cli, *cmd]))
     print(name, "seconds", round(perf_counter() - start, 3), flush=True)
     if args:
-        if not result["ok"] or any(r["warnings"] for r in result["rows"]):
+        if result["state"] != "completed" or any(r["warnings"] or r["reasons"] for r in result["rows"]):
             raise ValueError("Check sweep points")
         return tuning.curve(result)
     print("step", result["integrationStep"]["applied_s"], "warnings", result["warnings"])
@@ -85,7 +85,7 @@ def main(cli):
     print(work)
     base = tuning.prepare("sample")
     points = simulate(cli, work, "loop", base, "--inject", "INJ", "--loop", "--from-hz", "50",
-                      "--per-decade", "20", "--peak", ".05", "--warmup-s", ".04", "--min-settle-s", ".04")
+                      "--points", "28", "--peak", ".05")
     if len(points) != 28 or points[-1][0] != 1000:
         raise ValueError("Expected 50 Hz to 1 kHz")
     goal = tuning.goal(base, points, 120, 94)

@@ -68,7 +68,7 @@
 
 ## 측정 조건과 재현
 
-[검증 스크립트](../../tools/verify/plant_response.py)를 저장소 루트에서 실행한다. Windows, Python 3.13·NumPy 2.1.3, `a5bbbc0` Release CLI를 썼다.
+[검증 스크립트](https://github.com/litzio/litzsim/blob/185b3fc985214c3211d2133f626ebc6edd7157cc/tools/verify/plant_response.py)를 이전 측정 방식의 커밋 `185b3fc9`에서 저장소 루트로 이동해 실행한다. Windows, Python 3.13·NumPy 2.1.3, `a5bbbc0` Release CLI를 썼다.
 
 ```powershell
 python -B tools/verify/plant_response.py > tmp/plant.csv

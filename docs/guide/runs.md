@@ -58,7 +58,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 실행 목록과 지금 회로와의 비교, 일괄 실행·스윕의 진행 표는 다른 프로세스가 `status.lock`을 쥐고 있어도 기다리지 않고 마지막으로 기록된 `status.json`을 읽습니다. 잠긴 실행의 비정상 종료 여부는 잠금을 얻은 다음 목록 조회에서 확인합니다.
 
-조건이 여러 개인 `batch`, 화면의 스윕, AC 스윕, 계단 응답처럼 묶음에 속한 실행에는 `grouped: true`가 붙습니다. 화면은 이 실행을 새 결과로 알리지 않습니다. 조건이 하나인 `batch` 실행에는 붙지 않습니다. `case.json`에 조건 수가 없거나 읽을 수 없으면 묶음으로 봅니다.
+조건이 여러 개인 `batch`, 화면의 파라미터 스윕과 계단 응답처럼 묶음에 속한 실행에는 `grouped: true`가 붙습니다. 화면은 이 실행을 새 결과로 알리지 않습니다. 조건이 하나인 `batch` 실행에는 붙지 않습니다. `case.json`에 조건 수가 없거나 읽을 수 없으면 묶음으로 봅니다.
 
 최종 파형 파일이 없거나 손상되어 요약을 읽을 수 없으면 `runs DIR`은 해당 실행만 건너뜁니다. `runs FILE`은 실행 상태와 회로 비교를 그대로 보여 주고 `rows`, `timeRange`, `channels`를 생략합니다. 대신 `resultError.target`에 `result.litzwave`, `resultError.code`에 `missing`(없음) 또는 `damaged`(손상)가 나옵니다. 권한 거부 등 다른 읽기 오류나 `status.json` 손상은 목록 조회가 `ioError`로 실패하며 오류 문구에 대상 파일이 나옵니다.
 
@@ -132,7 +132,7 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 첫 조회에서는 공개된 행을 작은 묶음으로 나눠 읽으며 시각 순서와 모든 신호의 값을 검사합니다. 파일이 클수록 첫 조회에 시간이 더 걸립니다. 상주 모드는 파형 하나의 시간 범위와 신호별 극값을 블록 단위로 기억하고, 조회나 측정에 필요한 원본 행을 파일에서 읽습니다. 이 색인과 미리 계산한 전체 구간 통계에는 합계 96 MiB까지 씁니다.
 
-실행 중에는 새로 게시한 행을 색인에 추가합니다. AC 스윕이 같은 측정점을 다시 계산하면 새 시도의 파형으로 색인을 다시 만듭니다. 완료되거나 중지되면 최종 `result.litzwave`를 읽습니다. 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 다시 읽습니다.
+실행 중에는 새로 게시한 행을 색인에 추가합니다. 완료되거나 중지되면 최종 `result.litzwave`를 읽습니다. 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 다시 읽습니다.
 
 ### 실행마다 바꾼 값
 
@@ -220,39 +220,33 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 ## AC 스윕 요약
 
-[AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/<회로 이름>/sweeps/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`는 최근 순으로 ID를 나열합니다. `runs FILE --sweep ID`로 읽은 `sweep`에는 표준 출력과 같은 원본 `baseRevision`·`simulationRevision`, 설정, 피크와 선택 근거, 점별 결과와 실행 ID, 교차와 여유가 있습니다. 이후 정리된 파형은 조회 시 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다.
+[AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/<회로 이름>/sweeps/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`의 `sweeps`에는 최근 10개까지 `sweepId`, `startedAt`, `state`, `blockId`, `gains`, `settings.fixedLoad`와 `settings.periodic`, `summary`가 있습니다. `runs FILE --sweep ID`로 상세 결과를 읽습니다.
 
 ```powershell
 $file = "examples/buck-ac-sweep.litzsim"
-$ids = (& $cli runs $file --sweeps | ConvertFrom-Json).sweeps
-$saved = (& $cli runs $file --sweep $ids[0] | ConvertFrom-Json).sweep
+$items = (& $cli runs $file --sweeps | ConvertFrom-Json).sweeps
+$saved = (& $cli runs $file --sweep $items[0].sweepId | ConvertFrom-Json).sweep
 $saved.summary
 $saved.rows[0]
 ```
 
-[대상을 골라 실행한 스윕](cli.md#한-번-측정하고-응답-바꾸기)은 `target`과 `selection.site`에 요청과 교란 위치를, 안쪽 PI는 `selection.heldCommand`, `heldChannel`과 `operatingPoint.value`에 고정 위치와 채널, 값을 남깁니다. 측정한 행의 `spectrum.signals`에는 채널마다 전체 기본파 `full`과 짝수 주기의 앞뒤 기본파 `halves`가 복소 성분(`re`, `im`)으로 남습니다. `residualRms`는 잔차 실효값입니다. `spectrum.clipped`는 한계에 닿은 경로 채널 목록, `sparse`는 반주기 이상 기록 공백 여부입니다. 예전 요약과 `--inject`로 측정한 한 쌍은 그대로 열립니다. 신호별 기본파가 없는 요약에서 응답 전환을 요청하면 `responseUnavailable`을 반환합니다.
+`target`과 `selection.site`는 요청과 실제 교란 위치입니다. 안쪽 PI의 고정 지령은 `selection.heldCommand`, `selection.heldChannel`과 `operatingPoint`를 확인하세요. `settings.fixedLoad`는 측정 사본에 적용한 값이고 `operating.loads`는 원래 후보입니다.
 
-측정 행의 `sampleAt`은 지령을 읽는 대상 단자입니다. 해당 지령이나 같은 선의 프로브를 기준이나 출력으로 고른 쌍은 `warnings`에 `continuousCommand`가 있으면 연속값으로, 없으면 유지값으로 구한 기본파와 잔차를 씁니다. 예를 들어 오차 합산기와 안쪽 PI 사이에 리미터나 샘플러가 있으면 바깥 지령은 `sampleAt`이 있어도 연속값으로 저장됩니다. 원파형에는 연속 신호가 남습니다. [응답을 바꿀 때](cli.md#한-번-측정하고-응답-바꾸기)도 저장한 성분을 그대로 쓰므로 이전에 연속값으로 잰 조작량을 고르면 `continuousCommand` 경고가 유지됩니다.
+저장 파일에는 원본 작업본 `measuredDocument`와 격자 `rows`, 교차 확인점 `extra`가 있습니다. 각 점의 `spectrum`, `heldSpectrum`에는 채널별로 큰 교란의 뒷창·앞창, 절반 교란의 뒷창·앞창 순으로 복소 성분을 보관합니다. `residualRms`는 지령의 잔차 실효값입니다. 이 자료는 응답 전환과 조정에 쓰며 일반 조회에서는 생략합니다. 점별 파형과 실행 폴더는 만들지 않습니다.
 
-스윕 저장 파일의 `measuredDocument`에는 측정 창에 맞춰 바꾸기 전의 원본 회로를 보관합니다. 상주 모드에서는 측정을 시작한 작업본입니다. `ac-sweep` 출력, `acSweepStatus`와 `runs` 조회 응답에는 이 필드가 없습니다. 보상기 요청은 저장 파일에서 원본을 직접 읽습니다. 파형이 정리되거나 프로그램을 다시 연 뒤에도 이 원본과 측정점에서 [보상기 조정](cli.md#보상기-조정)을 이어갈 수 있습니다. 선택한 보상기 값만 달라졌거나 도면만 편집한 경우에 가능합니다. 부하 등 다른 실행 입력이 바뀌면 `circuitChanged`의 `paths`를 확인하고 다시 측정하세요. 원본이 없는 이전 요약도 열 수 있으며 현재 `simulationRevision`이 같을 때만 조정할 수 있습니다.
-
-피크가 정해진 뒤 `.jsonl`의 첫 줄을 끝까지 쓰면 목록에 ID가 나타납니다. 첫 줄을 쓰는 중이거나 쓰다가 중단된 기록을 ID로 직접 조회하면 `state`는 `incomplete`, `rows`는 빈 배열입니다. 피크를 정하기 전에 중단하면 요약이 없습니다.
-
-각 행이 끝날 때마다 `.jsonl`에 추가하고, 종료할 때 최종 JSON으로 바꿉니다. 모든 점이 완료되면 `state`는 `completed`, 하나라도 실패하면 `failed`입니다. 조회 성공 여부는 바깥 `ok`, 스윕 성공 여부는 `sweep.ok`입니다. Ctrl+C로 중단되면 같은 조회 명령으로 마지막까지 온전히 기록한 행을 읽습니다. 이때 `state`는 `incomplete`이고 결과가 없는 점은 `notRun`입니다.
-
-스윕을 시작하고 마칠 때 같은 회로 파일의 요약을 최근 10개까지 남깁니다. 중단된 요약도 개수에 포함합니다. 점별 실행의 보관 한도와 고정 여부는 요약에 영향을 주지 않습니다.
+기동부터 진행 상황을 `.jsonl`에 기록합니다. 정상적으로 끝나거나 중지하면 최종 JSON으로 바꿉니다. 프로세스가 도중에 종료되면 마지막으로 완성된 줄까지 `incomplete`로 읽습니다. 이전 형식은 목록에서 제외하며 직접 읽으면 `unsupportedSweepVersion`입니다.
 
 ### 고정 위치의 표본 리플 기록
 
-리플 안내가 있는 단일 귀환 경로에서 센서 → 주입 → 샘플러 → 상수 지령과의 합산 → PI → 듀티 PWM이 이어지고, 샘플러가 그 PWM의 고정 위치를 매 주기 한 번 읽으며 PI도 같은 주기로 동작하면 측정 행에 `sampledFeedback`이 추가됩니다. 이때 샘플러의 유지 출력도 점별 파형에 기록합니다. 측정한 루프 이득과 정착 재시도의 기준은 그대로입니다. 이 정보는 스윕 결과에만 저장하며 회로 파일 버전은 바뀌지 않습니다.
+리플 안내가 있는 단일 귀환 경로에서 센서 → 주입 → 샘플러 → 상수 지령과의 합산 → PI → 듀티 PWM이 이어지고, 샘플러가 그 PWM의 고정 위치를 매 주기 한 번 읽으며 PI도 같은 주기로 동작하면 측정 행에 `sampledFeedback`이 추가됩니다. 샘플러의 유지 출력에서 보정용 복소 성분을 구합니다. 이 정보는 스윕 결과에만 저장하며 회로 파일 버전은 바뀌지 않습니다.
 
 | 필드 | 의미 |
 | --- | --- |
 | `sampler`, `pi`, `pwm`, `period_s`, `position` | 펼친 블록 ID와 표본 주기(초), PWM 주기 내 고정 위치 |
 | `reference`, `output` | 원래 루프의 주입 직후 U와 직전 Y의 채널 이름. 측정 이득은 −Y/U입니다. |
 | `q.re`, `q.im` | 같은 창에서 유지 출력 W와 U의 기본파 비를 영차 유지 응답으로 나눈 복소수 Q의 실수부와 허수부. 주파수 f, 주기 T, h=πfT에서 유지 응답은 exp(−jh) sin(h)/h입니다. |
-| `halfWindowDelta` | 앞뒤 반창의 W/U 이득 차와 위상 차의 절댓값을 d dB와 a 라디안으로 쓸 때, Q의 크기에 10^(d/20) exp(ja)와 1 사이의 거리를 곱한 추정치 |
-| `valid`, `reason` | 측정 당시 사용 가능 여부와 불가 사유. 기본파나 반창을 얻지 못하면 해당 수치가 빠질 수 있습니다. 측정 주기가 홀수이면 반창이 없어 보정할 수 없습니다. |
+| `windowDelta` | 두 창에서 구한 복소수 Q의 거리 중 큰 값 |
+| `valid`, `reason` | 보정 가능 여부와 보류 사유 |
 
 옛 결과와 지원하지 않는 경로에는 이 필드가 없습니다. 원본 루프 쌍을 다른 응답으로 바꿔 보더라도 보상기 조정에는 원래 루프 자료를 사용합니다. [보정과 보류 조건](cli.md#보상기-조정)을 확인하세요.
 
@@ -264,28 +258,20 @@ $saved.rows[0]
 | --- | --- |
 | `acSweepPreview` | `document`만 보내면 해석 없이 `revision`, 주입 후보 `candidates`, 채널별 단위 `channels`를 받습니다. 후보는 경로별로 선택 가능하면 `null`, 블록이나 상위 사용처가 비활성이면 `"disabled"`입니다. 예를 들어 `{"X1/INJ":null}`입니다. 후보가 없으면 빈 객체입니다. |
 | `acSweepStart` | `document`, 저장한 회로의 `file`, 미리보기의 `revision`을 넣은 `expectedRevision`, `settings`를 보냅니다. 작업본과 설정을 고정하고 문자열 `sweepId`를 반환합니다. 리비전이 다르면 `revisionConflict`, 같은 회로가 실행 중이면 `runInProgress`입니다. |
-| `acSweepStatus` | 같은 연결에서 `sweepId`를 보냅니다. `done: true`인 마지막 응답은 한 번만 받습니다. 조회 성공은 `ok`, 스윕 성공은 `sweepOk`입니다. |
+| `acSweepStatus` | 같은 연결에서 `sweepId`를 보냅니다. `done: true`인 마지막 응답은 한 번만 받습니다. `ok`는 조회 성공이고 측정 결과는 `state`와 `error`로 구분합니다. |
 | `acSweepStop` | `sweepId`를 보냅니다. `ok: true`는 중지 요청을 접수했다는 뜻입니다. 종료까지 `acSweepStatus`로 확인합니다. 입력 연결을 닫아도 기동과 진행 중인 점을 중지하고 다음 점을 시작하지 않습니다. |
 
-`settings` 예시는 `{"blockId":"INJ","mode":"loop","perDecade":20}`입니다. `mode`는 기본 `loop` 또는 `transfer`입니다. 전송비는 `output`을 지정하고 필요하면 `input`도 지정합니다. 입력의 기본값은 주입 직후 신호입니다. `from_Hz`, `to_Hz`, `perDecade`, `peak`, `warmup_s`, `minSettle_s`, `settleCycles`, `cycles`, `jobs`는 [명령행 선택지](cli.md#ac-스윕)와 단위와 기본값이 같습니다. `minSettle_s`를 생략하면 자동 재측정하며 0을 주면 한 번만 측정합니다.
+`settings`에는 `{"target":{"blockId":"PI"}}`처럼 자리를 지정하거나 기존 주입 블록에 `{"blockId":"INJ","mode":"loop"}`를 씁니다. 전송비는 `mode`를 `transfer`로 정하고 `output`과 필요하면 `input`을 지정합니다. 범위와 교란, 병렬도는 `from_Hz`, `to_Hz`, `points`, `peak`, `jobs`로 정합니다. `periodic`은 기본 `stop`이며 `measure`로 바꿀 수 있습니다. `fixedLoad`는 `{"pin":"RLOAD.r","value":5}`처럼 지정합니다. 변동을 유지하는 선택과 함께 쓸 수 없습니다.
 
-`acSweepPreview`와 `acSweepStart`에서 자리를 고르려면 `settings.blockId`와 `mode` 대신 `settings.target`에 [acTarget의 대상](cli.md#ac-스윕-대상과-실행-사본)을 넣습니다. 예를 들어 `{"target":{"blockId":"PI"},"from_Hz":100,"to_Hz":400,"points":3}`입니다. `points`는 양 끝을 포함한 총점 수이며 `perDecade`와 함께 쓸 수 없습니다. 미리보기의 `selection`에서 위치와 식을 확인하세요. 고정 지령의 운전점 측정은 시작 요청 후 진행합니다.
+미리보기에는 `bands`와 `frequencies_Hz`, `count`, `selection`, `defaults`가 나옵니다. `error`가 있으면 대상과 설정을 수정하세요. 기동 이후 `event.type`이 `startup`, `high`, `curve`, `crossings`에서 종료 상태로 바뀝니다. `seq`와 `totalPoints`, `highPoints`, `confirmed`와 `remaining`을 읽습니다. `blocked`이면 `event.trace`와 `reasons`를 확인합니다.
 
 ```jsonl
 {"op":"acResponse","file":"buck.litzsim","sweepId":"…","pair":{"output":"L1_A","reference":"PI_out","sign":1}}
 ```
 
-`acResponse`는 저장된 ID로 조회합니다. `pair.sign`은 생략할 수 있습니다. `ok`는 조회 성공, `sweep.ok`는 해당 쌍의 측정 성공입니다. `sweep.selection.selected`에 적용한 식, `rows`에 이득·위상·경고, `gainCrossings`, `phaseCrossings`, `summary`에 교차와 여유가 나옵니다. 원파형을 정리해도 조회할 수 있습니다. 조회 결과에는 신호별 `spectrum`을 다시 싣지 않습니다.
+`acResponse`의 `pair.sign`은 생략할 수 있습니다. `sweep`에 선택한 응답이 나옵니다. 같은 상주 연결에서는 전체 격자가 완성된 뒤 교차 확인 중에도 응답 전환과 보상기 예상을 쓸 수 있습니다. 그 전에는 `sweepNotReady`입니다. `estimated`는 확인 전 후보이므로 최소 여유로 쓰지 않습니다.
 
-미리보기에 `settings.blockId`를 지정하면 주입 직전·직후 채널, `reference_Hz`, `defaults`, 끝점을 포함한 `frequencies_Hz`와 `count`를 받습니다. `aboveRecommendedBand`는 기준의 1/10 초과, `frequencyOutOfRange`는 절반 이상인 주파수 목록(Hz)입니다. 후자는 실행하면 그 점만 실패합니다. 설정 오류는 미리보기 응답의 `error`에 있습니다. `defaults.validRange`가 거짓이면 기본 끝값이 100 Hz보다 작으므로 `from_Hz` 또는 `to_Hz`를 바꿉니다.
-
-진행 중인 스윕이 같은 회로의 다른 측정점 때문에 실행 기록을 만들거나 정리할 차례를 기다리는 동안에도 상태를 조회하고 중지를 요청할 수 있습니다. 이때 중지하면 접수를 기다리던 점은 실행 기록을 만들지 않고 `notRun`으로 남습니다. 이미 측정한 점의 기록 정리가 끝날 때까지 최종 응답은 늦어질 수 있습니다.
-
-상태 응답의 `stage`는 자동 피크 결정 중 `warmup`, 점 실행 중 `points`, 종료 후 `done`입니다. `peak`와 `peakSelection`은 결정 전까지 `null`입니다. `rows`는 주파수 순서이며 `counts`는 `completed`, `running`, `notRun`, `failed`, `canceled`별 점 수입니다. 실행 중인 행에는 `simulatedTime`과 `stopTime`(초), `pointStage`(`warmup`·`settling`·`measurement`), 재측정 횟수 `retryCount`가 있습니다. 완료된 행은 명령행 JSON과 같습니다.
-
-`gainCrossings`, `phaseCrossings`, `summary`는 완료된 이웃끼리만 계산합니다. `gainCrossingStatus`, `phaseCrossingStatus`와 여유 상태는 값이 있으면 `available`, 아직 없으면 `measuring`, 끝까지 없으면 `none`, 적용 대상이 아니면 `notApplicable`입니다. `state`는 `running`·`stopping`에서 `completed`·`failed`·`canceled` 중 하나로 바뀝니다. 상주 요청으로 중지하면 기동 중에도 요약이 남으며, 이미 완료된 값과 중지된 점, 미실행 점을 구분합니다.
-
-`{"op":"runs","file":"buck.litzsim","sweeps":true}`로 저장된 ID 목록 `sweeps`를 받습니다. `sweeps` 대신 `"sweepId":"…"`를 보내면 연결을 다시 연 뒤에도 `sweep`을 읽을 수 있습니다. `sweep.baseRevision`을 현재 작업본 리비전과 비교합니다.
+`{"op":"runs","file":"buck.litzsim","sweeps":true}`로 목록을, `{"op":"runs","file":"buck.litzsim","sweepId":"…"}`로 표를 읽습니다.
 
 보상기 조회와 예상에는 `file`, `sweepId`, 현재 작업본의 `expectedRevision`을 보냅니다. 저장 전 편집이 있으면 같은 리비전의 `document`를 함께 보냅니다. 생략하면 파일을 읽습니다. 리비전이 다르면 `revisionConflict`입니다.
 
@@ -301,7 +287,7 @@ $saved.rows[0]
 
 ## 실행 보관과 정리
 
-응답 지도의 조정 전 실행, 스윕의 각 측정점, 후보 계단 응답은 임시 폴더에서 계산합니다. 측정이 끝나면 원파형을 지우고, 중지·오류·상주 연결 종료 때도 부분 파형을 정리합니다. 이 실행들은 `runs` 목록이나 아래의 보관 개수·용량에 포함되지 않습니다. 직접 실행한 `ac-sweep`과 `step-response`는 기존 보관 규칙을 따릅니다.
+응답 지도의 조정 전과 후보의 계단 응답은 임시 폴더에서 계산합니다. 측정이 끝나면 원파형을 지우고, 중지·오류·상주 연결 종료 때도 부분 파형을 정리합니다. 이 실행들은 `runs` 목록이나 아래의 보관 개수·용량에 포함되지 않습니다. 직접 실행한 `step-response`는 아래의 실행 보관 규칙을 따릅니다. `ac-sweep`은 [별도 측정 기록](#ac-스윕-요약)에 남습니다.
 
 회로 파일마다 자동 정리 대상인 실행을 최근 10개까지, 합계 2 GB(2,000,000,000바이트) 이하로 보관합니다. 고정한 실행, 이름을 붙인 실행, 폴더 안에 `runs`가 있는 실행은 개수와 용량에 세지 않고 자동 정리에서도 뺍니다. 크기에는 파형과 회로 스냅샷 등 실행 폴더 안의 파일이 모두 포함됩니다. 새 실행을 접수할 때와 종료되어 결과가 확정될 때 같은 회로 파일 이름(`circuit`)의 정리 대상만 `startedAt` 순으로 비교해, 두 상한을 만족할 때까지 오래된 실행부터 지웁니다. 이 한도를 적용할 때 새 실행과 진행 중(`running`, `stopping`)인 실행은 개수와 크기에 포함하며 삭제 대상에서 제외합니다. 새 실행 하나가 2 GB를 넘으면 그 실행을 남깁니다. 보관 개수와 용량 상한은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.
 
