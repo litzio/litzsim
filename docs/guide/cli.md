@@ -609,6 +609,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 - `--from-hz` 기본은 100 Hz입니다. 상한이 100 Hz 이하면 상한의 1/10에서 시작합니다. `--to-hz` 기본은 [기준 주파수](control.md#ac-주입)의 1/10이며 절반 미만까지 지정할 수 있습니다. 권장 대역을 넘으면 `aboveRecommendedBand`가 붙습니다.
 - `--peak`은 신호 단위의 양수로 지정하는 교란 크기의 기준값입니다. 생략하면 기동 끝의 평균 절댓값의 0.4%를 씁니다. 평균 절댓값이 10⁻⁹ 이하이거나 실효값의 1% 이하면 `peakRequired`입니다. 실제 톤별 피크는 `rows[].peak`에서 확인합니다.
+- 한 해석 스텝에서 같은 비교기가 5,000회 전환되면 스윕을 중단하고 `state`에 `failed`, `error.code`에 `comparatorChatter`를 남깁니다. 교란 크기를 줄이거나 `error.targetId`에 나온 비교기의 히스테리시스와 샘플링을 확인하세요.
 - `--jobs`로 동시 실행 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고역부터 재고 저역을 더합니다. 기동과 대기, 측정 창은 자동으로 정합니다. 회로 종료 시각까지 기동하고 선택 신호와 모든 커패시터 전압의 변화가 충분히 작아졌는지 확인합니다. 해석 중 스위칭 전후의 값은 사용자 기록 간격과 무관하게 모두 적분합니다.
 - 종료 뒤 계단·램프·시간 스위치가 측정에 겹치면 `operatingPointChange`로 실패합니다. `error.targetId`에서 부품을, `error.actual`에서 전환 또는 램프 시작 시각(초)을 확인하세요. 변경 후 충분히 정착하도록 회로 종료 시각을 늘리세요. 수식의 `t`로 만든 변화는 미리 검출할 수 없습니다.
 - `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 변동을 유지하면 모든 점에 `periodic`이 붙습니다. `operating.periodicAvailable`이 false이면 주기가 20 ms를 넘거나 여러 주기가 맞지 않거나 반복을 확인하지 못해 변동을 유지한 채 측정할 수 없습니다. 후보가 있으면 `--fix-load RLOAD.r=5`처럼 한 값을 지정하세요. 사인 전원과 PWM 구동의 주기가 0.5 ms 미만이면 외부 주기 비교에서 제외합니다. 측정 창은 검출한 주기의 정수배를 씁니다.

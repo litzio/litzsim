@@ -32,6 +32,9 @@ impl<'a> Stream<'a> {
                 start_s: f64::MAX,
             }),
         )?;
+        // Each accepted edge adds rows to the in-memory segment. Chatter
+        // can exhaust memory before even a single tick has finished.
+        state.controls.chatter.abort_on_chatter = true;
         if let Some((_, Some(pi))) = reader {
             state
                 .controls
@@ -103,6 +106,39 @@ impl<'a> Stream<'a> {
     pub fn warnings(self) -> Vec<Warning> {
         finish((self.state, Waveform::new([]))).1
     }
+}
+
+#[test]
+fn ac_stream_stops_on_comparator_chatter_before_the_chunk_fills() {
+    use serde_json::json;
+    let mut source: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../tests/fixtures/comparator-chatter.litzsim"
+    ))
+    .unwrap();
+    // Provide a sweep clock while keeping the trip level near 5 A.
+    source["parts"]["REF"] = json!({"type":"carrier","parameters":{
+        "frequency_Hz":100_000,"phase_deg":0,"amplitude_pp":0.01,"offset":5,"waveform":1
+    }});
+    source["parts"]["INJ"] = json!({"type":"acInjection","parameters":{}});
+    source["layout"]["INJ"] = json!({"x":60,"y":60});
+    source["nets"]["reference"] = json!(["REF.out", "INJ.in"]);
+    source["nets"]["injected"] = json!(["INJ.out", "CMP.plus"]);
+    let doc = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let flat = doc.flatten().unwrap();
+    let stream = Stream::new(flat.numeric(), "INJ", 1000., None).unwrap();
+    let (warm, _) = stream.run(5e-6, &|| false).unwrap();
+    // Keep the regression bounded even if the chatter check is removed.
+    let polls = std::cell::Cell::new(0);
+    let error = warm
+        .fork(1., &[1000.], &[0.35])
+        .run(9e-6, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > 30_000
+        })
+        .err()
+        .expect("chatter should interrupt the segment");
+    assert_eq!(error.code, "comparatorChatter");
+    assert_eq!(error.target_id.as_deref(), Some("CMP"));
 }
 
 #[test]
