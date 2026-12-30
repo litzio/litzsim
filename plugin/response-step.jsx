@@ -154,7 +154,7 @@ export function ResponseStep({ ui, adapter, file, request, revision, sweep, form
       {display.late && <span>{lateText}</span>}
       {stale && <b style={{ color: warning }}>이전 결과</b>}
       {problem && <b style={{ color: warning }}>{problem}</b>}
-      {preview?.summary && <span className="litzsim-response-end">예상 교차 {number(preview.summary.gainCrossover_Hz)} Hz · 위상 여유 {number(preview.summary.phaseMargin_deg)}° · 이득 여유 {number(preview.summary.gainMargin_dB)} dB</span>}
+      {preview?.summary && <span className="litzsim-response-end">예상 교차 {number(preview.summary.gainCrossover_Hz)} Hz · 위상 여유 {number(preview.summary.phaseMargin_deg)}° · 이득 여유 {number(preview.summary.gainMargin_dB)} dB{preview.summary.gainMarginForDecrease && " · 이득을 낮출 때"}</span>}
       {running && <span className="litzsim-response-end"><Elapsed result={session} active /></span>}
     </div>
     {notices.map(text => <div key={text} className="litzsim-response-line">{text}</div>)}

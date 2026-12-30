@@ -95,10 +95,12 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
 
   function panel(key, index) {
     const top = half * index + 24, end = half * (index + 1) - 8;
-    const reference = index ? -180 : 0;
     const color = inks[key];
     const m = margins?.[key];
     const list = [...points, ...older, ...ahead].map(p => [p[key], p[key]]);
+    // The phase is drawn on from its first point, so it can cross the negative real axis a turn away from -180 degrees.
+    const turn = phase => index ? -180 + 360 * Math.round((phase + 180) / 360) : 0;
+    const reference = points.filter(p => p.measured).map(p => [turn(p[key]), Math.abs(p[key] - turn(p[key]))]).sort((a, b) => a[1] - b[1])[0]?.[0] ?? turn(-180);
     if (loop && points.length) list.push([reference, reference]);
     const [low, high] = autoRange(list);
     const empty = !points.length;
@@ -109,6 +111,8 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
     const names = levels.length ? tickLabels(levels, step) : [];
     const path = rows => rows.map((p, i) => p[key] == null ? "" :
       (rows[i - 1]?.[key] == null ? "M" : "L") + x(p.frequency_Hz) + "," + y(p[key])).join("");
+    const levelAt = hz => { const at = index ? between(points, hz) : null; return at?.measured ? turn(at.phase) : reference; };
+    const turns = !loop || empty ? [] : !index ? [0] : [-2, -1, 0, 1, 2].map(k => -180 + 360 * k).filter(v => v >= low && v <= high);
     const checked = crossings.filter(c => c.kind === (index ? "phase" : "gain") && (c.range_Hz || c.frequency_Hz));
     return <g key={key} data-response={key}>
       <text x={LEFT} y={top - 9} fill={color} fontWeight="650">{index ? "위상 (°)" : "이득 (dB)"}</text>
@@ -131,7 +135,7 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
         <line x1={LEFT} x2={right} y1={y(level)} y2={y(level)} stroke={grid} />
       </g>)}
       <rect x={LEFT} y={top} width={right - LEFT} height={end - top} stroke="var(--id-color-border)" fill="none" />
-      {loop && !empty && <line x1={LEFT} x2={right} y1={y(reference)} y2={y(reference)} stroke={muted} strokeDasharray="4 4" />}
+      {turns.map(v => <line key={v} x1={LEFT} x2={right} y1={y(v)} y2={y(v)} stroke={muted} strokeDasharray="4 4" />)}
       {older.length > 0 && <path data-curve="base" d={path(older)} fill="none" stroke={muted} strokeWidth="1.5" strokeDasharray="5 4" opacity=".75" />}
       <path data-curve="measured" d={path(points)} fill="none" stroke={color} strokeWidth={prediction ? 1.4 : 1.7}
         strokeDasharray={prediction ? "5 4" : undefined} opacity={prediction || active ? .6 : 1} />
@@ -149,24 +153,24 @@ export function ResponseChart({ result, base, baseLabel, prediction, margins, ac
       })}</g>
       {loop && !prediction && checked.map(c => {
         const [a, b] = c.range_Hz ?? [c.frequency_Hz, c.frequency_Hz];
+        const level = y(levelAt(Math.sqrt(a * b)));
         const ink = c.reasons?.length ? warning : text, hollow = c.status === "estimated";
         return <g key={c.id} data-crossing={c.id} data-status={c.status} fill={hollow ? surface : ink}>
-          {c.range_Hz && <path d={`M${x(a)} ${y(reference)}H${x(b)}M${x(a)} ${y(reference) - 5}v10M${x(b)} ${y(reference) - 5}v10`} stroke={text} strokeWidth="2" />}
-          <path d="M0 -5L5 0L0 5L-5 0Z" stroke={hollow ? ink : surface} transform={`translate(${x(Math.sqrt(a * b))} ${y(reference)})`} />
+          {c.range_Hz && <path d={`M${x(a)} ${level}H${x(b)}M${x(a)} ${level - 5}v10M${x(b)} ${level - 5}v10`} stroke={text} strokeWidth="2" />}
+          <path d="M0 -5L5 0L0 5L-5 0Z" stroke={hollow ? ink : surface} transform={`translate(${x(Math.sqrt(a * b))} ${level})`} />
         </g>;
       })}
-      {loop && !prediction && arrow(m, key, index, reference, y, [top, end])}
+      {loop && !prediction && arrow(m, key, turn, y, [top, end])}
       {selected && <line x1={x(selected.frequency_Hz)} x2={x(selected.frequency_Hz)} y1={top} y2={end} stroke={muted} strokeDasharray="3 3" />}
       {waitingLow && <text x={(LEFT + x(points[0].frequency_Hz)) / 2} y={(top + end) / 2} textAnchor="middle">저역 재는 중</text>}
     </g>;
   }
 
-  // The phase axis may show a crossing a turn away, so start from the point the margin was read at.
-  function arrow(m, key, index, reference, y, [top, end]) {
+  // From the axis the margin is measured against to the point the core read it at.
+  function arrow(m, key, turn, y, [top, end]) {
     const point = m?.status === "estimated" ? between(points, m.frequency) : points.find(p => p.id === m?.crossing?.marginPointId);
     if (!point?.measured || !Number.isFinite(m.value)) return null;
-    const foot = index ? point.phase - m.value : reference;
-    const tip = index ? point.phase : foot - m.value;
+    const foot = turn(point.phase), tip = point[key];
     const [ay, by] = [y(foot), y(tip)];
     if ([ay, by].some(v => v < top - 1 || v > end + 1)) return null;
     const ax = x(point.frequency_Hz);

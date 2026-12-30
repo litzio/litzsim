@@ -8,7 +8,7 @@ import { ResponseCompensator } from "./response-compensator.jsx";
 import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
-  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
+  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
   milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 
@@ -81,7 +81,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
 }
 
 export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
-  const { result: original, active, loads } = session;
+  const { result: original, active, loads, asIs } = session;
   const { trace } = original.event ?? {};
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
   const base = comparable(earlier, result);
@@ -207,7 +207,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
 
     {loads?.length > 0 && !notice && <div className="litzsim-response-row litzsim-response-hold">
       <span>부하를 고정하고 다시 재기</span>
-      <LoadButtons {...{ ui, loads, measure }} pressed={original.settings} disabled={active} />
+      <LoadButtons {...{ ui, loads, measure }} pressed={original.settings} disabled={active} asIs={asIs} />
       <span className="litzsim-response-end">회로 원본은 그대로</span>
     </div>}
 
@@ -228,7 +228,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
             {load && <><span>{loads.length > 1 && pinOwner(load.pin) + " "}부하를 고정하고 재기</span>
               {load.values.map(value => <ui.Button key={value} size="sm" variant="default"
                 onClick={() => measure({ load: { fixedLoad: { pin: load.pin, value } } })}>{loadText({ value }, load.unit)}</ui.Button>)}</>}
-            {!i && <span className="litzsim-response-end"><ui.Button size="sm" onClick={() => measure({ load: { periodic: "measure" } })}>그대로 재기</ui.Button></span>}
+            {!i && <span className="litzsim-response-end"><ui.Button size="sm" disabled={!notice.asIs} onClick={() => measure({ load: { periodic: "measure" } })}>그대로 재기</ui.Button></span>}
           </div>)}
           <div className="litzsim-response-muted" style={{ marginTop: 6 }}>회로 원본은 그대로</div>
         </>}
@@ -303,9 +303,9 @@ function Metrics({ result, margins, prediction, base, advice }) {
   const cells = [
     ["0 dB 교차", phase, crossingText, many || (prediction ? "" : marginNote(phase, result)), older?.phase],
     ["위상 여유", phase, m => marginText(m, "°"), prediction ? expected(phase) : marginNote(phase, result), older?.phase],
-    ["이득 여유", gain, m => marginText(m, " dB"), prediction ? expected(gain) : marginNote(gain, result), older?.gain],
+    ["이득 여유", gain, m => marginText(m, " dB"), prediction ? expected(gain) : marginNote(gain, result), older?.gain, decreaseText(gain, older?.gain)],
   ];
-  return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before]) => <Metric key={name} name={name} note={note}
+  return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before, detail]) => <Metric key={name} name={name} note={note} detail={detail}
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
     tone={prediction ? "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
     word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}
@@ -313,7 +313,7 @@ function Metrics({ result, margins, prediction, base, advice }) {
   </div>;
 }
 
-function LoadButtons({ ui, loads, measure, pressed, disabled, fixedOnly }) {
+function LoadButtons({ ui, loads, measure, pressed, disabled, asIs, fixedOnly }) {
   return <span role="group" aria-label="고정할 부하" className="litzsim-response-segments">
     {loads.flatMap(load => load.values.map(value => {
       const current = pressed?.fixedLoad?.pin === load.pin && pressed.fixedLoad.value === value;
@@ -321,7 +321,7 @@ function LoadButtons({ ui, loads, measure, pressed, disabled, fixedOnly }) {
         onClick={() => { if (!current) measure({ load: { fixedLoad: { pin: load.pin, value } } }); }}>
         {loads.length > 1 && pinOwner(load.pin) + " "}{loadText({ value }, load.unit)}</ui.Button>;
     }))}
-    {!fixedOnly && <ui.Button size="sm" variant="ghost" aria-pressed={!pressed.fixedLoad} disabled={disabled}
+    {!fixedOnly && <ui.Button size="sm" variant="ghost" aria-pressed={!pressed.fixedLoad} disabled={disabled || asIs === false}
       onClick={() => { if (pressed.fixedLoad) measure({ load: { periodic: "measure" } }); }}>그대로</ui.Button>}
   </span>;
 }

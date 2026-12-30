@@ -6,7 +6,7 @@ import { StepCharts } from "./response-step-chart.jsx";
 import { postSignal, startupWarningText } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
-import { hertz, predictedMargin, tunable } from "./response.js";
+import { decreaseText, hertz, predictedMargin, tunable } from "./response.js";
 import { stepTrace } from "./step-response.js";
 import { applicable, concise, goalLabel, hz, longerStep, mapReason, mapTrace, nearby, stageLabel } from "./tuning-map.js";
 
@@ -128,8 +128,10 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
   const earlier = before?.status === "completed" ? before : null;
   // The goal names one crossing. The margin is the smallest over all of them, so it says where it is.
   const expected = (name, unit) => {
-    const { count, frequency } = predictedMargin(shown, name);
-    return [`예상 ${count > 1 ? "최소 " : ""}${unit} 여유`, Number.isFinite(frequency) && hertz(frequency) + (count > 1 ? ` · ${count}곳 중 최소` : "")];
+    const ahead = predictedMargin(shown, name), { count, frequency } = ahead;
+    const place = Number.isFinite(frequency) && hertz(frequency) + (count > 1 ? ` · ${count}곳 중 최소` : "");
+    const before = measured && { forDecrease: name === "gain" && measured.gainMarginForDecrease };
+    return [`예상 ${count > 1 ? "최소 " : ""}${unit} 여유`, [place, decreaseText(ahead, before)].filter(Boolean).join(" · ")];
   };
   const [phaseName, phaseDetail] = shown?.summary ? expected("phase", "위상") : ["예상 위상 여유"];
   const [gainName, gainDetail] = shown?.summary ? expected("gain", "이득") : ["예상 이득 여유"];

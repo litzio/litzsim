@@ -2,9 +2,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { button, start } from "../ui-actions.mjs";
 
-export const feature = "정착하지 않는 출력, 교류 전원 회로와 늦은 부하 계단에서 AC 스윕";
-export const expected = "출력이 정착하지 않아 멈추면 다른 출력을 골라 다시 잴 수 있다. 교류 전원 회로는 고정할 부하를 묻지 않고 그대로 재기만 준다. 측정과 겹치는 부하 계단은 부품과 시각, 종료 시각을 늘리라는 안내로 실패를 알리고 도면에서 그 부품을 찾아 준다";
-export const files = ["plugin/response.js", "plugin/response-bode.jsx", "plugin/ac-sweep.js", "plugin/compensator.jsx"];
+export const feature = "정착하지 않는 출력, 교류 전원, 느린 펄스 부하와 늦은 부하 계단에서 AC 스윕";
+export const expected = "출력이 정착하지 않아 멈추면 다른 출력을 골라 다시 잴 수 있다. 교류 전원 회로는 고정할 부하를 묻지 않고 그대로 재기만 준다. 25 Hz로 바뀌는 부하는 고정할 값만 고를 수 있다. 멈춘 뒤 회로 화면에 진행 표시가 남지 않는다. 측정과 겹치는 부하 계단은 부품과 시각, 종료 시각을 늘리라는 안내로 실패를 알리고 도면에서 그 부품을 찾아 준다";
+export const files = ["plugin/response.js", "plugin/response-bode.jsx", "plugin/response-session.jsx", "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/compensator.jsx"];
 
 const wait = { timeout: 60_000 };
 const example = name => JSON.parse(readFileSync(new URL(`../../examples/${name}.litzsim`, import.meta.url)));
@@ -23,6 +23,9 @@ export async function run(page, work, log, expect, evidence) {
     await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
   };
 
+  const status = page.locator('footer[aria-live="polite"]');
+  const idle = () => expect(status).not.toContainText("AC 스윕", wait);
+
   // The bus voltage has not settled by the end of the circuit. Another output can be chosen without a curve.
   await open(example("pfc"), '[data-part="CS1"]');
   await sweep('[data-pin="Vset.out"]');
@@ -33,12 +36,15 @@ export async function run(page, work, log, expect, evidence) {
   await button(response, "다시 재기").click();
   await expect(response.locator('[data-chart-card]')).toContainText("Vs 감지 전압", wait);
   await expect(button(response, "■ 중지")).toHaveCount(0, wait);
+  await idle();
 
   // The mains moves the operating point by itself, so there is no load to hold.
   await sweep('[data-pin="CS1.out"]');
+  await expect(response.locator(".litzsim-response-site")).toContainText("CS1.out", wait);
   const card = response.getByRole("group", { name: "운전점이 20 ms 주기로 변함" });
   await expect(card).toContainText("교류 전원처럼", wait);
   await expect(response.getByText(/부하/)).toHaveCount(0);
+  await idle();
   await shot("1-mains");
   await button(card, "그대로 재기").click();
   await expect(trust).toContainText("고역 0 / ", wait);
@@ -54,6 +60,25 @@ export async function run(page, work, log, expect, evidence) {
   await expect(page.getByRole("dialog", { name: "믿기 어려운 이유" })).not.toContainText("부하");
   await shot("2-mains-measured");
   await page.keyboard.press("Escape");
+
+  // The load stays at each value for longer than the measurement can follow, so it can only be held.
+  const slow = example("digital-pwm-buck");
+  slow.parts.LOAD.parameters.frequency_Hz = 25;
+  await open(slow, '[data-part="PI_V"]');
+  await sweep('[data-part="PI_V"]');
+  const held = response.getByRole("group", { name: "부하가 25 Hz로 변함" });
+  await expect(held).toContainText("그대로는 잴 수 없습니다.", wait);
+  await expect(button(held, "그대로 재기")).toBeDisabled();
+  await idle();
+  await shot("5-slow-load");
+  await button(held, "5 Ω").click();
+  await expect(trust).toContainText("고역 0 / ", wait);
+  await expect(response.getByRole("group", { name: "고정할 부하" }).getByRole("button", { name: "그대로" })).toBeDisabled();
+  await button(response, "■ 중지").click();
+  await expect(button(response, "다시 재기")).toBeEnabled(wait);
+  await expect(response.getByRole("group", { name: "고정할 부하" }).getByRole("button", { name: "그대로" })).toBeDisabled();
+  await idle();
+  await shot("6-slow-load-held");
 
   // A load step planned after the end of the circuit falls into the measurement.
   const late = example("buck-dual-loop");

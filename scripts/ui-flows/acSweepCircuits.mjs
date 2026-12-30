@@ -1,14 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { button, checkCurves, chooseFile, start } from "../ui-actions.mjs";
 
 export const feature = "루프와 전송비의 AC 스윕과 여러 회로";
-export const expected = "이미 놓인 교란 블록에서 루프를 재고 여유를 확정한다. 듀티에서 전류까지의 응답은 PWM이 읽은 값으로 나누고 여유 없이 보인다. 한 회로를 재는 동안 다른 회로를 열어도 측정이 이어지며 좁은 창에서도 같은 내용이 보인다";
+export const expected = "이미 놓인 교란 블록에서 루프를 재고 여유를 확정한다. 이득을 낮출 때의 이득 여유는 그렇다고 적는다. 듀티에서 전류까지의 응답은 PWM이 읽은 값으로 나누고 여유 없이 보인다. 한 회로를 재는 동안 다른 회로를 열어도 측정이 이어지며 좁은 창에서도 같은 내용이 보인다";
 export const files = [
   "plugin/response-screen.jsx", "plugin/response-session.jsx", "plugin/response-bode.jsx", "plugin/response-chart.jsx",
   "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/editor.jsx",
 ];
 
+const cli = resolve(import.meta.dirname, "../../target/plugin/litzsim/bin/litzsim.exe");
 const wait = { timeout: 60_000 };
 
 /** A boost converter whose duty is a signal, so its wire can carry the perturbation. */
@@ -21,6 +23,18 @@ function boost() {
   nets.duty = ["DUTY.out", "PWM.duty"];
   layout.DUTY = { x: layout.PWM.x - 8, y: layout.PWM.y };
   Object.assign(variables, { D: 0.5, L: "47uH", Cout: "100uF", Rload: 10, Vinit: "48V" });
+  return JSON.stringify(document);
+}
+
+/** Two nested loops measured at the current sensor. Its gain margin is how far the gain can fall. */
+function nested() {
+  const document = JSON.parse(readFileSync(new URL("../../examples/buck-dual-loop.litzsim", import.meta.url)));
+  delete document.routes;
+  const { parts, nets, layout } = document;
+  parts.INJ = { type: "acInjection", parameters: {} };
+  nets.current_sample_2 = ["Tag_iL_2.p", "INJ.in"];
+  nets.injected = ["INJ.out", "ZOH_I.in"];
+  layout.INJ = { x: layout.ZOH_I.x, y: Math.max(...Object.values(layout).map(at => at.y)) + 6 };
   return JSON.stringify(document);
 }
 
@@ -74,6 +88,20 @@ export async function run(page, work, log, expect, evidence) {
   await expect(loop.metric("이득 여유")).toHaveText("이득 여유 · 확정4.6 dB");
   await expect(loop.metric("0 dB 교차")).toHaveText("0 dB 교차 · 확정105 Hz");
   await shot("3-loop");
+
+  // A sweep the command line measured opens too. Its gain margin counts downwards, so the arrow ends on the curve above 0 dB.
+  const other = join(work, "nested.litzsim");
+  writeFileSync(other, nested());
+  execFileSync(cli, ["ac-sweep", other, "--inject", "INJ", "--loop"], { cwd: work });
+  await button(second, "열기…").click();
+  await chooseFile(page, other);
+  const third = view(/^nested\.litzsim/);
+  await button(third.getByRole("region", { name: "AC 스윕" }), "최근 6.47 kHz · 53.4°").click();
+  const lower = parts(view(/^응답 · nested\.litzsim/));
+  await expect(lower.metric("이득 여유")).toHaveText("이득 여유 · 확정16.6 dB이득을 낮출 때", wait);
+  await expect(lower.metric("위상 여유")).toHaveText("위상 여유 · 확정53.4°");
+  await expect(lower.chart.locator('[data-margin="gain"]')).toContainText("16.6 dB");
+  await shot("5-lower-gain");
 
   // Litzio joins the two groups in a narrow window.
   await page.setViewportSize({ width: 640, height: 900 });

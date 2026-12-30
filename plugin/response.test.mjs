@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
-  acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, gainText, limitText, margin, marginNote, marginText,
+  acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, decreaseText, gainText, limitText, margin, marginNote, marginText,
   measureSettings, otherPair, predictedMargin, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 import { blockGains, draftValues } from "./compensator.js";
@@ -38,6 +38,10 @@ test("a new sweep keeps the last curve to compare with and the values a load can
   const five = play([stopped, next(done, "1", fixed(5))]);
   assert.equal(five.base, undefined, "a sweep that measured nothing is no curve");
   assert.deepEqual(five.loads, stopped.operating.loads);
+  // Holding the load does not make it measurable as it is.
+  const slow = { ...stopped, operating: { ...stopped.operating, periodicAvailable: false } };
+  assert.equal(play([slow, next(done, "1", fixed(5))]).asIs, false);
+  assert.equal(play([slow, next(recorded().startup, "1", { fixedLoad: null }, null)]).asIs, undefined, "another request asks the core again");
   const both = play([next(recorded().startup, "2", fixed(2.5), null)], five);
   assert.equal(both.base, five.result);
   assert.equal(comparable(both.base, both.result), five.result);
@@ -71,6 +75,14 @@ test("only the core's own minimum is called confirmed", () => {
   // The 0 dB crossings carry the phase margin, the -180 degree crossings the gain margin.
   const prediction = { gainCrossings: [{}, {}, {}], phaseCrossings: [{}], summary: { phaseMargin_deg: 17.7, gainCrossover_Hz: 602, gainMargin_dB: 5.9, phaseCrossover_Hz: 720 } };
   assert.deepEqual(["phase", "gain"].map(name => [predictedMargin(prediction, name).count, crossingText(predictedMargin(prediction, name))]), [[3, "602 Hz"], [1, "720 Hz"]]);
+  // Only the core tells which way the gain has to move, and an older record does not tell it.
+  const lower = predictedMargin({ ...prediction, summary: { ...prediction.summary, gainMarginForDecrease: true } }, "gain");
+  const raise = predictedMargin(prediction, "gain");
+  assert.deepEqual([[lower], [lower, raise], [lower, lower], [raise, lower], [raise, raise], [predictedMargin(prediction, "phase")]].map(pair => decreaseText(...pair)),
+    ["이득을 낮출 때", "새 값은 이득을 낮출 때", "이득을 낮출 때", "이전 값은 이득을 낮출 때", "", ""]);
+  const decreasing = structuredClone(done);
+  decreasing.crossings.find(c => c.id === done.summary.gainMarginId).gainMarginForDecrease = true;
+  assert.deepEqual([done, decreasing].map(sweep => decreaseText(margin(sweep, "gain"))), ["", "이득을 낮출 때"]);
   const missed = { ...canceled, crossings: [] };
   assert.deepEqual([marginText(margin(missed, "gain"), " dB"), marginNote(margin(missed, "gain"), missed)], ["확인 못함", "확인 전 중지"]);
   const none = { ...done, crossings: [], summary: { ...done.summary, phaseMarginStatus: "none" } };
@@ -141,12 +153,21 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.equal(notice.title, "부하가 200 Hz로 변함");
   assert.match(notice.text, /5 Ω과 2\.5 Ω/);
   assert.equal(stopNotice(stopped, null).title, "운전점이 5 ms 주기로 변함");
+  // A load that changes too slowly can only be held.
+  const slow = { ...stopped, operating: { ...stopped.operating, period_s: 0.04, periodicAvailable: false } };
+  const held = [slow.operating.loads, []].map(loads => stopNotice(slow, loads));
+  assert.deepEqual([notice, ...held].map(n => n.asIs), [true, false, false]);
+  assert.equal(held[0].title, "부하가 25 Hz로 변함");
+  for (const { text } of held) assert.match(text, /그대로는 잴 수 없습니다\.$/);
   assert.equal(stopNotice({ ...stopped, reasons: ["limit", "periodic"] }, null).periodic, undefined);
   assert.equal(stopNotice({ ...stopped, state: "failed", error: { code: "peakRequired" } }, null).peak, true);
   const limits = [{ blockId: "PI", output: 0.3, min: 0, max: 0.3 }];
   assert.match(stopNotice({ ...stopped, reasons: ["limit"], limits }, []).text, /PI 출력이 최댓값 0\.3에 닿아/);
   assert.equal(limitText({ ...limits[0], output: 0 }), "PI 출력이 최솟값 0");
   assert.match(stopNotice({ ...stopped, reasons: ["unsettled"] }, []).text, /^20 ms까지 기동해도/);
+  const drifting = projectedDrift => stopNotice({ ...stopped, reasons: ["unsettled"], operating: { ...stopped.operating, projectedDrift } }, []).text;
+  assert.match(drifting(0.032), /약 3\.2% 변할 것.*시작 주파수를 올리세요/);
+  assert.match(drifting(0.005), /종료 시각을 늘리세요\.$/);
   assert.equal(stopNotice(recorded().done, null), null);
   assert.doesNotMatch(stopNotice(stopped, []).text, /부하|고정/);
   // Only a response that has other outputs can be measured again for one of them.

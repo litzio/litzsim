@@ -29,7 +29,8 @@ function supersedes(shown, next) {
  * The session after one `readAcSweep` reply. Every reply holds the whole result so far, so a
  * skipped event loses nothing. `base` is the last curve before this sweep, `loads` the values a
  * periodic load can be fixed at. The core finds them at the end of the startup, so until then
- * those of the sweep before stay.
+ * those of the sweep before stay. `asIs` is false once the core found that the load changes too slowly
+ * or unevenly to be measured as it is. A sweep at a fixed load does not repeat it.
  */
 export function acceptSweep(session, { sweep, snapshot }) {
   const { result } = session;
@@ -44,6 +45,7 @@ export function acceptSweep(session, { sweep, snapshot }) {
     snapshot: snapshot ?? null,
     base: fresh ? result?.rows.length ? result : session.base : session.base,
     loads: sweep.operating ? sweep.operating.loads : fresh ? known : session.loads,
+    asIs: sweep.operating?.periodicAvailable ?? (!fresh || known ? session.asIs : undefined),
   };
 }
 
@@ -140,7 +142,7 @@ export function margin(result, name) {
   const checked = own.filter(c => c.status === "confirmed" || c.status === "range");
   const status = summary[key.status];
   const shape = (c, settled) => ({ status: c.status, settled, count: checked.length, crossing: c,
-    value: c[key.value], range: c.range_Hz, frequency: c.frequency_Hz });
+    value: c[key.value], range: c.range_Hz, frequency: c.frequency_Hz, forDecrease: !!c.gainMarginForDecrease });
   if (status === "confirmed" || status === "range") {
     const crossing = checked.find(c => c.id === summary[key.id]);
     if (crossing) return shape(crossing, true);
@@ -157,7 +159,14 @@ export function predictedMargin(prediction, name) {
   const key = kinds[name];
   const value = summary[key.value];
   return { status: Number.isFinite(value) ? "estimated" : summary[key.status] === "none" ? "none" : "unchecked",
-    settled: true, count: prediction[key.crossing + "Crossings"]?.length ?? 0, value, frequency: summary[key.hz] };
+    settled: true, count: prediction[key.crossing + "Crossings"]?.length ?? 0, value, frequency: summary[key.hz],
+    forDecrease: name === "gain" && !!summary.gainMarginForDecrease };
+}
+
+/** A gain margin is a distance to raise the gain by, unless the core says it is one to lower it by. */
+export function decreaseText(m, before) {
+  if (!m.forDecrease) return before?.forDecrease ? "이전 값은 이득을 낮출 때" : "";
+  return (before && !before.forDecrease ? "새 값은 " : "") + "이득을 낮출 때";
 }
 
 export function marginText(m, unit) {
@@ -321,11 +330,18 @@ export function stopNotice(sweep, loads) {
   }
   if (reasons.includes("periodic")) {
     const [load] = loads ?? [];
-    if (!load) return { title: `운전점이 ${periodText(operating?.period_s)} 변함`, text: "교류 전원처럼 계속 변하는 신호가 있어 운전점이 하나가 아닙니다. 그대로 재면 주기 전체에 걸쳐 재며, 안정 여유는 참고만 하세요.", periodic: true };
+    const asIs = operating?.periodicAvailable !== false;
+    const cannot = "주기가 20 ms보다 길거나 반복이 일정하지 않아 그대로는 잴 수 없습니다.";
+    if (!load) return { title: `운전점이 ${periodText(operating?.period_s)} 변함`, periodic: true, asIs,
+      text: `교류 전원처럼 계속 변하는 신호가 있어 운전점이 하나가 아닙니다. ${asIs ? "그대로 재면 주기 전체에 걸쳐 재며, 안정 여유는 참고만 하세요." : cannot}` };
     const owner = pin => pin.slice(0, pin.lastIndexOf("."));
     const values = load.values.map(value => loadText({ value }, load.unit)).join("과 ");
     return { title: `부하가 ${operating?.period_s ? hertz(1 / operating.period_s) + "로" : "주기적으로"} 변함`,
-      text: `${owner(load.source)} 출력이 ${owner(load.pin)} 저항을 ${values} 사이에서 바꿔 운전점이 하나가 아닙니다.`, periodic: true };
+      text: `${owner(load.source)} 출력이 ${owner(load.pin)} 저항을 ${values} 사이에서 바꿔 운전점이 하나가 아닙니다.${asIs ? "" : " " + cannot}`, periodic: true, asIs };
   }
-  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다. 회로의 종료 시각을 늘리세요.${canRepick(sweep) ? " 직접 선택에서 다른 출력을 골라 다시 잴 수도 있습니다." : ""}` };
+  const drift = operating?.projectedDrift;
+  const advice = drift >= .01
+    ? `재는 동안에도 약 ${quantity(drift * 100, "", 2)}% 변할 것으로 보여 종료 시각만 늘려서는 해결되지 않을 수 있습니다. 부하와 충전 조건을 확인하거나 측정 조건의 시작 주파수를 올리세요.`
+    : "회로의 종료 시각을 늘리세요.";
+  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다. ${advice}${canRepick(sweep) ? " 직접 선택에서 다른 출력을 골라 다시 잴 수도 있습니다." : ""}` };
 }
