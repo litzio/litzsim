@@ -611,7 +611,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 - `--peak`은 신호 단위의 양수로 지정하는 교란 크기의 기준값입니다. 생략하면 기동 끝의 평균 절댓값의 0.4%를 씁니다. 평균 절댓값이 10⁻⁹ 이하이거나 실효값의 1% 이하면 `peakRequired`입니다. 실제 톤별 피크는 `rows[].peak`에서 확인합니다.
 - `--jobs`로 동시 실행 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고역부터 재고 저역을 더합니다. 기동과 대기, 측정 창은 자동으로 정합니다. 회로 종료 시각까지 기동하고 선택 신호와 모든 커패시터 전압의 변화가 충분히 작아졌는지 확인합니다. 해석 중 스위칭 전후의 값은 사용자 기록 간격과 무관하게 모두 적분합니다.
 - 종료 뒤 계단·램프·시간 스위치가 측정에 겹치면 `operatingPointChange`로 실패합니다. `error.targetId`에서 부품을, `error.actual`에서 전환 또는 램프 시작 시각(초)을 확인하세요. 변경 후 충분히 정착하도록 회로 종료 시각을 늘리세요. 수식의 `t`로 만든 변화는 미리 검출할 수 없습니다.
-- `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 변동을 유지하면 모든 점에 `periodic`이 붙습니다. `operating.periodicAvailable`이 false이면 주기가 20 ms를 넘거나 여러 주기가 맞지 않거나 반복을 확인하지 못해 변동을 유지한 채 측정할 수 없습니다. 후보가 있으면 `--fix-load RLOAD.r=5`처럼 한 값을 지정하세요. 사인 전원이 있으면 그 주기를 확인하고, 측정 창은 검출한 주기의 정수배를 씁니다.
+- `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 변동을 유지하면 모든 점에 `periodic`이 붙습니다. `operating.periodicAvailable`이 false이면 주기가 20 ms를 넘거나 여러 주기가 맞지 않거나 반복을 확인하지 못해 변동을 유지한 채 측정할 수 없습니다. 후보가 있으면 `--fix-load RLOAD.r=5`처럼 한 값을 지정하세요. 사인 전원과 PWM 구동의 주기가 0.5 ms 미만이면 외부 주기 비교에서 제외합니다. 측정 창은 검출한 주기의 정수배를 씁니다.
 
 ```powershell
 litzsim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5
@@ -625,15 +625,17 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 - 기동에서 `unsettled`로 보류되고 `operating.projectedDrift`가 0.01 이상이면 현재 기울기로 측정하는 동안 1% 이상 변할 것으로 추정됩니다. 정전류 충전처럼 기울기가 일정하다면 종료 시각만 늘려도 해결되지 않을 수 있습니다. 동작점을 확인하거나 측정할 저주파 범위를 줄이세요.
 - `reasons`의 `unsettled`는 두 창의 차이, `amplitude`는 교란 크기 의존성이나 전도 변화, `limit`은 한계 접촉을 뜻합니다. `warnings`에 `gridSensitivity`도 있으면 해석 간격에 비해 지령 변화가 작습니다. 간격을 줄여 다시 확인하세요.
 - `crossings`의 `kind`가 `gain`이면 0 dB 교차의 위상 여유, `phase`이면 −180°에 360°의 정수배를 더한 모든 위상 교차의 이득 여유입니다. `estimated`는 격자 추정이고 `confirmed`는 별도 측정으로 확인한 값입니다. `range`는 `range_Hz`로만 좁힌 결과입니다. `pointIds`로 근거를 찾습니다.
-- `direction`은 주파수가 증가할 때 교차하는 축의 방향입니다. 이득이 내려가면(`falling`) 위상 여유는 가장 가까운 −180° + 360° × k에서 잰 각도 차이(−180° 초과, 180° 이하)입니다. 위상이 내려가면 이득 여유는 측정한 dB 값의 부호를 바꾼 값입니다. 올라가면(`rising`) 각각 절댓값을 씁니다. 접점 등에서 방향을 정하지 못하면 null이며 부호를 유지합니다. 그래프는 각 구간의 첫 실측 위상부터 이어 그립니다.
-- `summary.gainMarginForDecrease`가 true이면 선택한 이득 여유는 **이득을 낮출 때**의 거리입니다. 위상이 올라가며 음의 실수축을 지나고 그때 이득이 0 dB보다 큰 경우입니다. 이득 여유가 없거나 미확인이면 null입니다.
+- `direction`은 주파수가 증가할 때 교차하는 축의 방향입니다. 이득이 내려가면(`falling`) 위상 여유는 가장 가까운 −180° + 360° × k에서 잰 각도 차이(−180° 초과, 180° 이하)입니다. 이득이 올라가면(`rising`) 그 차이의 절댓값을 씁니다. 접점 등에서 방향을 정하지 못하면 null이며 위상 여유의 부호를 유지합니다. 그래프는 각 구간의 첫 실측 위상부터 이어 그립니다.
+- `summary.gainMarginForDecrease`가 true이면 선택한 이득 여유는 **이득을 낮출 때**의 거리입니다. 위상 교차 중 이득이 0 dB에 가장 가까운 지점을 고릅니다. 이득 여유가 양수이고 그 지점의 이득이 0 dB보다 크면 교차 방향에 관계없이 true입니다. 이득 여유가 없거나 미확인이면 null입니다.
 - `summary`에서 `phaseMarginStatus`와 `gainMarginStatus`를 각각 확인합니다. `confirmed`와 `range`는 각 종류에서 가장 작은 여유에 대응합니다. `unchecked`는 미확인, `none`은 측정 범위에 교차 없음, `notApplicable`은 적용 대상이 아님을 뜻합니다. 중지해도 확인을 마친 교차는 남습니다.
 
 ### PI 응답 지도
 
 `litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I`로 안쪽 전류 PI를 측정합니다. 바깥 전압 PI는 `PI_V`로 지정합니다. [튜닝 사본](#pi-튜닝-사본)에서 고른 루프의 기본 계단을 먼저 실행합니다. 기동이 끝나지 않았거나 관찰 중 정착하지 않거나 실행에 실패하면 `unsettledBaseline`과 `before`를 확인하세요. 이때 스윕과 후보 실행은 생략합니다.
 
-조정 전 여유는 `measured`에서 직접 확인한 값입니다. 각 후보의 `summary.basis`가 `estimated`이면 측정점과 교차 확인점을 이용해 계산한 예상입니다. 같은 계수에서도 점 사이의 보간 오차가 남을 수 있습니다. 여유는 복소 평면의 −1까지 이득이나 위상을 얼마나 바꿔야 하는지 나타냅니다. 교차가 여러 개이면 두 예상 여유가 양수여도 안정성을 단정할 수 없습니다. 계수를 적용하고 다시 측정해 정착과 주파수 응답을 확인하세요.
+조정 전 여유는 `measured`에서 직접 확인한 값입니다. 각 후보의 `summary.basis`가 `estimated`이면 측정점과 교차 확인점을 이용해 계산한 예상입니다. 같은 계수에서도 점 사이의 보간 오차가 남을 수 있습니다. 여유는 복소 평면의 −1까지 이득이나 위상을 얼마나 바꿔야 하는지 나타냅니다. 정착한 실측의 이득 여유는 음수가 되지 않습니다. 위상 교차 중 이득이 0 dB보다 큰 곳에서 하강 횟수에서 상승 횟수를 뺀 값을 기준으로 삼습니다. 예상과 응답 지도에서 이 값이 기준과 달라지면 이득 여유를 음수로 표시합니다. 운전점이 `periodic` 또는 `limit`이면 실측과 예상 모두 하강이 상승보다 많을 때만 음수로 표시합니다.
+
+측정 범위 밖의 교차는 알 수 없습니다. 시작 위상이 −180° 부근이면 작은 위상 차이로도 첫 교차가 범위를 벗어날 수 있습니다. 개루프의 불안정 극 수가 달라지는 편집에도 같은 기준을 적용해 안정을 판단할 수 없습니다. 계수를 적용하고 다시 측정해 정착과 주파수 응답을 확인하세요.
 
 - 기본 스윕은 기준 주파수의 1/500과 100 Hz 중 큰 값에서 시작하되 시작점은 기준의 1/20 이하입니다. 끝은 기준의 1/10입니다. 나머지는 [AC 스윕](#ac-스윕) 기본값을 따릅니다.
 - 기본 3×3은 주파수를 약 2배씩 띄우고 위상 여유는 45·60·75°를 우선합니다. 가운데 열의 기준은 원래 루프에서 위상 여유가 가장 작은 교차 주파수입니다. 교차가 없으면 이득이 0 dB에 가장 가까운 유효점을 씁니다. 대역 끝에서는 중심을 안쪽으로 옮깁니다.
@@ -721,7 +723,7 @@ litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
 - PI에 교차 주파수만 주면 Kp·Ki가 각각 0 이상일 때의 `phaseMarginRange_deg`를 받습니다. 위 조건에서 120 Hz는 약 85.61°~173.45°입니다. 75°는 음수 Kp가 필요해 거절하며 `error`에 같은 범위와 이유가 나옵니다. 경고점이나 실패 구간을 걸쳐 목표를 풀지 않습니다.
 - 여유까지 주면 PI 두 값을 한 배치로 구합니다. 두 값을 같은 범위에서 독립적으로 편집할 수 있어야 합니다. 이득과 전체 배율이 따로 있는 전달함수에는 주파수만 줍니다. `K*Gc*Gf`의 독립적인 숫자 변수 K처럼 전체에 곱하는 값만 바꿉니다. `Gc*Gf`에 배율이 없으면 직접 값을 정하세요.
 - 직접 입력은 목표 옵션 대신 `--ops ops.json`으로 보냅니다. 예를 들어 `[{"op":"setParameter","id":"PI","key":"kp","value":0.05}]` 또는 s-수식 벅의 `[{"op":"setVariable","name":"wc","value":"2*pi*5k"}]`입니다. 정의 안의 대상이면 `--in 정의명`을 붙입니다. 다른 소자의 실행값도 바뀌면 `error.relatedIds`를 확인하고 변경 후 다시 측정하세요.
-- `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. 목표 위상 여유에서 최소 위상 여유를 뺀 값이 0.1°를 넘을 때만 `belowTargetPhaseMargin` 경고를 표시합니다. `lowGainMargin`은 최소 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
+- `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. 목표 위상 여유에서 최소 위상 여유를 뺀 값이 0.1°를 넘을 때만 `belowTargetPhaseMargin` 경고를 표시합니다. `lowGainMargin`은 음수를 포함해 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. 실측과 교차 수 차이가 달라졌는데 예상 위상 교차가 하나도 남지 않으면 `phaseCrossingCountChanged`로 경고합니다. 이때 이득 여유는 null이고 상태는 `none`입니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
 - 대역 밖이나 측정 공백으로 목표를 계산할 수 없으면 `unmeasuredGoal`을 반환합니다. 계산된 루프 응답에 [0 dB 교차](#ac-스윕)가 없으면 `phaseMarginStatus`는 `none`입니다.
 
 고정 위치를 매 PWM 주기에 한 번 읽는 단일 PI 루프의 [표본 리플 기록](runs.md#고정-위치의-표본-리플-기록)이 있으면 직접 입력(`--ops`)에만 보정을 적용합니다. `predictionMethod`가 `sampledFeedback`이면 측정 이득 M, 새 PI와 기존 PI의 응답 비 r에 대해 D = r + (1−r)Q를 계산하고 M r / D를 예상합니다. `responseRatio`는 기존 M r 방식입니다. 목표 계산, 옛 결과, PWM 켜짐·꺼짐 가운데 표본과 지원하지 않는 경로는 기존 방식을 사용합니다. `advisoryMessage`에서 두 방식의 차이를 확인하세요.
