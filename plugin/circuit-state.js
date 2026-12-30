@@ -18,6 +18,9 @@ export const STATE_KEY = "recentCircuitPaths";
 export const MAX_CIRCUITS = 32;
 /** Below the 64 KiB value limit, with room for the recent paths. */
 export const MAX_STATE_BYTES = 60 * 1024;
+/** Folders with runs, latest first. They leave most of the value to the circuits. */
+export const MAX_FOLDERS = 200;
+export const MAX_FOLDER_BYTES = 20 * 1024;
 
 const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
 const matches = (entry, file) => (file ? sameFile(entry.file, file) : entry.file === null);
@@ -25,7 +28,7 @@ const memoryKey = file => (file ? fileKey(file) : "");
 
 /** The stored value with each circuit once, newest first. Older installs stored only the path list. */
 export function circuitStateValue(stored) {
-  if (Array.isArray(stored)) return { paths: stored, circuits: [] };
+  if (Array.isArray(stored)) return { paths: stored, circuits: [], folders: [] };
   const value = stored && typeof stored === "object" ? stored : {};
   const seen = new Set();
   const circuits = (Array.isArray(value.circuits) ? value.circuits : []).flatMap(entry => {
@@ -37,13 +40,22 @@ export function circuitStateValue(stored) {
     seen.add(key);
     return [{ file, ...(view && { view }), ...(result && { result }) }];
   });
-  return { paths: Array.isArray(value.paths) ? value.paths : [], circuits };
+  const folders = (Array.isArray(value.folders) ? value.folders : []).filter(folder => typeof folder === "string" && folder);
+  return { paths: Array.isArray(value.paths) ? value.paths : [], circuits, folders };
+}
+
+/** The latest folders that fit their share of the value. */
+function keptFolders(folders) {
+  const kept = folders.slice(0, MAX_FOLDERS);
+  while (kept.length && bytes(kept) > MAX_FOLDER_BYTES) kept.pop();
+  return kept;
 }
 
 /** Drop the oldest circuits until the value fits its limits. */
 function fit(state) {
   const circuits = state.circuits.slice(0, MAX_CIRCUITS);
-  const value = { paths: state.paths, circuits };
+  const folders = keptFolders(state.folders);
+  const value = { paths: state.paths, circuits, ...(folders.length && { folders }) };
   while (circuits.length && bytes(value) > MAX_STATE_BYTES) circuits.pop();
   return value;
 }
@@ -266,6 +278,18 @@ export function circuitStates(storage) {
         if (state.paths.length === paths.length && state.paths.every((file, i) => file === paths[i])) return;
         state.paths = paths;
         await write(state);
+      });
+    },
+    readFolders: () => serial(async () => (await load()).folders),
+    /** Change the folders with runs. Answers the ones kept. */
+    changeFolders(change) {
+      return serial(async () => {
+        const state = await load();
+        const folders = keptFolders(change(state.folders));
+        if (folders.length === state.folders.length && folders.every((folder, i) => folder === state.folders[i])) return folders;
+        state.folders = folders;
+        await write(state);
+        return folders;
       });
     },
   };

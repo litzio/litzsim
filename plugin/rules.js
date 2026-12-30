@@ -1586,6 +1586,7 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision, message.simulationRevision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "runsRemoved": return text(message.file) ? { type: "runsRemoved", file: message.file } : null;
     case "waveReady": return text(message.file) ? { type: "waveReady", file: message.file } : null;
     case "waveQuery":
       return text(message.file) && text(message.partPath)

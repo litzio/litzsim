@@ -77,17 +77,36 @@
 .litzsim-start .note { margin:12px; color:var(--id-color-text-muted); }
 .litzsim-start .empty { display:flex; gap:12px; align-items:center; padding:12px; }
 .litzsim-start .narrow-info { display:none; }
+.litzsim-start .storage-tools, .litzsim-start .storage-tools label { display:flex; align-items:center; gap:6px; flex:none; }
+.litzsim-start .storage-tools { gap:14px; }
+.litzsim-start .storage-list { flex:1; min-height:120px; max-height:none; }
+.litzsim-start .storage-list .note { overflow-wrap:anywhere; }
+.litzsim-start .storage th:first-child { width:38px; }
+.litzsim-start .storage th:nth-child(3) { width:21%; }
+.litzsim-start .storage th:nth-child(4) { width:118px; }
+.litzsim-start .storage th:nth-child(5) { width:58px; }
+.litzsim-start .storage th:nth-child(6) { width:92px; }
+.litzsim-start .storage th:nth-child(7) { width:118px; }
+.litzsim-start .storage .number { text-align:right; }
+.litzsim-start .storage input { display:block; margin:0; }
+.litzsim-start .storage [data-choosable] { cursor:pointer; }
+.litzsim-start .storage-name { display:flex; align-items:center; gap:8px; }
+.litzsim-start .storage-name > span:first-child { overflow:hidden; text-overflow:ellipsis; }
+.litzsim-start .file-state { flex:none; color:var(--id-color-warning); font-size:var(--font-size-xs); }
+.litzsim-start .foot { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:44px; padding:6px 12px; border-top:1px solid var(--id-color-border); }
+.litzsim-start .foot > span { min-width:0; overflow-wrap:anywhere; }
 @container (max-width:850px) {
   .litzsim-start .details { grid-template-columns:minmax(0,1fr); flex:none; }
   .litzsim-start .history { border-left:0; border-top:1px solid var(--id-color-border); }
   .litzsim-start .canvas { height:230px; }
 }
 @container (max-width:724px) {
-  .litzsim-start .workspace { grid-template-columns:51px minmax(0,1fr); }
+  .litzsim-start .workspace { grid-template-columns:60px minmax(0,1fr); }
   .litzsim-start .recent { min-width:395px; }
   .litzsim-start .recent th:nth-child(3) { width:108px; }
   .litzsim-start .recent th:last-child { width:171px; }
-  .litzsim-start .recent .secondary { display:none; }
+  .litzsim-start :is(.recent,.storage) .secondary { display:none; }
+  .litzsim-start .storage-tools { flex-wrap:wrap; justify-content:flex-end; gap:2px 10px; }
   .litzsim-start th, .litzsim-start td { padding-inline:6px; }
   .litzsim-start .narrow-info { display:block; overflow:hidden; text-overflow:ellipsis; font-size:var(--font-size-xs); }
 }
