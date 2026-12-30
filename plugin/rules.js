@@ -2146,3 +2146,31 @@ export function waveViewSession(call, file, ready) {
     },
   };
 }
+
+/** What clearing a circuit removes: the removable runs, without the last ones if they are to stay. */
+export function clearPlan(circuit, keepLast) {
+  const last = new Set(keepLast ? circuit.lastRuns : []);
+  const runs = circuit.removable.filter(run => !last.has(run.runId));
+  return { circuit, runs, sizeBytes: runs.reduce((total, run) => total + run.sizeBytes, 0), last: circuit.removable.length - runs.length };
+}
+
+/**
+ * What the clear dialog says beside the count: `removed` when a circuit without its file loses
+ * its last run although last runs are to stay, `kept` for the runs that stay. With `asksLast`
+ * the dialog has its own check box for the last run.
+ */
+export function clearNotes(plans, keepLast, asksLast) {
+  const total = field => plans.reduce((sum, plan) => sum + plan.circuit[field], 0);
+  const [pinned, running, single] = [total("keptRuns"), total("activeRuns"), plans.length === 1];
+  const gone = keepLast ? plans.filter(plan => plan.circuit.fileState === "missing" && plan.runs.length) : [];
+  // The last run itself may be one of the pinned or running runs, which stay.
+  const sure = gone.every(({ circuit }) => !circuit.keptRuns && !circuit.activeRuns);
+  const removed = gone.length ? `${single ? "회로 파일이 없어" : `회로 파일이 없는 회로 ${gone.length}개는`} 마지막 실행도 ${sure ? "지웁니다" : "따로 남기지 않습니다"}.` : "";
+  const items = [
+    !asksLast && plans.some(plan => plan.last) && { text: single ? "마지막 실행" : gone.length ? "나머지 회로의 마지막 실행" : "회로마다 마지막 실행", and: "과", ends: "은" },
+    pinned && { text: `고정하거나 이름을 붙인 실행 ${pinned}개`, and: "와", ends: "는" },
+    running && { text: `진행 중인 실행 ${running}개`, and: "와", ends: "는" },
+  ].filter(Boolean);
+  const kept = items.map(({ text, and, ends }, i) => i === items.length - 1 ? `${text}${ends} 남깁니다.` : `${text}${and} `).join("");
+  return { removed, kept };
+}

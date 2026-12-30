@@ -1,16 +1,9 @@
 import React from "react";
 import { formatValue } from "./plot.js";
-import { failureText, fileName } from "./rules.js";
+import { clearNotes, clearPlan, failureText, fileName } from "./rules.js";
 
 export const sizeText = bytes => formatValue(bytes, "B", 3);
 const sum = (items, value) => items.reduce((total, item) => total + value(item), 0);
-
-/** What clearing a circuit removes: the removable runs, without the last ones if they are to stay. */
-export function clearPlan(circuit, keepLast) {
-  const last = new Set(keepLast ? circuit.lastRuns : []);
-  const runs = circuit.removable.filter(run => !last.has(run.runId));
-  return { circuit, runs, sizeBytes: sum(runs, run => run.sizeBytes), last: circuit.removable.length - runs.length };
-}
 
 export const planSize = plans => sum(plans, plan => plan.sizeBytes);
 
@@ -45,22 +38,11 @@ export function CheckBox({ checked, mixed = false, ...props }) {
     ref={element => { if (element) element.indeterminate = mixed; }} {...props} />;
 }
 
-function kept(plans, showLast) {
-  const pinned = sum(plans, plan => plan.circuit.keptRuns);
-  const running = sum(plans, plan => plan.circuit.activeRuns);
-  const items = [
-    showLast && plans.some(plan => plan.last) && { text: "회로마다 마지막 실행", and: "과", ends: "은" },
-    pinned && { text: `고정하거나 이름을 붙인 실행 ${pinned}개`, and: "와", ends: "는" },
-    running && { text: `진행 중인 실행 ${running}개`, and: "와", ends: "는" },
-  ].filter(Boolean);
-  return items.map(({ text, and, ends }, i) => i === items.length - 1 ? `${text}${ends} 남깁니다.` : `${text}${and} `).join("");
-}
-
 /** Asks before removing. With `onKeepLast` the choice to keep the last run is made here. */
 export function ClearDialog({ ui, circuits, keepLast, onKeepLast, onClose, onConfirm }) {
   const plans = circuits.map(circuit => clearPlan(circuit, keepLast));
   const count = sum(plans, plan => plan.runs.length);
-  const note = kept(plans, !onKeepLast);
+  const notes = clearNotes(plans, keepLast, Boolean(onKeepLast));
   const muted = { color: "var(--id-color-text-muted)" };
   return <ui.Dialog open onOpenChange={open => { if (!open) onClose(); }} title="실행 결과 비우기" actions={<>
     <ui.Button variant="ghost" onClick={onClose}>취소</ui.Button>
@@ -71,7 +53,8 @@ export function ClearDialog({ ui, circuits, keepLast, onKeepLast, onClose, onCon
         {circuits.length === 1 ? fileName(circuits[0].file) : `회로 ${circuits.length}개`}의
         {` 실행 ${count}개, `}<strong>{sizeText(planSize(plans))}</strong>를 지웁니다. 되돌릴 수 없습니다.
       </> : "지울 실행이 없습니다."}
-        {note && <div style={muted}>{note}</div>}
+        {notes.removed && <div>{notes.removed}</div>}
+        {notes.kept && <div style={muted}>{notes.kept}</div>}
       </div>
       {onKeepLast && <div>
         <label style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-1)" }}>

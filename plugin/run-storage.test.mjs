@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { circuitStates, MAX_FOLDERS } from "./circuit-state.js";
 import { memoryStorage, send } from "./fixtures.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
+import { clearNotes, clearPlan } from "./rules.js";
 import { runStorage } from "./run-storage.mjs";
 
 function setup(t, storage = memoryStorage()) {
@@ -123,4 +124,27 @@ test("the remembered folders are bounded, latest first, and leave the circuits' 
   assert.equal(folders.length, MAX_FOLDERS);
   assert.equal(folders[0], path.resolve(`folder-${MAX_FOLDERS + 9}`));
   assert.deepEqual(await circuitStates(storage).readView(file), before);
+});
+
+test("the clear dialog says which last runs go and which stay", () => {
+  const circuit = (fileState, { keptRuns = 0, activeRuns = 0 } = {}) => ({
+    fileState, keptRuns, activeRuns, lastRuns: fileState === "missing" ? [] : ["2"],
+    removable: ["2", "1"].map(runId => ({ runId, sizeBytes: 1 })),
+  });
+  const notes = (circuits, keepLast = true, asksLast = false) => {
+    const { removed, kept } = clearNotes(circuits.map(item => clearPlan(item, keepLast)), keepLast, asksLast);
+    return [removed, kept];
+  };
+  const [present, missing, pinned] = [circuit("present"), circuit("missing"), circuit("present", { keptRuns: 1 })];
+  assert.deepEqual(notes([present, circuit("unknown")]), ["", "회로마다 마지막 실행은 남깁니다."]);
+  assert.deepEqual(notes([pinned, missing]),
+    ["회로 파일이 없는 회로 1개는 마지막 실행도 지웁니다.", "나머지 회로의 마지막 실행과 고정하거나 이름을 붙인 실행 1개는 남깁니다."]);
+  assert.deepEqual(notes([missing, missing]), ["회로 파일이 없는 회로 2개는 마지막 실행도 지웁니다.", ""]);
+  assert.deepEqual(notes([missing]), ["회로 파일이 없어 마지막 실행도 지웁니다.", ""]);
+  // The pinned run may be the last one.
+  assert.deepEqual(notes([circuit("missing", { keptRuns: 1 })]),
+    ["회로 파일이 없어 마지막 실행도 따로 남기지 않습니다.", "고정하거나 이름을 붙인 실행 1개는 남깁니다."]);
+  assert.deepEqual(notes([present]), ["", "마지막 실행은 남깁니다."]);
+  assert.deepEqual(notes([present], true, true), ["", ""]);
+  assert.deepEqual(notes([pinned, missing], false), ["", "고정하거나 이름을 붙인 실행 1개는 남깁니다."]);
 });

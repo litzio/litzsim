@@ -94,7 +94,8 @@ export async function run(page, work, log, expect, evidence) {
   const clearing = page.getByRole("dialog", { name: "실행 결과 비우기" });
   await button(home, /^비우기 · .*…$/).click();
   await expect(clearing).toContainText(/회로 2개의 실행 4개, .+를 지웁니다\. 되돌릴 수 없습니다\./);
-  await expect(clearing).toContainText("회로마다 마지막 실행과 고정하거나 이름을 붙인 실행 1개는 남깁니다.");
+  await expect(clearing).toContainText("회로 파일이 없는 회로 1개는 마지막 실행도 지웁니다.");
+  await expect(clearing).toContainText("나머지 회로의 마지막 실행과 고정하거나 이름을 붙인 실행 1개는 남깁니다.");
   await shots("storage-confirm");
   await button(clearing, "취소").click();
   await clearing.waitFor({ state: "hidden" });

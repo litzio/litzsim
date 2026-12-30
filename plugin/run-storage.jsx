@@ -1,7 +1,7 @@
 import React from "react";
 import { pickerStart } from "./editor-commands.js";
-import { CheckBox, ClearDialog, clearPlan, clearRuns, clearedText, planSize, sizeText } from "./run-clear.jsx";
-import { failureText, fileName, postSignal } from "./rules.js";
+import { CheckBox, ClearDialog, clearRuns, clearedText, planSize, sizeText } from "./run-clear.jsx";
+import { clearPlan, failureText, fileName, postSignal } from "./rules.js";
 
 const REMOVABLE = "고정하거나 이름을 붙인 실행과 진행 중인 실행은 뺀 크기입니다.";
 const FILE_STATES = {
