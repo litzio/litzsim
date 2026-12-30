@@ -669,7 +669,7 @@ export async function activate({ storage } = {}) {
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
       if (reply.ok) saved.remember(payload.file);
       if (reply.ok) sessions.set(key, ac
-        ? { core: owner.current(), sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
+        ? { core: owner.current(), sweepId: reply.sweepId, snapshot, comparison: preview || undefined }
         : { core: owner.current(), batchId: reply.batchId, snapshot });
       return reply;
     });
@@ -688,15 +688,16 @@ export async function activate({ storage } = {}) {
   async function savedAcSweep(file, sweepId) {
     const saved = await interactive.invoke("runs", { file, sweepId });
     if (!saved.ok) return saved;
-    return { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true };
+    return { ...saved.sweep, ok: true, done: true };
   }
 
   function canRecoverAcSweep(result, file, sweepId) {
     if (!result.ok || result.sweepId !== sweepId || !sameFile(result.circuit, path.basename(file))) return false;
-    if (!["completed", "failed", "canceled", "incomplete"].includes(result.state)) return false;
+    if (!["completed", "failed", "canceled", "blocked", "incomplete"].includes(result.state)) return false;
     const { rows } = result;
-    if (!Array.isArray(rows) || !rows.length || !rows.every(row => Number.isFinite(row?.frequency_Hz))) return false;
-    return result.state !== "completed" || (result.sweepOk && rows.every(row => row.status === "completed"));
+    if (!Array.isArray(rows) || !rows.every(row => Number.isFinite(row?.frequency_Hz))) return false;
+    // A sweep that stopped before its first point is a result too. A finished one has points.
+    return result.state !== "completed" || rows.length > 0;
   }
 
   async function recoverAcSweep(file, { sweepId, result: { error } }) {
@@ -742,10 +743,7 @@ export async function activate({ storage } = {}) {
         session.published = sweep.done ? null : sweep;
         session.publishedAt = Date.now();
       }
-      const open = Boolean(editor && session.openPending &&
-        (sweep.done || sweep.counts.completed || sweep.counts.failed));
-      if (open) session.openPending = false;
-      return { ok: true, sweep, snapshot: session.snapshot, open,
+      return { ok: true, sweep, snapshot: session.snapshot,
         ...(!editor && sweep.done && session.comparison && { comparison: session.comparison }) };
     });
     const { lost } = reply;

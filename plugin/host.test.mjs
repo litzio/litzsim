@@ -488,7 +488,7 @@ test("lost AC sessions reject unrelated records and a restart wins during recove
       }
       if (op === "acSweepStatus") {
         ++reads;
-        if (reads === 1) Object.assign(reply, { sweepId, done: false, counts: { completed: 0 } });
+        if (reads === 1) Object.assign(reply, { sweepId, done: false, state: "running", rows: [], event: null });
         else reply = { ok: false, error: { code: reads === 2 ? "unknownSweep" : "duplicate" } };
       }
       if (op === "runs") {
@@ -542,6 +542,57 @@ test("lost AC sessions reject unrelated records and a restart wins during recove
   const next = await start();
   release.resolve();
   assert.equal((await old).sweep.sweepId, next.sweepId);
+});
+
+test("an AC sweep stopped after startup is read back without points", async t => {
+  const file = "loop.litzsim";
+  trackCore(t, options => fakeCore(`
+    import { createInterface } from "node:readline";
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op, sweepId } = JSON.parse(line);
+      const result = { ok: true, circuit: "loop.litzsim", sweepId, rows: [], event: null };
+      let reply = { ok: true, version: "fixture" };
+      if (op === "runs") {
+        if (!sweepId) reply.sweeps = ["1"];
+        else reply.sweep = { ...result, state: "blocked", operating: { loads: [{ values: [5, 2.5] }] } };
+      }
+      console.log(JSON.stringify(reply));
+    }
+  `, options));
+  const host = await activate();
+  t.after(() => host.dispose());
+  const call = coreCall((op, input) => host.operations[op](input));
+  const { sweep } = await call("readAcSweep", { file });
+  assert.equal(sweep.state, "blocked");
+  assert.equal(sweep.done, true);
+  assert.deepEqual(sweep.rows, []);
+  assert.deepEqual(sweep.operating.loads, [{ values: [5, 2.5] }]);
+});
+
+test("a lost AC sweep is recovered without points unless it claims to be complete", async t => {
+  const file = "loop.litzsim";
+  trackCore(t, options => fakeCore(`
+    import { createInterface } from "node:readline";
+    let id = 0;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op, sweepId } = JSON.parse(line);
+      let reply = { ok: true, version: "fixture" };
+      if (op === "acSweepStart") reply.sweepId = String(++id);
+      if (op === "acSweepStatus") reply = { ok: false, error: { code: "unknownSweep" } };
+      if (op === "runs") {
+        if (!sweepId) reply.sweeps = [];
+        else reply.sweep = { ok: true, circuit: "loop.litzsim", sweepId, rows: [], state: sweepId === "1" ? "blocked" : "completed" };
+      }
+      console.log(JSON.stringify(reply));
+    }
+  `, options));
+  const host = await activate();
+  t.after(() => host.dispose());
+  const call = coreCall((op, input) => host.operations[op](input));
+  await call("acSweepStart", { file });
+  assert.equal((await call("readAcSweep", { file })).sweep.state, "blocked");
+  await call("acSweepStart", { file });
+  await assert.rejects(call("readAcSweep", { file }), { code: "unknownSweep" });
 });
 
 test("AC readers share one final reply, reopen by circuit and restore the latest saved sweep", async t => {
@@ -616,11 +667,9 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.deepEqual(a.sweep, result);
   assert.deepEqual(b.sweep, result);
   assert.deepEqual(a.snapshot, initialAcForm);
-  assert.deepEqual([a.open, b.open], [true, false]);
   await host.dispose();
   host = await activate();
   const restored = await read();
-  assert.equal(restored.open, false);
   assert.equal(restored.sweep.sweepId, sweepId);
   assert.equal(restored.sweep.baseRevision, revision);
   assert.deepEqual(restored.sweep.rows, result.rows);

@@ -32,9 +32,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
       return typeof openScreen === "function" && openScreen(...waveformTab(file, options));
     },
     openStep: file => openScreen?.("step", { file }),
-    openBode: (file, auto) => openScreen?.("bode", auto
-      ? { file, beside: true, ifAbsent: true, preserveFocus: true }
-      : { file, beside: true }) || (!auto && openScreen?.("bode", { file })),
+    openResponse: file => openScreen?.("response", { file, beside: true }) || openScreen?.("response", { file }),
     setUnsaved,
   }), [invoke, pickPath, confirm, storage, channel, openScreen, setUnsaved]);
   return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} />;

@@ -167,8 +167,10 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, initi
   async function command(type) {
     setBusy(true);
     setError(null);
-    try { await editorRequest(adapter.channel, file, value, type, { sweepId: measurement, token: preview.token }); }
-    catch (e) { setError(e); }
+    try {
+      await editorRequest(adapter.channel, file, value, type, { sweepId: measurement, token: preview.token });
+      return true;
+    } catch (e) { setError(e); }
     finally { setBusy(false); }
   }
   const applied = !!preview?.ops && preview.draftRevision === value &&

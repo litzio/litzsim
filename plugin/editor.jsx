@@ -27,7 +27,8 @@ import { MeasurementView } from "./measurement-view.jsx";
 import { VariablePanel } from "./variable-panel.jsx";
 import { watchLatestRun } from "./recent-runs.js";
 import { activeRun, runAction, runPress, RUN_POLL_MS } from "./run-progress.js";
-import { AcPanel, useAcDrawing, useAcSweep } from "./ac-sweep.jsx";
+import { AcLoops, useAcEditor } from "./ac-editor.jsx";
+import { acMessage } from "./ac-sweep.js";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { limitedBlocks, limitedSymbols } from "./limit-report.js";
@@ -683,7 +684,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const preferredWidth = widthPreview ?? panels[widthKey];
   const leftPanelStyle = {
     ...styles.library,
-    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 350 : leftView === "variables" ? 260 : sidebarWidth),
+    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 260 : leftView === "variables" ? 260 : sidebarWidth),
     minWidth: leftView === "variables" ? sidebarWidth : "var(--layout-sidebar-width-narrow)",
   };
   const viewState = useRef(null);
@@ -1774,20 +1775,15 @@ export function Editor({ ui, adapter, fileOpen }) {
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
-  const ac = useAcSweep(adapter, file);
-  const acDrawing = useAcDrawing(adapter, file, sheet, ac, leftView === "ac", () => {
-    if (leftView !== "ac") toggleView("ac", false);
-    if (selected.wires.length) setSelected(EMPTY_SELECTION);
-    setHoverSegment(null);
-    fitPending.current = true;
-    clearWire();
-  });
+  const ac = useAcEditor(adapter, file, sheet, settings => { startAcSweep(settings); });
   const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs, () => latest.current.sheet);
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
   tuningCommand.current = message => runTuningCommand(message, {
     latest, screenRoot, withCommittedInputs, refreshDisk, adapter, file, ac, applyNow, latestRun, sweep, updateRun,
   });
+  const measureCommand = useRef();
+  measureCommand.current = startAcSweep;
   // Popovers are outside the screen root. Variable drafts survive closing the table.
   latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit || hasRefused);
 
@@ -1814,6 +1810,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           .then(() => reply(null), error => reply(failureText(error)));
       } else if (message.type === "applyTuning" || message.type === "repeatTuning") {
         tuningCommand.current(message).then(reply);
+      } else if (message.type === "measureResponse") {
+        measureCommand.current(message.settings, message).then(reply);
       }
     });
     return () => { clearTimeout(timer); unsubscribe?.(); setTuning(null); };
@@ -2103,16 +2101,35 @@ export function Editor({ ui, adapter, fileOpen }) {
     setRun(next);
   }
 
-  function startAcSweep(plan) {
-    const previewed = plan.revision === latest.current.sheet.revision;
-    withCommittedInputs(async () => {
-      // Values on their way at the click can leave the preview as it was. A change on disk needs a new one.
-      const { revision } = latest.current.sheet;
-      if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
-      const { sheet, storage } = latest.current;
-      const preview = previewed && sheet.revision === revision ? plan.preview : undefined;
-      if (sameFile(file, storage.file) && await ac.start(sheet, { ...plan, preview })) updateRun(null);
+  /**
+   * Measures the drawn circuit at once and shows the response tab. `request` is what the tab sent
+   * when it asked. Its problem goes back there, and here it becomes a notification.
+   */
+  async function startAcSweep(settings, request) {
+    let problem = "회로 탭에서 편집 상태와 입력 중인 값을 확인하세요.";
+    const started = await withCommittedInputs(async () => {
+      if (activeRun(latestRun.current) || sweep.job.current || ac.active) {
+        problem = "이 회로에서 실행 중인 작업을 먼저 마치거나 중지하세요.";
+        if (request) return;
+        throw Error(problem);
+      }
+      if (!(await refreshDisk())) return;
+      const { sheet: current, storage } = latest.current;
+      if (!sameFile(file, storage.file)) return;
+      try {
+        await adapter.call("acSweepStart", { document: current.rootDocument, expectedRevision: current.revision, file, settings,
+          snapshot: request ? request.snapshot : {} });
+      } catch (failure) {
+        problem = acMessage(failure);
+        if (request) return;
+        throw Error(problem);
+      }
+      updateRun(null);
+      ac.refresh();
+      return true;
     }, "실행");
+    if (started && !request) adapter.openResponse(file);
+    return started ? null : problem;
   }
 
   function startSweep(plan) {
@@ -2506,7 +2523,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     symbolClick.current.down = null;
     const active = drawing.current;
     if (event.button !== 0 || space.current) return;
-    if (acDrawing.hit(event)) return;
+    if (ac.hit(event)) return;
     if (active?.mode !== "click") return;
     const at = sceneFromClient(event.clientX, event.clientY);
     const target = at && wireTarget(sheet.layout, at, active.source, zoom);
@@ -2641,7 +2658,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     menuGrid.current = scene ? gridOf(scene) : undefined;
     extractAnchor.current = part;
     mapMenu.check(part);
-    acDrawing.menuTarget(targetWire ? { net: targetWire.netId } : data);
+    ac.menuTarget(targetWire ? { net: targetWire.netId } : data);
     loadWaveMenu(rightClick ? part : part ?? selectedId);
     setMenuWire(targetWire);
   }
@@ -3320,7 +3337,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   if (helpOpen && !(helpOpen.scope === sheet.scope && (helpOpen.id
     ? helpOpen.id === selectedId && helpOpen.type === selection.type : leftView === "library"))) setHelpOpen(null);
   const menu = [
-    ...acDrawing.actions,
+    ...ac.actions,
     ...mapMenu.actions,
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, catalog, busy, edit),
@@ -3396,7 +3413,6 @@ export function Editor({ ui, adapter, fileOpen }) {
       </div>
       {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}
       <RunStatus ui={ui} run={shownRun} display={display} />
-      {ac.active && <ui.Status label={ac.label} />}
       {!ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
@@ -3490,10 +3506,9 @@ export function Editor({ ui, adapter, fileOpen }) {
               disabled={switchingCircuit} edits={variableEdits} jumpToPart={jumpToPart} />
           </section>}
           {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
-            style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>
-            <AcPanel key={file} {...{ ui, adapter, sheet, file, ac }} start={startAcSweep}
-              disabled={running || sweep.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
-              drawing={acDrawing} />
+            style={{ ...leftPanelStyle, minWidth: 200, fontSize: "var(--font-size-sm)" }}>
+            <AcLoops key={file} {...{ ui, adapter, sheet, ac }} start={startAcSweep} open={() => adapter.openResponse(file)}
+              disabled={running || sweep.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)} />
           </section>}
           {sweepPanel && <section ref={leftPanelRef} id={leftPanelId} aria-label="스윕" data-left-view="sweep"
             style={{ ...leftPanelStyle, minWidth: 392, fontSize: "var(--font-size-sm)",
@@ -3526,9 +3541,9 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic acMarkers={tuning?.site && tuning.revision === sheet.revision && !acDrawing.setup && !acDrawing.pick
+                <Schematic acMarkers={tuning?.site && tuning.revision === sheet.revision
                   ? { trail: sheet.trail, selection: { site: tuning.site, signals: {}, selected: {} } }
-                  : acDrawing.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                  : ac.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   limitedIds={limitedSymbols(limitedBlocks(limitedRun).filter(item => limitsOpen || item.untilEnd), sheet.trail)}
@@ -3585,9 +3600,9 @@ export function Editor({ ui, adapter, fileOpen }) {
           {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
           </span> : <span data-hint="" style={limitedBlocks(limitedRun).length ? styles.shortHint : undefined}>{extractNotice?.sheet === sheet ? extractNotice.message
-            : ac.active ? "AC 스윕 · " + ac.hint
+            : ac.picking ?? (ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
-            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint}</span>}
+            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint)}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
