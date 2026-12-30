@@ -623,7 +623,8 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 `rows`는 주파수 순의 격자이고 `extra`는 별도로 잰 단일톤입니다. `gain_dB`와 `phase_deg`, 분모와 분자의 피크 `referenceAmplitude`와 `responseAmplitude`를 읽습니다. `status`가 `failed`이면 `error.code`를 확인하세요. 점별 파형은 저장하지 않습니다.
 
 - `reasons`의 `unsettled`는 두 창의 차이, `amplitude`는 교란 크기 의존성이나 전도 변화, `limit`은 한계 접촉을 뜻합니다. `warnings`에 `gridSensitivity`도 있으면 해석 간격에 비해 지령 변화가 작습니다. 간격을 줄여 다시 확인하세요.
-- `crossings`의 `kind`가 `gain`이면 0 dB 교차의 위상 여유, `phase`이면 −180° 교차의 이득 여유입니다. `estimated`는 격자 추정이고 `confirmed`는 별도 측정으로 확인한 값입니다. `range`는 `range_Hz`로만 좁힌 결과입니다. `pointIds`로 근거를 찾습니다.
+- `crossings`의 `kind`가 `gain`이면 0 dB 교차의 위상 여유, `phase`이면 −180°에 360°의 정수배를 더한 모든 위상 교차의 이득 여유입니다. `estimated`는 격자 추정이고 `confirmed`는 별도 측정으로 확인한 값입니다. `range`는 `range_Hz`로만 좁힌 결과입니다. `pointIds`로 근거를 찾습니다.
+- 루프 위상은 각 연속 구간에서 (−270°, 90°]로 시작해 이웃한 점을 따라 이어 갑니다. 0 dB 교차에서 이 위상에 180°를 더한 값이 위상 여유입니다. 상승 교차와 하강 교차를 모두 확인합니다. 기록한 `phase_deg`는 (−180°, 180°]로 표시되므로 교차마다 이 값에 바로 180°를 더하면 다른 결과가 나올 수 있습니다.
 - `summary`에서 `phaseMarginStatus`와 `gainMarginStatus`를 각각 확인합니다. `confirmed`와 `range`는 각 종류에서 가장 작은 여유에 대응합니다. `unchecked`는 미확인, `none`은 측정 범위에 교차 없음, `notApplicable`은 적용 대상이 아님을 뜻합니다. 중지해도 확인을 마친 교차는 남습니다.
 
 ### PI 응답 지도

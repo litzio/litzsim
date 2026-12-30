@@ -273,27 +273,60 @@ fn gain_offset(db: f64) -> f64 {
     if db.abs() <= tolerance_db { 0. } else { db }
 }
 
-/// Each contiguous segment starts on the measured (-180, 180] branch.
+// A verification tone must stay on the same turn as its grid bracket.
+fn phase_near(phase: f64, anchor: f64) -> f64 {
+    phase + 360. * ((anchor - phase) / 360.).round()
+}
+
+fn loop_phase(phase: f64, previous: Option<f64>) -> f64 {
+    match previous {
+        Some(anchor) => phase_near(phase, anchor),
+        // Start each continuous loop trace on (-270, 90]. This includes
+        // both a small phase lead and a delayed double integrator.
+        None => phase - 360. * ((phase - 90.) / 360.).ceil(),
+    }
+}
+
+fn phase_margin(phase: f64) -> f64 {
+    phase + 180.
+}
+
+// Adjacent unwrapped samples span at most half a turn. At most one
+// negative-real-axis crossing can therefore lie in their bracket.
+fn phase_level(a: f64, b: f64) -> f64 {
+    phase_near(-180., a.midpoint(b))
+}
+
+/// Transfer ratios keep the first measured phase. Loop margins use the
+/// continuous phase and restart after every gap.
 pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
     let mut phases = Vec::new();
     let mut gain_crossings = Vec::new();
     let mut phase_crossings = Vec::new();
-    let mut previous = None;
+    let mut previous: Option<Point> = None;
     for point in points {
         let Some(mut b) = point else {
             previous = None;
             phases.push(None);
             continue;
         };
+        let anchor = previous.map(|p| p.phase_deg);
+        b.phase_deg = if loop_gain {
+            loop_phase(b.phase_deg, anchor)
+        } else {
+            phase_near(b.phase_deg, anchor.unwrap_or(b.phase_deg))
+        };
         let a = previous.unwrap_or(b);
-        b.phase_deg += 360. * ((a.phase_deg - b.phase_deg) / 360.).round();
         phases.push(Some(b.phase_deg));
         if let Some(mut hit) = crossing(a, b, gain_offset(a.gain_db), gain_offset(b.gain_db)) {
             hit.gain_db = 0.;
             gain_crossings.push(hit);
         }
-        if loop_gain && let Some(mut hit) = crossing(a, b, a.phase_deg + 180., b.phase_deg + 180.) {
-            hit.phase_deg = -180.;
+        if loop_gain
+            && let level = phase_level(a.phase_deg, b.phase_deg)
+            && let Some(mut hit) = crossing(a, b, a.phase_deg - level, b.phase_deg - level)
+        {
+            hit.phase_deg = level;
             phase_crossings.push(hit);
         }
         previous = Some(b);
@@ -322,7 +355,9 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
     let summary = Margins {
         gain_crossover: gain.map(|c| c.hz),
         phase_crossover: phase.map(|c| c.hz),
-        phase_margin: gain.filter(|_| loop_gain).map(|c| 180. + c.phase_deg),
+        phase_margin: gain
+            .filter(|_| loop_gain)
+            .map(|c| phase_margin(c.phase_deg)),
         gain_margin: phase.map(|c| -c.gain_db),
         phase_status: status(gain.is_some()),
         gain_status: status(phase.is_some()),

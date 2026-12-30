@@ -8126,8 +8126,8 @@ fn ac_sweep_switching_current_preserves_both_margins() {
     let s = &v["summary"];
     assert_eq!(s["phaseMarginStatus"], "confirmed");
     // Independent 40/20 mA runs at 100/50 ns. The ascending crossing
-    // has +25.67 degrees of phase, hence a signed margin of -154.33.
-    for (hz, margin) in [(494., -154.33), (1271., 58.33)] {
+    // has +25.67 degrees of phase on the grid branch, hence +205.67.
+    for (hz, margin) in [(494., 205.67), (1271., 58.33)] {
         assert!(v["crossings"].as_array().unwrap().iter().any(|c| {
             c["status"] == "confirmed"
                 && c["frequency_Hz"]
@@ -8138,7 +8138,8 @@ fn ac_sweep_switching_current_preserves_both_margins() {
                     .is_some_and(|m| (m - margin).abs() < 0.5)
         }));
     }
-    assert!((s["phaseMargin_deg"].as_f64().unwrap() + 154.33).abs() < 0.5);
+    assert!((s["phaseMargin_deg"].as_f64().unwrap() - 58.33).abs() < 0.5);
+    assert!((s["gainCrossover_Hz"].as_f64().unwrap() / 1271. - 1.).abs() < 0.005);
     assert!((s["phaseCrossover_Hz"].as_f64().unwrap() / 3935. - 1.).abs() < 0.005);
     assert!((s["gainMargin_dB"].as_f64().unwrap() - 12.76).abs() < 0.2);
 }

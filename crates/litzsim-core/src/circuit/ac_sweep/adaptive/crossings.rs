@@ -1,4 +1,5 @@
 //! Interpolation seeds a measurement. Only a measured tone can supply a margin.
+use super::super::{gain_offset, loop_phase, phase_level, phase_margin, phase_near};
 use super::*;
 use std::collections::BTreeSet;
 use trial::{Request, Session};
@@ -19,9 +20,12 @@ impl Kind {
             Touch => "touch",
         }
     }
-    fn axes(self, [g, phi]: [f64; 2]) -> (f64, f64) {
-        let p = phi.rem_euclid(360.) - 180.;
-        if self == Phase { (p, -g) } else { (g, p) }
+    fn axes(self, [g, phase]: [f64; 2], anchor: f64) -> (f64, f64) {
+        if self == Phase {
+            (phase - anchor, -g)
+        } else {
+            (gain_offset(g), phase_margin(phase))
+        }
     }
     fn uncertainty(self, r: &Reading) -> Option<f64> {
         let i = usize::from(self == Phase);
@@ -115,6 +119,7 @@ struct Candidate {
     b: f64,
     slope: f64,
     next: f64,
+    phase_anchor: f64,
     priority: f64,
     last: Option<Hit>,
     indices: Vec<usize>,
@@ -137,13 +142,19 @@ impl Candidate {
     fn new(points: &[Vertex], i: usize, kind: Kind) -> Option<Self> {
         let (lo, x) = points[i];
         let (hi, y) = points[i + 1];
-        let (a, p) = kind.axes(x);
-        let (b, q) = kind.axes(y);
-        if a * b > 0. || (kind == Phase && (a - b).abs() >= 180.) {
+        // Keep the original branch through narrowing and range checks.
+        let phase_anchor = if kind == Phase {
+            phase_level(x[1], y[1])
+        } else {
+            x[1].midpoint(y[1])
+        };
+        let (a, p) = kind.axes(x, phase_anchor);
+        let (b, q) = kind.axes(y, phase_anchor);
+        if a * b > 0. {
             return None;
         }
         // Count a zero shared by two adjacent brackets just once.
-        if a == 0. && i > 0 && (kind != Phase || kind.axes(points[i - 1].1).0.abs() < 180.) {
+        if a == 0. && i > 0 {
             return None;
         }
         let slope = (b - a) / (hi / lo).ln();
@@ -166,12 +177,20 @@ impl Candidate {
             b,
             slope,
             next,
+            phase_anchor,
             priority: p + (q - p) * t,
             last: None,
             indices: vec![],
             range: None,
             diagnostic: None,
         })
+    }
+
+    fn observed(&self, [gain, phase]: [f64; 2]) -> (f64, f64) {
+        self.kind.axes(
+            [gain, phase_near(phase, self.phase_anchor)],
+            self.phase_anchor,
+        )
     }
 
     fn narrow(&mut self, index: usize, f: f64, r: &Reading) -> bool {
@@ -184,7 +203,7 @@ impl Candidate {
             self.diagnostic = Some("unresolved");
             return true;
         }
-        let (residual, margin) = self.kind.axes(v);
+        let (residual, margin) = self.observed(v);
         let last = self.last.replace(Hit {
             f,
             residual,
@@ -357,11 +376,17 @@ pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
     v
 }
 
-fn candidates(points: &[Vertex]) -> Vec<Candidate> {
+fn candidates(grid: &[Vertex]) -> Vec<Candidate> {
+    let mut points = grid.to_vec();
+    let mut previous = None;
+    for (_, [_, phase]) in &mut points {
+        *phase = loop_phase(*phase, previous);
+        previous = Some(*phase);
+    }
     let mut pending = vec![];
     for kind in [Gain, Phase] {
         for i in 0..points.len() - 1 {
-            if let Some(c) = Candidate::new(points, i, kind) {
+            if let Some(c) = Candidate::new(&points, i, kind) {
                 pending.push(c)
             }
         }
@@ -482,7 +507,7 @@ fn resolve(
                         c.indices.push(j);
                         let row = &out.extra[j];
                         if let Some(v) = read(row).values() {
-                            let (residual, margin) = Gain.axes(v);
+                            let (residual, margin) = c.observed(v);
                             if margin < c.last.unwrap().margin {
                                 c.last = Some(Hit {
                                     f: row.hz,
@@ -590,6 +615,102 @@ fn follow_up_measurements_determine_range_minimum_and_unresolved_touch() {
                 json!([out.extra[2].hz, out.extra[3].hz])
             );
             assert!(out.summary["gainCrossover_Hz"].is_null());
+        }
+    }
+}
+
+#[test]
+fn measured_and_interpolated_margins_share_the_loop_branch() {
+    use super::super::{Point, response};
+    // Log-linear traces give the same crossings by interpolation and
+    // direct verification. Only wrapped phases reach the sweep.
+    for (trace, pm, gm) in [
+        (&[(1., -181.), (-1., -181.)][..], Some(-1.), None),
+        (&[(1., -160.), (-1., -240.)], Some(-20.), Some(-0.5)),
+        (&[(-1., 20.), (1., 30.), (-1., -130.)], Some(130.), None),
+        // The second negative-real crossing (-540 degrees) is worse.
+        (
+            &[
+                (1., -100.),
+                (2., -260.),
+                (3., -420.),
+                (4., -500.),
+                (5., -580.),
+            ],
+            None,
+            Some(-4.5),
+        ),
+        (&[(1., 80.), (2., 170.), (3., 190.)], None, Some(-2.5)),
+    ] {
+        let sample = |hz, gain, phase: f64| Sample {
+            hz,
+            reading: Reading {
+                gain: Some(gain),
+                phase: Some(180. - (180. - phase).rem_euclid(360.)),
+                size_delta: Some([0.; 2]),
+                window_delta: Some([[0.; 2]; 2]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut out = ResultSet {
+            rows: trace
+                .iter()
+                .enumerate()
+                .map(|(j, &(g, p))| sample(4f64.powi(j as i32), g, p))
+                .collect(),
+            ..Default::default()
+        };
+        let expected = response(
+            out.rows.iter().map(|row| {
+                Some(Point {
+                    hz: row.hz,
+                    gain_db: row.reading.gain.unwrap(),
+                    phase_deg: row.reading.phase.unwrap(),
+                    warned: false,
+                })
+            }),
+            true,
+        );
+        assert_eq!(expected.summary.phase_margin, pm);
+        assert_eq!(expected.summary.gain_margin, gm);
+        resolve(
+            &mut out,
+            &mut |_| {},
+            |row| row.reading.clone(),
+            |targets, _, out| {
+                let start = out.extra.len();
+                for &f in targets {
+                    let t = f.log2() / 2.;
+                    let i = (t as usize).min(trace.len() - 2);
+                    let (a, x) = trace[i];
+                    let (b, y) = trace[i + 1];
+                    let u = t - i as f64;
+                    out.extra.push(sample(f, a + (b - a) * u, x + (y - x) * u));
+                }
+                Ok((start..out.extra.len()).collect())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out.crossings.len(),
+            expected.gain_crossings.len() + expected.phase_crossings.len()
+        );
+        let summary = json!(expected.summary);
+        for key in [
+            "phaseMargin_deg",
+            "gainMargin_dB",
+            "gainCrossover_Hz",
+            "phaseCrossover_Hz",
+        ] {
+            if let Some(x) = summary[key].as_f64() {
+                assert!(
+                    (out.summary[key].as_f64().unwrap() - x).abs() < 1e-9,
+                    "{trace:?} {key}"
+                );
+            } else {
+                assert!(out.summary[key].is_null());
+            }
         }
     }
 }

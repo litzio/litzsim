@@ -352,9 +352,9 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
             Some(-200.),
             Some(-160.),
             None,
-            Some(158.),
-            Some(170.),
-            Some(175.)
+            Some(-202.),
+            Some(-190.),
+            Some(-185.)
         ]
     );
     assert_eq!(result.gain_crossings.len(), 3);
@@ -382,6 +382,7 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
     assert_eq!(result.summary.gain_margin, Some(-1.));
     assert!(result.summary.warned);
     let transfer = response(points, false);
+    assert_eq!(transfer.phases[4], Some(158.));
     assert_eq!(transfer.gain_crossings.len(), 3);
     assert!(transfer.phase_crossings.is_empty());
     assert!(transfer.summary.phase_margin.is_none() && transfer.summary.gain_margin.is_none());
@@ -394,6 +395,28 @@ fn sample(hz: f64, gain_db: f64, phase_deg: f64) -> Option<Point> {
         phase_deg,
         warned: false,
     })
+}
+
+#[test]
+fn ac_sweep_preserves_the_negative_margin_of_an_unstable_three_pole_loop() {
+    // L(s) = K / (1 + s)^3. The complex closed-loop poles have real
+    // part cbrt(K)/2 - 1. Choose K for a falling 0 dB hit at -200 deg.
+    let wc = (200_f64 / 3.).to_radians().tan();
+    let k = wc.hypot(1.).powi(3);
+    assert!(k.cbrt() / 2. - 1. > 0.);
+    let points = [1., 3_f64.sqrt(), wc, 4.].map(|w| {
+        let gain = 20. * (k / w.hypot(1.).powi(3)).log10();
+        let phase = -3. * w.atan().to_degrees();
+        sample(
+            w / std::f64::consts::TAU,
+            gain,
+            if phase <= -180. { phase + 360. } else { phase },
+        )
+    });
+    let result = response(points, true);
+    assert_eq!(result.gain_crossings.len(), 1);
+    assert!((result.summary.phase_margin.unwrap() + 20.).abs() < 1e-10);
+    assert!(result.summary.gain_margin.unwrap() < 0.);
 }
 
 #[test]
