@@ -233,6 +233,13 @@ export async function run(page, work, log, expect, evidence) {
     ops: Object.keys(draft.values).length ? core.plan : [], draftTargets: [target("kp", 0.02), target("ki", 80)],
     summary: { phaseMarginStatus: "estimated", phaseMargin_deg: 41.2, gainCrossover_Hz: 2510, gainMarginStatus: "none" } });
   core.plan = [{ op: "setParameter", id: "PI_V", key: "kp", value: 0.02 }];
+  for (const [name, value] of [["Kp", "24000000"], ["Ki", "0.0117775"]]) {
+    const field = response.getByRole("textbox", { name });
+    await field.fill(value);
+    expect(await field.evaluate(e => e.scrollWidth <= e.clientWidth), value).toBe(true);
+  }
+  await shot("10-long-values-1440-light");
+  await button(response, "원래대로").click();
   await response.getByRole("textbox", { name: "Kp" }).fill("0.02");
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 예상9.0° → 41.2°");
   await expect(chart.locator('[data-curve="predicted"]')).toHaveCount(2);

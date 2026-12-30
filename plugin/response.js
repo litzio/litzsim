@@ -227,6 +227,12 @@ export function rippleAdvice({ rows }, preview, { draft }) {
   return corrected ? null : preview.advisoryMessage ?? null;
 }
 
+/** A written number with at most seven digits to read. Formulas and shorter numbers stay as written. */
+export function shortNumber(text) {
+  const short = text.trim() && Number.isFinite(Number(text)) ? String(Number(Number(text).toPrecision(7))) : text;
+  return short.length < text.length && text.length > 10 ? short : text;
+}
+
 /**
  * Rows of the record list, newest first, from what the core lists of its kept sweeps. A list of
  * bare IDs tells nothing to choose by, so it gives no rows. The change is against the sweep
@@ -240,7 +246,7 @@ export function recordRows(sweeps) {
     const value = summary.phaseMargin_deg;
     const ended = { blocked: "멈춤", failed: "실패" }[state];
     return { sweepId, startedAt, fixedLoad, periodic, ending: ended, change: recordChange(sweep, before),
-      gains: gains ? Object.entries(gains).map(([name, value]) => name + " " + value).join(" · ") : "",
+      gains: gains ? Object.entries(gains).map(([name, value]) => name + " " + shortNumber(value)).join(" · ") : "",
       time: new Date(startedAt).toTimeString().slice(0, 5),
       margin: { status: summary.phaseMarginStatus, value, range: summary.gainCrossoverRange_Hz, frequency: summary.gainCrossover_Hz } };
   });
@@ -249,7 +255,7 @@ export function recordRows(sweeps) {
 function recordChange(sweep, before) {
   if (!before) return "처음";
   const gains = Object.entries(sweep.gains ?? {}).filter(([name, value]) => before.gains?.[name] !== undefined && before.gains[name] !== value)
-    .map(([name, value]) => `${name} ${before.gains[name]} → ${value}`);
+    .map(([name, value]) => `${name} ${shortNumber(before.gains[name])} → ${shortNumber(value)}`);
   if (gains.length) return gains.join(" · ");
   const load = ({ settings }) => JSON.stringify([settings?.fixedLoad ?? null, settings?.periodic === "measure"]);
   return load(sweep) !== load(before) ? "부하만" : "같은 값";

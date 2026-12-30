@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useState } from "react";
+import { shortNumber } from "./response.js";
 
 export const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} /></svg>;
@@ -17,4 +18,16 @@ export function Choices({ ui, label, options, value, disabled, choose }) {
     {options.map(option => <ui.Button key={option.value} size="sm" variant={option.value === value ? "outline" : "ghost"}
       aria-pressed={option.value === value} disabled={disabled || option.disabled} onClick={() => choose(option.value)}>{option.label}</ui.Button>)}
   </span>;
+}
+
+/**
+ * An input as wide as its value. A number with more digits than one reads is shortened until the
+ * input is entered. The width ignores the focus, so leaving it never moves the button being pressed.
+ */
+export function ValueInput({ ui, value, title, ...input }) {
+  const [focused, setFocused] = useState(false);
+  const short = shortNumber(value);
+  return <span className="litzsim-response-input" style={{ width: `calc(${short.length} * 1.05ch + 28px)` }}
+    onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+    <ui.Input compact value={focused ? value : short} title={title ?? (short === value ? undefined : value)} {...input} /></span>;
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { siteName } from "./ac-sweep.js";
 import { editorRequest } from "./compensator.jsx";
-import { Metric } from "./response-parts.jsx";
+import { Metric, ValueInput } from "./response-parts.jsx";
 import { StepCharts } from "./response-step-chart.jsx";
 import { postSignal, startupWarningText } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
@@ -139,7 +139,7 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
     <div className="litzsim-response-row litzsim-response-compensator">
       <ui.Button size="sm" variant="ghost" style={{ paddingInline: 0 }} title={"회로에서 보기 · " + role[selection.role]} onClick={adapter.openCircuit}><b>{blockId}</b></ui.Button>
       {selected && [["Kp", selected.kp], ["Ki", selected.ki]].map(([name, value]) => <label key={name}>{name}
-        <span className="litzsim-response-input"><ui.Input compact readOnly aria-label={name} title={concise(value)} value={concise(value)} /></span></label>)}
+        <ValueInput ui={ui} readOnly aria-label={name} title={String(value)} value={String(Number(value.toPrecision(4)))} /></label>)}
       <span>{role[selection.role]}</span>
       {selected && <span className="litzsim-response-end">
         <ui.Button size="sm" variant="ghost" disabled={locked || old || !applicable(selected)} onClick={() => apply(false)}>회로에 적용</ui.Button>

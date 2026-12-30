@@ -149,8 +149,7 @@ const styles = `
   .litzsim-response-compensator { margin-top: 8px; padding: 6px 0; min-height: 39px; border-top: 1px solid var(--id-color-border); }
   .litzsim-response-compensator label { display: inline-flex; align-items: center; gap: 4px; }
   .litzsim-response-compensator summary { cursor: pointer; }
-  .litzsim-response-input { display: inline-block; width: 74px; }
-  .litzsim-response-input:has([readonly]) { width: 104px; }
+  .litzsim-response-input { display: inline-block; min-width: 74px; max-width: 100%; font-size: var(--font-size-md); }
   .litzsim-response-site { color: var(--id-color-accent-plum, var(--id-color-accent)); }
   .litzsim-response-line { flex: none; padding: 4px 0; }
   .litzsim-response-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; flex: none; min-height: 66px; padding: 7px 10px;

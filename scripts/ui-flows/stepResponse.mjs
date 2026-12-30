@@ -70,6 +70,15 @@ export async function run(page, work, log, expect, evidence) {
   await expect(trust, "계단 응답 중지 결과").toContainText(/^중지됨/);
   await expect(execute).toBeEnabled();
 
+  // Long values stay readable whole.
+  for (const [name, value] of [["Kp", "24000000"], ["Ki", "0.0117775"]]) {
+    const field = step.getByRole("textbox", { name, exact: true });
+    await field.fill(value);
+    expect(await field.evaluate(e => e.scrollWidth <= e.clientWidth), value).toBe(true);
+  }
+  await shot("long-values");
+  await button(step, "원래대로").click();
+
   // The compared PI is inside a definition: the run says so, and only once.
   await observe("2");
   await page.getByRole("tab", { name: /^buck-ac-sweep\.litzsim/ }).click();

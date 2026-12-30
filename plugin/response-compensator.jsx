@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { acMessage } from "./ac-sweep.js";
 import { blockGains, goalProblem, matchingTarget, tuningFields } from "./compensator.js";
 import { editorRequest } from "./compensator.jsx";
+import { ValueInput } from "./response-parts.jsx";
 import { stepMessage } from "./step-response.js";
 
 const plain = n => Number.isFinite(n) ? String(Number(n.toPrecision(7))) : "";
@@ -69,9 +70,8 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target.matches("input") && ready && editor && !locked) apply();
   }
   const goalInput = (key, label, unit) => <label>{label}
-    <span className="litzsim-response-input"><ui.Input compact aria-label={"목표 " + label} value={goal[key]} disabled={locked}
-      aria-invalid={problem?.key === key || undefined}
-      onChange={e => change({ values: {}, goal: { ...goal, [key]: e.target.value } })} /></span>{unit}</label>;
+    <ValueInput ui={ui} aria-label={"목표 " + label} value={goal[key]} disabled={locked} aria-invalid={problem?.key === key || undefined}
+      onChange={e => change({ values: {}, goal: { ...goal, [key]: e.target.value } })} />{unit}</label>;
   const name = candidate?.blockId ?? blockId;
   const period = candidate?.block.values.period_s;
   const nearby = candidate && [[...candidate.before, candidate.blockId, ...candidate.after].join(" → "), kinds[candidate.block.type],
@@ -86,7 +86,7 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
         onClick={() => tuning.locate(name)}><b>{name}</b></ui.Button>}
     {lost && <ui.Button size="sm" variant="ghost" onClick={() => change({ blockId: undefined, values: {} })}>{draft.blockId} 사용 불가 · 원래대로</ui.Button>}
     {!fields.length && !lost && written && Object.entries(written).map(([name, value]) => <label key={name}>{name}
-      <span className="litzsim-response-input"><ui.Input compact aria-label={name} value={value} disabled /></span></label>)}
+      <ValueInput ui={ui} aria-label={name} value={value} disabled /></label>)}
     {goal ? <>
       {goalInput("frequency", "교차", "Hz")}
       {candidate?.block.type === "pi" && goalInput("margin", "위상 여유", "°")}
@@ -98,9 +98,8 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
       const value = draft.values[f.identity] ?? String(f.source);
       const calculated = solved(f) ?? (!Object.hasOwn(draft.values, f.identity) ? f : null);
       return <label key={f.identity} title={[f.definition, f.path, ...(f.uses ?? []), (stepLoop ? "지금 값 " : "잰 값 ") + plain(old.value)].filter(Boolean).join(" · ")}>{f.name}
-        <span className="litzsim-response-input"><ui.Input compact aria-label={f.name} value={value}
-          disabled={locked || !!scope && scope.definition !== f.definition}
-          onChange={e => change({ values: { ...draft.values, [f.identity]: e.target.value } })} /></span>
+        <ValueInput ui={ui} aria-label={f.name} value={value} disabled={locked || !!scope && scope.definition !== f.definition}
+          onChange={e => change({ values: { ...draft.values, [f.identity]: e.target.value } })} />
         {calculated && Number(value) !== calculated.value && <span>= {plain(calculated.value)}</span>}
       </label>;
     })}

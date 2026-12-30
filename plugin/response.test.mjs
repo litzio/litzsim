@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
   acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, margin, marginNote, marginText,
-  measureSettings, recordRows, responseKinds, rippleAdvice, stages, stopNotice, troubles,
+  measureSettings, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles,
 } from "./response.js";
 import { blockGains, draftValues } from "./compensator.js";
 
@@ -152,4 +152,9 @@ test("written gains are read from the block itself and planned ones become a dra
 test("a place without a loop offers the free choice of signals once", () => {
   assert.deepEqual(responseKinds({ responses: [{ kind: "custom" }] }).map(k => k.kind), ["custom"]);
   assert.deepEqual(responseKinds(digitalSteps()[0].selection).map(k => k.kind), ["loopGain", "plant", "compensator", "custom"]);
+});
+
+test("only long numbers are shortened for reading", () => {
+  assert.deepEqual(["0.10637733770593506", "98.80268837215915", "24000000", "0.0117775", "1/20", "2*Kp_of_inner_loop", "", "1."].map(shortNumber),
+    ["0.1063773", "98.80269", "24000000", "0.0117775", "1/20", "2*Kp_of_inner_loop", "", "1."]);
 });
