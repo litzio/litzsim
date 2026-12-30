@@ -9,7 +9,7 @@ import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
   between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
-  milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, wholeCurve,
+  milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 
 const warning = "var(--id-color-warning)";
@@ -254,7 +254,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
         {reason.point ? <PointReason point={reason.point} /> : <>
           {periodic && <div><b>{reasonNames.periodic}</b><br />{reasonTexts.periodic}</div>}
           {trouble.map(({ code, points, span, label }) => <div key={code}><b>{label}</b> · {span}<br />{reasonTexts[code] ?? [...new Set(points.map(pointText))].join(" · ")}</div>)}
-          {unchecked.map(c => <div key={c.id}><b>{{ gain: "0 dB 교차", phase: "−180° 교차", touch: "0 dB 접점" }[c.kind]} 확인 못함</b><br />{diagnostics[c.diagnostic] ?? ""}</div>)}
+          {unchecked.map(c => <div key={c.id}><b>{{ gain: "0 dB 교차", phase: "−180° 교차", touch: "0 dB 접점" }[c.kind]} 확인 못함</b><br />{uncheckedText(c, original)}</div>)}
         </>}
         {periodic && loads?.length > 0 && <div className="litzsim-response-row">부하를 고정하고 다시 재기
           <LoadButtons {...{ ui, loads, measure }} fixedOnly /></div>}
@@ -264,13 +264,6 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
 }
 
 const endings = { completed: "완료", canceled: "중지됨", failed: "실패", incomplete: "측정이 끊김" };
-
-const diagnostics = {
-  possibleTouch: "곡선이 0 dB에 닿는지 넘는지 정할 수 없습니다.",
-  unresolved: "다섯 번 재도 교차 주파수가 한곳으로 모이지 않았습니다.",
-  uncertain: "측정 차이가 커서 교차 주파수를 정할 수 없습니다.",
-  missingMeasurement: "교차 근처에 재지 못한 점이 있습니다.",
-};
 
 const pointText = point => point.error ? acMessage(point.error, "응답이 나오지 않음")
   : pointWarnings({ warnings: (point.warnings ?? []).filter(code => !reasonNames[code]), solverWarnings: point.solverWarnings });
@@ -301,11 +294,12 @@ function Metrics({ result, margins, prediction, base, advice }) {
   const ahead = prediction && { gain: predictedMargin(prediction, "gain"), phase: predictedMargin(prediction, "phase") };
   const older = prediction ? margins : base && { gain: margin(base, "gain"), phase: margin(base, "phase") };
   const { gain, phase } = ahead ?? margins;
-  const many = !prediction && phase.count > 1 && (phase.settled ? `${phase.count}곳 중 여유 최소` : `${phase.count}곳 확인`);
+  const many = phase.count > 1 && (phase.settled ? `${phase.count}곳 중 여유 최소` : `${phase.count}곳 확인`);
+  const expected = m => m.count > 1 ? "예상 최소" : "예상";
   const cells = [
     ["0 dB 교차", phase, crossingText, many || (prediction ? "" : marginNote(phase, result)), older?.phase],
-    ["위상 여유", phase, m => marginText(m, "°"), prediction ? "예상" : marginNote(phase, result), older?.phase],
-    ["이득 여유", gain, m => marginText(m, " dB"), prediction ? "예상" : marginNote(gain, result), older?.gain],
+    ["위상 여유", phase, m => marginText(m, "°"), prediction ? expected(phase) : marginNote(phase, result), older?.phase],
+    ["이득 여유", gain, m => marginText(m, " dB"), prediction ? expected(gain) : marginNote(gain, result), older?.gain],
   ];
   return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before]) => <Metric key={name} name={name} note={note}
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}

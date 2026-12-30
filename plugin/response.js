@@ -151,12 +151,13 @@ export function margin(result, name) {
   return smallest ? shape(smallest, false) : { status: done && result.rows.length ? "unchecked" : "waiting", settled: false, count: 0 };
 }
 
-/** A prediction interpolates its crossings, so it has no confirmed crossing to name. */
-export function predictedMargin({ summary }, name) {
+/** A prediction interpolates its crossings, so it has no confirmed crossing to name. The core gives the smallest margin over all of them. */
+export function predictedMargin(prediction, name) {
+  const { summary } = prediction;
   const key = kinds[name];
   const value = summary[key.value];
   return { status: Number.isFinite(value) ? "estimated" : summary[key.status] === "none" ? "none" : "unchecked",
-    settled: true, count: 0, value, frequency: summary[key.hz] };
+    settled: true, count: prediction[key.crossing + "Crossings"]?.length ?? 0, value, frequency: summary[key.hz] };
 }
 
 export function marginText(m, unit) {
@@ -174,6 +175,16 @@ export function marginNote(m, result) {
   if (m.status !== "unchecked") return result.done ? "확인한 곳 중 최소" : "지금까지 최소";
   return result.state === "canceled" ? "확인 전 중지" : "";
 }
+
+const diagnostics = {
+  possibleTouch: "곡선이 0 dB에 닿는지 넘는지 정할 수 없습니다.",
+  unresolved: "다섯 번 재도 교차 주파수가 한곳으로 모이지 않았습니다.",
+  uncertain: "측정 차이가 커서 교차 주파수를 정할 수 없습니다.",
+  missingMeasurement: "교차 근처에 재지 못한 점이 있습니다.",
+};
+/** Why a crossing stayed unchecked. The core has no diagnostic for one it never came to. */
+export const uncheckedText = ({ diagnostic }, { state }) => diagnostics[diagnostic] ??
+  (state === "canceled" ? "확인하기 전에 측정을 중지했습니다." : state === "completed" ? "" : "확인하기 전에 측정이 끊겼습니다.");
 
 /** The stages of a running sweep, from its last event. A count appears only when the core gave it. */
 export function stages(result) {

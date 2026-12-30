@@ -6,7 +6,7 @@ import { StepCharts } from "./response-step-chart.jsx";
 import { postSignal, startupWarningText } from "./rules.js";
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { lateText, RUN_POLL_MS, RUN_REVEAL_MS, elapsedLabel } from "./run-progress.js";
-import { tunable } from "./response.js";
+import { hertz, predictedMargin, tunable } from "./response.js";
 import { stepTrace } from "./step-response.js";
 import { applicable, concise, goalLabel, hz, longerStep, mapReason, mapTrace, nearby, stageLabel } from "./tuning-map.js";
 
@@ -126,9 +126,16 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
   const settling = r => r.settled_s == null ? "미정착" : fixed(r.settled_s * 1000, 3) + " ms";
   const traces = [mapTrace(before, basis), mapTrace(shown, basis)].filter(Boolean);
   const earlier = before?.status === "completed" ? before : null;
+  // The goal names one crossing. The margin is the smallest over all of them, so it says where it is.
+  const expected = (name, unit) => {
+    const { count, frequency } = predictedMargin(shown, name);
+    return [`예상 ${count > 1 ? "최소 " : ""}${unit} 여유`, Number.isFinite(frequency) && hertz(frequency) + (count > 1 ? ` · ${count}곳 중 최소` : "")];
+  };
+  const [phaseName, phaseDetail] = shown?.summary ? expected("phase", "위상") : ["예상 위상 여유"];
+  const [gainName, gainDetail] = shown?.summary ? expected("gain", "이득") : ["예상 이득 여유"];
   const metrics = [
     [load ? "강하 / 상승" : "오버슈트", response, r => r, earlier], ["정착 시간", settling, r => r, earlier],
-    ["예상 위상 여유", s => margin(s, true), r => r.summary, measured], ["예상 이득 여유", margin, r => r.summary, measured],
+    [phaseName, s => margin(s, true), r => r.summary, measured, phaseDetail], [gainName, margin, r => r.summary, measured, gainDetail],
   ];
 
   return frame(done ? <ui.Button style={{ minWidth: 92 }} disabled={locked} title={revision.editor ? undefined : "다시 재려면 회로 탭을 여세요."} onClick={() => again()}>다시 재기</ui.Button>
@@ -147,8 +154,8 @@ export function ResponseMap({ ui, adapter, file, request, revision, sweep, choic
         <ui.Button size="sm" variant="default" disabled={locked || old || !applicable(selected)} onClick={() => apply(true)}>적용하고 다시 재기</ui.Button>
       </span>}
     </div>
-    {shown && <div className="litzsim-response-metrics">{metrics.map(([name, text, of, from]) =>
-      <Metric key={name} name={name} before={from ? text(from) : null} value={text(of(shown))} word />)}</div>}
+    {shown && <div className="litzsim-response-metrics">{metrics.map(([name, text, of, from, detail]) =>
+      <Metric key={name} name={name} before={from ? text(from) : null} value={text(of(shown))} detail={detail} word />)}</div>}
     <div className="litzsim-response-row litzsim-response-trust" role="status">
       {done ? <span>{stageLabel(result)}{cells.total > 0 && ` · 후보 ${cells.completed}/${cells.total}`}{cells.unavailable > 0 && " · 계산 불가 " + cells.unavailable}</span>
         : <ol className="litzsim-response-steps"><li data-state="now">{stageLabel(result)}</li></ol>}

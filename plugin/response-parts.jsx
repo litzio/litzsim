@@ -5,10 +5,11 @@ export const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="
   strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} /></svg>;
 
 /** One large number under its name, after the earlier value it is compared with. */
-export function Metric({ name, note, before, value, tone, word }) {
+export function Metric({ name, note, before, value, tone, word, detail }) {
   return <div data-metric={name}>
     {name}{note && " · " + note}
     <span data-tone={tone} data-word={word || undefined}>{before != null && <small>{before} → </small>}{value}</span>
+    {detail && <div className="litzsim-response-muted">{detail}</div>}
   </div>;
 }
 

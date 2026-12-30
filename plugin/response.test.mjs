@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
   acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, gainText, limitText, margin, marginNote, marginText,
-  measureSettings, otherPair, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, wholeCurve,
+  measureSettings, otherPair, predictedMargin, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 import { blockGains, draftValues } from "./compensator.js";
 
@@ -65,6 +65,12 @@ test("only the core's own minimum is called confirmed", () => {
   const canceled = canceledSweep();
   assert.equal(marginNote(margin(canceled, "phase"), canceled), "확인한 곳 중 최소");
   assert.deepEqual([marginText(margin(canceled, "gain"), " dB"), marginNote(margin(canceled, "gain"), canceled)], ["4.5 dB", "확인 전 중지"]);
+  const texts = ["canceled", "incomplete", "completed"].map(state => uncheckedText({ diagnostic: null }, { state }));
+  assert.deepEqual(texts, ["확인하기 전에 측정을 중지했습니다.", "확인하기 전에 측정이 끊겼습니다.", ""]);
+  assert.match(uncheckedText({ diagnostic: "uncertain" }, canceled), /^측정 차이가 커서/);
+  // The 0 dB crossings carry the phase margin, the -180 degree crossings the gain margin.
+  const prediction = { gainCrossings: [{}, {}, {}], phaseCrossings: [{}], summary: { phaseMargin_deg: 17.7, gainCrossover_Hz: 602, gainMargin_dB: 5.9, phaseCrossover_Hz: 720 } };
+  assert.deepEqual(["phase", "gain"].map(name => [predictedMargin(prediction, name).count, crossingText(predictedMargin(prediction, name))]), [[3, "602 Hz"], [1, "720 Hz"]]);
   const missed = { ...canceled, crossings: [] };
   assert.deepEqual([marginText(margin(missed, "gain"), " dB"), marginNote(margin(missed, "gain"), missed)], ["확인 못함", "확인 전 중지"]);
   const none = { ...done, crossings: [], summary: { ...done.summary, phaseMarginStatus: "none" } };

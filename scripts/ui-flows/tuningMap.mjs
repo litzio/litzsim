@@ -31,6 +31,8 @@ export async function run(page, work, log, expect, evidence) {
   expect(readdirSync(join(work, "runs/buck-ac-sweep/map-sweeps")).some(name => name.endsWith(".json"))).toBe(true);
   await expect(map.getByText(/^선택 · 목표/)).toContainText(goal);
   await expect(map.locator('[data-metric="오버슈트"]')).toContainText("→");
+  // The goal is one crossing. The margin shown is the smallest over three, and says where it is.
+  await expect(map.locator('[data-metric="예상 최소 위상 여유"]')).toContainText(/ Hz · 3곳 중 최소$/);
   // The row shows four digits. The exact value is what goes into the circuit.
   const gain = name => map.getByRole("textbox", { name, exact: true });
   const fits = async name => expect(await gain(name).evaluate(e => e.scrollWidth <= e.clientWidth), name + " 칸에 다 보임").toBe(true);
@@ -85,7 +87,7 @@ export async function run(page, work, log, expect, evidence) {
   await gain("Kp").focus();
   await expect(gain("Kp"), "지도의 원래 값").toHaveValue(chosen);
   await gain("Kp").blur();
-  await expect(map.locator('[data-metric="위상 여유"]')).toContainText("예상");
+  await expect(map.locator('[data-metric="위상 여유"]')).toContainText("예상 최소");
   await shot("predicted");
   await button(map, "원래대로").click();
   await button(map, "PI 응답 지도").click();
