@@ -30,6 +30,8 @@ export async function run(page, work, log, expect, evidence) {
   core.show(confirmed);
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 지금까지 최소9.0°");
   await expect(chart.locator('[data-status="confirmed"]')).toHaveCount(1);
+  const gainArrow = chart.locator('[data-margin="gain"] path').first();
+  expect(await gainArrow.evaluate(path => path.getTotalLength()), "확인 전 이득 여유 화살표 길이").toBeGreaterThan(0);
   core.show(at("high"));
   const { reads } = core;
   await expect.poll(() => core.reads).toBeGreaterThan(reads + 4);
