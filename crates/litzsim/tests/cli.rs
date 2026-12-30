@@ -6320,15 +6320,19 @@ fn automatic_cleanup_keeps_nested_runs_outside_the_ten_newest() {
     )
     .unwrap();
     let root = folder.0.join("runs/a");
-    let outer = root.join(completed_run(&folder, "a.litzsim"));
+    let start = || root.join(completed_run(&folder, "a.litzsim"));
+    let older = start();
+    let outer = start();
     let snapshot = outer.join("circuit.litzsim");
     let inner = completed_run(&folder, snapshot.to_str().unwrap());
     let path = outer.join("runs/circuit").join(inner);
     folder.run(&["pin", path.to_str().unwrap()], true);
     let before = stored_files(&outer);
-    let newer: Vec<_> = (0..11)
-        .map(|_| root.join(completed_run(&folder, "a.litzsim")))
-        .collect();
+    // Counting the protected run would evict an older ordinary run one slot early.
+    let mut newer: Vec<_> = (0..9).map(|_| start()).collect();
+    assert!(older.is_dir(), "the protected run took a retention slot");
+    newer.extend([start(), start()]);
+    assert!(!older.exists());
     assert!(outer.is_dir(), "pruned the parent of a pinned run");
     assert_eq!(stored_files(&outer), before);
     assert!(!newer[0].exists());

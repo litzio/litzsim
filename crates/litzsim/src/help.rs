@@ -284,7 +284,7 @@ Automatic cleanup keeps up to 10 runs and 2 GB per circuit. Pinned or named runs
     (
         "delete",
         "RUN_DIR",
-        "Delete a finished run and its results. A runs entry inside it (even empty, linked or unreadable) blocks deletion with runHoldsRuns. Only remove that inner runs folder yourself after all nested runs have stopped and you have checked for results and sweep tables you need.",
+        "Delete a finished run and its results. A runs entry inside it (even empty, linked or unreadable) blocks deletion with runHoldsRuns. Do not delete the inner runs folder yourself. Ask the user to check that all nested runs have stopped and that no results or sweep tables are needed. Only the user should remove the folder or, for a link, the link itself.",
     ),
     (
         "clear",
