@@ -9,7 +9,7 @@ import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
   between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
-  milliseconds, needsProjection, periodText, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, wholeCurve,
+  milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, wholeCurve,
 } from "./response.js";
 
 const warning = "var(--id-color-warning)";
@@ -96,11 +96,14 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   const extra = result.extra?.length ?? 0;
   const whole = wholeCurve(original);
   const kinds = selection ? responseKinds(selection) : [];
+  // A place that stopped on its output can be measured for another one.
+  const repick = canRepick(original);
+  const shown = pairError || repick ? choice ?? selected : selected;
   const custom = choice ? !!choice.custom : selected?.kind === "custom";
   const drawing = useDrawing(adapter, file, sweepId, selection, whole && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
 
   const canTune = tunable(original);
-  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, original.done);
+  const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, original.done, original.selection?.blockId);
   const prediction = canTune && loop && !tuning.applied && tuning.preview?.summary ? tuning.preview : null;
   // Values picked on the map arrive before the candidates of this sweep do.
   const { candidate, version } = tuning;
@@ -129,7 +132,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
       <span role="group" aria-label="응답 종류" style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
         {kinds.map(({ kind, label }) => {
           const pressed = (custom ? "custom" : selected.kind) === kind;
-          return <ui.Button key={kind} size="sm" variant={pressed ? "outline" : "ghost"} aria-pressed={pressed} disabled={!whole || pending}
+          return <ui.Button key={kind} size="sm" variant={pressed ? "outline" : "ghost"} aria-pressed={pressed} disabled={pending || !whole && !(repick && (kind === "custom" || custom))}
             onClick={() => setChoice(kind === "custom" ? { ...pairOf(selected), custom: true }
               : pairOf(selection.responses.find(r => r.kind === kind)))}>{label}</ui.Button>;
         })}
@@ -145,9 +148,9 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
     {selection && !loop && <div className="litzsim-response-row litzsim-response-pair">
       {custom ? Object.keys(roles).map((role, i) => <React.Fragment key={role}>
         {i === 1 && "÷"}<b style={{ color: inkOf[role] }}>{roles[role]}</b>
-        <span style={{ width: 170 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!whole}
-          value={(pairError ? choice : selected)[role]} options={Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }))}
-          onValueChange={value => setChoice({ ...pairOf(pairError ? choice : selected), [role]: value, custom: true })} /></span>
+        <span style={{ width: 170 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!whole && !repick}
+          value={shown[role]} options={Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }))}
+          onValueChange={value => setChoice({ ...pairOf(shown), [role]: value, custom: true })} /></span>
         {revision.editor && !stale && <ui.Button size="sm" variant="ghost" disabled={!whole}
           aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>도면에서</ui.Button>}
       </React.Fragment>) : <span>{selected.sign < 0 && "−"}<b style={{ color: inkOf.output }}>{signalName(selection, selected.output)}</b>
@@ -270,20 +273,20 @@ const diagnostics = {
 };
 
 const pointText = point => point.error ? acMessage(point.error, "응답이 나오지 않음")
-  : pointWarnings({ warnings: point.warnings ?? [], solverWarnings: point.solverWarnings });
+  : pointWarnings({ warnings: (point.warnings ?? []).filter(code => !reasonNames[code]), solverWarnings: point.solverWarnings });
 
 function PointState({ point }) {
   if (point.status === "failed") return <span style={{ color: danger }}>실패 · {pointText(point)}</span>;
-  const reasons = [...(point.reasons ?? []).map(code => reasonNames[code]), pointText(point)].filter(Boolean);
+  const reasons = [...pointReasons(point).map(code => reasonNames[code]), pointText(point)].filter(Boolean);
   if (reasons.length) return <span style={{ color: warning }}>△ {reasons.join(" · ")}</span>;
   return { turn: "꺾이는 자리", cross: "교차 자리", range: "교차 구간" }[point.source] ?? "—";
 }
 
 function PointReason({ point }) {
-  const { reasons = [], windowDelta, sizeDelta } = point;
+  const { windowDelta, sizeDelta } = point;
   const text = pointText(point);
   return <>
-    {reasons.map(code => <div key={code}><b>{reasonNames[code]}</b><br />{reasonTexts[code]}
+    {pointReasons(point).map(code => <div key={code}><b>{reasonNames[code]}</b><br />{reasonTexts[code]}
       {code === "limit" && point.limits?.map(limit => <div key={limit.blockId}>{limitText(limit)}에 닿음</div>)}</div>)}
     {text && <div>{text}</div>}
     {point.measured && windowDelta && sizeDelta && <table>

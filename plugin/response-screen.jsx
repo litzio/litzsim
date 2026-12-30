@@ -6,7 +6,7 @@ import { ResponseMap } from "./response-map.jsx";
 import { Records, useRecords } from "./response-records.jsx";
 import { useResponseSession } from "./response-session.jsx";
 import { ResponseStep } from "./response-step.jsx";
-import { conditionForm, measureSettings, siteKey, tunable } from "./response.js";
+import { conditionForm, measureSettings, otherPair, siteKey, tunable } from "./response.js";
 import { coreCall, fileName, postSignal, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 
 const views = { bode: "보드선도", step: "계단 응답", map: "PI 응답 지도" };
@@ -122,7 +122,7 @@ function Response({ ui, adapter, file, request }) {
   const stale = !!result?.done && matchesAcCircuit(result, revision.value, revision.simulationRevision) === false;
   const button = newest.active
     ? <ui.Button style={{ minWidth: 92 }} disabled={newest.stopping} onClick={stop}>{newest.stopping ? "중지하는 중" : "■ 중지"}</ui.Button>
-    : <ui.Button style={{ minWidth: 92 }} disabled={!result || starting || result.state === "blocked"} onClick={() => measure()}>다시 재기</ui.Button>;
+    : <ui.Button style={{ minWidth: 92 }} disabled={!result || starting || result.state === "blocked" && !otherPair(result, choice)} onClick={() => measure()}>다시 재기</ui.Button>;
   return frame(button, selection && <span className="litzsim-response-end litzsim-response-site">
     <b>+∿ 교란</b> {siteName(selection.site)}
     {selection.heldCommand && <span style={{ color: "var(--id-color-warning)" }}>지령 고정 {siteName(selection.heldCommand)}

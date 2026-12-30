@@ -170,7 +170,7 @@ export async function run(page, work, log, expect, evidence) {
 
   // The periodic load can be measured as it is. Its curve says so, and stopping leaves the part measured.
   await load("그대로").click();
-  await expect(trust).toContainText(/고역 \d+ \/ 6점/, wait);
+  await expect(trust).toContainText(/고역 [1-9] \/ 6점/, wait);
   await shot("12-periodic-running");
   await button(response, "■ 중지").click();
   await expect(trust).toContainText("△ 운전점이 5 ms 주기로 변해 곡선 전체를 믿기 어려움", wait);

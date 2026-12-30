@@ -23,8 +23,11 @@ export function editorRequest(channel, file, revision, type, payload = {}) {
   });
 }
 
-/** `settled` tells that a sweep has ended. Its last points can still move a prediction made before. */
-export function useCompensator(adapter, file, revision, sweepId, stepLoop, settled) {
+/**
+ * `settled` tells that a sweep has ended. Its last points can still move a prediction made before.
+ * `measuredBlock` is the block the sweep was started from, taken until the user picks another.
+ */
+export function useCompensator(adapter, file, revision, sweepId, stepLoop, settled, measuredBlock) {
   const [session, setSession] = useState({});
   const [draft, setDraft] = useState(empty);
   const [reply, setReply] = useState();
@@ -40,7 +43,8 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, settl
     session.sweepId === sweepId && session.editor === editor;
   const catalog = active ? session : {};
   const candidates = catalog.candidates ?? [];
-  const candidate = candidates.find(c => c.blockId === draft.blockId) ?? (!draft.blockId && candidates.length === 1 ? candidates[0] : null);
+  const candidate = candidates.find(c => c.blockId === draft.blockId) ??
+    (draft.blockId ? null : candidates.find(c => c.blockId === measuredBlock) ?? (candidates.length === 1 ? candidates[0] : null));
   const measured = candidate && (!stepLoop || candidate.measuredTargets);
   const measurement = measured ? sweepId : null;
   const blockId = candidate?.blockId;

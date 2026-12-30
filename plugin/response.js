@@ -82,22 +82,34 @@ export const isFlagged = point => point.status === "failed" ||
   [point.reasons, point.warnings, point.solverWarnings].some(list => list?.length);
 
 export const reasonNames = {
-  limit: "한계에 닿음", amplitude: "교란 크기에 따라 달라짐", unsettled: "정착하지 않음", periodic: "운전점이 주기적으로 변함",
+  limit: "한계에 닿음", gridSensitivity: "지령 변화가 해석 간격에 비해 작음", conductionChanged: "교란 중 소자의 도통이 달라짐",
+  amplitude: "교란 크기에 따라 달라짐", unsettled: "정착하지 않음", periodic: "운전점이 주기적으로 변함",
 };
-const reasonPoints = { limit: "한계에 닿은 점", amplitude: "교란 크기에 따라 달라지는 점", unsettled: "정착하지 않은 점" };
+const reasonPoints = {
+  limit: "한계에 닿은 점", gridSensitivity: "지령 변화가 해석 간격에 비해 작은 점", conductionChanged: "교란 중 소자의 도통이 달라진 점",
+  amplitude: "교란 크기에 따라 달라지는 점", unsettled: "정착하지 않은 점",
+};
 export const reasonTexts = {
   limit: "지령이 한계에 닿아 응답이 달라졌습니다. 교란을 줄여도 풀리지 않았습니다.",
+  gridSensitivity: "교란이 만든 PWM 지령의 변화가 해석 간격으로 나타내기에 작습니다. 회로의 해석 간격을 줄여 다시 재세요.",
+  conductionChanged: "교란의 크기나 방향에 따라 스위치나 다이오드가 켜지는 순서가 달라졌습니다.",
   amplitude: "교란을 세 번까지 줄여도 크기를 절반으로 하면 응답이 달라집니다.",
   unsettled: "더 기다린 뒤에도 앞뒤 두 구간의 값이 맞지 않습니다.",
   periodic: "교란의 응답과 운전점의 변화가 섞입니다.",
 };
+
+/** The core says why the size mattered in a warning next to `amplitude`. That cause takes its place. */
+export function pointReasons({ reasons = [], warnings = [] }) {
+  const causes = ["gridSensitivity", "conductionChanged"].filter(code => warnings.includes(code));
+  return causes.length ? [...reasons.filter(code => code !== "amplitude"), ...causes] : reasons;
+}
 
 const span = points => points.length > 1
   ? between([points[0].frequency_Hz, points.at(-1).frequency_Hz]) : hertz(points[0].frequency_Hz);
 
 /** What makes points hard to trust, one group per reason, with the largest difference the core measured. */
 export function troubles(points) {
-  const groups = Object.keys(reasonPoints).map(code => [code, points.filter(p => p.reasons?.includes(code))]);
+  const groups = Object.keys(reasonPoints).map(code => [code, points.filter(p => pointReasons(p).includes(code))]);
   groups.push(["failed", points.filter(p => p.status === "failed" && !p.reasons?.some(code => reasonPoints[code]))]);
   groups.push(["warning", points.filter(p => p.status !== "failed" && !p.reasons?.length && isFlagged(p))]);
   return groups.filter(([, list]) => list.length).map(([code, list]) => ({
@@ -174,8 +186,8 @@ export function stages(result) {
   const total = event?.remaining == null ? null : event.confirmed + event.remaining;
   const names = [
     "기동" + (event?.simulated_s > 0 ? ` ${milliseconds(event.simulated_s)}${at ? "" : "째"}` : ""),
-    "고역" + (!highPoints ? "" : at === 1 && high ? ` ${high} / ${highPoints}점` : ` ${highPoints}점`),
-    "저역" + (settings.points ? at === 2 && rows.length > high ? ` ${rows.length} / ${settings.points}점` : `까지 ${settings.points}점` : ""),
+    "고역" + (!highPoints ? "" : at === 1 ? ` ${high} / ${highPoints}점` : ` ${highPoints}점`),
+    "저역" + (settings.points ? at === 2 ? ` ${rows.length} / ${settings.points}점` : `까지 ${settings.points}점` : ""),
     ...(loop ? ["교차 확인" + (at === 3 && total ? ` ${event.confirmed} / ${total}곳` : "")] : []),
   ];
   return names.map((label, i) => ({ label, state: i < at ? "done" : i === at ? "now" : "wait" }));
@@ -189,6 +201,11 @@ export const tunable = result => wholeCurve(result) && result.settings.mode === 
 
 /** A choice of signals belongs to the place it was made at. A sweep elsewhere starts from its own response. */
 export const siteKey = selection => selection ? JSON.stringify([selection.site, selection.injection]) : null;
+
+/** Whether a sweep stopped at startup may settle for another output. A loop has only its own. */
+export const canRepick = ({ state, settings, selection }) => state === "blocked" && settings.mode === "transfer" && !!selection;
+export const otherPair = (result, choice) => !!choice && canRepick(result) &&
+  ["output", "reference"].some(role => choice[role] !== result.selection.selected[role]);
 
 const conditionKeys = ["from_Hz", "to_Hz", "points", "peak", "jobs"];
 
@@ -282,7 +299,8 @@ export function limitText({ blockId, output, min, max }) {
 }
 
 /** Why a sweep ended without a curve. `actions` names what the tab can offer. */
-export function stopNotice({ reasons, operating, error, state, limits }, loads) {
+export function stopNotice(sweep, loads) {
+  const { reasons, operating, error, state, limits } = sweep;
   if (error?.code === "peakRequired") {
     return { title: "교란 크기를 정할 수 없음", text: "교란을 넣는 신호의 평균이 0입니다. 교란 크기를 직접 입력하세요.", peak: true };
   }
@@ -298,5 +316,5 @@ export function stopNotice({ reasons, operating, error, state, limits }, loads) 
     return { title: `부하가 ${operating?.period_s ? hertz(1 / operating.period_s) + "로" : "주기적으로"} 변함`,
       text: `${owner(load.source)} 출력이 ${owner(load.pin)} 저항을 ${values} 사이에서 바꿔 운전점이 하나가 아닙니다.`, periodic: true };
   }
-  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다.` };
+  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다.${canRepick(sweep) ? " 직접 선택에서 다른 출력을 고르고 다시 재세요." : ""}` };
 }

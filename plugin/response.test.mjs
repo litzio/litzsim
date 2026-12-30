@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
   acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, gainText, limitText, margin, marginNote, marginText,
-  measureSettings, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, wholeCurve,
+  measureSettings, otherPair, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, wholeCurve,
 } from "./response.js";
 import { blockGains, draftValues } from "./compensator.js";
 
@@ -84,13 +84,17 @@ test("phase is continuous only between neighbouring measured points", () => {
   assert.deepEqual(points.map(p => p.phase), [-170, null, 170, 160]);
   assert.deepEqual(troubles(points).map(t => [t.code, t.label, t.span]), [
     ["unsettled", "정착하지 않은 점 1개", "4 Hz"], ["failed", "재지 못한 점 1개", "3 Hz"], ["warning", "경고가 있는 점 1개", "5 Hz"]]);
+  // The core names the cause of a size difference in a warning. The screen tells that cause, not the size.
+  const amplitude = (hz, warnings) => row(hz, 0, { reasons: ["amplitude"], warnings });
+  assert.deepEqual(troubles(curvePoints({ rows: [amplitude(1, ["gridSensitivity"]), amplitude(2, []), amplitude(3, ["conductionChanged"])] }))
+    .map(t => [t.code, t.span]), [["gridSensitivity", "1 Hz"], ["conductionChanged", "3 Hz"], ["amplitude", "2 Hz"]]);
 });
 
 test("the stages follow the last event without inventing progress", () => {
   const { startup, high, curve, first } = recorded();
   const now = sweep => stages(sweep).filter(s => s.state === "now").map(s => s.label);
   assert.deepEqual(now({ ...startup, event: null, operating: null }), ["기동"]);
-  assert.deepEqual([startup, high, curve, first].map(s => now(s)[0]), ["고역 11점", "저역까지 21점", "교차 확인", "교차 확인 1 / 4곳"]);
+  assert.deepEqual([startup, high, curve, first].map(s => now(s)[0]), ["고역 0 / 11점", "저역 11 / 21점", "교차 확인", "교차 확인 1 / 4곳"]);
   // A periodic operating point is measured two points at a time.
   assert.deepEqual(now({ ...high, rows: high.rows.slice(0, 4) }), ["고역 4 / 11점"]);
   assert.deepEqual(now({ ...curve, event: high.event, rows: [...high.rows, ...curve.rows.filter(r => r.band === "low").slice(0, 2)] }), ["저역 13 / 21점"]);
@@ -138,6 +142,10 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.equal(limitText({ ...limits[0], output: 0 }), "PI 출력이 최솟값 0");
   assert.match(stopNotice({ ...stopped, reasons: ["unsettled"] }, []).text, /^20 ms까지 기동해도/);
   assert.equal(stopNotice(recorded().done, null), null);
+  // Only a response that has other outputs can be measured again for one of them.
+  const { selection } = boostSweep(), place = { selection, state: "blocked", reasons: ["unsettled"], settings: { mode: "transfer" } };
+  assert.deepEqual([place, { ...place, settings: { mode: "loop" } }].map(s => /다른 출력/.test(stopNotice(s, []).text)), [true, false]);
+  assert.deepEqual([null, selection.selected, { ...selection.selected, output: "other" }].map(pair => otherPair(place, pair)), [false, false, true]);
 });
 
 test("records name what changed since the measurement before of the same block", () => {
