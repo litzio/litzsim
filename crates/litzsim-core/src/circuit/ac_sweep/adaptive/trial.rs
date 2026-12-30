@@ -157,17 +157,17 @@ impl Session<'_> {
         let mut unsettled = false;
         let mut amplitude = false;
         for data in &spectra {
-            for pair in &s.responses {
-                let reading = data.read(s, pair, t.peak, hann);
-                unsettled |= reading.reasons.contains(&"unsettled");
-                amplitude |= reading.reasons.contains(&"amplitude");
-            }
+            // Other responses use their own deltas on projection. They must
+            // not change the excitation or windows of the requested pair.
+            let reading = data.read(s, &s.selected, t.peak, hann);
+            unsettled |= reading.reasons.contains(&"unsettled");
+            amplitude |= reading.reasons.contains(&"amplitude");
         }
         let contact = hit || changed;
         if !contact
             && unsettled
             && t.extensions < 5
-            && t.end - self.start.stream.time() < 0.1 - 1e-12
+            && (t.extensions == 0 || t.end - self.start.stream.time() < 0.1 - 1e-12)
         {
             t.extensions += 1;
             return Ok(());

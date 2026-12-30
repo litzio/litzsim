@@ -27,9 +27,9 @@ impl Reading {
         Some([self.gain?, self.phase?])
     }
     pub fn trustworthy(&self) -> bool {
-        self.error.is_none()
-            && self.reasons.iter().all(|x| *x == "periodic")
-            && self.warnings.is_empty()
+        // A diagnostic such as weakCommand stays on the point, but does
+        // not create a gap in an otherwise verified crossing bracket.
+        self.error.is_none() && self.reasons.iter().all(|x| *x == "periodic")
     }
     pub(super) fn reason(&mut self, code: &'static str) {
         if !self.reasons.contains(&code) {

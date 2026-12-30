@@ -35,9 +35,75 @@ fn segment(f: f64, t: f64, h: f64, a: f64, b: f64, w: &Window) -> Z {
     z
 }
 
+fn weight(t: f64, h: f64, w: &Window) -> f64 {
+    if w.hann {
+        segment(0., t - w.from, h, 1., 1., w)[0] / 2.
+    } else {
+        h
+    }
+}
+
+// The PWM reads the command at its own edges, not at uniform analysis ticks.
+// Fit the constant and excited lines at those instants, weighting each read
+// by the time it remains active. Keep the actual (unclipped) first read time.
+fn errors(reads: &[(f64, f64)], w: &Window) -> Vec<f64> {
+    let end = w.from + w.width;
+    let reads = &reads[..reads.partition_point(|x| x.0 < end)];
+    let weights: Vec<_> = reads
+        .iter()
+        .enumerate()
+        .map(|(i, &(at, _))| {
+            let t = at.max(w.from);
+            let next = reads.get(i + 1).map_or(end, |x| x.0);
+            weight(t, (next - t).max(0.), w) / w.width
+        })
+        .collect();
+    let mut residual: Vec<_> = reads.iter().map(|x| x.1).collect();
+    let mut basis = vec![0.; reads.len()];
+    // Weighted coordinate descent avoids a dense tones-by-reads matrix.
+    // On an under-sampled trace only remove DC, never fit away all noise.
+    let tones = if reads.len() > 2 * w.hz.len() + 1 {
+        w.hz
+    } else {
+        &[]
+    };
+    for _ in 0..16 {
+        let mut change: f64 = 0.;
+        for k in 0..=2 * tones.len() {
+            if k == 0 {
+                basis.fill(1.);
+            } else {
+                let omega = TAU * tones[(k - 1) / 2];
+                for (x, &(at, _)) in basis.iter_mut().zip(reads) {
+                    let theta = omega * (at - w.from);
+                    *x = if k % 2 == 1 { theta.cos() } else { theta.sin() };
+                }
+            }
+            let mut sum = 0.;
+            let mut norm = 0.;
+            for ((&x, &e), &weight) in basis.iter().zip(&residual).zip(&weights) {
+                sum += weight * x * e;
+                norm += weight * x * x;
+            }
+            if norm <= f64::EPSILON {
+                continue;
+            }
+            let correction = sum / norm;
+            change = change.max(correction.abs());
+            for (e, &x) in residual.iter_mut().zip(&basis) {
+                *e -= x * correction;
+            }
+        }
+        if change <= 1e-12 {
+            break;
+        }
+    }
+    residual
+}
+
 // Each sign owns its PWM clock. Merge updates before evaluating power;
 // subtracting the powers of the individual traces loses their covariance.
-fn held(a: &[(f64, f64)], b: &[(f64, f64)], w: &Window) -> Option<(Vec<Z>, f64)> {
+fn held(a: &[(f64, f64)], b: &[(f64, f64)], w: &Window, diagnose: bool) -> Option<(Vec<Z>, f64)> {
     let mut i = a
         .partition_point(|x| x.0 <= w.from || crate::same_clock_time(x.0, w.from))
         .checked_sub(1)?;
@@ -47,7 +113,8 @@ fn held(a: &[(f64, f64)], b: &[(f64, f64)], w: &Window) -> Option<(Vec<Z>, f64)>
     let mut t = w.from;
     let end = t + w.width;
     let mut lines = vec![[0., 0.]; w.hz.len()];
-    let mut dc = 0.;
+    let offsets = (i, j);
+    let deviations = diagnose.then(|| (errors(&a[i..], w), errors(&b[j..], w)));
     let mut power = 0.;
     while t < end {
         let x = a.get(i + 1).map_or(end, |p| p.0);
@@ -60,22 +127,15 @@ fn held(a: &[(f64, f64)], b: &[(f64, f64)], w: &Window) -> Option<(Vec<Z>, f64)>
             line[0] += z[0] / w.width;
             line[1] += z[1] / w.width;
         }
-        let weight = if w.hann {
-            segment(0., t - w.from, h, 1., 1., w)[0] / 2.
-        } else {
-            h
-        };
-        dc += weight * value;
-        power += weight * value * value;
+        if let Some((ea, eb)) = &deviations {
+            let e = (ea[i - offsets.0] - eb[j - offsets.1]) * 0.5;
+            power += weight(t, h, w) * e * e;
+        }
         i += usize::from(x == next);
         j += usize::from(y == next);
         t = next;
     }
-    let mut residual = power / w.width - (dc / w.width).powi(2);
-    for z in &lines {
-        residual -= 0.5 * (z[0] * z[0] + z[1] * z[1])
-    }
-    Some((lines, residual.max(0.).sqrt()))
+    Some((lines, (power / w.width).max(0.).sqrt()))
 }
 
 // For coherent bins, advance a unit phasor for each sample. Restart the
@@ -181,13 +241,59 @@ pub(super) fn project(
             result.spectrum.entry(c.name.clone()).or_default()[slot] = z;
         }
     }
+    if slot == 0 {
+        // A frequency command observed upstream of a PWM (feedback
+        // injection) is continuous. There are no latch steps to remove.
+        for (i, c) in channels.iter().enumerate().skip(1) {
+            let Some(info) = s.signals.get(&c.name) else {
+                continue;
+            };
+            if info.sample_at.is_some() || !matches!(info.kind, "frequency" | "phase") {
+                continue;
+            }
+            let rms = if aligned && !w.hann {
+                let values = (index..index + n).map(|j| (left[j][i] - right[j][i]) * 0.5);
+                let dc = values.clone().sum::<f64>() / n as f64;
+                let ac = values.map(|x| (x - dc).powi(2)).sum::<f64>() / n as f64;
+                let lines = out
+                    .iter()
+                    .map(|x| {
+                        let [re, im] = x.spectrum[&c.name][0];
+                        (re * re + im * im) * 0.5
+                    })
+                    .sum::<f64>();
+                (ac - lines).max(0.).sqrt()
+            } else {
+                let start = left.partition_point(|x| x[0] <= w.from).saturating_sub(1);
+                let values: Vec<_> = left[start..]
+                    .iter()
+                    .zip(&right[start..])
+                    .take_while(|(x, _)| x[0] < w.from + w.width)
+                    .map(|(x, y)| (x[0], 0.5 * (x[i] - y[i])))
+                    .collect();
+                let power = errors(&values, w)
+                    .iter()
+                    .enumerate()
+                    .map(|(j, e)| {
+                        let t = values[j].0.max(w.from);
+                        let end = values.get(j + 1).map_or(w.from + w.width, |x| x.0);
+                        weight(t, end - t, w) * e * e
+                    })
+                    .sum::<f64>();
+                (power / w.width).max(0.).sqrt()
+            };
+            for result in out.iter_mut() {
+                result.residual_rms.insert(c.name.clone(), rms);
+            }
+        }
+    }
     let mut sampled = s
         .signals
         .iter()
         .filter(|(_, info)| info.sample_at.is_some())
         .peekable();
     if sampled.peek().is_some() {
-        let (lines, rms) = held(&a.holds, &b.holds, w).ok_or_else(unavailable)?;
+        let (lines, rms) = held(&a.holds, &b.holds, w, slot == 0).ok_or_else(unavailable)?;
         for (name, _) in sampled {
             for (result, z) in out.iter_mut().zip(&lines) {
                 result.held_spectrum.entry(name.clone()).or_default()[slot] = *z;
@@ -201,6 +307,40 @@ pub(super) fn project(
 }
 
 #[test]
+fn only_unexplained_variation_counts_against_command_snr() {
+    let w = Window {
+        hz: &[3., 9.],
+        from: 0.,
+        width: 1.,
+        hann: false,
+        dt: 0.001,
+    };
+    let samples = |sign: f64, noise: f64| {
+        (-1..111)
+            .map(|i| {
+                let t = (i as f64 + sign * 0.21) / 110.;
+                (
+                    t,
+                    100000.
+                        + sign
+                            * ((TAU * 3. * t).sin()
+                                + 2. * (TAU * 9. * t).cos()
+                                + noise * (TAU * 14. * t).cos()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for noise in [0., 0.5] {
+        let (z, rms) = held(&samples(1., noise), &samples(-1., noise), &w, true).unwrap();
+        if noise == 0. {
+            assert!(rms < 1e-9);
+        } else {
+            assert!(20. * (z[0][0].hypot(z[0][1]) / (rms * 2f64.sqrt())).log10() < 13.);
+        }
+    }
+}
+
+#[test]
 fn asynchronous_holds_start_before_window_and_use_each_edge() {
     let w = Window {
         hz: &[1., 2.],
@@ -209,12 +349,12 @@ fn asynchronous_holds_start_before_window_and_use_each_edge() {
         hann: false,
         dt: 0.01,
     };
-    let (z, _) = held(&[(-1., 0.), (0.25, 2.)], &[(-0.5, 0.), (0.5, 2.)], &w).unwrap();
+    let (z, _) = held(&[(-1., 0.), (0.25, 2.)], &[(-0.5, 0.), (0.5, 2.)], &w, true).unwrap();
     for (x, y) in z.iter().zip([
         [-1. / std::f64::consts::PI, -1. / std::f64::consts::PI],
         [0., 1. / std::f64::consts::PI],
     ]) {
         assert!((x[0] - y[0]).abs().max((x[1] - y[1]).abs()) < 1e-12);
     }
-    assert!(held(&[], &[], &w).is_none());
+    assert!(held(&[], &[], &w, true).is_none());
 }
