@@ -102,6 +102,23 @@ test("a folder search adds folders with runs, skips links and old layouts, and c
   const again = await searched(saved, (await saved.search(at("a", "deep", "runs"))).id);
   assert.deepEqual([again.found, again.added], [1, 0]);
 
+  const offline = runStorage(circuitStates(undefined), null, send);
+  const unsaved = await searched(offline, (await offline.search(at("a"))).id);
+  assert.deepEqual([unsaved.found, unsaved.added, unsaved.skipped], [1, 0, 1]);
+
+  // The search finds a new folder but the existing list already fills the limit.
+  const full = Array.from({ length: MAX_FOLDERS }, (_, i) => path.resolve("/", String(i)));
+  assert.deepEqual(await states.changeFolders(() => full), full);
+  const skipped = await searched(saved, (await saved.search(at("a"))).id);
+  assert.deepEqual([skipped.found, skipped.added, skipped.skipped], [1, 0, 1]);
+  assert.deepEqual(await states.readFolders(), full);
+  await states.changeFolders(() => full.slice(1));
+  writeRun(at("b", "runs"), "boost", "20260101-000001");
+  const partial = await searched(saved, (await saved.search(folder)).id);
+  assert.deepEqual([partial.found, partial.added, partial.skipped], [2, 1, 1]);
+  assert.equal((await states.readFolders()).length, MAX_FOLDERS);
+  await states.changeFolders(() => [at("a", "deep")]);
+
   for (let i = 0; i < 400; i++) mkdirSync(at("many", String(i % 20), String(i)), { recursive: true });
   const { id } = await saved.search(folder);
   await saved.stopSearch(id);

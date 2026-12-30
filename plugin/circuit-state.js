@@ -281,6 +281,7 @@ export function circuitStates(storage) {
     /** Change the folders with runs. Answers the ones kept. */
     changeFolders(change) {
       return serial(async () => {
+        if (!storage) return [];
         const state = await load();
         const before = state.folders;
         state.folders = change(before);

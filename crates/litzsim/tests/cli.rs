@@ -6273,6 +6273,11 @@ fn clearing_confirmed_runs_checks_each_one_again() {
         .open(root.join("a.litzsim.active.lock"))
         .unwrap();
     batch.lock().unwrap();
+    let admission = std::fs::File::open(root.join("admission.lock")).unwrap();
+    admission.lock().unwrap();
+    let busy = ask(json!({"op": "runStorage", "file": file}));
+    assert_eq!(busy["circuits"][0]["batchRuns"], 1, "{busy}");
+    drop(admission);
     let listed = ask(json!({"op": "runStorage", "file": file}));
     let shown = listed["circuits"][0]["removable"].as_array().unwrap();
     assert!(shown.iter().all(|run| run["runId"] != newer), "{listed}");
@@ -6304,6 +6309,34 @@ fn clearing_confirmed_runs_checks_each_one_again() {
     assert_eq!(ask(request(false))["removed"], json!([started["runId"]]));
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn automatic_cleanup_keeps_nested_runs_outside_the_ten_newest() {
+    let folder = TestDirectory::new("retention-nested");
+    std::fs::write(
+        folder.0.join("a.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let root = folder.0.join("runs/a");
+    let start = || root.join(completed_run(&folder, "a.litzsim"));
+    let older = start();
+    let outer = start();
+    let snapshot = outer.join("circuit.litzsim");
+    let inner = completed_run(&folder, snapshot.to_str().unwrap());
+    let path = outer.join("runs/circuit").join(inner);
+    folder.run(&["pin", path.to_str().unwrap()], true);
+    let before = stored_files(&outer);
+    // Counting the protected run would evict an older ordinary run one slot early.
+    let mut newer: Vec<_> = (0..9).map(|_| start()).collect();
+    assert!(older.is_dir(), "the protected run took a retention slot");
+    newer.extend([start(), start()]);
+    assert!(!older.exists());
+    assert!(outer.is_dir(), "pruned the parent of a pinned run");
+    assert_eq!(stored_files(&outer), before);
+    assert!(!newer[0].exists());
+    assert!(newer[1..].iter().all(|path| path.is_dir()));
 }
 
 #[test]
@@ -6370,9 +6403,30 @@ fn clearing_keeps_a_run_whose_folder_holds_runs_of_its_own() {
             .all(|p| p["error"]["code"] == "runHoldsRuns")
     );
     assert_eq!(problems.len(), 3);
+    for id in &ids[..3] {
+        let reply = folder.run(&["delete", root.join(id).to_str().unwrap()], false);
+        assert_eq!(reply["error"]["code"], "runHoldsRuns", "{reply}");
+    }
     assert_eq!(stored_files_except(&folder.0, Some(&ids[1])), before);
     assert!(root.join(&ids[1]).join("status.json").is_file());
     unlink_folder(&link);
+
+    // Deleting the last nested run leaves locks and the sequence behind.
+    folder.run(&["delete", inner], true);
+    let outer = root.join(&ids[0]);
+    let nested = outer.join("runs");
+    assert!(nested.join("circuit/run-sequence.json").is_file());
+    let reply = folder.run(&["delete", outer.to_str().unwrap()], false);
+    assert_eq!(reply["error"]["code"], "runHoldsRuns");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("안쪽 runs 폴더")
+    );
+    fs::remove_dir_all(nested).unwrap();
+    folder.run(&["delete", outer.to_str().unwrap()], true);
+    assert!(!outer.exists());
 }
 
 #[cfg(windows)]

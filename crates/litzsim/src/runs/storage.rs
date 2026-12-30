@@ -202,15 +202,14 @@ fn hold_batch(root: &Path, group: &mut Group, settle: bool) -> Result<(), Value>
     }
     // Test the circuit's lock only with admission held, or a run starting now
     // would find it taken. `clear` always gets here with admission.
-    let _admission = if settle {
-        let Some(admission) = try_folder_lock(root, ADMISSION)? else {
-            return Ok(());
-        };
-        Some(admission)
+    let admission = if settle {
+        try_folder_lock(root, ADMISSION)?
     } else {
         None
     };
-    if try_folder_lock(root, &active(&group.circuit))?.is_none() {
+    // If a listing cannot take admission, it cannot rule out an active batch.
+    if (settle && admission.is_none()) || try_folder_lock(root, &active(&group.circuit))?.is_none()
+    {
         for run in &mut group.runs {
             if run.hold.is_none() && case(run) {
                 run.hold = Some("batch");
@@ -429,7 +428,7 @@ pub fn clear(file: &Path, confirmed: &[Confirmed], keep_last: bool) -> Response 
                 bytes += size.saturating_sub(directory_size(&trash).unwrap_or(0));
                 removed.push(&wanted.run_id);
             }
-            Err(_) if holds_runs(&path) => stay.push(left(wanted, "nested")),
+            Err(super::RemovalError::Nested) => stay.push(left(wanted, "nested")),
             Err(err) => {
                 let mut entry = left(wanted, "inUse");
                 entry["error"] = deletion_error(&wanted.run_id, err);

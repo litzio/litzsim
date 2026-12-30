@@ -145,13 +145,14 @@ export function runStorage(states, recent, invoke) {
     try {
       await findRunFolders(state.directory, state);
       if (state.found.length) {
+        let candidates = [];
         const kept = await states.changeFolders(folders => {
           const known = new Set(folders.map(keyOf));
-          const added = state.found.filter(folder => !known.has(keyOf(folder)));
-          state.added = added.length;
-          return [...folders, ...added];
+          candidates = state.found.filter(folder => !known.has(keyOf(folder)));
+          return [...folders, ...candidates];
         });
         const stored = new Set(kept.map(keyOf));
+        state.added = candidates.filter(folder => stored.has(keyOf(folder))).length;
         state.skipped = state.found.filter(folder => !stored.has(keyOf(folder))).length;
       }
     } catch (error) {
