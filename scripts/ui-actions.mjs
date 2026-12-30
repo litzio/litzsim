@@ -221,6 +221,75 @@ export async function placeResistor(page, work) {
   return resistance;
 }
 
+export async function checkResponseZoom(page, panel, expect, shot, step = true) {
+  const plot = panel.locator(".litzsim-response-plot");
+  const full = button(panel, "전체 보기"), fit = button(panel, "응답에 맞춤");
+  const curves = plot.locator(step ? "[data-curve=primary]" : "[data-curve=measured]");
+  const paths = () => curves.evaluateAll(nodes => nodes.map(n => n.getAttribute("d")));
+  await expect(curves).toHaveCount(2);
+  await expect(step ? fit : full).toBeDisabled();
+  await plot.scrollIntoViewIfNeeded();
+  const box = await plot.boundingBox();
+  const x = box.x + box.width * .4, y = box.y + box.height * .27;
+  const initial = await paths();
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -650);
+  await expect(full).toBeEnabled();
+  await expect.poll(paths).not.toEqual(initial);
+  const zoomed = await paths();
+  expect(zoomed[1]).not.toBe(initial[1]);
+  await page.mouse.down();
+  await page.mouse.move(x + 65, y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(paths).not.toEqual(zoomed);
+  if (step) {
+    await page.mouse.wheel(0, -2200);
+    await expect(plot.locator("circle[r='2.2']").first()).toBeAttached();
+  }
+  await shot("zoom");
+  const beforeShift = await paths();
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, -360);
+  await page.keyboard.up("Shift");
+  await expect.poll(async () => (await paths())[0]).not.toBe(beforeShift[0]);
+  expect((await paths())[1]).toBe(beforeShift[1]);
+  await page.keyboard.press("Home");
+  await expect(full).toBeDisabled();
+  await plot.press("+");
+  await expect(full).toBeEnabled();
+  await plot.press("-");
+  await expect(full).toBeDisabled();
+  await plot.press("+");
+  await full.click();
+  await expect(full).toBeDisabled();
+  if (step && await fit.isEnabled()) await fit.click();
+  await expect.poll(paths).toEqual(initial);
+}
+
+export async function responseSizes(page, panel, expect, shot) {
+  const view = panel.locator(".litzsim-response");
+  const theme = async name => {
+    await page.getByRole("button", { name: /^색상 모드/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", name);
+  };
+  await theme("dark");
+  await shot("dark");
+  await page.setViewportSize({ width: 640, height: 1200 });
+  await page.getByRole("tab", { name: /^응답/ }).first().click();
+  await expect.poll(() => view.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await shot("dark-640");
+  await theme("light");
+  await shot("light-640");
+  await page.setViewportSize({ width: 640, height: 490 });
+  await panel.locator(".litzsim-response-metrics").hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => view.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
+  await view.evaluate(e => e.scrollTo(0, 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(() => view.evaluate(e => e.clientWidth)).toBeGreaterThan(970);
+  await shot("wide");
+}
+
 // Both plots draw sample series as SVG polylines, with markers and guides alongside.
 export async function checkCurves(plot, expect, label) {
   const curves = plot.locator('path[fill="none"][stroke]:visible');

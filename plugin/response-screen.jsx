@@ -45,6 +45,8 @@ function Response({ ui, adapter, file, request }) {
   const [problem, setProblem] = useState(null);
   // These outlive a change of view.
   const [stepForm, setStepForm] = useState();
+  const [ranges, setRanges] = useState({});
+  const zoom = [ranges[view], next => setRanges(old => ({ ...old, [view]: next }))];
   const [cell, setCell] = useState(null);
   const [fill, setFill] = useState(null);
   const clicked = useRef(false);
@@ -111,7 +113,7 @@ function Response({ ui, adapter, file, request }) {
       {children}
     </div>
   </ui.ScreenLayout>;
-  const shared = { ui, adapter, file, request, revision, frame };
+  const shared = { zoom, ui, adapter, file, request, revision, frame };
   if (view === "step") return <ResponseStep {...shared} sweep={newest.result} form={stepForm} setForm={setStepForm} />;
   if (view === "map") {
     const loop = tunable(result) && selection.selected.loopGain;
@@ -130,7 +132,7 @@ function Response({ ui, adapter, file, request }) {
   </span>, <>
     {(problem || session.error || result?.interrupted) && <div role="alert" style={{ color: "var(--id-color-danger)" }}>
       {problem ?? (session.error ? acMessage(session.error, "측정 결과를 읽지 못했습니다.") : typeof result.interrupted === "string" ? result.interrupted : "실행 연결이 끊겨 여기까지만 측정했습니다.")}</div>}
-    {result ? <ResponseBode {...{ ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
+    {result ? <ResponseBode {...{ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
       : session.ready && !session.error && <ui.EmptyState title="아직 측정한 응답이 없습니다" description="회로에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요."
         action={<ui.Button variant="default" onClick={adapter.openCircuit}>회로 열기</ui.Button>} />}
   </>);
@@ -172,6 +174,8 @@ const styles = `
   .litzsim-response-steps li[data-state=now]::before { animation: litzsim-response-pulse 1.1s ease-in-out infinite; }
   @keyframes litzsim-response-pulse { 50% { opacity: .35; } }
   @media (prefers-reduced-motion: reduce) { .litzsim-response-steps li::before { animation: none !important; } }
+  .litzsim-response-plot { user-select: none; touch-action: none; cursor: grab; }
+  .litzsim-response-plot[data-dragging] { cursor: grabbing; }
   .litzsim-response-chart { position: relative; flex: 1; min-height: 300px; }
   .litzsim-response-chart > svg { position: absolute; inset: 0; overflow: hidden; }
   .litzsim-response-card { position: absolute; left: calc(50% + 17px); top: 25%; transform: translate(-50%, max(-50%, -62px)); width: min(300px, calc(100% - 80px));
@@ -206,5 +210,8 @@ const styles = `
   .litzsim-response-why { display: grid; gap: 8px; }
   .litzsim-response-why th { text-align: left; font-weight: 400; padding-right: 12px; }
   @container (min-width: 970px) { .litzsim-response-map { grid-template: auto / minmax(450px, 39%) minmax(0, 1fr); gap: 12px; } }
-  @container (max-width: 560px) { .litzsim-response-metrics span { font-size: 17px; } }
+  @container (max-width: 560px) {
+    .litzsim-response-metrics span { font-size: 17px; }
+    .litzsim-response-metrics span[data-word] small { display: block; line-height: 18px; }
+  }
 `;

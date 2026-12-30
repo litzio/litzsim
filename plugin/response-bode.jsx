@@ -3,6 +3,7 @@ import { acMessage, directTarget, pairOf, pinOwner, pointWarnings, signalName } 
 import { draftValues } from "./compensator.js";
 import { editorRequest, useCompensator } from "./compensator.jsx";
 import { postSignal, sameFile } from "./rules.js";
+import { responseRange, ViewButtons } from "./response-zoom.jsx";
 import { inks, ResponseChart, Trace } from "./response-chart.jsx";
 import { ResponseCompensator } from "./response-compensator.jsx";
 import { Chevron, Metric } from "./response-parts.jsx";
@@ -80,7 +81,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   return { pick: enabled ? pick : null, start, take };
 }
 
-export function ResponseBode({ ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
+export function ResponseBode({ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
   const { result: original, active, loads, asIs } = session;
   const { trace } = original.event ?? {};
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
@@ -93,6 +94,8 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
   const selected = selection?.selected;
   const loop = !!selected?.loopGain;
   const points = curvePoints(result);
+  const full = [result.settings.from_Hz, result.settings.to_Hz].map(Math.log10);
+  const range = responseRange(zoom, { key: full.join(), full, minimum: .1 });
   const extra = result.extra?.length ?? 0;
   const whole = wholeCurve(original);
   const kinds = selection ? responseKinds(selection) : [];
@@ -196,6 +199,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
         {!active && points.length > 0 && (periodic || trouble.length > 0 || unchecked.length > 0) &&
           <ui.Button size="sm" variant="ghost" aria-expanded={!!reason} onClick={showReason}>이유</ui.Button>}
         <Elapsed result={original} active={active} />
+        {points.length > 0 && <ViewButtons {...{ ui, range }} />}
       </span>
     </div>
     {original.state === "failed" && !notice && <div className="litzsim-response-row" role="alert" style={{ color: danger }}>
@@ -211,7 +215,7 @@ export function ResponseBode({ ui, adapter, file, session, revision, choice, set
       <span className="litzsim-response-end">회로 원본은 그대로</span>
     </div>}
 
-    <ResponseChart {...{ result, base, prediction, margins, active, cursor, setCursor }} baseLabel={label}
+    <ResponseChart {...{ range, result, base, prediction, margins, active, cursor, setCursor }} baseLabel={label}
       openPoint={(point, anchor) => setReason({ point, anchor })}>
       {active && !points.length && <div className="litzsim-response-card" data-chart-card="">
         <p><b>기동{trace && " · " + signalName(selection, trace.channel).replace(/ \(.*\)$/, "")}</b>

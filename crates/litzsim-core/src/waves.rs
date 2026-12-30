@@ -15,7 +15,8 @@ use recording::Query;
 pub use recording::{Recording, WaveIndex};
 mod step;
 pub use step::{
-    StepMetrics, StepResponse, StepSample, StepWindow, sampled_step_response, step_response,
+    STARTUP_CYCLES, StepMetrics, StepResponse, StepSample, StepWindow, sampled_step_response,
+    step_response,
 };
 
 const MAGIC: &[u8; 8] = b"LITZWV02";

@@ -1,10 +1,11 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { button, holdOperation, start } from "../ui-actions.mjs";
+import { checkResponseZoom, responseSizes, button, holdOperation, start } from "../ui-actions.mjs";
 
 export const feature = "응답 탭의 PI 응답 지도에서 후보 적용과 되돌리기";
 export const expected = "우클릭한 PI의 지도가 응답 탭에서 만들어지고, 고른 후보를 적용하면 도면의 PI 이득이 바뀌고 한 번에 복원되며 주변 지도에서 이전 지도로 돌아온다. 잰 루프가 있으면 후보를 보드선도에서 미리 보고, 지도에서 적용하며 다시 잴 수 있다";
 export const files = [
+  "plugin/response-zoom.jsx",
   "plugin/editor.jsx", "plugin/ac-editor.jsx", "plugin/schematic.jsx", "plugin/response-screen.jsx", "plugin/response-map.jsx", "plugin/tuning-map.js",
   "plugin/response-step-chart.jsx", "plugin/response-parts.jsx", "plugin/map-session.mjs", "plugin/properties.jsx",
 ];
@@ -27,7 +28,21 @@ export async function run(page, work, log, expect, evidence) {
   const cell = { name: /Hz · .*° · .*% · .* ms$/ };
   const candidate = map.getByRole("button", { ...cell, pressed: false }).first();
   const goal = (await candidate.getAttribute("aria-label")).split(" · ").slice(0, 2).join(" · ");
+  await checkResponseZoom(page, map, expect, shot);
+  const times = map.getByText(/^가로 목표 교차/);
+  const first = await times.textContent();
+  const curve = map.locator(".litzsim-response-cell svg path").first();
+  const path = await curve.getAttribute("d");
+  await map.locator(".litzsim-response-plot").press("+");
+  await expect(times).not.toHaveText(first);
+  await expect(curve).not.toHaveAttribute("d", path);
+  const current = await times.textContent();
+  await candidate.hover();
+  await expect(times).toHaveText(current);
   await candidate.click();
+  await expect(times).toHaveText(current);
+  await button(map, "응답에 맞춤").click();
+  await expect(times).toHaveText(first);
   expect(readdirSync(join(work, "runs/buck-ac-sweep/map-sweeps")).some(name => name.endsWith(".json"))).toBe(true);
   await expect(map.getByText(/^선택 · 목표/)).toContainText(goal);
   await expect(map.locator('[data-metric="오버슈트"]')).toContainText("→");
@@ -42,6 +57,7 @@ export async function run(page, work, log, expect, evidence) {
     await expect(gain(name)).toHaveValue(String(Number(Number(gains[i]).toPrecision(4))));
     await fits(name);
   }
+  await map.locator(".litzsim-response").evaluate(e => e.scrollTo(0, 0));
   await shot("map");
 
   // A chosen cell stays chosen while another view is open. The neighbours make a new map, and the old one is kept.
@@ -79,6 +95,8 @@ export async function run(page, work, log, expect, evidence) {
   await expect(button(map, "PI 응답 지도")).toHaveAttribute("aria-pressed", "true");
   await expect(again).toBeEnabled({ timeout: 60_000 });
   await map.getByRole("button", { ...cell, pressed: false }).first().click();
+  await responseSizes(page, map, expect, shot);
+  await map.screenshot({ path: join(evidence, "map-panel.png") });
   const chosen = await gain("Kp").getAttribute("title");
   await button(map, "보드선도에서 예상 보기").click();
   await expect(bode).toHaveAttribute("aria-pressed", "true");
