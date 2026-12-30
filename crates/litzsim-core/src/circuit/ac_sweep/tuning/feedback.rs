@@ -126,7 +126,9 @@ impl Site {
         }
         let q: Fundamental =
             serde_json::from_value(saved["q"].clone()).map_err(|_| "invalidSampledFeedback")?;
-        let delta = saved["halfWindowDelta"]
+        let delta = saved
+            .get("windowDelta")
+            .unwrap_or(&saved["halfWindowDelta"])
             .as_f64()
             .filter(|v| *v >= 0.)
             .ok_or("missingHalfWindow")?;

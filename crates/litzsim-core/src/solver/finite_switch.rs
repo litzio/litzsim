@@ -1,4 +1,5 @@
 //! Finite-resistance transient switching with binary64 MNA.
+pub(crate) mod ac;
 mod bridge;
 mod chatter;
 mod control_update;

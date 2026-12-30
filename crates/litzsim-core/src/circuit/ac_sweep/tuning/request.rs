@@ -357,7 +357,7 @@ fn reply(
     let feedback = original
         .feedback
         .as_ref()
-        .filter(|_| rows.iter().any(|r| r.get("sampledFeedback").is_some()));
+        .filter(|_| rows.iter().any(|r| !r["sampledFeedback"].is_null()));
     if feedback.is_some() {
         reply["advisoryMessage"] = json!(
             "직접 입력은 표본 리플을 보정하고, 목표로 구하기는 보정하지 않습니다. 적용 후 다시 측정하세요."

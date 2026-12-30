@@ -330,16 +330,57 @@ fn resolve(
     r: &Request,
     stop: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<Prepared, Error> {
-    build(source, r, stop).map_err(|mut error| {
+    build(source, r, stop, true).map_err(|mut error| {
         error.reason.get_or_insert(error.code);
         error
     })
+}
+
+/// An explicit injection preserves the original feedback paths, including
+/// an outer loop that would be opened by an automatic inner PI selection.
+pub fn explicit(
+    source: &Document,
+    id: &str,
+    output: &str,
+    reference: &str,
+    loop_gain: bool,
+) -> Result<Prepared, Error> {
+    let request = Request {
+        pin: Some(format!("{id}.out")),
+        output: Some(output.into()),
+        reference: Some(reference.into()),
+        ..Default::default()
+    };
+    let mut p = build(source, &request, None, false)?;
+    if p.selection.injection != id {
+        return Err(refusal(
+            id,
+            "invalidInjection",
+            "Expected an active injection",
+        ));
+    }
+    if loop_gain {
+        if output != Channel::part_name(id, "in") || reference != out(id) {
+            return Err(refusal(
+                id,
+                "invalidTarget",
+                "Expected the injection input and output",
+            ));
+        }
+        let pair = Response::new("loopGain", output, reference);
+        p.selection.selected = pair.clone();
+        p.selection.responses.retain(|r| !r.loop_gain);
+        p.selection.responses.insert(0, pair);
+        p.selection.default_response = "loopGain";
+    }
+    Ok(p)
 }
 
 fn build(
     source: &Document,
     r: &Request,
     stop: Option<&mut dyn FnMut() -> bool>,
+    infer: bool,
 ) -> Result<Prepared, Error> {
     let view = AnalysisView::new(source)?;
     let numeric = view.numeric();
@@ -420,7 +461,9 @@ fn build(
     let mut control = None;
     if let Some((selected, hold)) = chosen {
         let pi = selected.pi;
-        if let Some(inner) = hold {
+        if let Some(inner) = hold
+            && infer
+        {
             let command = format!("{}.out", inner.feedback.reference);
             held_command = sites.get(&command).cloned();
             let clock = pi_clock(&path, pi)?;

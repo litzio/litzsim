@@ -48,6 +48,21 @@ impl Budget {
         })
     }
 
+    // After the first FIFO slot, reserve only immediately available
+    // capacity. Two concurrent sweeps must never wait on each other.
+    pub(super) fn spare(&self) -> Option<Slot<'_>> {
+        let mut state = self.state.lock().unwrap();
+        if !state.waiting.is_empty() || state.active > self.rows || state.active_rows >= self.rows {
+            return None;
+        }
+        state.active += 1;
+        state.active_rows += 1;
+        Some(Slot {
+            budget: self,
+            row: true,
+        })
+    }
+
     // parallel_rows queues only the head of each job. A fast job going
     // around again cannot overtake a smaller job already waiting.
     pub(super) fn acquire(&self, stop: &AtomicBool) -> Option<Slot<'_>> {

@@ -1,3 +1,4 @@
+//! Measurement used only by the PI response map. Standalone sweeps use ac.
 use super::{Progress, RunGroup, admit_record, default_jobs, error, parallel_rows};
 use crate::runs::{self, Response, State, io_error, sweeps::Journal};
 use litzsim_core::{
@@ -15,22 +16,14 @@ use litzsim_core::{
 mod plan;
 pub(crate) use litzsim_core::circuit::ac_sweep::measurement::measured_point;
 use plan::invalid;
-pub use plan::preview;
-pub(super) use plan::{map_plan, working_plan};
+
+pub(super) use plan::map_plan;
+#[cfg(test)]
+pub(super) use plan::working_plan;
 use serde_json::{Value, json};
-use std::{ffi::OsString, path::Path};
+use std::path::Path;
 
 const AUTO_FRACTION: f64 = 0.02;
-
-pub fn execute(file: &Path, options: &[OsString]) -> Response {
-    let file = file.canonicalize().map_err(io_error)?;
-    let source = circuit::open(&file).map_err(|e| json!(e))?;
-    let plan = plan::cli_plan(&source.document, options)?.with_rows();
-    let group = RunGroup::acquire(&file)?;
-    let table = run(plan, group, &Progress::default())?;
-    print_summary(&table);
-    Ok(table)
-}
 
 pub(super) struct Plan {
     pub table: Value,
@@ -92,6 +85,7 @@ impl Plan {
     }
 }
 
+#[cfg(test)]
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
     run_in(plan, &group, progress)
 }
@@ -350,6 +344,7 @@ pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Respo
     Ok(table)
 }
 
+#[cfg(test)]
 pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {
     if !done {
         let warm = table["settings"]["start_s"].as_f64().unwrap();
@@ -408,44 +403,6 @@ pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {
     table
 }
 
-fn print_summary(table: &Value) {
-    let loop_gain = table["settings"]["mode"] == "loop";
-    let summary = &table["summary"];
-    for (target, freq, margin, status, unit) in [
-        (
-            "0 dB",
-            "gainCrossover_Hz",
-            "phaseMargin_deg",
-            "phaseMarginStatus",
-            "deg",
-        ),
-        (
-            "-180 deg",
-            "phaseCrossover_Hz",
-            "gainMargin_dB",
-            "gainMarginStatus",
-            "dB",
-        ),
-    ] {
-        if !loop_gain && margin == "gainMargin_dB" {
-            break;
-        }
-        let frequency = summary[freq]
-            .as_f64()
-            .map_or("none".into(), |f| format!("{f:.2} Hz"));
-        let value = summary[margin].as_f64().map_or_else(
-            || summary[status].as_str().unwrap().to_string(),
-            |x| format!("{x:.2} {unit}"),
-        );
-        eprintln!("{target} {frequency}  {margin} {value}");
-    }
-    if summary["warned"] == true {
-        eprintln!("warning: selected crossover includes a warned measurement");
-    }
-}
-
-// Never restart a stopped run or expose a completed status with an earlier
-// waveform and a later window.
 fn restart(
     path: &Path,
     doc: &Document,
@@ -683,7 +640,7 @@ fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
 }
 
 #[test]
-fn ac_sweep_stop_at_retry_keeps_only_finished_points() {
+fn map_sweep_stop_at_retry_keeps_only_finished_points() {
     if !runs::save_test::run_in_isolated_process() {
         return;
     }
@@ -701,6 +658,7 @@ fn ac_sweep_stop_at_retry_keeps_only_finished_points() {
         r#"{"blockId":"INJ","jobs":1,"perDecade":2}"#,
     )
     .unwrap();
+    plan.table["mapRevision"] = json!("test");
     Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
     let mut progress = Progress::default();
     progress.report_rows = true;
@@ -722,6 +680,7 @@ fn ac_sweep_stop_at_retry_keeps_only_finished_points() {
     assert_eq!(table["rows"][1]["status"], "canceled");
     assert!(table["rows"][1]["gain_dB"].is_null());
     assert_eq!(table["rows"][2]["status"], "notRun");
-    let saved = runs::sweeps::query(&file, table["sweepId"].as_str()).unwrap();
-    assert_eq!(saved["sweep"], table);
+    let saved = runs::sweeps::map_sweep(&file, table["sweepId"].as_str().unwrap()).unwrap();
+    assert_eq!(saved["rows"], table["rows"]);
+    assert_eq!(saved["state"], table["state"]);
 }

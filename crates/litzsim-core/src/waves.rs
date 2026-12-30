@@ -2070,7 +2070,7 @@ impl ChannelSummary {
 /// Exact weights for a straight segment, common to all requested channels.
 /// Around its midpoint the mean multiplies sinc(z), and the half-difference
 /// multiplies i * sinc'(z), where z is half the phase swept by the segment.
-struct FourierWeights {
+pub(crate) struct FourierWeights {
     cos: f64,
     sin: f64,
     sinc: f64,
@@ -2078,12 +2078,18 @@ struct FourierWeights {
 }
 
 impl FourierWeights {
+    pub(crate) fn segment(hz: f64, start: f64, h: f64, a: f64, b: f64) -> [f64; 2] {
+        let w = Self::new(hz, start, h);
+        let real = (a + b) * w.sinc;
+        let imag = (b - a) * w.derivative;
+        [real * w.cos - imag * w.sin, real * w.sin + imag * w.cos]
+    }
     fn new(hz: f64, start: f64, h: f64) -> Self {
         use std::f64::consts::{PI, TAU};
         let z = PI * hz * h;
         let (sin, cos) = (-TAU * hz * (start + h / 2.0)).sin_cos();
         // Avoid cancellation in (cos(z) - sinc(z)) / z for short segments.
-        let (sinc, derivative) = if z < 1e-3 {
+        let (sinc, derivative) = if z.abs() < 1e-3 {
             let z2 = z * z;
             (
                 1.0 - z2 / 6.0 + z2 * z2 / 120.0,

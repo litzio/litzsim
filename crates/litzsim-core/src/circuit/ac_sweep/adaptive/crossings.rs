@@ -1,0 +1,514 @@
+//! Interpolation seeds a measurement. Only a measured tone can supply a margin.
+use super::*;
+use std::collections::BTreeSet;
+use trial::{Request, Session};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Gain,
+    Phase,
+    Touch,
+}
+use Kind::*;
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Gain => "gain",
+            Phase => "phase",
+            Touch => "touch",
+        }
+    }
+    fn axes(self, [g, phi]: [f64; 2]) -> (f64, f64) {
+        let p = phi.rem_euclid(360.) - 180.;
+        if self == Phase { (p, -g) } else { (g, p) }
+    }
+    fn uncertainty(self, r: &Reading) -> Option<f64> {
+        let i = usize::from(self == Phase);
+        let [a, b] = r.window_delta?;
+        Some(a[i].max(b[i]).max(r.size_delta?[i]))
+    }
+}
+
+type Vertex = (f64, [f64; 2]);
+
+fn turn(p: &[Vertex]) -> Option<f64> {
+    let [(a, [x, _]), (b, [y, _]), (c, [z, _])] = *p else {
+        return None;
+    };
+    if (x - y) * (z - y) < 0. || x * y <= 0. || y * z <= 0. || x == y && y == z {
+        return None;
+    }
+    let (l, r) = ((a / b).ln(), (c / b).ln());
+    let aa = ((x - y) / l - (z - y) / r) / (l - r);
+    let bb = (x - y) / l - aa * l;
+    let u = -bb / (2. * aa);
+    let level = y + u * (bb + u * aa);
+    (u > l && u < r && (level.abs() <= 0.2 || level * y <= 0.)).then(|| b * u.exp())
+}
+
+/// A cubic with opposite signs at its ends has either one or three roots
+/// there. Split at derivative zeros and use it only if the seed is unique.
+fn cubic(points: &[Vertex]) -> Option<f64> {
+    let lo = points[1].0;
+    let mut c = [0.; 4];
+    for (i, &(f, [g, _])) in points.iter().enumerate() {
+        let x = (f / lo).ln();
+        let mut term = [g, 0., 0., 0.];
+        for (j, &(other, _)) in points.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let y = (other / lo).ln();
+            for k in (0..4).rev() {
+                term[k] = ((if k == 0 { 0. } else { term[k - 1] }) - term[k] * y) / (x - y);
+            }
+        }
+        for k in 0..4 {
+            c[k] += term[k]
+        }
+    }
+    let value = |x: f64| c[0] + x * (c[1] + x * (c[2] + x * c[3]));
+    let end = (points[2].0 / lo).ln();
+    let mut split = vec![0., end];
+    let d = c[2] * c[2] - 3. * c[3] * c[1];
+    if d >= 0. && c[3] != 0. {
+        for t in [-d.sqrt(), d.sqrt()] {
+            let x = (t - c[2]) / (3. * c[3]);
+            if x > 0. && x < end {
+                split.push(x)
+            }
+        }
+    }
+    split.sort_by(f64::total_cmp);
+    let mut parts = split.windows(2).filter(|p| value(p[0]) * value(p[1]) <= 0.);
+    let p = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (mut a, mut b) = (p[0], p[1]);
+    for _ in 0..48 {
+        let mid = a.midpoint(b);
+        if value(a) * value(mid) <= 0. {
+            b = mid
+        } else {
+            a = mid
+        }
+    }
+    Some(lo * a.midpoint(b).exp())
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    f: f64,
+    residual: f64,
+    margin: f64,
+    index: usize,
+}
+
+struct Candidate {
+    id: usize,
+    kind: Kind,
+    lo: f64,
+    hi: f64,
+    a: f64,
+    b: f64,
+    slope: f64,
+    next: f64,
+    priority: f64,
+    last: Option<Hit>,
+    indices: Vec<usize>,
+    range: Option<[f64; 2]>,
+    diagnostic: Option<&'static str>,
+}
+
+fn fraction(a: f64, b: f64) -> f64 {
+    if a == b { 0.5 } else { a / (a - b) }
+}
+
+impl Candidate {
+    fn estimate(&self, i: usize) -> Value {
+        json!({"id":format!("c{}",i+1),"kind":self.kind.name(),"status":"estimated",
+            "frequency_Hz":self.next,"range_Hz":null,"phaseMargin_deg":(self.kind==Gain).then_some(self.priority),
+            "gainMargin_dB":(self.kind==Phase).then_some(self.priority),"pointIds":[],"marginPointId":null,
+            "reasons":[],"diagnostic":null})
+    }
+
+    fn new(points: &[Vertex], i: usize, kind: Kind) -> Option<Self> {
+        let (lo, x) = points[i];
+        let (hi, y) = points[i + 1];
+        let (a, p) = kind.axes(x);
+        let (b, q) = kind.axes(y);
+        if a * b > 0. || (kind == Phase && (a - b).abs() >= 180.) {
+            return None;
+        }
+        // Count a zero shared by two adjacent brackets just once.
+        if a == 0. && i > 0 && (kind != Phase || kind.axes(points[i - 1].1).0.abs() < 180.) {
+            return None;
+        }
+        let slope = (b - a) / (hi / lo).ln();
+        let t = fraction(a, b);
+        let mut next = lo * (hi / lo).powf(t);
+        if kind == Gain
+            && slope.abs() < 1.
+            && i > 0
+            && i + 2 < points.len()
+            && let Some(f) = cubic(&points[i - 1..=i + 2])
+        {
+            next = f
+        }
+        Some(Self {
+            id: 0,
+            kind,
+            lo,
+            hi,
+            a,
+            b,
+            slope,
+            next,
+            priority: p + (q - p) * t,
+            last: None,
+            indices: vec![],
+            range: None,
+            diagnostic: None,
+        })
+    }
+
+    fn narrow(&mut self, index: usize, f: f64, r: &Reading) -> bool {
+        self.indices.push(index);
+        let Some(v) = r.values() else {
+            self.diagnostic = Some("missingMeasurement");
+            return true;
+        };
+        if self.slope == 0. {
+            self.diagnostic = Some("unresolved");
+            return true;
+        }
+        let (residual, margin) = self.kind.axes(v);
+        let last = self.last.replace(Hit {
+            f,
+            residual,
+            margin,
+            index,
+        });
+        let (x, y) = last.map(|z| (z.f, z.residual)).unwrap_or_else(|| {
+            if (f / self.lo).ln().abs() <= (f / self.hi).ln().abs() {
+                (self.lo, self.a)
+            } else {
+                (self.hi, self.b)
+            }
+        });
+        let delta = (f / x).ln();
+        let local = (residual - y) / delta;
+        let ratio = local / self.slope;
+        let slope = if delta.abs() > 0.0001 && ratio > 0.2 && ratio < 5. {
+            local
+        } else {
+            self.slope
+        };
+        if self.a * residual > 0. {
+            self.lo = f;
+            self.a = residual
+        } else {
+            self.hi = f;
+            self.b = residual
+        }
+        if let Some(old) = last
+            && ((residual / slope).abs() < 0.001
+                || ((f / old.f - 1.).abs() < 0.001 && (margin - old.margin).abs() < 0.1))
+        {
+            let radius = self.kind.uncertainty(r).unwrap() / slope.abs();
+            if radius > 0.005 {
+                if self.kind == Phase {
+                    self.diagnostic = Some("uncertain")
+                } else {
+                    self.range = Some([f * (-radius).exp(), f * radius.exp()])
+                }
+            }
+            return true;
+        }
+        if self.indices.len() >= 5 {
+            self.diagnostic = Some("unresolved");
+            return true;
+        }
+        self.next = f * (-residual / slope).exp();
+        if residual != 0. && !(self.lo < self.next && self.next < self.hi) {
+            self.next = self.lo * (self.hi / self.lo).powf(fraction(self.a, self.b));
+        }
+        false
+    }
+}
+
+fn observe(
+    session: &Session,
+    targets: &[f64],
+    source: &'static str,
+    out: &mut ResultSet,
+) -> Result<Vec<usize>, Error> {
+    let dt = session.plan.dt;
+    let tones = targets
+        .iter()
+        .map(|&f| {
+            if let Some(p) = session.period {
+                return ([f], 2. * p);
+            }
+            let cycles = (0.0015 * f).round_ties_even().max(1.);
+            let width = (cycles / f / dt).round_ties_even() * dt;
+            ([cycles / width], width)
+        })
+        .collect::<Vec<_>>();
+    let requests = tones
+        .iter()
+        .map(|(hz, w)| Request {
+            hz,
+            width: *w,
+            source,
+            band: None,
+        })
+        .collect::<Vec<_>>();
+    let mut indices = vec![];
+    for mut sample in session.batch(&requests)? {
+        indices.push(out.extra.len());
+        sample.id = format!("x{}", out.extra.len() + 1);
+        out.extra.push(sample)
+    }
+    Ok(indices)
+}
+
+fn publish(
+    out: &mut ResultSet,
+    slot: Option<usize>,
+    kind: Kind,
+    indices: &[usize],
+    hit: Option<Hit>,
+    range: Option<[f64; 2]>,
+    diagnostic: Option<&str>,
+    read: &impl Fn(&Sample) -> Reading,
+) {
+    let mut reasons = BTreeSet::new();
+    let mut diagnostic = diagnostic;
+    for &i in indices {
+        let r = read(&out.extra[i]);
+        if !r.trustworthy() {
+            diagnostic.get_or_insert("unresolved");
+        }
+        reasons.extend(r.reasons);
+    }
+    let hit = hit.filter(|_| diagnostic.is_none());
+    let status = if hit.is_none() {
+        "unchecked"
+    } else if range.is_some() {
+        "range"
+    } else {
+        "confirmed"
+    };
+    let index = slot.unwrap_or(out.crossings.len());
+    let value = json!({
+        "id":format!("c{}",index+1),"kind":kind.name(),"status":status,
+        "diagnostic":diagnostic,"reasons":reasons,"frequency_Hz":hit.filter(|_|range.is_none()).map(|x|x.f),
+        "range_Hz":range.filter(|_|hit.is_some()),"phaseMargin_deg":hit.filter(|_|kind==Gain).map(|x|x.margin),
+        "gainMargin_dB":hit.filter(|_|kind==Phase).map(|x|x.margin),
+        "pointIds":indices.iter().map(|&i|&out.extra[i].id).collect::<Vec<_>>(),
+        "marginPointId":hit.map(|h|&out.extra[h.index].id)
+    });
+    if let Some(i) = slot {
+        out.crossings[i] = value
+    } else {
+        out.crossings.push(value)
+    }
+}
+
+pub(super) fn summary(rows: &[Value], initial: &str) -> Value {
+    let mut v = json!({});
+    for (kind, prefix, freq, field) in [
+        (Gain, "phaseMargin", "gainCrossover_Hz", "phaseMargin_deg"),
+        (Phase, "gainMargin", "phaseCrossover_Hz", "gainMargin_dB"),
+    ] {
+        let mut status = initial;
+        let mut best = None;
+        if initial == "none" {
+            for row in rows
+                .iter()
+                .filter(|x| x["kind"] == kind.name() || kind == Gain && x["kind"] == "touch")
+            {
+                if row["status"] == "unchecked" || row["status"] == "estimated" {
+                    status = "unchecked";
+                    best = None;
+                    break;
+                }
+                if best.is_none_or(|b: &Value| row[field].as_f64() < b[field].as_f64()) {
+                    status = row["status"].as_str().unwrap();
+                    best = Some(row)
+                }
+            }
+        }
+        v[format!("{prefix}Status")] = json!(status);
+        let b = best.unwrap_or(&Value::Null);
+        v[format!("{prefix}Id")] = b["id"].clone();
+        v[freq] = b["frequency_Hz"].clone();
+        if status == "range" {
+            v[format!("{}Range_Hz", freq.trim_end_matches("_Hz"))] = b["range_Hz"].clone();
+        }
+        v[field] = b[field].clone();
+    }
+    v
+}
+
+fn candidates(points: &[Vertex]) -> Vec<Candidate> {
+    let mut pending = vec![];
+    for kind in [Gain, Phase] {
+        for i in 0..points.len() - 1 {
+            if let Some(c) = Candidate::new(points, i, kind) {
+                pending.push(c)
+            }
+        }
+    }
+    pending.sort_by(|a, b| a.priority.total_cmp(&b.priority));
+    pending
+}
+fn estimates(points: &[Vertex], offset: usize) -> Vec<Value> {
+    candidates(points)
+        .iter()
+        .enumerate()
+        .map(|(i, c)| c.estimate(i + offset))
+        .collect()
+}
+pub(super) fn grid_estimates(out: &ResultSet, s: &Selection) -> Vec<Value> {
+    let Some(pair) = s.responses.iter().find(|p| p.loop_gain) else {
+        return vec![];
+    };
+    let v: Option<Vec<_>> = out
+        .rows
+        .iter()
+        .map(|r| Some((r.hz, r.project(s, pair).values()?)))
+        .collect();
+    v.map_or_else(Vec::new, |points| estimates(&points, 0))
+}
+pub(super) fn locate(
+    session: &Session,
+    out: &mut ResultSet,
+    notify: &mut impl FnMut(Event),
+) -> Result<(), Error> {
+    let s = session.plan.selection;
+    let Some(pair) = s.responses.iter().find(|x| x.loop_gain) else {
+        return Ok(());
+    };
+    if out.rows.len() < 2 {
+        return Ok(());
+    }
+    let read = |row: &Sample| row.project(s, pair);
+    let mut points = vec![];
+    let mut clean = true;
+    for row in &out.rows {
+        let r = read(row);
+        let Some(v) = r.values() else { return Ok(()) };
+        clean &= r.trustworthy();
+        points.push((row.hz, v));
+    }
+    let turns = points.windows(3).filter_map(turn).collect::<Vec<_>>();
+    if !turns.is_empty() {
+        out.crossings = estimates(&points, 0);
+        notify(Event::Crossings(out));
+        out.crossings.clear();
+    }
+    for group in turns.chunks(2) {
+        for index in observe(session, group, "turn", out)? {
+            let row = &out.extra[index];
+            let r = read(row);
+            if let Some(v) = r.values()
+                && v[0] != 0.
+                && !points.iter().any(|x| x.0 == row.hz)
+            {
+                points.push((row.hz, v))
+            }
+            if r.gain
+                .is_none_or(|x| x.abs() <= Gain.uncertainty(&r).unwrap_or(0.).max(0.001))
+            {
+                publish(
+                    out,
+                    None,
+                    Touch,
+                    &[index],
+                    None,
+                    None,
+                    Some("possibleTouch"),
+                    &read,
+                );
+            }
+        }
+        let n = out.crossings.len();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.crossings.extend(estimates(&points, n));
+        notify(Event::Crossings(out));
+        out.crossings.truncate(n);
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut pending = candidates(&points);
+    for c in &mut pending {
+        c.id = out.crossings.len();
+        out.crossings.push(c.estimate(c.id));
+    }
+    out.remaining = Some(pending.len());
+    notify(Event::Crossings(out));
+    while !pending.is_empty() {
+        let targets = pending.iter().take(2).map(|c| c.next).collect::<Vec<_>>();
+        let mut index = 0;
+        for i in observe(session, &targets, "cross", out)? {
+            let row = &out.extra[i];
+            if !pending[index].narrow(i, row.hz, &read(row)) {
+                index += 1;
+                continue;
+            }
+            let mut c = pending.remove(index);
+            if let Some(ends) = c.range {
+                if ends[0] < points[0].0 || ends[1] > points.last().unwrap().0 {
+                    c.diagnostic = Some("uncertain")
+                } else {
+                    for j in observe(session, &ends, "range", out)? {
+                        c.indices.push(j);
+                        let row = &out.extra[j];
+                        if let Some(v) = read(row).values() {
+                            let (residual, margin) = Gain.axes(v);
+                            if margin < c.last.unwrap().margin {
+                                c.last = Some(Hit {
+                                    f: row.hz,
+                                    residual,
+                                    margin,
+                                    index: j,
+                                })
+                            }
+                        } else {
+                            c.diagnostic = Some("missingMeasurement")
+                        }
+                    }
+                }
+            }
+            publish(
+                out,
+                Some(c.id),
+                c.kind,
+                &c.indices,
+                c.last,
+                c.range,
+                c.diagnostic,
+                &read,
+            );
+        }
+        out.remaining = Some(pending.len());
+        notify(Event::Crossings(out));
+    }
+    if clean {
+        out.summary = summary(&out.crossings, "none")
+    }
+    Ok(())
+}
+
+#[test]
+fn no_double_count_at_a_measured_zero_or_a_phase_wrap() {
+    let points = [(1., [1., -1.]), (2., [0., 1.]), (3., [-1., 2.])];
+    assert!(Candidate::new(&points, 0, Gain).is_some());
+    assert!(Candidate::new(&points, 1, Gain).is_none());
+    assert!(Candidate::new(&points, 0, Phase).is_none());
+    let turn_at = turn(&[(1., [1., 0.]), (2., [0.01, 0.]), (4., [1., 0.])]).unwrap();
+    assert!((turn_at - 2.).abs() < 1e-10);
+}

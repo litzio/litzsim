@@ -1,0 +1,167 @@
+//! Paused before the pending boundary, as in BranchPoint. Each stream owns
+//! its state. The coordinator clones only at a new amplitude, before spawn.
+use super::*;
+
+#[derive(Clone)]
+pub(crate) struct Stream<'a> {
+    state: State<'a>,
+    injection: &'a str,
+    reader: Option<(&'a str, Option<&'a str>)>,
+    held: Option<(f64, f64)>,
+}
+
+pub(crate) struct Segment {
+    pub wave: Waveform,
+    pub holds: Vec<(f64, f64)>,
+}
+
+impl<'a> Stream<'a> {
+    pub fn new(
+        document: &'a Document,
+        injection: &'a str,
+        hz: f64,
+        reader: Option<(&'a str, Option<&'a str>)>,
+    ) -> Result<Self, Error> {
+        // Compile the dependencies once, including the continuous injection.
+        let mut state = initial(
+            document,
+            Some(AcInjection {
+                block_id: injection,
+                frequency_hz: hz,
+                peak: 1.,
+                start_s: f64::MAX,
+            }),
+        )?;
+        if let Some((_, Some(pi))) = reader {
+            state
+                .controls
+                .graph
+                .as_mut()
+                .unwrap()
+                .watch_command(pi, injection);
+        }
+        Ok(Self {
+            state,
+            injection,
+            reader,
+            held: None,
+        })
+    }
+
+    pub fn time(&self) -> f64 {
+        self.state.events.time
+    }
+
+    pub fn fork(&self, peak: f64, lines: &[f64]) -> Self {
+        let mut next = self.clone();
+        next.state.controls.graph.as_mut().unwrap().excite(
+            self.injection,
+            self.time(),
+            peak,
+            lines,
+        );
+        next
+    }
+
+    pub fn run(mut self, until: f64, stop: &dyn Fn() -> bool) -> Result<(Self, Segment), Error> {
+        let tick = branch_tick(
+            until,
+            self.state.document.stop_time_s(),
+            &self.state.integration,
+        )?;
+        if until <= self.time() {
+            return Err(Error::new("invalidGrid", "AC observation must advance"));
+        }
+        let mut trace = self.reader.map(|(pin, inner_pi)| CommandTrace {
+            pin,
+            inner_pi,
+            start: self.time(),
+            samples: self.held.into_iter().collect(),
+        });
+        // Share the solver's callback type instead of specializing the
+        // complete integration loop for the sweep's cancellation closure.
+        let poll: &mut dyn FnMut(f64) -> bool = &mut |_| stop();
+        let (state, wave) = advance(
+            self.state,
+            None,
+            Some(tick),
+            trace.as_mut(),
+            &mut None,
+            poll,
+            #[cfg(test)]
+            None,
+        )?;
+        self.state = state;
+        let holds = trace.map(|t| t.samples).unwrap_or_default();
+        self.held = holds.last().copied();
+        Ok((self, Segment { wave, holds }))
+    }
+
+    pub fn warnings(self) -> Vec<Warning> {
+        finish((self.state, Waveform::new([]))).1
+    }
+}
+
+#[test]
+fn digital_trace_follows_active_duty_at_load_not_shadow_at_isr() {
+    let mut source: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../examples/digital-pwm-buck.litzsim"
+    ))
+    .unwrap();
+    source["simulation"]["stopTime_s"] = serde_json::json!(40e-6);
+    let doc = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let mut trace = CommandTrace {
+        pin: "DPWM1.duty",
+        inner_pi: None,
+        start: 0.,
+        samples: vec![],
+    };
+    let (wave, _, _) = simulate_with_command(&doc, &[], Some(&mut trace), |_| false).unwrap();
+    let duty = wave
+        .channels()
+        .iter()
+        .position(|c| c.name == "DPWM1_duty")
+        .unwrap();
+    let mut changes = vec![];
+    for row in wave.rows() {
+        let value = row[duty];
+        if changes.last().map(|&(_, v)| v) != Some(value) {
+            changes.push((row[0], value));
+        }
+    }
+    assert!(changes.len() > 1);
+    assert_eq!(trace.samples.len(), changes.len());
+    for ((t, x), (at, active)) in trace.samples.into_iter().zip(changes) {
+        assert!(same_clock_time(t, at));
+        assert_eq!(x.to_bits(), active.to_bits());
+    }
+}
+
+#[test]
+fn pausing_before_on_and_after_a_pwm_tick_preserves_both_limits() {
+    let source = Document::from_bytes(include_bytes!(
+        "../../../../../examples/buck-ac-sweep.litzsim"
+    ))
+    .unwrap();
+    let flat = source.flatten().unwrap();
+    let doc = flat.numeric();
+    let stream = Stream::new(doc, "INJ", 100., Some(("PWM.duty", None))).unwrap();
+    let h = stream.state.integration.applied_s;
+    let at = |n: f64| ((n * 1e-4 / h).round()) * h;
+    let (warm, _) = stream.run(at(2.), &|| false).unwrap();
+    for shift in [-h, 0., h] {
+        let until = at(4.) + shift;
+        let run = || warm.fork(0.001, &[100., 300., 500.]);
+        let (_, all) = run().run(at(6.), &|| false).unwrap();
+        let (resume, left) = run().run(until, &|| false).unwrap();
+        let (_, right) = resume.run(at(6.), &|| false).unwrap();
+        assert!(
+            all.wave.rows().flatten().map(|x| x.to_bits()).eq(left
+                .wave
+                .rows()
+                .chain(right.wave.rows())
+                .flatten()
+                .map(|x| x.to_bits()))
+        );
+    }
+}
