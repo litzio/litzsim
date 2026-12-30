@@ -302,6 +302,15 @@ impl<'a, 'run, 'trace> ControlRun<'a, 'run, 'trace> {
         }
         for &index in &self.digital {
             advance_digital(&mut clocks[index], c, time)?;
+            if let Some(trace) = self.command.as_deref_mut() {
+                let clock = &clocks[index];
+                let active = clock.digital.as_ref().unwrap().outputs()[2];
+                if trace.pin.strip_suffix(".duty") == Some(clock.id)
+                    && trace.samples.last().is_none_or(|x| x.1 != active)
+                {
+                    trace.record(time, active);
+                }
+            }
         }
         for ((id, output, timer), &command) in state.phase_shift.iter_mut().zip(&self.cycles) {
             let at = timer.next_edge();

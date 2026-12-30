@@ -1,0 +1,191 @@
+//! A single operating point feeds both coherent bands and the individual
+//! verification tones. The caller owns publication, persistence and stopping.
+mod grid;
+mod point;
+mod spectrum;
+mod startup;
+mod trial;
+use super::{Limit, recording_for};
+use crate::circuit::{
+    Document, Error, Interval, PartKind,
+    step::ac_target::{Prepared, Response, Selection},
+};
+use crate::{solver, solver::ac::Stream, waves::Channel};
+pub use grid::{Band, bands};
+pub use point::{Reading, Sample};
+use serde::Serialize;
+use serde_json::{Value, json};
+pub use spectrum::Spectrum;
+pub use startup::{Operating, fix_load};
+use startup::{Start, Watch};
+
+type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
+
+pub struct Settings {
+    pub from: f64,
+    pub to: f64,
+    pub points: usize,
+    pub peak: Option<f64>,
+    pub jobs: usize,
+    pub measure_periodic: bool,
+}
+
+pub enum Event<'a> {
+    Startup {
+        time: f64,
+        channel: &'a str,
+        unit: &'a str,
+        samples: &'a [[f64; 2]],
+    },
+    Operating(&'a ResultSet),
+    High(&'a ResultSet),
+    Curve(&'a ResultSet),
+    Crossings(&'a ResultSet),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultSet {
+    pub operating: Operating,
+    pub base_peak: Option<f64>,
+    pub reasons: Vec<&'static str>,
+    pub rows: Vec<Sample>,
+    pub extra: Vec<Sample>,
+    pub crossings: Vec<Value>,
+    pub summary: Value,
+    pub remaining: Option<usize>,
+}
+
+struct Plan<'a> {
+    selection: &'a Selection,
+    reference: f64,
+    bands: Vec<Band>,
+    cap: f64,
+    peak: Option<f64>,
+    dt: f64,
+    jobs: usize,
+}
+
+fn unavailable() -> Error {
+    Error::new(
+        "responseUnavailable",
+        "AC observation does not cover the requested channels and window",
+    )
+}
+fn check(stop: &Stop) -> Result<(), Error> {
+    if stop() {
+        Err(Error::new("simulationCanceled", "AC sweep canceled"))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn measure(
+    prepared: &Prepared,
+    settings: &Settings,
+    stop: &Stop,
+    mut notify: impl FnMut(Event),
+) -> Result<ResultSet, Error> {
+    check(stop)?;
+    for (bad, field) in [
+        (settings.jobs == 0, "jobs"),
+        (
+            settings.peak.is_some_and(|p| !p.is_finite() || p <= 0.),
+            "peak",
+        ),
+    ] {
+        if bad {
+            let mut e = Error::new("invalidRequest", "Expected a positive finite sweep setting");
+            e.path = Some(format!("/settings/{field}"));
+            return Err(e);
+        }
+    }
+    let s = &prepared.selection;
+    let channels = [s.selected.reference.clone(), s.selected.output.clone()];
+    let (mut doc, limits) = recording_for(&prepared.sweep, &s.injection, &channels, Some(s))?;
+    let step = doc.numeric().circuit().simulation.time_step()?;
+    let dt = step * (1e-7 / step).round_ties_even().max(1.);
+    let reference = prepared.reference_hz;
+    let bands = bands(settings.from, settings.to, settings.points, reference, dt)?;
+    let cap = doc.stop_time_s().max(0.060);
+    let longest = bands.iter().map(|b| b.window_s).fold(0.04, f64::max);
+    let sim = &mut doc.0.simulation;
+    sim.output_start_s = None;
+    sim.output_step_s = Some(Interval::Seconds(dt));
+    // Include the final complete pair even when its end exceeds the retry budget.
+    sim.stop_time_s = cap + 0.25 + 6. * longest;
+    doc.refresh_projection()?;
+    let flat = doc.flatten()?;
+    let doc = flat.numeric();
+    let plan = Plan {
+        selection: s,
+        reference,
+        bands,
+        cap,
+        peak: settings.peak,
+        dt,
+        jobs: settings.jobs,
+    };
+    let (mut start, watch) = startup::warm(doc, &plan, &limits, stop, &mut notify)?;
+    let period = start.operating.period_s;
+    let blocked = start
+        .reasons
+        .iter()
+        .any(|x| *x != "periodic" || !settings.measure_periodic);
+    let mut out = ResultSet {
+        operating: std::mem::take(&mut start.operating),
+        base_peak: start.peak,
+        reasons: start.reasons.clone(),
+        rows: vec![],
+        extra: vec![],
+        crossings: vec![],
+        summary: Value::Null,
+        remaining: None,
+    };
+    notify(Event::Operating(&out));
+    if blocked {
+        return Ok(out);
+    }
+    let Some(peak) = start.peak else {
+        let mut e = Error::new(
+            "peakRequired",
+            "The mean input is too small for automatic excitation",
+        );
+        e.path = Some("/settings/peak".into());
+        return Err(e);
+    };
+    let session = trial::Session {
+        start,
+        watch,
+        plan: &plan,
+        period,
+        peak,
+        stop,
+    };
+    for band in &plan.bands {
+        let size = if period.is_some() { 2 } else { band.hz.len() };
+        for group in band.hz.chunks(size) {
+            let lines = group.chunks(if period.is_some() { 1 } else { group.len() });
+            let requests = lines
+                .map(|hz| trial::Request {
+                    hz,
+                    width: band.window_s,
+                    band: Some(band.band),
+                    source: "grid",
+                })
+                .collect::<Vec<_>>();
+            let samples = session.batch(&requests)?;
+            for mut row in samples {
+                row.id = format!("g{}", out.rows.len() + 1);
+                out.rows.push(row);
+            }
+            out.rows.sort_by(|a, b| a.hz.total_cmp(&b.hz));
+            notify(if band.band == "high" && settings.points > 1 {
+                Event::High(&out)
+            } else {
+                Event::Curve(&out)
+            });
+        }
+    }
+    Ok(out)
+}

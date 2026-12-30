@@ -7,6 +7,7 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
+pub(crate) use control::injection::load_levels;
 pub use control::injection::{AcInjection, injection_reference_hz};
 pub(crate) use control::injection::{SweepControl, sweep_control};
 mod digital_pwm;

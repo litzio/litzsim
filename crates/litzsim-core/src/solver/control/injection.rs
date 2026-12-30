@@ -109,6 +109,66 @@ pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Erro
     Ok(sweep_control(document, None, id)?.reference_hz)
 }
 
+/// Only stateless paths with exactly one binary source. Resolve inputs
+/// from the same expanded, ordered graph that evaluates the circuit.
+pub(crate) fn load_levels(document: &Document) -> Result<Vec<(&str, &str, [f64; 2])>, Error> {
+    use super::Equation;
+    fn levels<'a>(
+        blocks: &[Block<'a>],
+        i: usize,
+        seen: &mut [bool],
+    ) -> Option<(Option<&'a str>, [f64; 2])> {
+        let b = &blocks[i];
+        match &b.equation {
+            Equation::Pwm => return Some((Some(b.id), [0., 1.])),
+            Equation::Constant(v) => return Some((None, [*v; 2])),
+            Equation::Sum(_) | Equation::Product(_) | Equation::Gain(_) => (),
+            Equation::MathFunction(e)
+                if b.inputs.len() == 1 && e.motion(|_| true) == crate::circuit::Motion::Steady =>
+            {
+                ()
+            }
+            _ => return None,
+        }
+        if b.clock.is_some() || std::mem::replace(&mut seen[i], true) {
+            return None;
+        }
+        let mut source = None;
+        let mut inputs = Vec::new();
+        for &j in &b.inputs {
+            let (driver, value) = levels(blocks, j, seen)?;
+            if let Some(id) = driver
+                && source.replace(id).is_some()
+            {
+                return None;
+            }
+            inputs.push(value);
+        }
+        let eval = |k: usize| {
+            b.equation
+                .combinational_value(b.id, 0., |j| inputs[j][k], inputs.len())
+                .ok()
+        };
+        Some((source, [eval(0)?, eval(1)?]))
+    }
+    let nets = document.circuit().connections();
+    let Some(graph) = Control::compile(document, &nets, &nets.signal_probes())? else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![];
+    for (&id, &(pin, index)) in &graph.power_inputs {
+        if pin == "r"
+            && let Some((Some(driver), v)) =
+                levels(&graph.blocks, index, &mut vec![false; graph.blocks.len()])
+            && v[0] != v[1]
+            && v.iter().all(|x| x.is_finite() && *x > 0.)
+        {
+            out.push((id, driver, v));
+        }
+    }
+    Ok(out)
+}
+
 /// One validated injection. Only tuning needs the nominal block and SOC periods.
 pub(crate) struct SweepControl<'a> {
     document: &'a Document,

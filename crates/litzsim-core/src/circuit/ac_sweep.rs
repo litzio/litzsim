@@ -1,5 +1,6 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
+pub mod adaptive;
 pub mod measurement;
 pub mod tuning;
 use super::facts::AnalysisView;
