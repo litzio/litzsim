@@ -142,7 +142,7 @@ fn execute(
         expected,
         injection,
         target.as_ref(),
-        rows,
+        &table,
         mode,
     )?;
     reply["sweepId"] = json!(id);
@@ -150,7 +150,7 @@ fn execute(
         reply["blockId"] = json!(block);
         if let Some(results) = reply["rows"].as_array_mut() {
             for (result, row) in results.iter_mut().zip(rows) {
-                for key in ["frequency_Hz", "warnings", "solverWarnings"] {
+                for key in ["frequency_Hz", "warnings", "solverWarnings", "reasons"] {
                     result[key] = row[key].clone();
                 }
                 if row["status"] != "completed" {

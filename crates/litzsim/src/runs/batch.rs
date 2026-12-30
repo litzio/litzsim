@@ -2,7 +2,7 @@ pub mod ac;
 mod jobs;
 pub mod map;
 pub mod step;
-pub mod sweep;
+
 use super::{
     KEEP_BYTES, RESULT, RunGroup, State, admission_lock, error, io_error, measure_waveform,
     prune_except, publish_run, supervise_solver,

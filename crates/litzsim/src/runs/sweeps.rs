@@ -1,5 +1,5 @@
 //! Sweep tables outlive individual waveforms. The circuit lease serializes
-//! writers. A line per finished point avoids rewriting a growing table.
+//! writers. Each complete journal line publishes a recoverable checkpoint.
 use super::{KEEP, Response, RunGroup, circuit_file, error, io_error, replace_json, unix_ms};
 use litzsim_core::circuit::ac_sweep::measurement::{self, Pair};
 use serde_json::{Value, json};
@@ -7,7 +7,6 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,7 +23,7 @@ pub(super) struct Journal {
     measured_document: Value,
     root: PathBuf,
     id: String,
-    file: Mutex<io::Result<File>>,
+    file: File,
 }
 
 fn published(path: &Path) -> io::Result<bool> {
@@ -83,7 +82,7 @@ fn journal_root(group: &RunGroup, header: &Value) -> PathBuf {
 
 pub(super) fn map_sweep(file: &Path, id: &str) -> Response {
     let (root, _) = circuit_file(file)?;
-    load(&root.join("map-sweeps"), id)
+    versioned(&root.join("map-sweeps"), id)
 }
 
 impl Journal {
@@ -140,22 +139,16 @@ impl Journal {
             measured_document,
             root,
             id,
-            file: Mutex::new(Ok(file)),
+            file,
         };
         journal.prune();
         Ok(journal)
     }
 
-    pub(super) fn checkpoint(&self, table: &Value) -> Result<(), Value> {
+    pub(super) fn checkpoint(&mut self, table: &Value) -> Result<(), Value> {
         let mut bytes = serde_json::to_vec(table).map_err(io_error)?;
         bytes.push(b'\n');
-        self.file
-            .lock()
-            .unwrap()
-            .as_mut()
-            .map_err(io_error)?
-            .write_all(&bytes)
-            .map_err(io_error)
+        self.file.write_all(&bytes).map_err(io_error)
     }
 
     fn prune(&self) {
@@ -173,16 +166,6 @@ impl Journal {
                     let _ = fs::remove_file(self.root.join(format!("{id}.{ext}")));
                 }
             }
-        }
-    }
-
-    pub(super) fn append(&self, index: usize, row: &Value) {
-        let mut file = self.file.lock().unwrap();
-        if let Ok(f) = file.as_mut()
-            && let Err(e) = f.write_all(format!("[{index},{row}]\n").as_bytes())
-        {
-            eprintln!("Could not save partial sweep: {e}");
-            *file = Err(e);
         }
     }
 
@@ -358,19 +341,5 @@ fn partial(data: &[u8], id: &str) -> Response {
         header["event"]["type"] = json!("incomplete");
         return Ok(header);
     }
-    let rows = header
-        .get_mut("rows")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| error("ioError", "Missing sweep rows"))?;
-    for line in lines.filter(|s| s.ends_with(b"\n")) {
-        let (index, row): (usize, Value) = serde_json::from_slice(line).map_err(io_error)?;
-        *rows
-            .get_mut(index)
-            .ok_or_else(|| error("ioError", "Invalid sweep index"))? = row;
-    }
-    if rows.iter().any(|r| !r.is_object()) {
-        return Err(error("ioError", "Invalid sweep row"));
-    }
-    measurement::summarize(&mut header);
     Ok(header)
 }

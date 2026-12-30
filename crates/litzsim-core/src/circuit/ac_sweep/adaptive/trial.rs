@@ -1,5 +1,4 @@
 use super::*;
-use solver::ac::Segment;
 
 pub(super) struct Session<'a> {
     pub start: Start<'a>,

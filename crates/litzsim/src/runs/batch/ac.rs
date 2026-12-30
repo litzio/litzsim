@@ -114,6 +114,10 @@ fn update(t: &mut Value, r: &ResultSet, loads: Option<&Value>) {
 }
 
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
+    run_in(plan, &group, progress)
+}
+
+pub(super) fn run_in(plan: Plan, group: &RunGroup, progress: &Progress) -> Response {
     let start = Instant::now();
     let Plan {
         mut table,
@@ -124,7 +128,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
         loads,
     } = plan;
     progress.lock().measured = measured_document.clone();
-    let journal = Journal::start(&group, &table, measured_document)?;
+    let mut journal = Journal::start(group, &table, measured_document)?;
     let stopped = || progress.stopping() || INTERRUPTED.load(Ordering::Acquire);
     let mut save_error = None;
     let result = (|| {
@@ -191,6 +195,10 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 }
                 let snapshot = table.clone();
                 progress.lock().sweep = snapshot;
+                #[cfg(test)]
+                if let Some(observe) = progress.on_checkpoint {
+                    observe(progress, &table);
+                }
             },
         )
         .map_err(|e| json!(e))

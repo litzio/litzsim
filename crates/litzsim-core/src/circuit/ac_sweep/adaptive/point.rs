@@ -155,7 +155,7 @@ pub struct Sample {
     #[serde(flatten)]
     pub reading: Reading,
     pub limits: Vec<Value>,
-    pub solver_warnings: Vec<solver::Warning>,
+    pub solver_warnings: Vec<Warning>,
     pub sampled_feedback: Option<Value>,
     #[serde(flatten)]
     pub components: Spectrum,
