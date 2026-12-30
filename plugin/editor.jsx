@@ -2352,13 +2352,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     }, { clearError: false });
   }
 
+  function queryPartWaves(partPath) {
+    const latest = sameFile(file, runFile.current) ? latestRun.current : null;
+    return circuitWaveTargets(adapter, file, partPath, latest);
+  }
+
   function loadWaveMenu(id) {
     const request = ++menuRequest.current;
     setWaveMenu(null);
     if (!id || !file) return;
     const partPath = [...sheet.trail.map(block => block.id), id].join("/");
-    const latest = sameFile(file, runFile.current) ? latestRun.current : null;
-    circuitWaveTargets(adapter, file, partPath, latest).then(targets => {
+    queryPartWaves(partPath).then(targets => {
       if (request === menuRequest.current) setWaveMenu(targets);
     }).catch(() => {}); // The editing menu remains available without run history.
   }
@@ -3469,6 +3473,9 @@ export function Editor({ ui, adapter, fileOpen }) {
             style={leftPanelStyle}>
             <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
               jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover}
+              loadSignals={path => Promise.all([queryPartWaves(path),
+                adapter.call("inspect", { document: sheet.rootDocument, only: "recordedMeasurements" })])}
+              addSignal={(targets, name, graphId) => perform(() => addCircuitSignal(adapter, targets, name, graphId))}
               configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"

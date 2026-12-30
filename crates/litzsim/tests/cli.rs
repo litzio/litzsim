@@ -587,11 +587,21 @@ fn bundled_query_responses_match_their_selectable_fields() {
         assert!(without_warning.get("labelWarnings").is_none());
         if command == "inspect" {
             let opt_in = folder.run(
-                &[command, file, "--json", "--only", "configuredRecordings"],
+                &[
+                    command,
+                    file,
+                    "--json",
+                    "--only",
+                    "configuredRecordings,recordedMeasurements",
+                ],
                 true,
             );
             assert!(opt_in["configuredRecordings"].is_object());
             observed.insert("configuredRecordings".into());
+            let current = &opt_in["recordedMeasurements"]["L1_A"];
+            assert_eq!(current["quantity"], "current");
+            assert_eq!(current["partPath"], "L1");
+            observed.insert("recordedMeasurements".into());
             let opt_in = folder.run(&[command, file, "--json", "--only", "signalFlow"], true);
             assert!(opt_in["signalFlow"].is_array());
             observed.insert("signalFlow".into());

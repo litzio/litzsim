@@ -9,7 +9,7 @@ import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, recordingDetail, addPlotSignal, chooseWaveformRun, waveformChoices, defaultRun, keepSignals, keepView, outdatedList, unseenResult } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
-  MAX_GRAPHS, addCircuitSignal, circuitResult, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
+  MAX_GRAPHS, addCircuitSignal, circuitResult, circuitWaveTargets, measurementLookup, measurementTargets, removeWaveGraph, signalActions, waveTargets,
   HELLO_SIGNAL, OPEN_CIRCUIT_ACTION, circuitStorageKey, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
@@ -139,7 +139,7 @@ test("the measurement and run channel identify their owner even when the channel
       document: opened.document, expectedRevision: opened.revision, in: "PFC",
       ops: [{ op: "rename", id: "L2", newId: "L1_A" }],
     });
-    const result = await call("inspect", { document, only: "measurements" });
+    const result = await call("inspect", { document, only: "measurements,recordedMeasurements" });
     const started = await call("start", { file, document, expectedRevision: layout.revision });
     assert.equal((await finished(file, started.runId)).state, "completed");
     const [run] = (await call("runs", { file })).runs;
@@ -148,7 +148,9 @@ test("the measurement and run channel identify their owner even when the channel
       const channel = run.channels.find(channel => channel.name === name);
       const signal = readSignal({ type: "revealSignal", file, partPath: channel?.partPath });
       assert.equal(signal?.partPath, partPath);
-      assert.deepEqual(waveTargets(file, partPath, run, []).names, [name]);
+      const targets = waveTargets(file, partPath, run, []);
+      assert.deepEqual(targets.names, [name]);
+      assert.deepEqual(measurementTargets(targets, result.recordedMeasurements, "current").names, [name]);
       const target = locatedPart(document, signal.partPath);
       assert.deepEqual(target, { trail: [{ id: "X1", definition: "PFC" }], id: partPath.split("/")[1] });
     }
@@ -186,6 +188,43 @@ async function finished(file, runId) {
   } while (["running", "stopping"].includes(status.state));
   return status;
 }
+
+test("panel quantities follow the core after a rename and exclude channels missing from the selected run", async () => {
+  const opened = await call("inspect", { file: root + "examples/buck.litzsim" });
+  const { document } = await apply(opened, [
+    { op: "rename", id: "VC", newId: "Sense_A" },
+    { op: "setRecording", id: "L1", quantity: "voltage", enabled: true },
+  ]);
+  const { recordedMeasurements } = await call("inspect", { document, only: "recordedMeasurements" });
+  const forPart = (partPath, names, quantity) => measurementTargets({ partPath, names }, recordedMeasurements, quantity);
+  assert.deepEqual(forPart("Sense_A", ["Sense_A_V"]).names, ["Sense_A_V"]);
+  assert.deepEqual(forPart("Sense_A", ["VC_V"]).names, []);
+  assert.deepEqual(forPart("L1", ["L1_A"], "voltage"), { partPath: "L1", names: [], title: "L1_V" });
+  assert.deepEqual(forPart("L1", ["L1_A", "L1_V"], "current").names, ["L1_A"]);
+  assert.deepEqual(forPart("L1", ["L1_A", "L1_V"]).names, ["L1_A", "L1_V"]);
+  const output = { partPath: "X/PI", quantity: "output", unit: "V" };
+  assert.deepEqual(measurementTargets({ partPath: output.partPath, names: ["ref"] }, { ref: output }, "output").names, ["ref"]);
+});
+
+test("a late panel lookup cannot replace a newer quantity or reopen a dismissed menu", async () => {
+  const lookup = measurementLookup();
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const shown = [];
+  const open = anchor => lookup.open({ anchor, partPath: "L1", quantity: anchor },
+    () => { calls++; return pending.promise; }, menu => shown.push(menu.targets.names));
+  const requests = [open("current"), open("current"), open("voltage")];
+  assert.equal(calls, 1);
+  pending.resolve([{ partPath: "L1", names: ["U", "I"] }, { recordedMeasurements: {
+    U: { partPath: "L1", quantity: "voltage" }, I: { partPath: "L1", quantity: "current" },
+  } }]);
+  await Promise.all(requests);
+  assert.deepEqual(shown, [["U"]]);
+  const late = open("current");
+  lookup.cancel();
+  await late;
+  assert.deepEqual(shown, [["U"]]);
+});
 
 test("the circuit menu uses recorded owners, visible legend names and graph order, not channel prefixes or graph IDs", () => {
   const file = "buck.litzsim";

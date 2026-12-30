@@ -1950,6 +1950,37 @@ export function waveTargets(file, partPath, run, graphs) {
     }) };
 }
 
+// Match the current recording choices to the run by identity, never by suffix or unit.
+export function measurementTargets(targets, measurements, quantity) {
+  const configured = Object.entries(measurements).filter(([, m]) =>
+    m.partPath === targets.partPath && (!quantity || m.quantity === quantity)).map(([name]) => name);
+  const names = targets.names.filter(name => configured.includes(name));
+  return { ...targets, names, title: names.length === 1 ? names[0] : configured.join(", ") };
+}
+
+// Buttons on the same part share an outstanding query. Only the last open button can publish it.
+export function measurementLookup() {
+  const pending = new Map();
+  let active;
+  return {
+    cancel() { active = null; },
+    async open(button, load, show) {
+      if (active?.anchor === button.anchor) return;
+      active = button;
+      const { partPath, quantity } = button;
+      if (!pending.has(partPath)) {
+        pending.set(partPath, load(partPath).finally(() => pending.delete(partPath)));
+      }
+      try {
+        const [targets, { recordedMeasurements }] = await pending.get(partPath);
+        if (active === button) show({ ...button, targets: measurementTargets(targets, recordedMeasurements, quantity) });
+      } catch (error) {
+        if (active === button) show({ ...button, error: failureText(error) });
+      }
+    },
+  };
+}
+
 export function signalActions(targets, add) {
   if (!targets?.runId || !targets.names.length) return [];
   const { names, graphs } = targets;
