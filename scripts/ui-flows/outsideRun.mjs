@@ -322,5 +322,39 @@ export async function run(page, work, log, expect, evidence) {
     await shows(last, failing ? "실패한 목록을 다시 읽음" : "늦게 온 이전 목록을 버림");
     await page.unroute("**/api/plugins*", hold);
   }
+
+  // Slow lists and the new result: pressed twice, overtaken by the list of a later run, and given up for another run.
+  for (const how of ["twice", "overtaken", "given up"]) {
+    await chooseRun(wave, first.runId);
+    last = outsideRun([{ op: "setSimulation", key: "stopTime_s", value: 0.001 }]);
+    await expect(news).toBeVisible();
+    let lists = 0, release;
+    const held = new Promise(resolve => { release = resolve; });
+    const slow = async route => {
+      if (!route.request().postDataJSON()?.operation?.endsWith(".runs")) return route.fallback();
+      const late = ++lists === 1 || how === "twice";
+      const response = await route.fetch();
+      if (late) await (how === "twice" ? page.waitForTimeout(230) : held);
+      await route.fulfill({ response });
+    };
+    await page.route("**/api/plugins*", slow);
+    if (how === "twice") {
+      await news.dblclick({ delay: 50 });
+      await shows(last, "두 번 누른 새 결과");
+      await page.waitForTimeout(2500);
+      expect(lists, "두 번 누른 뒤의 목록 요청").toBe(2);
+    } else {
+      await news.click();
+      await expect.poll(() => lists).toBe(1);
+      if (how === "overtaken") last = outsideRun([{ op: "setSimulation", key: "stopTime_s", value: 0.001 }]);
+      else await chooseRun(wave, later.runId);
+      if (how === "overtaken") await shows(last, "누른 사이 먼저 온 목록의 새 결과");
+      release();
+      await page.waitForTimeout(1000);
+      await shows(how === "overtaken" ? last : later, "늦게 온 목록 뒤의 선택: " + how);
+    }
+    await expect(news).toHaveCount(how === "given up" ? 1 : 0);
+    await page.unroute("**/api/plugins*", slow);
+  }
   log("Saved stop time " + JSON.parse(readFileSync(file, "utf8")).simulation.stopTime_s);
 }

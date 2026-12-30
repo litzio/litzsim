@@ -1101,6 +1101,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     adapter.call("readWaveformOpen", { file: circuitFile }).then(({ selection }) => {
       if (!current || !selection) return;
       requestedRun.current = selection;
+      live.leaving = null;
       setReload(count => count + 1);
     }).catch(failure => {
       if (current) fail(failure);
@@ -1318,10 +1319,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
   /**
    * Every reading of the list. An answer is dropped once a later reading began, which takes over
-   * what this one was for. `pick` can name the run to show. Resolves to whether the list was shown,
-   * and rejects only if the last reading failed; `noticeRun` then asks again.
+   * what this one was for (see `showNewResult`). Rejects only if the last reading failed;
+   * `noticeRun` then asks again.
    */
-  async function readRuns(pick) {
+  async function readRuns() {
     const request = ++live.request;
     const superseded = () => live.closed || request !== live.request;
     try {
@@ -1330,7 +1331,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           runId: FILE_RUN, state: "completed", waveFile: result.waveFile, rows: info.rows, timeRange: info.timeRange, channels: info.channels,
         }])
         : (await adapter.call("runs", { file: result.file })).runs;
-      if (superseded()) return false;
+      if (superseded()) return;
       setError("");
       const samePublication = publication === loadedPublication.current;
       loadedPublication.current = publication;
@@ -1340,7 +1341,14 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const started = attempt?.attempt?.at ?? attempt?.timing?.startedAt ?? result.at ?? 0;
       const restoredRun = live.restoredRun;
       live.restoredRun = null;
-      const picked = pick?.(list) ?? (requested?.at >= started ? requested.runId : null);
+      const { leaving, choice: shown } = live;
+      live.leaving = null;
+      const leaves = leaving && leaving.runId === shown.runId && sameFile(leaving.file, shown.file);
+      // The button leaves now. Keep the keyboard in the header.
+      if (leaves && document.activeElement?.matches("[data-new-result]")) {
+        toolbarRef.current?.querySelector('[aria-haspopup="dialog"]')?.focus();
+      }
+      const picked = (leaves && unseenResult(list, shown)?.runId) || (requested?.at >= started ? requested.runId : null);
       setChoice(previous => {
         const current = circuitFile && sameFile(previous?.file, circuitFile) ? previous
           : circuitFile && restoredRun ? { file: circuitFile, ...restoredRun } : null;
@@ -1355,10 +1363,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         void adapter.call("clearWaveformOpen", { file: circuitFile, token: requested.token }).catch(() => {});
         if (!list.some(run => run.runId === requested.runId)) setError("선택한 실행 기록을 찾을 수 없습니다.");
       }
-      return true;
     } catch (failure) {
-      if (superseded()) return false;
+      if (superseded()) return;
       live.asked = null;
+      live.leaving = null;
       throw failure;
     }
   }
@@ -1961,24 +1969,16 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const choices = waveformChoices(runs, circuitFile);
   function chooseRun(value) {
     requestedRun.current = null;
+    live.leaving = null;
     setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
   }
-  /** Shows the result the header tells of, as the list is now: it can have been removed since the list was read. */
-  async function showNewResult() {
-    const previous = live.choice;
-    try {
-      const shown = await live.readRuns(list => {
-        if (live.choice !== previous) return null;
-        // The button leaves now. Keep the keyboard in the header.
-        const bar = toolbarRef.current;
-        if (bar?.contains(document.activeElement)) bar.querySelector('[aria-haspopup="dialog"]')?.focus();
-        return unseenResult(list, previous)?.runId;
-      });
-      // A reading that began meanwhile does not know of the click.
-      if (!shown && !live.closed && live.choice === previous) await showNewResult();
-    } catch (failure) {
-      if (!live.closed) fail(failure);
-    }
+  /**
+   * Shows the result the header tells of, as the list is now: it can have been removed since the list was read.
+   * `live.leaving` is the run to leave for it. The next list shown does so if that run is still the one in view.
+   */
+  function showNewResult() {
+    live.leaving = { file: live.choice.file, runId: live.choice.runId };
+    live.readRuns().catch(fail);
   }
   function describeRun(item) {
     const date = new Date(item.startedAt);
