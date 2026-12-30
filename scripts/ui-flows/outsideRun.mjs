@@ -185,7 +185,7 @@ export async function run(page, work, log, expect, evidence) {
   // A closed waveform tab stays closed and opens with the newest result.
   await button(page, waveName + " 닫기").click();
   await waveTab.waitFor({ state: "detached" });
-  const unseen = outsideRun([{ op: "setSimulation", key: "stopTime_s", value: 0.2 }, capacitance(440e-6)]);
+  const unseen = outsideRun([{ op: "setSimulation", key: "stopTime_s", value: 0.5 }, capacitance(440e-6)]);
   await expect(stop).toBeVisible();
   await shots("closed-running");
   await waitForRun(circuit);

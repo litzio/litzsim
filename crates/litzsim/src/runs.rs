@@ -2380,7 +2380,7 @@ fn read_listed_run(
     run["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
     run["startedAt"] = json!(started);
     run["pinned"] = path.join(PINNED).exists().into();
-    if circuit.is_some() && history::grouped(path) {
+    if history::grouped(path) {
         run["grouped"] = true.into();
     }
     if status.has_final_wave() {

@@ -58,6 +58,8 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 
 실행 목록과 지금 회로와의 비교, 일괄 실행·스윕의 진행 표는 다른 프로세스가 `status.lock`을 쥐고 있어도 기다리지 않고 마지막으로 기록된 `status.json`을 읽습니다. 잠긴 실행의 비정상 종료 여부는 잠금을 얻은 다음 목록 조회에서 확인합니다.
 
+조건이 여러 개인 `batch`, 화면의 스윕, AC 스윕, 계단 응답처럼 묶음에 속한 실행에는 `grouped: true`가 붙습니다. 화면은 이 실행을 새 결과로 알리지 않습니다. 조건이 하나인 `batch` 실행에는 붙지 않습니다. `case.json`에 조건 수가 없거나 읽을 수 없으면 묶음으로 봅니다.
+
 최종 파형 파일이 없거나 손상되어 요약을 읽을 수 없으면 `runs DIR`은 해당 실행만 건너뜁니다. `runs FILE`은 실행 상태와 회로 비교를 그대로 보여 주고 `rows`, `timeRange`, `channels`를 생략합니다. 대신 `resultError.target`에 `result.litzwave`, `resultError.code`에 `missing`(없음) 또는 `damaged`(손상)가 나옵니다. 권한 거부 등 다른 읽기 오류나 `status.json` 손상은 목록 조회가 `ioError`로 실패하며 오류 문구에 대상 파일이 나옵니다.
 
 회로 스냅샷에서 소자를 확인할 수 있으면 `channels` 항목에 `partPath`도 반환합니다. 예를 들어 전류 채널 `X1/L1_A`의 기록 소자는 `X1/L1`입니다. `waveInfo`로 독립 파형 파일을 열면 파일에 기록된 채널 이름과 단위를 반환합니다.
@@ -148,7 +150,6 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 - `changes`는 바뀐 항목의 배열입니다. 종류 `kind`와 소자 `id`, 변수·정의·[시계 입력](file-format.md#서브회로-경계를-넘는-샘플링) 이름 `name`, 항목 `key`, 이전 값 `from`, 새 값 `to`로 나타냅니다. 서브회로 정의 안의 변경에는 정의 이름 `in`이 붙습니다. 배선은 `wiring` 한 항목입니다. 바뀐 것이 없으면 빈 배열입니다.
 - 비교할 수 없으면 `changes` 대신 이유 `unavailable`이 나옵니다. `removed`는 앞 실행이 정리되거나 삭제된 경우, `snapshot`과 `previousSnapshot`은 그 실행 또는 앞 실행의 스냅샷을 읽을 수 없거나 `status.json`의 `revision`과 맞지 않는 경우입니다. 이전 형식의 스냅샷은 변환하기 전 파일의 해시로 확인합니다. 나머지 실행은 그대로 비교합니다.
 - 스윕·AC 스윕·계단 응답 실행에는 `case`에 종류 `kind`와 적용한 `operations`가 함께 나옵니다. 서브회로 정의 안의 값이면 연산마다 정의 이름 `in`이 붙습니다. `case.json`의 형식이 맞지 않으면 `case`만 생략합니다.
-- 조건이 여러 개인 `batch`, 화면의 스윕, AC 스윕, 계단 응답처럼 묶음에 속한 실행에는 `grouped: true`가 붙습니다. 화면은 이 실행을 새 결과로 알리지 않습니다. 조건이 하나인 `batch` 실행에는 붙지 않습니다. `case.json`에 조건 수가 없거나 읽을 수 없으면 묶음으로 봅니다.
 
 `runs FILE --current`는 저장된 회로와 비교해 `runs.<runId>.changes`(실행 값 `from` → 지금 값 `to`)를 반환합니다. 폴더를 주는 `runs DIR`은 비교하지 않습니다.
 
