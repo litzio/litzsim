@@ -175,9 +175,11 @@ impl Sample {
         if self.hz > s.recommended_max_hz {
             r.warnings.push("aboveRecommendedBand")
         }
-        if self.reading.warnings.contains(&"conductionChanged") {
-            r.reason("amplitude");
-            r.warnings.push("conductionChanged")
+        for warning in ["conductionChanged", "gridSensitivity"] {
+            if self.reading.warnings.contains(&warning) {
+                r.reason("amplitude");
+                r.warnings.push(warning)
+            }
         }
         r
     }

@@ -257,6 +257,7 @@ pub(super) fn warm<'a>(
         .signals
         .values()
         .find_map(|x| x.sample_at.as_deref())
+        .or(s.modulator.as_deref())
         .map(|p| (p, s.inner_pi.as_deref()))
         .or_else(|| {
             plan.feedback

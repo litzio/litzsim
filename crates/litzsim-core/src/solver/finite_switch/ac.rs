@@ -52,13 +52,14 @@ impl<'a> Stream<'a> {
         self.state.events.time
     }
 
-    pub fn fork(&self, peak: f64, lines: &[f64]) -> Self {
+    pub fn fork(&self, scale: f64, lines: &[f64], peaks: &[f64]) -> Self {
         let mut next = self.clone();
         next.state.controls.graph.as_mut().unwrap().excite(
             self.injection,
             self.time(),
-            peak,
+            scale,
             lines,
+            peaks,
         );
         next
     }
@@ -151,7 +152,7 @@ fn pausing_before_on_and_after_a_pwm_tick_preserves_both_limits() {
     let (warm, _) = stream.run(at(2.), &|| false).unwrap();
     for shift in [-h, 0., h] {
         let until = at(4.) + shift;
-        let run = || warm.fork(0.001, &[100., 300., 500.]);
+        let run = || warm.fork(1., &[100., 300., 500.], &[0.001; 3]);
         let (_, all) = run().run(at(6.), &|| false).unwrap();
         let (resume, left) = run().run(until, &|| false).unwrap();
         let (_, right) = resume.run(at(6.), &|| false).unwrap();

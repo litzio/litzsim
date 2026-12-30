@@ -46,6 +46,8 @@ pub struct Selection {
     pub signals: BTreeMap<String, Signal>,
     // The command terminal is on the error sum, but the inner PI owns the clock.
     #[serde(skip)]
+    pub(crate) modulator: Option<String>,
+    #[serde(skip)]
     pub(crate) inner_pi: Option<String>,
     /// Power-stage feedback joins the PI output here, preventing a plant/controller split.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -506,6 +508,7 @@ fn build(
     } else {
         (&path, compile(path.numeric, &path.nets)?)
     };
+    let modulator = clock.modulator(&injection);
     let reference_hz = clock.reference_hz;
     let mut signals = signals::catalog(&path, &sites, &site, &injection);
     let responses = signals::responses(
@@ -559,6 +562,7 @@ fn build(
         [Channel::part_name(&injection, "in")].into(),
     )?;
     let selection = Selection {
+        modulator,
         block_id: control.as_ref().map(|c| c.pi.into()),
         feedback_merge: control
             .as_ref()

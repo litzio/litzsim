@@ -157,7 +157,11 @@ pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
             {
                 reading.reason("limit")
             }
-            for warning in ["aboveRecommendedBand", "conductionChanged"] {
+            for warning in [
+                "aboveRecommendedBand",
+                "conductionChanged",
+                "gridSensitivity",
+            ] {
                 if row["warnings"]
                     .as_array()
                     .ok_or_else(missing)?
@@ -165,7 +169,7 @@ pub fn select(table: &mut Value, pair: Pair) -> Result<(), Value> {
                     .any(|x| x == warning)
                 {
                     reading.warnings.push(warning);
-                    if warning == "conductionChanged" {
+                    if warning != "aboveRecommendedBand" {
                         reading.reason("amplitude")
                     }
                 }

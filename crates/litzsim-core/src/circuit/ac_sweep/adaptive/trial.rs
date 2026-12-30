@@ -20,7 +20,8 @@ pub(super) struct Request<'a> {
 
 struct Trial<'a> {
     request: Request<'a>,
-    peak: f64,
+    peaks: Vec<f64>,
+    raised: bool,
     reductions: usize,
     extensions: usize,
     streams: Vec<Stream<'a>>,
@@ -41,12 +42,16 @@ impl Session<'_> {
             .iter()
             .map(|&r| Trial {
                 request: r,
-                peak: self.peak
-                    * if r.hz.len() == 1 {
-                        0.5
-                    } else {
-                        2. / (r.hz.len() as f64).sqrt()
-                    },
+                raised: false,
+                peaks: vec![
+                    self.peak
+                        * if r.hz.len() == 1 {
+                            0.5
+                        } else {
+                            2. / (r.hz.len() as f64).sqrt()
+                        };
+                    r.hz.len()
+                ],
                 reductions: 0,
                 extensions: 0,
                 streams: vec![],
@@ -73,7 +78,7 @@ impl Session<'_> {
                     };
                     t.from = warm + self.period.unwrap_or_else(|| self.duration(wait));
                     t.streams = [1., -1., 0.5, -0.5]
-                        .map(|scale| self.start.stream.fork(t.peak * scale, r.hz))
+                        .map(|scale| self.start.stream.fork(scale, r.hz, &t.peaks))
                         .into();
                 } else {
                     t.from = t.streams[0].time()
@@ -160,17 +165,63 @@ impl Session<'_> {
                 )?;
             }
         }
+        let contact = !limits.is_empty() || changed;
+        let mut weak = vec![false; r.hz.len()];
+        if let Some(pin) = &s.modulator {
+            let window = spectrum::Window {
+                hz: r.hz,
+                from: t.end - r.width,
+                width: r.width,
+                hann: periodic_tone || self.start.taper,
+                dt: self.plan.dt,
+            };
+            let mut ratios = vec![0_f64; r.hz.len()];
+            for pair in segments.chunks_exact(2) {
+                let (a, b) = (&pair[0].holds, &pair[1].holds);
+                let (tones, _) = spectrum::held(a, b, &window, false).ok_or_else(unavailable)?;
+                let cycles = a.len().saturating_sub(1);
+                if cycles == 0 {
+                    return Err(unavailable());
+                }
+                let carrier = cycles as f64 / (a[cycles].0 - a[0].0);
+                for ((ratio, &hz), [x, y]) in ratios.iter_mut().zip(r.hz).zip(tones) {
+                    // A sinusoidal frequency command moves a switching edge by
+                    // df/(2*pi*f*carrier) seconds. Test both excitation sizes
+                    // against the same fraction of a solver step.
+                    let unit = if pin.ends_with(".frequency") {
+                        hz
+                    } else {
+                        1_f64.to_degrees()
+                    };
+                    let floor = 0.5 * self.plan.step * carrier * unit;
+                    *ratio = ratio.max(floor / x.hypot(y));
+                }
+            }
+            for (flag, &ratio) in weak.iter_mut().zip(&ratios) {
+                *flag = ratio > 1.;
+            }
+            if !contact && !t.raised && t.reductions == 0 && weak.contains(&true) {
+                for (peak, ratio) in t.peaks.iter_mut().zip(ratios) {
+                    if ratio > 1. {
+                        *peak *= (1.1 * ratio).min(64.);
+                    }
+                }
+                t.raised = true;
+                t.extensions = 0;
+                t.streams.clear();
+                return Ok(());
+            }
+        }
         let mut unsettled = false;
         let mut amplitude = false;
-        for data in &spectra {
+        for (data, &peak) in spectra.iter().zip(&t.peaks) {
             // Other responses use their own deltas on projection. They must
             // not change the excitation or windows of the requested pair.
-            let reading = data.read(s, &s.selected, t.peak, periodic_tone);
+            let reading = data.read(s, &s.selected, peak, periodic_tone);
             unsettled |= reading.reasons.contains(&"unsettled");
             amplitude |= reading.reasons.contains(&"amplitude");
         }
         let hit = !limits.is_empty();
-        let contact = hit || changed;
         if !contact
             && unsettled
             && t.extensions < 5
@@ -180,7 +231,9 @@ impl Session<'_> {
             return Ok(());
         }
         if (contact || amplitude) && t.reductions < 3 {
-            t.peak /= if contact { 8. } else { 2. };
+            for peak in &mut t.peaks {
+                *peak /= if contact { 8. } else { 2. };
+            }
             t.reductions += 1;
             t.extensions = 0;
             t.streams.clear();
@@ -192,8 +245,10 @@ impl Session<'_> {
                 warnings.push(w)
             }
         }
-        for (&hz, components) in r.hz.iter().zip(spectra) {
-            let mut reading = components.read(s, &s.selected, t.peak, periodic_tone);
+        for (((&hz, components), &peak), sensitive) in
+            r.hz.iter().zip(spectra).zip(&t.peaks).zip(weak)
+        {
+            let mut reading = components.read(s, &s.selected, peak, periodic_tone);
             if self.period.is_some() {
                 reading.reason("periodic")
             }
@@ -202,6 +257,10 @@ impl Session<'_> {
             }
             if hit {
                 reading.reason("limit")
+            }
+            if sensitive {
+                reading.reason("amplitude");
+                reading.warnings.push("gridSensitivity")
             }
             if changed {
                 reading.reason("amplitude");
@@ -213,7 +272,7 @@ impl Session<'_> {
                 band: r.band,
                 hz,
                 width: r.width,
-                peak: t.peak,
+                peak,
                 solver_warnings: warnings.clone(),
                 limits: limits.clone(),
                 sampled_feedback: self

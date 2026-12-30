@@ -103,7 +103,12 @@ fn errors(reads: &[(f64, f64)], w: &Window) -> Vec<f64> {
 
 // Each sign owns its PWM clock. Merge updates before evaluating power;
 // subtracting the powers of the individual traces loses their covariance.
-fn held(a: &[(f64, f64)], b: &[(f64, f64)], w: &Window, diagnose: bool) -> Option<(Vec<Z>, f64)> {
+pub(super) fn held(
+    a: &[(f64, f64)],
+    b: &[(f64, f64)],
+    w: &Window,
+    diagnose: bool,
+) -> Option<(Vec<Z>, f64)> {
     let mut i = a
         .partition_point(|x| x.0 <= w.from || crate::same_clock_time(x.0, w.from))
         .checked_sub(1)?;

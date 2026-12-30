@@ -69,6 +69,7 @@ struct Plan<'a> {
     bands: Vec<Band>,
     cap: f64,
     peak: Option<f64>,
+    step: f64,
     dt: f64,
     jobs: usize,
 }
@@ -167,6 +168,7 @@ pub fn measure(
         cap,
         peak: settings.peak,
         dt,
+        step,
         jobs: settings.jobs,
     };
     let (mut start, watch) = startup::warm(doc, &plan, &limits, stop, &mut notify)?;
