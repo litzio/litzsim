@@ -435,7 +435,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return runs::sweeps::response(Path::new(file), id, pair);
         }
         [cmd, file, options @ ..] if cmd == "ac-sweep" => {
-            return runs::batch::sweep::execute(Path::new(file), options);
+            return runs::batch::ac::execute(Path::new(file), options);
         }
         [cmd, file, flag, cases, options @ ..] if cmd == "batch" && flag == "--cases" => {
             let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
@@ -1484,13 +1484,18 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let values = runs::batch::values(request.text, request.range)?;
             Ok(success(json!({"values":values})))
         }
-        "tuningCandidates" | "tuningPreview" => tuning::serve(&request),
-        "acResponse" => runs::sweeps::response(
-            &required(request.file, "file")?,
-            required(request.sweep_id, "sweepId")?,
-            required(request.pair, "pair")?,
-        ),
-        "acSweepPreview" => runs::batch::sweep::preview(
+        "tuningCandidates" | "tuningPreview" => tuning::serve(&request, &runs.ac_sweeps),
+        "acResponse" => {
+            let file = required(request.file, "file")?;
+            let id = required(request.sweep_id, "sweepId")?;
+            let pair = required(request.pair, "pair")?;
+            if let Some(table) = runs.ac_sweeps.live_ac(&file, id)? {
+                runs::sweeps::project(table, pair)
+            } else {
+                runs::sweeps::response(&file, id, pair)
+            }
+        }
+        "acSweepPreview" => runs::batch::ac::preview(
             &document(required(request.document, "document")?)?,
             request.settings.map_or("{}", RawValue::get),
         ),
@@ -1526,7 +1531,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             {
                 return Err(request_error("Give file and either sweeps or sweepId"));
             }
-            runs::sweeps::query(&required(request.file, "file")?, request.sweep_id)
+            runs.ac_sweeps
+                .query_ac(&required(request.file, "file")?, request.sweep_id)
         }
         "runs" => match (request.file, request.directory) {
             (Some(file), None) => runs.list_circuit(&file),

@@ -1,4 +1,4 @@
-use super::{Plan, Response, default_jobs, error, peak_window};
+use super::{Plan, default_jobs, error, peak_window};
 use litzsim_core::{
     circuit::{
         Document,
@@ -12,7 +12,6 @@ use litzsim_core::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -46,130 +45,6 @@ fn parse(raw: &str) -> Result<Settings, Value> {
     serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))
 }
 
-pub fn preview(source: &Document, raw: &str) -> Response {
-    let mut reply = json!({"ok":true,"revision":source.revision(),
-        "candidates":source.configured_injections(),"channels":{},
-        "frequencies_Hz":[], "count":0,"aboveRecommendedBand":[],"frequencyOutOfRange":[]});
-    let inspect = (|| -> Result<(), Value> {
-        let settings = parse(raw)?;
-        if settings.block_id.is_none() && settings.target.is_none() {
-            if let Ok(units) = source.recorded_channel_units() {
-                reply["channels"] = json!(units);
-            }
-            return Ok(());
-        }
-        request_plan(source, settings, None, Some(&mut reply))?;
-        Ok(())
-    })();
-    if let Err(err) = inspect {
-        reply["error"] = err;
-    }
-    Ok(reply)
-}
-
-pub(super) fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, Value> {
-    let mut args = BTreeMap::new();
-    let mut iter = options.iter();
-    while let Some(arg) = iter.next() {
-        let key = arg
-            .to_str()
-            .ok_or_else(|| invalid("Expected UTF-8 option"))?;
-        let value = if key == "--loop" {
-            ""
-        } else {
-            iter.next()
-                .and_then(|v| v.to_str())
-                .filter(|s| !s.is_empty() && !s.starts_with("--"))
-                .ok_or_else(|| invalid(format!("Missing value for {key}")))?
-        };
-        if args.insert(key, value).is_some() {
-            return Err(invalid(format!("Duplicate {key}")));
-        }
-    }
-    let block_id = args.remove("--inject").map(String::from);
-    let loop_gain = args.remove("--loop").is_some();
-    let input = args.remove("--input").map(String::from);
-    let mut output = args.remove("--output").map(String::from);
-    let target = if block_id.is_none() {
-        if loop_gain || input.is_some() {
-            return Err(invalid("--loop and --input require --inject"));
-        }
-        Some(ac_target::Request {
-            block_id: args.remove("--block").map(String::from),
-            pin: args.remove("--pin").map(String::from),
-            net: args.remove("--net").map(String::from),
-            inject_at: args.remove("--inject-at").map(String::from),
-            output: output.take(),
-            reference: args.remove("--reference").map(String::from),
-        })
-    } else {
-        if (loop_gain && (input.is_some() || output.is_some())) || (!loop_gain && output.is_none())
-        {
-            return Err(invalid(
-                "Specify --loop or --output CHANNEL [--input CHANNEL]",
-            ));
-        }
-        None
-    };
-    let mut number = |key: &str| match args.remove(key) {
-        Some(v) => v
-            .parse::<f64>()
-            .ok()
-            .filter(|x| x.is_finite() && *x >= 0.)
-            .map(Some)
-            .ok_or_else(|| invalid(format!("Expected finite nonnegative {key}"))),
-        None => Ok(None),
-    };
-    let from = number("--from-hz")?;
-    let to = number("--to-hz")?;
-    let warm = number("--warmup-s")?;
-    let wait = number("--min-settle-s")?;
-    let peak = number("--peak")?;
-
-    let mut count = |key: &str| match args.remove(key) {
-        Some(v) => v
-            .parse::<usize>()
-            .ok()
-            .filter(|n| *n > 0 || key == "--settle-cycles")
-            .map(Some)
-            .ok_or_else(|| invalid(format!("Invalid count for {key}"))),
-        None => Ok(None),
-    };
-    let points = count("--points")?;
-    let per_decade = count("--per-decade")?;
-    let settle_cycles = count("--settle-cycles")?;
-    let cycles = count("--cycles")?;
-    let jobs = count("--jobs")?;
-    if let Some(key) = args.keys().next() {
-        return Err(invalid(format!("Unknown option {key}")));
-    }
-    let settings = Settings {
-        mode: block_id
-            .as_ref()
-            .map(|_| if loop_gain { "loop" } else { "transfer" }.into()),
-        block_id,
-        target,
-        points,
-        input,
-        output,
-        from,
-        to,
-        warm,
-        wait,
-        peak,
-        per_decade,
-        settle_cycles,
-        cycles,
-        jobs,
-    };
-    if let Some(id) = &settings.block_id {
-        let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
-        prepare(source, settings, reference, None, None)
-    } else {
-        request_plan(source, settings, None, None)
-    }
-}
-
 fn validate_range(from: f64, to: f64, peak: Option<f64>) -> Result<(), Value> {
     if from <= 0. || from > to || peak == Some(0.) {
         return Err(invalid("Expected 0 < from-hz <= to-hz and positive peak"));
@@ -177,6 +52,7 @@ fn validate_range(from: f64, to: f64, peak: Option<f64>) -> Result<(), Value> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::runs::batch) fn working_plan(
     source: &Document,
     expected: &str,

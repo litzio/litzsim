@@ -61,10 +61,10 @@ pub(super) fn cli(preview: bool, file: &Path, args: &[OsString]) -> Result<Value
         return Err(usage());
     }
     let current = circuit::open(file).map_err(core_error)?.document;
-    execute(file, &current, expected, id, mode).map(|r| selection.project(r))
+    execute(file, &current, expected, id, mode, None).map(|r| selection.project(r))
 }
 
-pub(super) fn serve(r: &Request<'_>) -> Result<Value, Value> {
+pub(super) fn serve(r: &Request<'_>, jobs: &runs::batch::Jobs<String>) -> Result<Value, Value> {
     let file = required(r.file.as_deref(), "file")?;
     let current = match r.document {
         Some(raw) => document(raw)?,
@@ -92,6 +92,7 @@ pub(super) fn serve(r: &Request<'_>) -> Result<Value, Value> {
         required(r.expected_revision, "expectedRevision")?,
         required(r.sweep_id, "sweepId")?,
         mode,
+        jobs.live_ac(file, required(r.sweep_id, "sweepId")?)?,
     )
 }
 
@@ -101,9 +102,13 @@ fn execute(
     expected: &str,
     id: &str,
     mode: Option<(&str, Preview)>,
+    live: Option<Value>,
 ) -> Result<Value, Value> {
-    let mut table = runs::sweeps::for_tuning(file, id)?;
-    let target = if table.get("target").is_some() {
+    let mut table = match live {
+        Some(t) => t,
+        None => runs::sweeps::for_tuning(file, id)?,
+    };
+    let target = if !table["target"].is_null() {
         Some(tuning::SavedTarget::load(&mut table)?)
     } else {
         None

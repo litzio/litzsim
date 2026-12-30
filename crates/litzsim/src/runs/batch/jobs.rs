@@ -102,6 +102,7 @@ pub(super) struct State {
     pub current: BTreeMap<usize, PathBuf>,
     pub latest: String,
     pub sweep: Value,
+    pub measured: Value,
     finished: usize,
     rows: BTreeMap<usize, Value>,
     retained: HashMap<String, usize>,
@@ -497,7 +498,7 @@ impl Jobs<String> {
         expected: &str,
         raw: &str,
     ) -> Response {
-        let mut plan = super::sweep::working_plan(&source, expected, raw)?;
+        let mut plan = super::ac::working_plan(&source, expected, raw)?;
         let file = file.canonicalize().map_err(io_error)?;
         let group = RunGroup::acquire(&file)?;
         crate::runs::sweeps::Journal::reserve(&group, &mut plan.table, |id| {
@@ -505,7 +506,7 @@ impl Jobs<String> {
         })?;
         let id = plan.table["sweepId"].as_str().unwrap().to_owned();
         self.start_table(id.clone(), file, plan.table.clone(), move |progress| {
-            super::sweep::run(plan, group, progress)
+            super::ac::run(plan, group, progress)
         })?;
         Ok(json!({"ok":true,"sweepId":id}))
     }
@@ -541,8 +542,47 @@ impl Jobs<String> {
         Ok(())
     }
 
+    pub fn query_ac(&self, file: &std::path::Path, id: Option<&str>) -> Response {
+        let Ok(canonical) = file.canonicalize() else {
+            return crate::runs::sweeps::query(file, id);
+        };
+        let mut live = None;
+        if let Some(job) = self
+            .0
+            .values()
+            .find(|job| job.file == canonical && !job.worker.is_finished())
+        {
+            let mut table = job.progress.sweep_snapshot()?;
+            if job.progress.stopping() {
+                table["state"] = json!("stopping")
+            }
+            live = Some(table);
+        }
+        crate::runs::sweeps::query_with_live(file, id, live)
+    }
+
+    pub fn live_ac(&self, file: &std::path::Path, id: &str) -> Result<Option<Value>, Value> {
+        let Some(job) = self.0.get(id) else {
+            return Ok(None);
+        };
+        if job.file != file.canonicalize().map_err(io_error)? || job.worker.is_finished() {
+            return Ok(None);
+        }
+        let state = job.progress.lock();
+        let t = &state.sweep;
+        if t["rows"].as_array().map(Vec::len)
+            != t["settings"]["points"].as_u64().map(|x| x as usize)
+        {
+            return Err(
+                json!({"code":"sweepNotReady","path":"/sweepId","message":"AC grid is not complete"}),
+            );
+        }
+        let mut v = t.clone();
+        v["measuredDocument"] = state.measured.clone();
+        Ok(Some(v))
+    }
     pub fn status_ac(&mut self, id: &str) -> Response {
-        self.status_table(id, unknown_ac, super::sweep::status, || {
+        self.status_table(id, unknown_ac, super::ac::status, || {
             error("sweepFailed", "AC 스윕이 예기치 않게 종료되었습니다.")
         })
     }
@@ -685,7 +725,7 @@ fn status_and_stop_during_prune_wait_see_the_finished_row() {
 }
 
 #[test]
-fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
+fn map_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
     use super::sweep;
     use crate::runs::{self, State as RunState, read_status, sweeps};
 
@@ -700,6 +740,7 @@ fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
         let settings = json!({"blockId":"INJ","from_Hz":hz,"to_Hz":hz,"jobs":1});
         let mut plan = sweep::working_plan(&doc, &doc.revision(), &settings.to_string()).unwrap();
         let group = RunGroup::acquire(&file).unwrap();
+        plan.table["mapRevision"] = json!("test");
         sweeps::Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
         let progress = Progress {
             report_rows: true,
@@ -713,14 +754,15 @@ fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
             ..Default::default()
         };
         let table = sweep::run(plan, group, &progress).unwrap();
-        let saved = sweeps::query(&file, table["sweepId"].as_str()).unwrap();
-        let row = &saved["sweep"]["rows"][0];
+        let mut saved = sweeps::map_sweep(&file, table["sweepId"].as_str().unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("measuredDocument");
+        let row = &saved["rows"][0];
         assert_eq!(row["status"], expected, "{row}");
         assert_eq!(row["retryCount"], 0);
         assert_eq!(row["gain_dB"].is_null(), expected == "canceled");
         assert_eq!(row["phase_deg"].is_null(), expected == "canceled");
         assert_eq!(table["ok"], expected == "completed");
-        assert_eq!(saved["sweep"], table);
+        assert_eq!(saved, table);
     }
 }
 

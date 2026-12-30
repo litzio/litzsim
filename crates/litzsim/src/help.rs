@@ -228,16 +228,14 @@ Read sweep.rows and sweep.summary in the JSON reply.",
     ),
     (
         "ac-sweep",
-        "FILE (--inject ID (--loop | --output CHANNEL [--input CHANNEL]) | (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N | --points N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
-        "Check ac-target FILE --block PI first. Use ac-sweep FILE --block PI --points 21 to match the editor's default point count.
---block, --net and --pin use a copy and save signals for ac-response. The original circuit stays unchanged.
-Use --inject INJ --loop only with an existing injection block. It saves only loop gain (-INJ_in/INJ_out).
-Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade by default.
---points counts both endpoints. Different spacing can change the reported gain margin.
-Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
-Omit --min-settle-s to retry unsettled points at 9, 27 and 81 periods. Specify 0 to disable retries.
-Omit --peak to estimate it from the operating point. --warmup-s and --min-settle-s take seconds.
-Read crossings and margins with the table on stderr and JSON on stdout. Any failed point exits nonzero.",
+        "FILE (--inject ID (--loop | --output CHANNEL [--input CHANNEL]) | (--block PI | --pin PART.PIN | --net NET) [--inject-at PART.PIN] [--output CHANNEL] [--reference CHANNEL]) [--from-hz F] [--to-hz F] [--points N] [--peak A] [--jobs N] [--measure-periodic | --fix-load PIN=VALUE]",
+        "Check ac-target FILE --block PI first. The original circuit stays unchanged.
+Measure 21 points including both endpoints from 100 Hz to 1/10 of the path clock by default.
+For an upper bound of 100 Hz or less the default lower bound is 1/10 of that bound.
+Use equal bounds for one point. Omit --peak for automatic excitation.
+Read state, reasons, operating and summary. A periodic operating point blocks the sweep by default.
+Repeat with --measure-periodic or --fix-load RLOAD.r=5 for an offered load.
+Use runs FILE --sweeps for recent measurements and ac-response for another pair.",
     ),
     (
         "batch",

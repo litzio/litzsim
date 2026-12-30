@@ -115,7 +115,9 @@ impl Journal {
         header["sweepId"] = json!(id.to_string());
         header["startedAt"] = json!(unix_ms(now));
         header["circuit"] = json!(group.circuit);
-        header["state"] = json!("incomplete");
+        if header["schemaVersion"] != 2 {
+            header["state"] = json!("incomplete");
+        }
         Ok(())
     }
 
@@ -144,9 +146,29 @@ impl Journal {
         Ok(journal)
     }
 
+    pub(super) fn checkpoint(&self, table: &Value) -> Result<(), Value> {
+        let mut bytes = serde_json::to_vec(table).map_err(io_error)?;
+        bytes.push(b'\n');
+        self.file
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map_err(io_error)?
+            .write_all(&bytes)
+            .map_err(io_error)
+    }
+
     fn prune(&self) {
         if let Ok(ids) = ids(&self.root, false) {
-            for id in ids.iter().filter(|id| **id != self.id).skip(KEEP - 1) {
+            for id in ids
+                .iter()
+                .filter(|id| **id != self.id)
+                .filter(|id| {
+                    self.root.ends_with("map-sweeps")
+                        || load(&self.root, id).is_ok_and(|t| t["schemaVersion"] == 2)
+                })
+                .skip(KEEP - 1)
+            {
                 for ext in ["json", "jsonl"] {
                     let _ = fs::remove_file(self.root.join(format!("{id}.{ext}")));
                 }
@@ -177,32 +199,99 @@ impl Journal {
     }
 }
 
-pub fn query(file: &Path, id: Option<&str>) -> Response {
-    let (root, _) = circuit_file(file)?;
-    let sweeps = root.join("sweeps");
-    let Some(id) = id else {
-        return Ok(json!({"ok":true,"sweeps":ids(&sweeps, true).map_err(io_error)?}));
-    };
-    let mut table = load(&sweeps, id)?;
-    if let Some(fields) = table.as_object_mut() {
-        fields.remove("measuredDocument");
+pub(super) fn public(mut t: Value) -> Value {
+    if let Some(m) = t.as_object_mut() {
+        m.remove("measuredDocument");
+        m.remove("loopResult");
+        for k in ["rows", "extra"] {
+            if let Some(rows) = m.get_mut(k).and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(row) = row.as_object_mut() {
+                        for key in ["spectrum", "heldSpectrum", "residualRms"] {
+                            row.remove(key);
+                        }
+                    }
+                }
+            }
+        }
     }
-    refresh_directories(&root, &mut table);
-    Ok(json!({"ok":true,"sweep":table}))
+    t
+}
+
+fn versioned(root: &Path, id: &str) -> Response {
+    let t = load(root, id)?;
+    if t["schemaVersion"] != 2 {
+        return Err(
+            json!({"code":"unsupportedSweepVersion","path":"/sweepId","message":"Expected AC sweep version 2"}),
+        );
+    }
+    if t["sweepId"] != id
+        || !t["rows"].is_array()
+        || !t["extra"].is_array()
+        || !t["event"].is_object()
+        || !t["measuredDocument"].is_object()
+    {
+        return Err(error("ioError", "Invalid AC sweep"));
+    }
+    Ok(t)
+}
+
+fn item(t: &Value) -> Value {
+    json!({
+        "sweepId":t["sweepId"],"startedAt":t["startedAt"],"state":t["state"],
+        "blockId":t["blockId"],"gains":t["gains"],
+        "settings":{"fixedLoad":t["settings"]["fixedLoad"],"periodic":t["settings"]["periodic"]},
+        "summary":t["summary"]
+    })
+}
+
+pub fn query(file: &Path, id: Option<&str>) -> Response {
+    query_with_live(file, id, None)
+}
+
+pub(super) fn query_with_live(file: &Path, id: Option<&str>, live: Option<Value>) -> Response {
+    let (root, _) = circuit_file(file)?;
+    let dir = root.join("sweeps");
+    if let Some(id) = id {
+        let data = match live {
+            Some(t) if t["sweepId"] == id => t,
+            _ => versioned(&dir, id)?,
+        };
+        return Ok(json!({"ok":true,"sweep":public(data)}));
+    }
+    let mut list = vec![];
+    if let Some(t) = &live {
+        list.push(item(t))
+    }
+    for id in ids(&dir, true).map_err(io_error)? {
+        if live.as_ref().is_some_and(|t| t["sweepId"] == id) {
+            continue;
+        }
+        let t = match versioned(&dir, &id) {
+            Ok(t) => t,
+            Err(e) if e["code"] == "unsupportedSweepVersion" => continue,
+            Err(e) => return Err(e),
+        };
+        list.push(item(&t));
+        if list.len() == KEEP {
+            break;
+        }
+    }
+    Ok(json!({"ok":true,"sweeps":list}))
+}
+
+pub fn project(mut table: Value, pair: Pair) -> Response {
+    measurement::select(&mut table, pair)?;
+    Ok(json!({"ok":true,"sweep":public(table)}))
 }
 
 pub fn response(file: &Path, id: &str, pair: Pair) -> Response {
-    let (root, _) = circuit_file(file)?;
-    let mut table = load(&root.join("sweeps"), id)?;
-    measurement::select(&mut table, pair)?;
-    table.as_object_mut().unwrap().remove("measuredDocument");
-    refresh_directories(&root, &mut table);
-    Ok(json!({"ok":true,"sweep":table}))
+    project(for_tuning(file, id)?, pair)
 }
 
 pub(crate) fn for_tuning(file: &Path, id: &str) -> Response {
     let (root, _) = circuit_file(file)?;
-    load(&root.join("sweeps"), id)
+    versioned(&root.join("sweeps"), id)
 }
 
 fn load(root: &Path, id: &str) -> Response {
@@ -255,6 +344,20 @@ fn partial(data: &[u8], id: &str) -> Response {
         return Ok(json!({"sweepId":id,"state":"incomplete","ok":false,"rows":[]}));
     }
     let mut header: Value = serde_json::from_slice(first).map_err(io_error)?;
+    if header["schemaVersion"] == 2 {
+        let doc = header["measuredDocument"].take();
+        if let Some(last) = lines.filter(|s| s.ends_with(b"\n")).last() {
+            header = serde_json::from_slice(last).map_err(io_error)?;
+        }
+        if !header.is_object() {
+            return Err(error("ioError", "Invalid AC journal"));
+        }
+        header["measuredDocument"] = doc;
+        header["state"] = json!("incomplete");
+        header["done"] = json!(true);
+        header["event"]["type"] = json!("incomplete");
+        return Ok(header);
+    }
     let rows = header
         .get_mut("rows")
         .and_then(Value::as_array_mut)
