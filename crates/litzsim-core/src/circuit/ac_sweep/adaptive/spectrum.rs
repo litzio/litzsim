@@ -145,17 +145,18 @@ pub(super) fn held(
 // interval ends on the left limit and the next starts on the right limit.
 // Interpolating each sign separately avoids smearing a duty-dependent edge.
 fn intervals(
-    a: &Waveform,
-    b: &Waveform,
+    a: &[&[f64]],
+    b: &[&[f64]],
+    from: f64,
+    end: f64,
     w: &Window,
     mut visit: impl FnMut(f64, f64, &[f64], &[f64]),
 ) -> Result<(), Error> {
-    let mut a = a.rows();
-    let mut b = b.rows();
+    let mut a = a.iter().copied();
+    let mut b = b.iter().copied();
     let mut x = a.next().ok_or_else(unavailable)?;
     let mut y = b.next().ok_or_else(unavailable)?;
-    let mut lo = w.from;
-    let end = lo + w.width;
+    let mut lo = from;
     if x[0].max(y[0]) > lo + w.dt * 1e-6 {
         return Err(unavailable());
     }
@@ -189,103 +190,188 @@ fn intervals(
     Ok(())
 }
 
-pub(super) fn project(
-    out: &mut [Spectrum],
-    pair: &[Segment],
-    s: &Selection,
-    w: &Window,
-    slot: usize,
-    feedback: Option<&Site>,
-) -> Result<(), Error> {
-    let (a, b) = (&pair[0], &pair[1]);
-    let channels = &a.wave.channels()[1..];
-    let mut values = vec![vec![[0., 0.]; channels.len()]; w.hz.len()];
-    let mut residuals: Vec<_> = channels
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            slot == 0
-                && s.signals.get(&c.name).is_some_and(|x| {
-                    x.sample_at.is_none() && matches!(x.kind, "frequency" | "phase")
-                })
-        })
-        .map(|(i, _)| (i, 0., 0.))
-        .collect();
-    intervals(&a.wave, &b.wave, w, |lo, h, u, v| {
-        for (i, dc, power) in &mut residuals {
-            let (x, y) = (u[*i], v[*i]);
-            let dt = weight(lo, h, w);
-            *dc += dt * (x + y) / 2.;
-            *power += dt * (x * x + x * y + y * y) / 3.;
+// Only PWM updates (needed for the weighted residual fit) and the
+// unmatched ends of the two time axes survive a solver chunk.
+#[derive(Default)]
+pub(super) struct Pair {
+    pub holds: [Vec<(f64, f64)>; 2],
+    tail: [Vec<Vec<f64>>; 2],
+    through: Option<f64>,
+    channels: Vec<Channel>,
+    integrals: [Integral; 2],
+}
+
+#[derive(Default)]
+struct Integral {
+    values: Vec<Vec<Z>>,
+    residuals: Vec<(usize, f64, f64)>,
+}
+
+impl Pair {
+    pub fn push(
+        &mut self,
+        pair: &[Segment],
+        s: &Selection,
+        windows: &[Window; 2],
+        offset: usize,
+    ) -> Result<(), Error> {
+        if self.through.is_none() {
+            self.channels = pair[0].wave.channels()[1..].to_vec();
+            self.integrals =
+                std::array::from_fn(|i| Integral::new(&self.channels, s, &windows[i], offset + i));
         }
-        for (z, &f) in values.iter_mut().zip(w.hz) {
-            let mut basis = FourierWeights::basis(f, lo - w.from, h);
-            if w.hann {
-                for side in [f - 1. / w.width, f + 1. / w.width] {
-                    for (v, z) in basis
-                        .iter_mut()
-                        .zip(FourierWeights::basis(side, lo - w.from, h))
-                    {
-                        v[0] -= z[0] * 0.5;
-                        v[1] -= z[1] * 0.5;
-                    }
-                }
-            }
-            let [x, y] = basis;
-            for ((value, &a), &b) in z.iter_mut().zip(u).zip(v) {
-                value[0] += a * x[0] + b * y[0];
-                value[1] += a * x[1] + b * y[1];
+        let tail = std::mem::take(&mut self.tail);
+        let rows: [Vec<_>; 2] = std::array::from_fn(|i| {
+            let h = &mut self.holds[i];
+            // The resumed solver includes the last hold from the preceding chunk.
+            h.extend(
+                pair[i]
+                    .holds
+                    .iter()
+                    .skip(usize::from(!h.is_empty()))
+                    .copied(),
+            );
+            tail[i]
+                .iter()
+                .map(Vec::as_slice)
+                .chain(pair[i].wave.rows())
+                .collect()
+        });
+        let end = rows[0].last().ok_or_else(unavailable)?[0]
+            .min(rows[1].last().ok_or_else(unavailable)?[0]);
+        for (w, integral) in windows.iter().zip(&mut self.integrals) {
+            let lo = w.from.max(self.through.unwrap_or(w.from));
+            let hi = end.min(w.from + w.width);
+            if hi > lo {
+                integral.add(&rows, lo, hi, w)?;
             }
         }
-    })?;
-    for (result, line) in out.iter_mut().zip(values) {
-        for (c, [x, y]) in channels.iter().zip(line) {
-            if !x.is_finite() || !y.is_finite() {
+        for (src, dest) in rows.iter().zip(&mut self.tail) {
+            let i = src.partition_point(|r| r[0] <= end).saturating_sub(1);
+            dest.extend(src[i..].iter().map(|r| r.to_vec()));
+        }
+        self.through = Some(end);
+        Ok(())
+    }
+
+    pub fn finish(
+        &mut self,
+        out: &mut [Spectrum],
+        s: &Selection,
+        windows: &[Window; 2],
+        offset: usize,
+        feedback: Option<&Site>,
+    ) -> Result<(), Error> {
+        for (i, w) in windows.iter().enumerate() {
+            if self.through.is_none_or(|t| {
+                t < w.from + w.width && !crate::same_clock_time(t, w.from + w.width)
+            }) {
                 return Err(unavailable());
             }
-            result.spectrum.entry(c.name.clone()).or_default()[slot] = [x / w.width, y / w.width];
-        }
-    }
-    for (i, dc, power) in residuals {
-        let name = &channels[i].name;
-        let signal = out
-            .iter()
-            .map(|r| {
-                let [x, y] = r.spectrum[name][0];
-                (x * x + y * y) * 0.5
-            })
-            .sum::<f64>();
-        let rms = (power / w.width - (dc / w.width).powi(2) - signal)
-            .max(0.)
-            .sqrt();
-        for result in out.iter_mut() {
-            result.residual_rms.insert(name.clone(), rms);
-        }
-    }
-    if let Some(site) = feedback
-        && let Some((lines, _)) = held(&a.holds, &b.holds, w, false)
-    {
-        for (result, z) in out.iter_mut().zip(lines) {
-            result.held_spectrum.entry(site.channel()).or_default()[slot] = z;
-        }
-    }
-    let mut sampled = s
-        .signals
-        .iter()
-        .filter(|(_, info)| info.sample_at.is_some())
-        .peekable();
-    if sampled.peek().is_some() {
-        let (lines, rms) = held(&a.holds, &b.holds, w, slot == 0).ok_or_else(unavailable)?;
-        for (name, _) in sampled {
-            for (result, z) in out.iter_mut().zip(&lines) {
-                result.held_spectrum.entry(name.clone()).or_default()[slot] = *z;
-                if slot == 0 {
+            let Integral { values, residuals } = std::mem::take(&mut self.integrals[i]);
+            let channels = &self.channels;
+            let [a, b] = &self.holds;
+            let slot = offset + i;
+            for (result, line) in out.iter_mut().zip(values) {
+                for (c, [x, y]) in channels.iter().zip(line) {
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(unavailable());
+                    }
+                    result.spectrum.entry(c.name.clone()).or_default()[slot] =
+                        [x / w.width, y / w.width];
+                }
+            }
+            for (i, dc, power) in residuals {
+                let name = &channels[i].name;
+                let signal = out
+                    .iter()
+                    .map(|r| {
+                        let [x, y] = r.spectrum[name][0];
+                        (x * x + y * y) * 0.5
+                    })
+                    .sum::<f64>();
+                let rms = (power / w.width - (dc / w.width).powi(2) - signal)
+                    .max(0.)
+                    .sqrt();
+                for result in out.iter_mut() {
                     result.residual_rms.insert(name.clone(), rms);
                 }
             }
+            if let Some(site) = feedback
+                && let Some((lines, _)) = held(a, b, w, false)
+            {
+                for (result, z) in out.iter_mut().zip(lines) {
+                    result.held_spectrum.entry(site.channel()).or_default()[slot] = z;
+                }
+            }
+            let mut sampled = s
+                .signals
+                .iter()
+                .filter(|(_, info)| info.sample_at.is_some())
+                .peekable();
+            if sampled.peek().is_some() {
+                let (lines, rms) = held(a, b, w, slot == 0).ok_or_else(unavailable)?;
+                for (name, _) in sampled {
+                    for (result, z) in out.iter_mut().zip(&lines) {
+                        result.held_spectrum.entry(name.clone()).or_default()[slot] = *z;
+                        if slot == 0 {
+                            result.residual_rms.insert(name.clone(), rms);
+                        }
+                    }
+                }
+            }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+impl Integral {
+    fn new(channels: &[Channel], s: &Selection, w: &Window, slot: usize) -> Self {
+        let values = vec![vec![[0., 0.]; channels.len()]; w.hz.len()];
+        let residuals: Vec<_> = channels
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                slot == 0
+                    && s.signals.get(&c.name).is_some_and(|x| {
+                        x.sample_at.is_none() && matches!(x.kind, "frequency" | "phase")
+                    })
+            })
+            .map(|(i, _)| (i, 0., 0.))
+            .collect();
+
+        Self { values, residuals }
+    }
+    fn add(&mut self, rows: &[Vec<&[f64]>; 2], lo: f64, hi: f64, w: &Window) -> Result<(), Error> {
+        intervals(&rows[0], &rows[1], lo, hi, w, |lo, h, u, v| {
+            for (i, dc, power) in &mut self.residuals {
+                let (x, y) = (u[*i], v[*i]);
+                let dt = weight(lo, h, w);
+                *dc += dt * (x + y) / 2.;
+                *power += dt * (x * x + x * y + y * y) / 3.;
+            }
+            for (z, &f) in self.values.iter_mut().zip(w.hz) {
+                let mut basis = FourierWeights::basis(f, lo - w.from, h);
+                if w.hann {
+                    for side in [f - 1. / w.width, f + 1. / w.width] {
+                        for (v, z) in
+                            basis
+                                .iter_mut()
+                                .zip(FourierWeights::basis(side, lo - w.from, h))
+                        {
+                            v[0] -= z[0] * 0.5;
+                            v[1] -= z[1] * 0.5;
+                        }
+                    }
+                }
+                let [x, y] = basis;
+                for ((value, &a), &b) in z.iter_mut().zip(u).zip(v) {
+                    value[0] += a * x[0] + b * y[0];
+                    value[1] += a * x[1] + b * y[1];
+                }
+            }
+        })
+    }
 }
 
 #[test]
@@ -342,18 +428,6 @@ fn asynchronous_holds_start_before_window_and_use_each_edge() {
 }
 
 impl Spectrum {
-    pub(super) fn merge(&mut self, one: Self, slot: usize) {
-        for (dest, source) in [
-            (&mut self.spectrum, one.spectrum),
-            (&mut self.held_spectrum, one.held_spectrum),
-        ] {
-            for (key, value) in source {
-                dest.entry(key).or_default()[slot] = value[slot];
-            }
-        }
-        self.residual_rms.extend(one.residual_rms);
-    }
-
     pub(super) fn feedback(&self, site: &Site, hz: f64, r: &Reading) -> Value {
         let mut saved = json!(site);
         let h = std::f64::consts::PI * hz * site.period;

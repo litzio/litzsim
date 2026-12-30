@@ -23,6 +23,9 @@ mod saved;
 pub use saved::{metadata, select};
 use startup::{Start, Watch};
 
+const CHUNK_TICKS: usize = 16_384;
+const MAX_PERIOD: f64 = 0.020;
+
 type Stop<'a> = dyn Fn() -> bool + Sync + 'a;
 
 pub struct Settings {
@@ -187,10 +190,11 @@ pub fn measure(
     };
     let (mut start, watch) = startup::warm(doc, &plan, &limits, stop, &mut notify)?;
     let period = start.operating.period_s;
-    let blocked = start
-        .reasons
-        .iter()
-        .any(|x| *x != "periodic" || !settings.measure_periodic);
+    let blocked = start.operating.periodic_available == Some(false)
+        || start
+            .reasons
+            .iter()
+            .any(|x| *x != "periodic" || !settings.measure_periodic);
     let mut out = ResultSet {
         operating: std::mem::take(&mut start.operating),
         base_peak: start.peak,

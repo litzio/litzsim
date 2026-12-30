@@ -17,7 +17,14 @@ pub(super) struct Request<'a> {
     pub source: &'static str,
 }
 
+#[derive(Default)]
+struct Observation {
+    pairs: [spectrum::Pair; 2],
+    scans: [startup::Scan; 4],
+}
+
 struct Trial<'a> {
+    observed: Observation,
     request: Request<'a>,
     peaks: Vec<f64>,
     raised: bool,
@@ -41,6 +48,7 @@ impl Session<'_> {
             .iter()
             .map(|&r| Trial {
                 request: r,
+                observed: Observation::default(),
                 raised: false,
                 peaks: vec![
                     self.peak
@@ -64,8 +72,9 @@ impl Session<'_> {
         let warm = self.start.stream.time();
         loop {
             check(self.stop)?;
-            let mut work = vec![];
+            let mut active = false;
             for t in trials.iter_mut().filter(|t| t.samples.is_empty()) {
+                active = true;
                 let r = t.request;
                 if t.streams.is_empty() {
                     let wait = if warm < 0.008 - 1e-12 || (r.band.is_none() && r.hz[0] >= 5000.) {
@@ -85,52 +94,107 @@ impl Session<'_> {
                 t.end = t.from + 2. * r.width + t.gap;
                 let until = ((t.end / dt).ceil() + 2.) * dt;
                 self.plan.check_change(until)?;
-                work.extend(t.streams.drain(..).map(|s| (s, until)));
             }
-            if work.is_empty() {
+            if !active {
                 break;
             }
-            let mut pending = work.into_iter();
-            let mut solved = Vec::new();
-            while pending.len() > 0 {
-                check(self.stop)?;
-                let stop = self.stop;
-                std::thread::scope(|scope| -> Result<(), Error> {
-                    let tasks = pending
-                        .by_ref()
-                        .take(self.plan.jobs)
-                        .map(|(s, end)| scope.spawn(move || s.run(end, stop)))
-                        .collect::<Vec<_>>();
-                    for task in tasks {
-                        solved.push(
-                            task.join().map_err(|_| {
-                                Error::new("simulationFailed", "AC worker failed")
-                            })??,
-                        )
+            loop {
+                let mut work = vec![];
+                for t in trials.iter_mut().filter(|t| t.samples.is_empty()) {
+                    let until = (t.end / dt).ceil() + 2.;
+                    let tick = (t.streams[0].time() / dt).round();
+                    if tick >= until {
+                        continue;
                     }
-                    Ok(())
-                })?;
+                    let end = until.min(tick + CHUNK_TICKS as f64) * dt;
+                    work.extend(t.streams.drain(..).map(|s| (s, end)));
+                }
+                if work.is_empty() {
+                    break;
+                }
+                let mut pending = work.into_iter();
+                let mut solved = Vec::new();
+                while pending.len() > 0 {
+                    check(self.stop)?;
+                    let stop = self.stop;
+                    std::thread::scope(|scope| -> Result<(), Error> {
+                        let tasks = pending
+                            .by_ref()
+                            .take(self.plan.jobs)
+                            .map(|(s, end)| scope.spawn(move || s.run(end, stop)))
+                            .collect::<Vec<_>>();
+                        for task in tasks {
+                            solved.push(task.join().map_err(|_| {
+                                Error::new("simulationFailed", "AC worker failed")
+                            })??)
+                        }
+                        Ok(())
+                    })?;
+                }
+                let mut results = solved.into_iter();
+                for t in trials
+                    .iter_mut()
+                    .filter(|t| t.streams.is_empty() && t.samples.is_empty())
+                {
+                    let (streams, segments): (Vec<_>, Vec<_>) = results.by_ref().take(4).unzip();
+                    t.streams = streams;
+                    check(self.stop)?;
+                    let (windows, _) = self.windows(t);
+                    for (scan, seg) in t.observed.scans.iter_mut().zip(&segments) {
+                        let rows = seg.wave.rows().collect::<Vec<_>>();
+                        scan.push(&self.watch, rows.iter().copied());
+                    }
+                    let s = self.plan.selection;
+                    let [a, b] = &mut t.observed.pairs;
+                    if self.plan.jobs > 1 {
+                        std::thread::scope(|scope| {
+                            let task = scope.spawn(|| a.push(&segments[..2], s, &windows, 0));
+                            b.push(&segments[2..], s, &windows, 2)?;
+                            task.join().map_err(|_| {
+                                Error::new("simulationFailed", "AC projection failed")
+                            })?
+                        })?;
+                    } else {
+                        a.push(&segments[..2], s, &windows, 0)?;
+                        b.push(&segments[2..], s, &windows, 2)?;
+                    }
+                }
             }
-            let mut results = solved.into_iter();
             for t in trials.iter_mut().filter(|t| t.samples.is_empty()) {
-                let (streams, segments): (Vec<_>, Vec<_>) = results.by_ref().take(4).unzip();
-                t.streams = streams;
-                check(self.stop)?;
-                self.inspect(t, &segments)?;
+                self.inspect(t)?;
             }
         }
         Ok(trials.into_iter().flat_map(|t| t.samples).collect())
     }
 
-    fn inspect(&self, t: &mut Trial, segments: &[Segment]) -> Result<(), Error> {
+    fn windows<'b>(&self, t: &Trial<'b>) -> ([spectrum::Window<'b>; 2], bool) {
+        let r = t.request;
+        let periodic_tone = self.period.is_some()
+            && (r.band.is_none()
+                || r.hz.iter().any(|f| {
+                    let cycles = f * r.width;
+                    (cycles - cycles.round()).abs() > 1e-8
+                }));
+        (
+            [t.end - r.width, t.from].map(|from| spectrum::Window {
+                hz: r.hz,
+                from,
+                width: r.width,
+                hann: periodic_tone || self.start.taper,
+                dt: self.plan.dt,
+            }),
+            periodic_tone,
+        )
+    }
+
+    fn inspect(&self, t: &mut Trial) -> Result<(), Error> {
         let s = self.plan.selection;
         let r = t.request;
         let mut limits = vec![];
         let mut changed = false;
-        for part in segments {
-            let (limit, mode) = self
-                .watch
-                .inspect(&part.wave.rows().collect::<Vec<_>>(), self.plan.dt);
+        let Observation { mut pairs, scans } = std::mem::take(&mut t.observed);
+        for scan in scans {
+            let (limit, mode) = scan.finish(&self.watch, self.plan.dt);
             for l in limit {
                 if !limits.iter().any(|v: &Value| v["blockId"] == l["blockId"]) {
                     limits.push(l)
@@ -138,56 +202,16 @@ impl Session<'_> {
             }
             changed |= mode != self.start.mode;
         }
-        let periodic_tone = self.period.is_some()
-            && (r.band.is_none()
-                || r.hz.iter().any(|f| {
-                    let cycles = f * r.width;
-                    (cycles - cycles.round()).abs() > 1e-8
-                }));
-        let stop = self.stop;
-        let hann = periodic_tone || self.start.taper;
-        let dt = self.plan.dt;
-        let feedback = self.plan.feedback.as_ref();
-        let windows = [t.end - r.width, t.from];
-        let project = |slot: usize| {
-            check(stop)?;
-            let mut data = vec![Spectrum::default(); r.hz.len()];
-            let offset = 2 * (slot / 2);
-            spectrum::project(
-                &mut data,
-                &segments[offset..offset + 2],
-                s,
-                &spectrum::Window {
-                    hz: r.hz,
-                    from: windows[slot % 2],
-                    width: r.width,
-                    hann,
-                    dt,
-                },
-                slot,
-                feedback,
-            )?;
-            Ok::<_, Error>(data)
-        };
-        // The two sizes and two windows are independent. Keep reduction
-        // order within each integral and respect the solver's job limit.
+        let (windows, periodic_tone) = self.windows(t);
         let mut spectra = vec![Spectrum::default(); r.hz.len()];
-        for slots in [0, 1, 2, 3].chunks(self.plan.jobs) {
-            std::thread::scope(|scope| -> Result<(), Error> {
-                let tasks = slots
-                    .iter()
-                    .map(|&slot| scope.spawn(move || project(slot)))
-                    .collect::<Vec<_>>();
-                for (&slot, task) in slots.iter().zip(tasks) {
-                    let data = task
-                        .join()
-                        .map_err(|_| Error::new("simulationFailed", "AC projection failed"))??;
-                    for (out, one) in spectra.iter_mut().zip(data) {
-                        out.merge(one, slot);
-                    }
-                }
-                Ok(())
-            })?;
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            pair.finish(
+                &mut spectra,
+                s,
+                &windows,
+                2 * i,
+                self.plan.feedback.as_ref(),
+            )?;
         }
         let contact = !limits.is_empty() || changed;
         let mut weak = vec![false; r.hz.len()];
@@ -200,8 +224,8 @@ impl Session<'_> {
                 dt: self.plan.dt,
             };
             let mut ratios = vec![0_f64; r.hz.len()];
-            for pair in segments.chunks_exact(2) {
-                let (a, b) = (&pair[0].holds, &pair[1].holds);
+            for pair in &pairs {
+                let [a, b] = &pair.holds;
                 let (tones, _) = spectrum::held(a, b, &window, false).ok_or_else(unavailable)?;
                 let cycles = a.len().saturating_sub(1);
                 if cycles == 0 {
