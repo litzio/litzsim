@@ -378,7 +378,7 @@ fn reject_small_dc_and_ripple_dominated_automatic_peak() {
 #[test]
 fn load_choice_rewires_only_the_resistor_on_a_copy() {
     let source = Document::from_bytes(include_bytes!(
-        "../../../../../examples/digital-pwm-buck.litzsim"
+        "../../../../../../examples/digital-pwm-buck.litzsim"
     ))
     .unwrap();
     for value in [5., 2.5] {

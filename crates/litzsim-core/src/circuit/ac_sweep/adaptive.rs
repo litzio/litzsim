@@ -1,5 +1,6 @@
 //! A single operating point feeds both coherent bands and the individual
 //! verification tones. The caller owns publication, persistence and stopping.
+mod crossings;
 mod grid;
 mod point;
 mod spectrum;
@@ -139,7 +140,14 @@ pub fn measure(
         rows: vec![],
         extra: vec![],
         crossings: vec![],
-        summary: Value::Null,
+        summary: crossings::summary(
+            &[],
+            if s.selected.loop_gain {
+                "unchecked"
+            } else {
+                "notApplicable"
+            },
+        ),
         remaining: None,
     };
     notify(Event::Operating(&out));
@@ -187,5 +195,6 @@ pub fn measure(
             });
         }
     }
+    crossings::locate(&session, &mut out, &mut notify)?;
     Ok(out)
 }
