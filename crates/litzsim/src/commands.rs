@@ -51,6 +51,7 @@ impl<'a> Selection<'a> {
                 "ok",
                 "pinNets",
                 "pinPositions",
+                "recordedMeasurements",
                 "resolvedParameters",
                 "resolvedPinNets",
                 "resolvedSimulation",
@@ -1012,6 +1013,10 @@ fn inspect_reply(
         && let Some(guidance) = litzsim_core::solver::step_guidance(document)
     {
         response["stepGuidance"] = json!(guidance);
+    }
+    if selection.includes("recordedMeasurements") {
+        response["recordedMeasurements"] =
+            json!(target.recorded_measurements().map_err(core_error)?);
     }
     if selection.includes("configuredRecordings") {
         response["configuredRecordings"] = json!(target.configured_recordings());
