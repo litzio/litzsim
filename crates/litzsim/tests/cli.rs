@@ -5972,6 +5972,37 @@ fn admission_keeps_pinned_and_named_runs_and_the_ten_newest_others_of_each_circu
     assert_eq!(left.len(), 10, "{left:?}");
     assert!(Path::new(other["runDirectory"].as_str().unwrap()).is_dir());
     assert!(left.iter().all(|name| is_run_name(name)), "{left:?}");
+
+    // A case-only rename shares the limit only where the two spellings
+    // address the same folder. All ten remaining runs use the old spelling.
+    let shared = folder.0.join("runs/A").is_dir();
+    fs::rename(folder.0.join("a.litzsim"), folder.0.join("A.litzsim")).unwrap();
+    let next = start("A.litzsim");
+    let listed = folder.run(&["runs", "A.litzsim"], true);
+    if shared {
+        assert_eq!(next["pruned"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["runs"].as_array().unwrap().len(), 10);
+        assert_eq!(listed["runs"][1]["circuit"], "a.litzsim");
+    } else {
+        assert_eq!(next["pruned"], json!([]));
+        assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
+        assert!(left.iter().all(|id| root.join(id).is_dir()));
+    }
+    let path = next["runDirectory"].as_str().unwrap();
+    folder.run(&["pin", path], true);
+    folder.run(&["name", path, "기준"], true);
+    folder.run(&["delete", path], true);
+
+    // Two distinct files can also differ only in the extension's case.
+    if !folder.0.join("A.LITZSIM").exists() {
+        fs::write(folder.0.join("A.LITZSIM"), rc).unwrap();
+        start("A.litzsim");
+        assert_eq!(folder.run(&["runs", "A.LITZSIM"], true)["runs"], json!([]));
+        assert_eq!(
+            folder.run(&["runs", "A.LITZSIM", "--current"], true)["runs"],
+            json!({})
+        );
+    }
 }
 
 #[test]
@@ -9733,25 +9764,26 @@ fn tuning_map_refines_a_narrow_sweep_and_preserves_ten_user_runs_even_on_stop() 
 fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     use std::fs;
     let folder = TestDirectory::new("history");
-    let root = folder.0.join("runs/rc");
+    let filename = "éя.litzsim";
+    let root = folder.0.join("runs/éя");
     let source: Value =
         serde_json::from_slice(include_bytes!("../../../tests/fixtures/v24/rc.litzsim")).unwrap();
     let write = |version: i32, resistance: f64| {
         let mut circuit = source.clone();
         circuit["version"] = json!(version);
         circuit["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
-        fs::write(folder.0.join("rc.litzsim"), circuit.to_string()).unwrap();
+        fs::write(folder.0.join(filename), circuit.to_string()).unwrap();
         circuit
     };
     let start = || {
-        let started = folder.run(&["start", "rc.litzsim"], true);
+        let started = folder.run(&["start", filename], true);
         let path = started["runDirectory"].as_str().unwrap();
         terminal(&folder, path, "completed");
         let path = PathBuf::from(path);
         (path.file_name().unwrap().to_str().unwrap().to_owned(), path)
     };
     let list = || {
-        folder.run(&["runs", "rc.litzsim"], true)["runs"]
+        folder.run(&["runs", filename], true)["runs"]
             .as_array()
             .unwrap()
             .clone()
@@ -9775,6 +9807,11 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     let (first, first_dir) = start();
     write(17, 1000.0);
     let (second, second_dir) = start();
+    // Exercise both the recorded and the inferred previous run across
+    // a non-ASCII case change on case-insensitive file systems.
+    if folder.0.join("runs/ÉЯ").is_dir() {
+        fs::rename(folder.0.join(filename), folder.0.join("ÉЯ.litzsim")).unwrap();
+    }
     let (third, third_dir) = {
         write(26, 2000.0);
         start()
@@ -9794,7 +9831,7 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
 
     // The saved file, and a working copy that is not saved.
     write(26, 3000.0);
-    let compared = folder.run(&["runs", "rc.litzsim", "--current"], true);
+    let compared = folder.run(&["runs", filename, "--current"], true);
     assert_eq!(
         compared["runs"],
         json!({
@@ -9810,7 +9847,7 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
-    let file = folder.0.join("rc.litzsim");
+    let file = folder.0.join(filename);
     let mut draft = v24.clone();
     draft["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(2000);
     let compared = ask(json!({"op":"compareRuns","file":file,"document":draft}));
@@ -9865,7 +9902,7 @@ fn run_list_tells_what_each_run_changed_and_keeps_names_beside_the_run() {
     assert_eq!(runs[1]["previous"]["unavailable"], "snapshot");
     assert_eq!(runs[0]["previous"]["unavailable"], "previousSnapshot");
     assert_eq!(
-        folder.run(&["runs", "rc.litzsim", "--current"], true)["runs"][&second],
+        folder.run(&["runs", filename, "--current"], true)["runs"][&second],
         json!({"unavailable":"snapshot"})
     );
 

@@ -920,6 +920,37 @@ fn circuit_folder(name: &str) -> String {
     format!("~{name}~")
 }
 
+// Let the file system resolve case differences. Never interpret a recorded
+// name as a path or follow a sibling link to another circuit.
+fn same_entry(path: &Path, name: &str) -> bool {
+    if path.file_name() == Some(OsStr::new(name)) {
+        return true;
+    }
+    if Path::new(name).file_name() != Some(OsStr::new(name)) {
+        return false;
+    }
+    let other = path.with_file_name(name);
+    path.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && other.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && matches!((path.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn same_circuit(root: &Path, circuit: &str, recorded: &str) -> bool {
+    if circuit == recorded {
+        return true;
+    }
+    // The extension is absent from the run folder. On a case-sensitive
+    // volume even two extensions differing only in case can be distinct.
+    let folder = circuit_folder(recorded);
+    if folder != circuit_folder(circuit) {
+        return same_entry(root, &folder);
+    }
+    root.parent().and_then(Path::parent).is_some_and(|dir| {
+        Path::new(circuit).file_name() == Some(OsStr::new(circuit))
+            && same_entry(&dir.join(circuit), recorded)
+    })
+}
+
 // A job can outlive a rename of its source. Use the admitted path even
 // when the source no longer exists.
 fn circuit_root(file: &Path) -> Result<PathBuf, Value> {
@@ -1000,7 +1031,7 @@ fn prune_except(
         let Ok(Some(status)) = try_read_status(&path) else {
             continue;
         };
-        if status.circuit == circuit {
+        if same_circuit(root, circuit, &status.circuit) {
             runs.push((
                 status.started_at,
                 id,
@@ -1657,10 +1688,18 @@ fn create_run(
                     state.next = sequence + 1;
                 }
                 state.max_suffix = state.max_suffix.max(sequence);
-                let last = state.last_runs.insert(circuit.into(), id.clone());
+                // Reuse the existing key across case-only renames.
+                let key = state
+                    .last_runs
+                    .keys()
+                    .find(|name| same_circuit(root, circuit, name))
+                    .cloned()
+                    .unwrap_or_else(|| circuit.into());
+                let last = state.last_runs.insert(key, id.clone());
                 replace_json(root, RUN_SEQUENCE, &state)?;
                 if let Some(session) = session {
-                    session.remember(&id, &path);
+                    // Directory lookups enumerate the spelling stored on disk.
+                    session.remember(&id, &path.canonicalize()?);
                 }
                 let previous =
                     (last.is_some() || state.complete).then_some(Previous { run_id: last });
@@ -2184,7 +2223,9 @@ fn read_listed_run(
     snapshots: &mut history::Snapshots,
     status: Status,
 ) -> Result<Option<Listed>, Value> {
-    if circuit.is_some_and(|name| status.circuit != name) {
+    if circuit
+        .is_some_and(|name| !same_circuit(path.parent().expect("run root"), name, &status.circuit))
+    {
         return Ok(None);
     }
     let started = status.started_at.clamp(0.0, LAST_DATE);
@@ -2318,7 +2359,7 @@ fn managed_status(path: &Path) -> Result<Status, Value> {
     let status = read_status(&path)?;
     if !valid_run_id(&status.run_id)
         || path.file_name() != Some(OsStr::new(&status.run_id))
-        || root.file_name() != Some(OsStr::new(&circuit_folder(&status.circuit)))
+        || !same_entry(root, &circuit_folder(&status.circuit))
     {
         return Err(unknown());
     }

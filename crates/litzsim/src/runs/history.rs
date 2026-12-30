@@ -268,10 +268,8 @@ fn previous(root: &Path, runs: &[Listed], index: usize, snapshots: &Snapshots) -
             ("immediate", older)
         } else if recorded.as_object().is_some_and(|record| record.is_empty()) {
             return json!({ "relation": "first" });
-        } else if let Some((_, older, _)) = runs[index + 1..]
-            .iter()
-            .find(|(_, _, other)| other["circuit"] == run["circuit"])
-        {
+        } else if let Some((_, older, _)) = runs.get(index + 1) {
+            // The list already contains only runs of this circuit folder.
             // Runs between the two may have been removed. Say so instead of
             // presenting the oldest one left as the run before this one.
             ("remaining", older.as_str())
@@ -308,7 +306,7 @@ pub(super) fn compare(file: &Path, document: &Document, snapshots: &mut Snapshot
             let Ok(status) = status else {
                 return Ok(None);
             };
-            if status.circuit != circuit {
+            if !super::same_circuit(&root, &circuit, &status.circuit) {
                 return Ok(None);
             }
             let compared = match snapshots.read(path, &status) {
