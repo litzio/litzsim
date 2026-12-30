@@ -14,7 +14,7 @@ const cli = resolve(import.meta.dirname, "../../target/plugin/litzsim/bin/litzsi
 
 /** The power stage waveforms of the newest run: 4000 min/max columns and the measured values. */
 function waveforms(work) {
-  const runs = join(work, "runs");
+  const runs = join(work, "runs", "buck-dual-loop");
   const run = join(runs, readdirSync(runs).filter(name => /^[\d-]+$/.test(name)).sort().at(-1));
   const read = (command, ...rest) => JSON.parse(execFileSync(cli, [command, run, "--channel", "C1_V", "--channel", "L1_A",
     "--from", "0", "--to", "0.012", ...rest], { encoding: "utf8", maxBuffer: 1 << 28 }));
@@ -175,7 +175,7 @@ export async function run(page, work, log, expect) {
   await button(circuit, "저장").click();
   await expect.poll(() => saved().parts.X1?.clockInputs, { message: "저장한 블록의 PWM" }).toEqual({ sync: "X2/PWM" });
   await button(circuit, "실행").click();
-  await expect.poll(() => readdirSync(join(work, "runs")).filter(name => /^[\d-]+$/.test(name)).length).toBe(2);
+  await expect.poll(() => readdirSync(join(work, "runs", "buck-dual-loop")).filter(name => /^[\d-]+$/.test(name)).length).toBe(2);
   await waitForRun(circuit);
   const worst = difference(before, waveforms(work), expect);
   // The limit of the subcircuit clock design: 1e-9 of the largest value, about 5 V here.

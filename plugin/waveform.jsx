@@ -1270,9 +1270,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     return () => { closed = true; unwatch?.(); };
   }, [adapter, waveFile, opens]);
 
-  // The result's data: the runs of its circuit file (and older runs of unknown circuit),
-  // of which the signalled run becomes the shown one, or the header of its waveform
-  // file. Graphs keep their signals (see `runKey`).
+  // Load the circuit's runs and show the signalled run, or read the header
+  // of a waveform file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
   const attemptId = circuitFile ? (attempt ?? result)?.runId : null;
@@ -1876,7 +1875,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state],
       size: Number.isFinite(size) ? formatValue(size, "B", 3) : undefined,
       marks: [resultIssue(item), matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
-        item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean),
+        item.pinned && "고정"].filter(Boolean),
     };
   }
   const editingIndex = graphs.findIndex(graph => graph.id === editing);

@@ -19,7 +19,6 @@ pub(super) struct Snapshots(HashMap<PathBuf, Entry>);
 
 struct Entry {
     revision: String,
-    circuit: Option<String>,
     /// An AC sweep can restart an active run with another snapshot.
     finished: bool,
     /// None if the file is missing, damaged, from an unsupported version or
@@ -225,7 +224,6 @@ impl Snapshots {
             path.into(),
             Entry {
                 revision: status.revision.clone(),
-                circuit: status.circuit.clone(),
                 finished: !matches!(status.state, State::Running | State::Stopping),
                 snapshot: snapshot.clone(),
             },
@@ -233,14 +231,11 @@ impl Snapshots {
         snapshot
     }
 
-    /// Forgets runs of `circuit` that are no longer listed.
-    pub(super) fn keep(&mut self, root: &Path, circuit: &str, runs: &[Listed]) {
+    /// Forgets runs of this circuit that are no longer listed.
+    pub(super) fn keep(&mut self, root: &Path, runs: &[Listed]) {
         let listed: HashSet<_> = runs.iter().map(|(_, id, _)| root.join(id)).collect();
-        self.0.retain(|path, entry| {
-            path.parent() != Some(root)
-                || entry.circuit.as_deref().is_some_and(|name| name != circuit)
-                || listed.contains(path)
-        });
+        self.0
+            .retain(|path, _| path.parent() != Some(root) || listed.contains(path));
     }
 
     pub(super) fn get(&self, path: &Path) -> Option<&Snapshot> {
@@ -273,10 +268,8 @@ fn previous(root: &Path, runs: &[Listed], index: usize, snapshots: &Snapshots) -
             ("immediate", older)
         } else if recorded.as_object().is_some_and(|record| record.is_empty()) {
             return json!({ "relation": "first" });
-        } else if let Some((_, older, _)) = runs[index + 1..]
-            .iter()
-            .find(|(_, _, other)| !run["circuit"].is_null() && other["circuit"] == run["circuit"])
-        {
+        } else if let Some((_, older, _)) = runs.get(index + 1) {
+            // The list already contains only runs of this circuit folder.
             // Runs between the two may have been removed. Say so instead of
             // presenting the oldest one left as the run before this one.
             ("remaining", older.as_str())
@@ -303,21 +296,17 @@ fn previous(root: &Path, runs: &[Listed], index: usize, snapshots: &Snapshots) -
 
 /// Changes from each run of the circuit file to `document`, by run ID.
 pub(super) fn compare(file: &Path, document: &Document, snapshots: &mut Snapshots) -> Response {
-    let (directory, circuit) = circuit_file(file)?;
+    let (root, circuit) = circuit_file(file)?;
     let current = document.run_inputs();
     let runs = snapshots.scan(
-        run_folders(&directory.join("runs"))?,
+        run_folders(&root)?,
         display_status,
         |path, id, snapshots, status| {
             // A run can be removed meanwhile. The listing reports a damaged status.
             let Ok(status) = status else {
                 return Ok(None);
             };
-            if status
-                .circuit
-                .as_deref()
-                .is_some_and(|name| name != circuit)
-            {
+            if !super::same_circuit(&root, &circuit, &status.circuit) {
                 return Ok(None);
             }
             let compared = match snapshots.read(path, &status) {

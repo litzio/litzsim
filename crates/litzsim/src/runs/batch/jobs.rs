@@ -558,13 +558,19 @@ impl Jobs<String> {
         if job.worker.is_finished() {
             let job = self.0.remove(id).unwrap();
             let mut table = job.worker.join().map_err(|_| failed())??;
-            crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
+            crate::runs::sweeps::refresh_directories(
+                &crate::runs::circuit_root(&job.file)?,
+                &mut table,
+            );
             return Ok(status(table, true, false));
         }
         let mut table = job.progress.sweep_snapshot()?;
         // A reused baseline can already have lost its waveform in a prior job.
         if table.get("stepId").is_some() || table.get("before").is_some() {
-            crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
+            crate::runs::sweeps::refresh_directories(
+                &crate::runs::circuit_root(&job.file)?,
+                &mut table,
+            );
         }
         Ok(status(table, false, job.progress.stopping()))
     }

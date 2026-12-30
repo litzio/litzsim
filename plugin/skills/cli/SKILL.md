@@ -66,6 +66,8 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 계단 지령의 전후 값은 `stimulus.before`와 `stimulus.after`로 바꿀 수 있다. 부하 시험은 블록의 변경 후 값을 처음부터 유지한다. 제외·거절 사유는 미리보기의 `excluded[].reason`, 실패 응답의 `error.reason`과 `error.excluded[].reason`에서 확인한다.
 
+`start`와 일괄 실행은 회로 파일 옆 `runs/<확장자를 뺀 회로 이름>/<runId>/`에 기록한다. 예를 들어 `buck.litzsim`의 실행은 `runs/buck/20261230-101500/`에, AC 스윕 표는 `runs/buck/sweeps/`에 남는다. 회로마다 같은 ID가 나올 수 있으므로 후속 명령에는 응답의 `runDirectory`를 쓴다.
+
 지난 실행이 무엇을 바꾼 것인지는 `runs FILE`의 `previous.changes`(앞 실행과 비교)와 `runs FILE --current`(저장된 회로와 비교)로 확인한다. `previous.unavailable`이 있으면 비교하지 못한 것이므로 값을 추측하지 않는다. `runs FILE`에서 `resultError`가 있는 기록은 `rows`·`timeRange`·`channels`가 없고 그 실행의 파형을 읽을 수 없으므로 다시 실행하거나 다른 실행을 쓴다. 실행 이름은 `name RUN_DIR "이름"`으로 붙인다. 이름을 붙인 실행은 고정한 실행처럼 자동 정리에서 빠지고, `name RUN_DIR ""`로 지우면 다시 정리 대상이 된다. 화면에서는 파형 머리의 실행 기록 단추를 누르면 같은 비교와 이름 칸이 있는 표가 열린다.
 
 실행을 거절하면 `error.reason`을 확인한다. 배선 충돌(`multipleSignalOutputs`, `mixedTerminalDomains`, `injectionRequiresSignal`)과 이상 전압 루프(`idealVoltageLoop`)는 `relatedIds`로 단자나 소자를 찾는다. 게이트 오류(`invalidGateDriver`, `invalidGateInverterInput`, `invalidGateLogicInput`)의 `relatedIds`는 게이트 단자와 잘못된 출력 순서이며, `chain`이 있으면 출력에서 게이트 방향으로 블록을 따라간다. 실행 설정(`invalidSimulationTime`, `invalidOutputStep`, `invalidOutputStart`), PWM 위치(`clockPositionOutOfRange`), 가변 저항(`invalidResistance`)은 `targetId`와 응답에 포함된 경우 `path`를 확인하고 `actual`을 `expected`의 범위나 배수 조건과 비교한다.

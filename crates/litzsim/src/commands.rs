@@ -1132,7 +1132,11 @@ fn wave_source(runs: &Runs, request: &Request<'_>) -> Result<PathBuf, Value> {
         (Some(_), Some(_)) => Err(request_error("Give either waveFile or runId")),
         (Some(file), None) if file.is_file() => Ok(file.clone()),
         (Some(_), None) => Err(runs::io_error("Waveform file not found")),
-        (None, id) => runs.directory(required(id, "runId")?, request.directory.as_deref()),
+        (None, id) => runs.directory(
+            required(id, "runId")?,
+            request.directory.as_deref(),
+            request.file.as_deref(),
+        ),
     }
 }
 
@@ -1514,7 +1518,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         "waveInfo" => runs::wave_info(&required(request.wave_file, "waveFile")?),
         "status" | "stop" | "nameRun" | "pin" | "unpin" | "delete" => {
             let id = required(request.run_id, "runId")?;
-            let path = runs.directory(id, request.directory.as_deref())?;
+            let path = runs.directory(id, request.directory.as_deref(), request.file.as_deref())?;
             match request.op {
                 "status" => runs::status(&path),
                 "stop" => runs::stop(&path),

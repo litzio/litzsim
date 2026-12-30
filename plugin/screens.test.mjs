@@ -1,6 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -928,12 +928,10 @@ test("file association routes circuit and waveform files to their own screens", 
   assert.equal(sameFile("C:\\work\\buck.litzsim", "C:\\work\\buck2.litzsim"), false);
   assert.equal(sameFile(null, "C:\\work\\buck.litzsim"), false);
   // The run list keeps the runs of a circuit's file name: one notice counts those of the old name.
-  // Runs of unknown circuit stay listed under any name and are not counted.
   const oldRuns = [
     { runId: "a", circuit: "buck.litzsim", pinned: true },
     { runId: "b", circuit: "Buck.litzsim", pinned: false, name: "기준" },
     { runId: "c", circuit: "pfc.litzsim", pinned: false },
-    { runId: "d", circuit: null, pinned: false },
   ];
   const moved = movedRunsNotice(circuit.path, renamed.path, oldRuns);
   assert.equal(moved.severity, "warning");
@@ -947,6 +945,65 @@ test("file association routes circuit and waveform files to their own screens", 
   await assert.rejects(call("waveInfo", {}), failure => failure.code === "ioError" && failure.message === "missing" && failure.hint === "check");
 });
 
+test("a runs junction can store a run and still identify its circuit from the waveform", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-junction-"));
+  const disk = path.join(folder, "big-disk");
+  const link = path.join(folder, "runs");
+  const file = path.join(folder, "buck.litzsim");
+  mkdirSync(disk);
+  symlinkSync(disk, link, "junction");
+  try {
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const { runId } = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+    assert.equal((await finished(file, runId)).state, "completed");
+    assert.ok(existsSync(path.join(disk, "buck", runId, "result.litzwave")));
+    assert.equal(await recordedCircuit(call, path.join(link, "buck", runId, "result.litzwave")), file);
+    await call("delete", { file, runId });
+    assert.ok(!existsSync(path.join(disk, "buck", runId)));
+  } finally {
+    unlinkSync(link);
+    assert.ok(existsSync(disk));
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a misnamed circuit junction rejects starts before pruning any completed run", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-retention-"));
+  const file = path.join(folder, "buck.litzsim");
+  const link = path.join(folder, "runs", "buck");
+  const store = path.join(folder, "store");
+  const snapshot = () => readdirSync(store, { recursive: true }).sort().map(name => {
+    const pathOnDisk = path.join(store, name);
+    const info = statSync(pathOnDisk, { bigint: true });
+    return [name, info.mtimeNs, info.isFile() ? readFileSync(pathOnDisk) : null];
+  });
+  try {
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const { document, revision } = await call("inspect", { file });
+    const request = { file, document, expectedRevision: revision };
+    for (let i = 0; i < 10; i++) {
+      const { runId } = await call("start", request);
+      assert.equal((await finished(file, runId)).state, "completed");
+    }
+    assert.equal((await call("runs", { file })).runs.length, 10);
+    renameSync(link, store);
+    symlinkSync(store, link, "junction");
+    try {
+      const before = snapshot();
+      for (let i = 0; i < 4; i++) {
+        const reply = await send("start", request);
+        assert.equal(reply.error?.code, "runFolderMismatch");
+        assert.deepEqual(snapshot(), before);
+      }
+    } finally {
+      unlinkSync(link);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("a waveform file is read by the same core view and measurement as the run it came from", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-wavefile-"));
   try {
@@ -957,7 +1014,9 @@ test("a waveform file is read by the same core view and measurement as the run i
     assert.equal((await finished(file, started.runId)).state, "completed");
     const [run] = (await call("runs", { file })).runs;
     const waveFile = path.join(folder, "copy of result.litzwave");
-    copyFileSync(path.join(folder, "runs", run.runId, "result.litzwave"), waveFile);
+    const managed = path.join(folder, "runs", "rc", run.runId, "result.litzwave");
+    assert.equal(await recordedCircuit(call, managed), file);
+    copyFileSync(managed, waveFile);
 
     const info = await call("waveInfo", { waveFile });
     assert.deepEqual([info.rows, info.timeRange, info.channels],
@@ -1640,15 +1699,15 @@ test("dragging defers visible traces and extrema through partial, completed and 
 test("a managed waveform locates its recorded circuit without changing the Host's path spelling", async () => {
   const runId = "20261211-101500-12";
   for (const directory of ["C:/Project/Root/", "D:\\", "\\\\Share\\Project\\Mixed/"]) {
+    const waveFile = directory + "Runs\\Pfc.Circuit/" + runId + "/Result.LitzWave";
     const load = async (operation, args) => {
-      assert.equal(operation, "status");
-      assert.deepEqual(args, { directory, runId });
+      assert.equal(operation, "waveInfo");
+      assert.deepEqual(args, { waveFile });
       return { circuit: "Pfc.Circuit.litzsim" };
     };
-    assert.equal(await recordedCircuit(load, directory + "Runs\\" + runId + "/Result.LitzWave"),
-      directory + "Pfc.Circuit.litzsim");
+    assert.equal(await recordedCircuit(load, waveFile), directory + "Pfc.Circuit.litzsim");
   }
-  const waveform = "D:/runs/" + runId + "/result.litzwave";
+  const waveform = "D:/runs/Pfc.Circuit/" + runId + "/result.litzwave";
   for (const circuit of [undefined, "", "../other.litzsim", "other\\Pfc.litzsim", "C:other.litzsim"]) {
     assert.equal(await recordedCircuit(async () => ({ circuit }), waveform), null);
   }

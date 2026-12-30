@@ -2002,7 +2002,7 @@ test("the name field sends one rename, follows the new ID and shows why the core
 test("a run of a circuit at a drive root starts in that root, not a drive-relative path", () => {
   const drive = path.parse(process.cwd()).root;
   const payload = { document: {}, expectedRevision: "r" };
-  assert.deepEqual(startRequest({ ...payload, file: path.join(drive, "rc.litzsim") }), { ...payload, directory: drive });
+  assert.deepEqual(startRequest({ ...payload, file: path.join(drive, "rc.litzsim") }), { ...payload, file: path.join(drive, "rc.litzsim"), directory: drive });
   const folder = path.join(drive, "work", "circuits");
   assert.equal(startRequest({ ...payload, file: path.join(folder, "rc.litzsim") }).directory, folder);
   assert.deepEqual(startRequest({ ...payload, directory: "." }), { ...payload, directory: "." });

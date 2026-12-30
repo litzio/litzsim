@@ -20,7 +20,7 @@ export async function run(page, work, log, expect, evidence) {
   const table = wave.getByRole("table", { name: "커서 값" });
   await expect(table.getByText("TH_out")).toBeVisible();
   const id = await runPicker(wave).getAttribute("data-run-id");
-  const status = JSON.parse(readFileSync(join(work, "runs", id, "status.json"), "utf8"));
+  const status = JSON.parse(readFileSync(join(work, "runs", "sogi-pll", id, "status.json"), "utf8"));
   const names = ["Hz_out", "PD_out", "TH_out"];
   expect(status.recording.keptChannels).toEqual(names);
   const marker = table.getByRole("img", { name: "TH_out 파형 기록" });
@@ -78,7 +78,7 @@ export async function run(page, work, log, expect, evidence) {
 
   // Simulate a run saved before the recording metadata was introduced.
   delete status.recording;
-  writeFileSync(join(work, "runs", id, "status.json"), JSON.stringify(status));
+  writeFileSync(join(work, "runs", "sogi-pll", id, "status.json"), JSON.stringify(status));
   await runAgain(circuit, wave);
   await chooseRun(wave, id);
   await expect(table.getByText("TH_out")).toBeVisible();

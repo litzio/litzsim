@@ -10,14 +10,9 @@ import { circuitStates } from "./circuit-state.js";
 import { mapSessions } from "./map-session.mjs";
 import { recentCircuits } from "./recent-circuits.mjs";
 
-/**
- * Requests about a run name the circuit folder: `directory`, or the parent folder
- * of the circuit `file` (drive roots included). `start` and `runs` send the circuit
- * `file` itself, which the core records with each run. A `wave` or `measure` request
- * for a waveform file names it as `waveFile` and passes unchanged.
- */
+// Keep file for per-circuit run IDs and directory for folder cache invalidation.
 export function startRequest({ file, ...payload }) {
-  return file === undefined ? payload : { ...payload, directory: path.dirname(file) };
+  return file === undefined ? payload : { ...payload, file, directory: path.dirname(file) };
 }
 
 export function waveformOpens(now = Date.now) {

@@ -32,11 +32,11 @@ export async function run(page, work, log, expect) {
   await expect(phase, "Kp 변경 후 예상 위상 여유").not.toHaveText(measured);
   await expect(phase).toHaveText(/^-?[\d.]+°$/);
   log(`Phase margin ${measured} → ${await phase.innerText()}`);
-  const folder = join(work, "runs/sweeps/buck-ac-sweep.litzsim");
+  const folder = join(work, "runs/buck-ac-sweep/sweeps");
   const file = readdirSync(folder).find(name => name.endsWith(".json"));
   const [point] = JSON.parse(readFileSync(join(folder, file), "utf8")).rows;
   const row = bode.getByRole("row").filter({ has: page.getByRole("cell", { name: point.frequency_Hz.toFixed(2), exact: true }) });
-  await checkRunRefresh(page, work, expect, button(row, "파형"), row.getByText("실행 정리됨"));
+  await checkRunRefresh(page, work, "buck-ac-sweep", expect, button(row, "파형"), row.getByText("실행 정리됨"));
   await button(row, "파형").click();
   const wave = page.getByRole("tabpanel", { name: /^파형 · buck-ac-sweep/ });
   await expect(wave.getByText(/개 신호 · 원본 .*행/), "측정점 파형 열기").toBeVisible();

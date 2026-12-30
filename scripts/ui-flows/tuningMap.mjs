@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { button, start } from "../ui-actions.mjs";
 
 export const feature = "PI 응답 지도에서 후보 적용과 되돌리기";
@@ -22,6 +24,7 @@ export async function run(page, work, log, expect) {
   const candidate = map.getByRole("button", { name: /Hz · .*° · .*% · .* ms$/, pressed: false }).first();
   const goal = (await candidate.getAttribute("aria-label")).split(" · ").slice(0, 2).join(" · ");
   await candidate.click();
+  expect(readdirSync(join(work, "runs/buck-ac-sweep/map-sweeps")).some(name => name.endsWith(".json"))).toBe(true);
   await expect(map.getByText(/적용 대상/)).toContainText(goal);
   await button(map, "회로에 적용").click();
   await map.getByText(/^적용됨|^적용 전 지도/).waitFor();

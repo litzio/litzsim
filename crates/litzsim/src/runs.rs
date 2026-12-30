@@ -73,19 +73,14 @@ enum State {
 #[serde(rename_all = "camelCase")]
 struct Status {
     run_id: String,
-    /// File name of the circuit the run was started from; absent in runs
-    /// made before circuits were recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    circuit: Option<String>,
-    /// Admission time, Unix ms; absent in runs made before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_at: Option<f64>,
+    circuit: String,
+    started_at: f64,
     revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     simulation_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<Value>,
-    /// Absent when the runs folder was used before admissions recorded this.
+    /// Absent if admission history was unavailable.
     #[serde(
         default,
         deserialize_with = "readable_previous",
@@ -246,42 +241,37 @@ impl Default for Runs {
 // Issuance history belongs to the connection, including its worker threads.
 // Deleting or pruning a directory must never erase a previous assignment.
 #[derive(Clone, Default)]
-struct RunIds(Arc<Mutex<HashMap<String, SessionDirectory>>>);
+struct RunIds(Arc<Mutex<HashMap<String, Vec<PathBuf>>>>);
 
 impl RunIds {
     fn remember(&self, id: &str, path: &Path) {
-        self.0
-            .lock()
-            .unwrap()
-            .entry(id.into())
-            .and_modify(|entry| {
-                if matches!(entry, SessionDirectory::Unique(previous) if previous != path) {
-                    *entry = SessionDirectory::Ambiguous;
-                }
-            })
-            .or_insert_with(|| SessionDirectory::Unique(path.to_owned()));
+        let mut ids = self.0.lock().unwrap();
+        let paths = ids.entry(id.into()).or_default();
+        if !paths.iter().any(|known| known == path) {
+            paths.push(path.to_owned());
+        }
     }
 
-    fn lookup(&self, id: &str) -> Result<PathBuf, Value> {
-        match self.0.lock().unwrap().get(id) {
-            Some(SessionDirectory::Unique(path)) => Ok(path.clone()),
-            Some(SessionDirectory::Ambiguous) => Err(json!({
-                "code": "ambiguousRunId",
-                "targetId": id,
-                "message": format!("Run ID {id} was used in multiple circuit folders. Supply directory to select the run."),
-            })),
-            None => Err(error(
-                "unknownRun",
-                "Unknown run ID. Supply the circuit directory to reopen a run.",
-            )),
+    // A directory-only request can refer to a deleted run too. Keep all
+    // assignments in that directory, even after a different circuit starts.
+    fn lookup(&self, id: &str, folder: Option<&Path>) -> Result<Option<PathBuf>, Value> {
+        let ids = self.0.lock().unwrap();
+        let mut paths = ids.get(id).into_iter().flatten().filter(|path| {
+            folder.is_none_or(|root| path.parent().and_then(Path::parent) == Some(root))
+        });
+        let first = paths.next().cloned();
+        if paths.next().is_some() {
+            return Err(ambiguous_run(id));
         }
+        Ok(first)
     }
 }
 
-enum SessionDirectory {
-    Unique(PathBuf),
-    // Even after deletion, an ID-only request may still refer to the deleted run.
-    Ambiguous,
+fn ambiguous_run(id: &str) -> Value {
+    json!({
+        "code": "ambiguousRunId", "targetId": id,
+        "message": format!("Run ID {id} was used by multiple circuits. Supply file to select the run."),
+    })
 }
 
 struct CachedWave {
@@ -304,7 +294,7 @@ impl<'a> WaveSource<'a> {
             wave,
             complete: status.as_ref().is_none_or(|s| s.state == State::Completed),
             run_id: status.as_ref().map(|s| s.run_id.clone()),
-            circuit: status.as_ref().and_then(|s| s.circuit.clone()),
+            circuit: status.as_ref().map(|s| s.circuit.clone()),
             warnings: status.map(|s| s.warnings).unwrap_or_default(),
         }
     }
@@ -353,14 +343,39 @@ impl Runs {
         Ok(response)
     }
 
-    pub fn directory(&self, id: &str, parent: Option<&Path>) -> Result<PathBuf, Value> {
+    pub fn directory(
+        &self,
+        id: &str,
+        parent: Option<&Path>,
+        file: Option<&Path>,
+    ) -> Result<PathBuf, Value> {
         if !valid_run_id(id) {
             return Err(error("invalidRequest", "Invalid run ID"));
         }
-        let path = if let Some(parent) = parent {
-            parent.join("runs").join(id)
+        let path = if let Some(file) = file {
+            let canonical = file.canonicalize();
+            circuit_root(canonical.as_deref().unwrap_or(file))?.join(id)
+        } else if let Some(parent) = parent {
+            let canonical = parent.canonicalize();
+            let parent = canonical.as_deref().unwrap_or(parent);
+            let mut found = self.directories.lookup(id, Some(&parent.join("runs")))?;
+            for root in circuit_roots(parent)? {
+                let candidate = root.join(id);
+                if candidate.try_exists().map_err(io_error)? {
+                    if found.as_ref().is_some_and(|path| path != &candidate) {
+                        return Err(ambiguous_run(id));
+                    }
+                    found = Some(candidate);
+                }
+            }
+            found.ok_or_else(|| error("unknownRun", "Unknown run ID in the circuit directory"))?
         } else {
-            self.directories.lookup(id)?
+            self.directories.lookup(id, None)?.ok_or_else(|| {
+                error(
+                    "unknownRun",
+                    "Unknown run ID. Supply the circuit file to reopen a run.",
+                )
+            })?
         };
         path.canonicalize().map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
@@ -378,8 +393,11 @@ impl Runs {
     pub fn list(&mut self, directory: &Path) -> Response {
         // Match the folder keys used by circuit_file, including Windows verbatim paths.
         let canonical = directory.canonicalize();
-        let root = canonical.as_deref().unwrap_or(directory).join("runs");
-        let mut runs = read_runs(&root, None, &mut self.snapshots)?;
+        let mut runs = Vec::new();
+        for root in circuit_roots(canonical.as_deref().unwrap_or(directory))? {
+            runs.extend(read_runs(&root, None, &mut self.snapshots)?);
+        }
+        runs.sort_by(newest_first);
         for (_, _, run) in &mut runs {
             run.as_object_mut().expect("run object").remove("previous");
         }
@@ -554,11 +572,20 @@ impl Runs {
 /// Rows, time range and signals of a waveform file, read from its header.
 pub fn wave_info(file: &Path) -> Response {
     let summary = waves::summary(file).map_err(|err| file_error(file, err))?;
-    Ok(ok(json!({
+    let mut info = json!({
         "rows": summary.rows,
         "timeRange": summary.time_range,
         "channels": summary.channels,
-    })))
+    });
+    if file
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case(RESULT))
+        && let Some(path) = file.parent()
+        && let Ok(status) = managed_status(path)
+    {
+        info["circuit"] = json!(status.circuit);
+    }
+    Ok(ok(info))
 }
 
 fn measure_waveform<'a>(
@@ -799,8 +826,7 @@ impl RunGroup {
     }
 
     fn acquire(file: &Path) -> Result<Self, Value> {
-        let (directory, circuit) = circuit_file(file)?;
-        let root = directory.join("runs");
+        let (root, circuit) = circuit_file(file)?;
         if root.to_str().is_none() {
             return Err(error(
                 "invalidRequest",
@@ -809,6 +835,14 @@ impl RunGroup {
         }
 
         fs::create_dir_all(&root).map_err(io_error)?;
+        // Reject a folder the supervisor would refuse before admission can prune.
+        let resolved = root.canonicalize().map_err(io_error)?;
+        if !matches_circuit_folder(&resolved, &circuit) {
+            return Err(error(
+                "runFolderMismatch",
+                "회로의 결과 폴더가 이름이 다른 폴더에 연결되어 있습니다. 대신 runs 폴더 전체를 연결하세요.",
+            ));
+        }
         let _admission = admission_lock(&root)?;
         let _active = active_lock(&root, &circuit)?;
         check_reservation(&root, &circuit)?;
@@ -850,8 +884,8 @@ impl RunGroup {
         File::create_new(path.join(CONTROL)).map_err(io_error)?;
         let status = Status {
             run_id,
-            circuit: Some(circuit.into()),
-            started_at: Some(unix_ms(started)),
+            circuit: circuit.into(),
+            started_at: unix_ms(started),
             revision,
             simulation_revision: Some(document.simulation_revision()),
             build: None,
@@ -879,18 +913,83 @@ impl RunGroup {
     }
 }
 
-/// The folder and file name of a saved circuit file.
+// Keep ordinary stems verbatim. The CLI can open other file extensions,
+// so escape the entire file name (including its extension) when needed.
+// Escape the escape spelling itself to keep this mapping one-to-one.
+fn circuit_folder(name: &str) -> String {
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && (ext == "litzsim" || cfg!(windows) && ext.eq_ignore_ascii_case("litzsim"))
+        && !stem.is_empty()
+        && !stem.ends_with(['.', ' '])
+        && !(stem.starts_with('~') && stem.ends_with('~'))
+    {
+        return stem.to_owned();
+    }
+    format!("~{name}~")
+}
+
+// Check the resolved directory, not the name of a junction pointing to it.
+fn matches_circuit_folder(resolved_root: &Path, circuit: &str) -> bool {
+    same_entry(resolved_root, &circuit_folder(circuit))
+}
+
+// Let the file system resolve case differences. Never interpret a recorded
+// name as a path or follow a sibling link to another circuit.
+fn same_entry(path: &Path, name: &str) -> bool {
+    if path.file_name() == Some(OsStr::new(name)) {
+        return true;
+    }
+    if Path::new(name).file_name() != Some(OsStr::new(name)) {
+        return false;
+    }
+    let other = path.with_file_name(name);
+    path.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && other.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && matches!((path.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn same_circuit(root: &Path, circuit: &str, recorded: &str) -> bool {
+    if circuit == recorded {
+        return true;
+    }
+    // The extension is absent from the run folder. On a case-sensitive
+    // volume even two extensions differing only in case can be distinct.
+    let folder = circuit_folder(recorded);
+    if folder != circuit_folder(circuit) {
+        return same_entry(root, &folder);
+    }
+    root.parent().and_then(Path::parent).is_some_and(|dir| {
+        Path::new(circuit).file_name() == Some(OsStr::new(circuit))
+            && same_entry(&dir.join(circuit), recorded)
+    })
+}
+
+// A job can outlive a rename of its source. Use the admitted path even
+// when the source no longer exists.
+fn circuit_root(file: &Path) -> Result<PathBuf, Value> {
+    let name = file
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| error("invalidRequest", "Expected a circuit file name"))?;
+    Ok(file
+        .parent()
+        .expect("file parent")
+        .join("runs")
+        .join(circuit_folder(name)))
+}
+
+/// The run root and file name of a saved circuit file.
 fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
     let file = file.canonicalize().map_err(|err| file_error(file, err))?;
     if !file.is_file() {
         return Err(error("invalidRequest", "Expected a saved circuit file"));
     }
-    let directory = file.parent().expect("file parent").to_path_buf();
+    let root = circuit_root(&file)?;
     let name = file
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| error("invalidRequest", "Circuit file name must be valid Unicode"))?;
-    Ok((directory, name.into()))
+    Ok((root, name.into()))
 }
 
 /// Whether the user keeps the run by pinning or naming it. A name that cannot be
@@ -906,8 +1005,7 @@ fn kept(path: &Path) -> bool {
 /// and naming do, so a run cannot gain a mark during the pass. The new run and
 /// runs in progress count but stay. A run whose status lock another owner holds
 /// is left out of the pass without waiting. It, folders in use and `*.deleting`
-/// folders are retried at later admissions and completions. Runs without a
-/// recorded circuit are never removed here.
+/// folders are retried at later admissions and completions.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
     prune_except(root, circuit, current_id, max_bytes, |_, _| false)
 }
@@ -946,9 +1044,9 @@ fn prune_except(
         let Ok(Some(status)) = try_read_status(&path) else {
             continue;
         };
-        if status.circuit.as_deref() == Some(circuit) {
+        if same_circuit(root, circuit, &status.circuit) {
             runs.push((
-                status.started_at.unwrap_or_default(),
+                status.started_at,
                 id,
                 (status.state, directory_size(&path).ok()),
             ));
@@ -1155,7 +1253,7 @@ fn remove_empty_directory(path: &Path, directory: File) -> io::Result<()> {
     fs::remove_dir(path)
 }
 
-/// The `runs` folder and ID of a run folder; locks it against automatic pruning.
+/// The circuit root and ID of a run folder; locks it against automatic pruning.
 fn run_entry(path: &Path) -> Result<(PathBuf, String, File), Value> {
     let path = path.canonicalize().map_err(io_error)?;
     let id = path
@@ -1172,7 +1270,7 @@ fn run_entry(path: &Path) -> Result<(PathBuf, String, File), Value> {
 /// Pins a run so automatic pruning never removes it, or removes the pin. The mark is an
 /// empty `pinned` file in the run folder.
 pub fn pin(path: &Path, pinned: bool) -> Response {
-    let status = read_status(path)?;
+    let status = managed_status(path)?;
     let (root, id, _admission) = run_entry(path)?;
     let mark = root.join(&id).join(PINNED);
     let result = if pinned {
@@ -1202,7 +1300,7 @@ pub fn name(path: &Path, name: &str) -> Response {
             format!("A run name is one line of at most {MAX_NAME} characters"),
         ));
     }
-    let status = read_status(path)?;
+    let status = managed_status(path)?;
     let (root, id, _admission) = run_entry(path)?;
     let label = root.join(&id).join(LABEL);
     if name.is_empty() {
@@ -1420,9 +1518,7 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     let root = path
         .parent()
         .ok_or_else(|| error("invalidRequest", "Expected a run directory"))?;
-    let circuit = read_status(path)?
-        .circuit
-        .ok_or_else(|| error("invalidRequest", "Run has no recorded circuit"))?;
+    let circuit = managed_status(path)?.circuit;
     let admission = admission_lock(root)?;
     let active = active_lock(root, &circuit)?;
     let reservation = root.join(starting(&circuit));
@@ -1463,10 +1559,8 @@ fn finish_run(
     // pruning, but listings and comparisons can see completion before it ends.
     let admission = admission_lock(root).ok();
     let (status, _control) = publish_run(path, exit)?;
-    if admission.is_some()
-        && let Some(circuit) = status.circuit.as_deref()
-    {
-        prune(root, circuit, &status.run_id, max_bytes);
+    if admission.is_some() {
+        prune(root, &status.circuit, &status.run_id, max_bytes);
     }
     drop(active);
     Ok(())
@@ -1558,7 +1652,7 @@ fn run_sequence(root: &Path, stamp: &str) -> io::Result<RunSequence> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    // Older runs/ folders have no counter. Skip gaps below existing suffixes.
+    // The counter may be missing. Skip gaps below existing suffixes.
     let mut state = RunSequence {
         latest: stamp.into(),
         complete: true,
@@ -1607,10 +1701,18 @@ fn create_run(
                     state.next = sequence + 1;
                 }
                 state.max_suffix = state.max_suffix.max(sequence);
-                let last = state.last_runs.insert(circuit.into(), id.clone());
+                // Reuse the existing key across case-only renames.
+                let key = state
+                    .last_runs
+                    .keys()
+                    .find(|name| same_circuit(root, circuit, name))
+                    .cloned()
+                    .unwrap_or_else(|| circuit.into());
+                let last = state.last_runs.insert(key, id.clone());
                 replace_json(root, RUN_SEQUENCE, &state)?;
                 if let Some(session) = session {
-                    session.remember(&id, &path);
+                    // Directory lookups enumerate the spelling stored on disk.
+                    session.remember(&id, &path.canonicalize()?);
                 }
                 let previous =
                     (last.is_some() || state.complete).then_some(Previous { run_id: last });
@@ -2015,13 +2117,12 @@ fn watch_eof(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
     closed
 }
 
-/// Runs of a circuit file, and runs without a recorded circuit, newest first.
+/// Runs of a circuit file, newest first.
 /// Each says what it changed from the run before it.
 fn list_circuit(file: &Path, snapshots: &mut history::Snapshots) -> Response {
-    let (directory, circuit) = circuit_file(file)?;
-    let root = directory.join("runs");
+    let (root, circuit) = circuit_file(file)?;
     let mut runs = read_runs(&root, Some(&circuit), snapshots)?;
-    snapshots.keep(&root, &circuit, &runs);
+    snapshots.keep(&root, &runs);
     history::describe(&root, &mut runs, snapshots);
     Ok(listed(runs))
 }
@@ -2034,7 +2135,6 @@ fn listed(runs: Vec<Listed>) -> Value {
     ok(json!({ "runs": runs }))
 }
 
-/// Only the runs of `circuit` and those without a recorded circuit, if given.
 fn read_runs(
     root: &Path,
     circuit: Option<&str>,
@@ -2047,6 +2147,22 @@ fn read_runs(
     )?;
     runs.sort_by(newest_first);
     Ok(runs)
+}
+
+fn circuit_roots(directory: &Path) -> Result<Vec<PathBuf>, Value> {
+    let entries = match fs::read_dir(directory.join("runs")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(io_error(err)),
+    };
+    let mut roots = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_error)?;
+        if entry.file_type().map_err(io_error)?.is_dir() {
+            roots.push(entry.path());
+        }
+    }
+    Ok(roots)
 }
 
 /// Run folders and their IDs. A folder counts once admission has written its status.
@@ -2120,17 +2236,12 @@ fn read_listed_run(
     snapshots: &mut history::Snapshots,
     status: Status,
 ) -> Result<Option<Listed>, Value> {
-    if circuit.is_some() && status.circuit.is_some() && status.circuit.as_deref() != circuit {
+    if circuit
+        .is_some_and(|name| !same_circuit(path.parent().expect("run root"), name, &status.circuit))
+    {
         return Ok(None);
     }
-    // Runs before recorded start times were named by Unix nanoseconds.
-    let started = status.started_at.unwrap_or_else(|| {
-        id.split('-')
-            .next()
-            .and_then(|nanos| nanos.parse::<u128>().ok())
-            .map_or(0.0, |nanos| (nanos / 1_000_000) as f64)
-    });
-    let started = started.clamp(0.0, LAST_DATE);
+    let started = status.started_at.clamp(0.0, LAST_DATE);
     let snapshot = circuit.map(|_| snapshots.read(path, &status));
     let describe = |channels: &[waves::Channel]| match &snapshot {
         Some(snapshot) => {
@@ -2147,7 +2258,6 @@ fn read_listed_run(
     }
     run["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
     run["startedAt"] = json!(started);
-    run["circuit"] = json!(status.circuit);
     run["pinned"] = path.join(PINNED).exists().into();
     if status.has_final_wave() {
         let file = path.join(RESULT);
@@ -2246,8 +2356,30 @@ pub fn stop(path: &Path) -> Response {
     Ok(ok(json!(status)))
 }
 
+// Direct CLI paths must identify a run of the recorded circuit before
+// recovery, marking or deletion can touch anything.
+fn managed_status(path: &Path) -> Result<Status, Value> {
+    let path = path.canonicalize().map_err(io_error)?;
+    let unknown = || {
+        error(
+            "unknownRun",
+            "Run folder moved or renamed. Expected runs/<circuit>/<runId>. Open result.litzwave directly to read the waveform.",
+        )
+    };
+    // A junction can give the runs directory a different name on disk.
+    let root = path.parent().ok_or_else(unknown)?;
+    let status = read_status(&path)?;
+    if !valid_run_id(&status.run_id)
+        || path.file_name() != Some(OsStr::new(&status.run_id))
+        || !matches_circuit_folder(root, &status.circuit)
+    {
+        return Err(unknown());
+    }
+    Ok(status)
+}
+
 fn recover_run(path: &Path) -> Result<Status, Value> {
-    recover_status(path, read_status(path)?, true)
+    recover_status(path, managed_status(path)?, true)
 }
 
 fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Value> {
@@ -2261,25 +2393,19 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
     let Some(_admission) = try_folder_lock(root, ADMISSION)? else {
         return Ok(status);
     };
-    // Runs made before circuits were recorded have no supervisor left.
-    let _active = match status.circuit.as_deref() {
-        Some(circuit) => {
-            let Some(lock) = try_folder_lock(root, &active(circuit))? else {
-                return Ok(status);
-            };
-            if let Some(reservation) = read_reservation(root, circuit)?
-                && reservation.run_id == status.run_id
-            {
-                if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
-                    return Ok(status);
-                }
-                clear_dead_reservation(root, circuit, reservation, wait)?;
-                return unlocked_status(path);
-            }
-            Some(lock)
-        }
-        None => None,
+    let circuit = &status.circuit;
+    let Some(_active) = try_folder_lock(root, &active(circuit))? else {
+        return Ok(status);
     };
+    if let Some(reservation) = read_reservation(root, circuit)?
+        && reservation.run_id == status.run_id
+    {
+        if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
+            return Ok(status);
+        }
+        clear_dead_reservation(root, circuit, reservation, wait)?;
+        return unlocked_status(path);
+    }
 
     // A healthy supervisor holds its circuit's active lock through terminal publication.
     // Re-read under the status lock in case it just finished and released it.
@@ -2458,18 +2584,23 @@ mod tests {
         let root = std::env::temp_dir().join(format!("litzsim-shared-id-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-        let create = |session: &Runs, folder: &str| {
-            let runs = root.join(folder).join("runs");
+        let create = |session: &Runs, folder: &str, stem: &str| {
+            let runs = root.join(folder).join("runs").join(stem);
             fs::create_dir_all(&runs).unwrap();
-            let circuit = format!("{folder}.litzsim");
-            let (path, id, _) =
-                create_run(&runs, time, &circuit, Some(&session.directories)).unwrap();
+            let circuit = format!("{stem}.litzsim");
+            let (path, id, _) = create_run(
+                &runs.canonicalize().unwrap(),
+                time,
+                &circuit,
+                Some(&session.directories),
+            )
+            .unwrap();
             File::create_new(path.join(CONTROL)).unwrap();
             replace_json(
                 &path,
                 STATUS,
                 &json!({
-                    "runId": id, "circuit": circuit, "revision": "r", "state": "completed",
+                    "runId": id, "circuit": circuit, "startedAt": 0, "revision": "r", "state": "completed",
                     "simulatedTime": 1, "stopTime": 1, "solverPid": null,
                 }),
             )
@@ -2477,7 +2608,7 @@ mod tests {
             (path.canonicalize().unwrap(), id)
         };
         let mut session = Runs::default();
-        let (a, id) = create(&session, "A");
+        let (a, id) = create(&session, "A", "A");
         let request = |session: &mut Runs, op: &str, folder: Option<&str>| {
             let mut input = json!({
                 "op": op, "runId": id,
@@ -2492,7 +2623,7 @@ mod tests {
             request(&mut session, "status", None)["circuit"],
             "A.litzsim"
         );
-        let (b, other) = create(&session, "B");
+        let (b, other) = create(&session, "B", "B");
         assert_eq!(id, other);
         for folder in ["A", "B"] {
             let reply = request(&mut session, "status", Some(folder));
@@ -2516,6 +2647,31 @@ mod tests {
         assert!(!a.exists() && b.is_dir());
         let remaining = request(&mut session, "status", Some("B"));
         assert_eq!(remaining["circuit"], "B.litzsim");
+
+        // Same second and same parent folder. Only the file selects a circuit.
+        let (c, same) = create(&session, "B", "C");
+        assert_eq!(same, id);
+        let by_file = |session: &mut Runs, op: &str, stem: &str| {
+            let input = json!({"op": op, "file": root.join("B").join(format!("{stem}.litzsim")), "runId": id});
+            json!(crate::commands::serve_request(session, &input.to_string()))
+        };
+        for op in [
+            "status", "stop", "pin", "unpin", "nameRun", "wave", "measure", "delete",
+        ] {
+            assert_eq!(
+                request(&mut session, op, Some("B"))["error"]["code"],
+                "ambiguousRunId"
+            );
+        }
+        assert_eq!(by_file(&mut session, "pin", "B")["pinned"], true);
+        assert!(b.join(PINNED).is_file() && !c.join(PINNED).exists());
+        assert_eq!(by_file(&mut session, "delete", "C")["ok"], true);
+        assert_eq!(
+            request(&mut session, "delete", Some("B"))["error"]["code"],
+            "ambiguousRunId"
+        );
+        assert_eq!(by_file(&mut session, "status", "B")["circuit"], "B.litzsim");
+        assert!(!c.exists() && b.is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2529,7 +2685,7 @@ mod tests {
         let run = trash.join(DELETE_PAYLOAD);
         let status = |id: &str| {
             json!({
-                "runId": id, "revision": "r", "state": "completed",
+                "runId": id, "circuit": "rc.litzsim", "startedAt": 0, "revision": "r", "state": "completed",
                 "simulatedTime": 1, "stopTime": 1, "solverPid": null,
             })
             .to_string()
@@ -2584,9 +2740,11 @@ mod tests {
 
         let root =
             std::env::temp_dir().join(format!("litzsim-retention-bytes-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let base = root;
+        let root = base.join("runs/rc");
+        fs::create_dir_all(&root).unwrap();
         let circuit = "rc.litzsim";
-        let make_run = |index, state, name| {
+        let make_run = |index, state, name: &str| {
             let id = format!("20261211-1000{index:02}");
             let path = root.join(&id);
             fs::create_dir_all(path.join("extra")).unwrap();
@@ -2601,19 +2759,18 @@ mod tests {
             (id, path)
         };
         // The oldest runs stay for their name, even one that cannot be read.
-        let (_, named) = make_run(0, "failed", Some(circuit));
+        let (_, named) = make_run(0, "failed", circuit);
         name(&named, "기준").unwrap();
-        let (_, damaged) = make_run(1, "failed", Some(circuit));
+        let (_, damaged) = make_run(1, "failed", circuit);
         fs::write(damaged.join(LABEL), "{\"na").unwrap();
-        let (old_id, old) = make_run(2, "failed", Some(circuit));
-        let (_, newer) = make_run(3, "failed", Some(circuit));
-        let (_, running) = make_run(4, "running", Some(circuit));
-        let (_, stopping) = make_run(5, "stopping", Some(circuit));
-        let (_, pinned) = make_run(6, "failed", Some(circuit));
+        let (old_id, old) = make_run(2, "failed", circuit);
+        let (_, newer) = make_run(3, "failed", circuit);
+        let (_, running) = make_run(4, "running", circuit);
+        let (_, stopping) = make_run(5, "stopping", circuit);
+        let (_, pinned) = make_run(6, "failed", circuit);
         File::create_new(pinned.join(PINNED)).unwrap();
-        let (_, other) = make_run(7, "failed", Some("other.litzsim"));
-        let (_, legacy) = make_run(8, "failed", None);
-        let (current_id, current) = make_run(9, "running", Some(circuit));
+        let (_, other) = make_run(7, "failed", "other.litzsim");
+        let (current_id, current) = make_run(9, "running", circuit);
 
         let cap: u64 = [&newer, &running, &stopping, &current]
             .into_iter()
@@ -2628,7 +2785,7 @@ mod tests {
             let reader = File::open(old.join("extra/data")).unwrap();
             // Eleven runs: only the oldest is outside the count limit.
             let extra: Vec<_> = (10..16)
-                .map(|i| make_run(i, "completed", Some(circuit)).1)
+                .map(|i| make_run(i, "completed", circuit).1)
                 .collect();
             assert!(prune(&root, circuit, &current_id, u64::MAX).is_empty());
             for path in extra {
@@ -2667,7 +2824,7 @@ mod tests {
         .unwrap();
         fs::write(current.join(STAGED), [0; 4096]).unwrap();
         // While this run finishes, another process is naming a run.
-        let (raced_id, raced) = make_run(10, "failed", Some(circuit));
+        let (raced_id, raced) = make_run(10, "failed", circuit);
         let label = raced.join(LABEL);
         let naming = admission_lock(&root).unwrap();
         ON_ADMISSION_WAIT.set(Some(Box::new(move || {
@@ -2701,18 +2858,18 @@ mod tests {
             4096 + 256 + fs::metadata(current.join(STATUS)).unwrap().len()
         );
         assert!(finished["sizeBytes"].as_u64().unwrap() > cap);
-        for retained in [
-            &named, &damaged, &running, &stopping, &pinned, &other, &legacy,
-        ] {
+        for retained in [&named, &damaged, &running, &stopping, &pinned, &other] {
             assert!(retained.is_dir());
         }
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn live_wave_restarts_at_the_same_path_without_an_intermediate_query() {
         let root =
             std::env::temp_dir().join(format!("litzsim-wave-restart-{}", std::process::id()));
+        let base = root;
+        let root = base.join("runs/rc");
         let path = root.join("20261211-100000");
         fs::create_dir_all(&path).unwrap();
         let active = active_lock(&root, "rc.litzsim").unwrap();
@@ -2726,7 +2883,7 @@ mod tests {
             let wave = solver::simulate(&doc, || false).unwrap();
             waves::stage(&pending, &wave).unwrap();
             replace_json(&path, STATUS, &json!({
-                "runId": "20261211-100000", "circuit": "rc.litzsim",
+                "runId": "20261211-100000", "circuit": "rc.litzsim", "startedAt": 0,
                 "revision": doc.revision(), "state": "running", "simulatedTime": written,
                 "writtenTime": written, "outputStart": start, "stopTime": 0.005, "solverPid": null
             })).unwrap();
@@ -2769,7 +2926,7 @@ mod tests {
             json!(next.view(&names, 0., 0.005, 7).unwrap())
         );
         drop(active);
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -2777,6 +2934,18 @@ mod tests {
         let root = std::env::temp_dir().join(format!("litzsim-run-names-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        for (file, folder) in [
+            ("buck.litzsim", "buck"),
+            ("a.b.litzsim", "a.b"),
+            ("buck..litzsim", "~buck..litzsim~"),
+            ("~buck..litzsim~.litzsim", "~~buck..litzsim~.litzsim~"),
+            ("buck .litzsim", "~buck .litzsim~"),
+            ("buck.json", "~buck.json~"),
+            (".litzsim", "~.litzsim~"),
+            ("buck~.litzsim", "buck~"),
+        ] {
+            assert_eq!(circuit_folder(file), folder);
+        }
         let stamp = local_stamp(time).unwrap();
         let ids: Vec<_> = (0..3)
             .map(|_| create_run(&root, time, "buck.litzsim", None).unwrap().1)
@@ -2805,11 +2974,13 @@ mod tests {
             create_run(&root, time, "buck.litzsim", None).unwrap().1,
             format!("{stamp}-12")
         );
-        let legacy = root.join("legacy");
-        fs::create_dir(&legacy).unwrap();
-        fs::create_dir(legacy.join(format!("{stamp}-10"))).unwrap();
+        let missing_counter = root.join("missing-counter");
+        fs::create_dir(&missing_counter).unwrap();
+        fs::create_dir(missing_counter.join(format!("{stamp}-10"))).unwrap();
         assert_eq!(
-            create_run(&legacy, time, "buck.litzsim", None).unwrap().1,
+            create_run(&missing_counter, time, "buck.litzsim", None)
+                .unwrap()
+                .1,
             format!("{stamp}-11")
         );
         fs::remove_dir_all(&root).unwrap();
@@ -2830,7 +3001,7 @@ mod tests {
     fn listing_skips_runs_removed_while_reading_but_reports_other_errors() {
         let directory = std::env::temp_dir().join(format!("litzsim-list-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
-        let root = directory.join("runs");
+        let root = directory.join("runs/rc");
         let run = |id: &str, status: &[u8]| {
             let path = root.join(id);
             fs::create_dir_all(&path).unwrap();
@@ -2840,7 +3011,7 @@ mod tests {
         };
         let failed = |id: &str| {
             json!({
-                "runId": id, "revision": "r", "state": "failed",
+                "runId": id, "circuit": "rc.litzsim", "startedAt": 0, "revision": "r", "state": "failed",
                 "simulatedTime": 0.0, "stopTime": 1.0, "solverPid": null,
             })
             .to_string()

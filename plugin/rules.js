@@ -1526,11 +1526,11 @@ export async function readWaveFrame(call, params, current, extremaQuery) {
 
 /** Resolve the recorded circuit using the waveform path's original spelling. */
 export async function recordedCircuit(call, waveFile) {
-  const match = /^(.*[\\/])runs[\\/]([^\\/]+)[\\/]result\.litzwave$/i.exec(waveFile);
+  const match = /^(.*[\\/])runs[\\/][^\\/]+[\\/][\d-]+[\\/]result\.litzwave$/i.exec(waveFile);
   if (!match) return null;
-  const [, directory, runId] = match;
+  const [, directory] = match;
   try {
-    const { circuit } = await call("status", { directory, runId });
+    const { circuit } = await call("waveInfo", { waveFile });
     return text(circuit) && !/[\\/:]/.test(circuit) && circuit !== "." && circuit !== ".." ? directory + circuit : null;
   } catch {
     return null;
