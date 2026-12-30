@@ -596,13 +596,9 @@ fn refined(grid: &[Result<Point, &str>], interior: &[Result<Point, &str>]) -> su
         hit.hz = a.hz + r * (b.hz - a.hz);
         hit.phase_deg = phase(r);
     }
-    if let Some(hit) = result
-        .gain_crossings
-        .iter()
-        .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
-    {
+    if let Some(hit) = super::super::minimum_phase_margin(&result.gain_crossings) {
         result.summary.gain_crossover = Some(hit.hz);
-        result.summary.phase_margin = Some(super::super::phase_margin(hit.phase_deg));
+        result.summary.phase_margin = Some(hit.phase_margin());
     }
     result
 }

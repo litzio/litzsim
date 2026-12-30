@@ -352,9 +352,9 @@ fn ac_sweep_crossings_use_continuous_phase_and_only_adjacent_completed_points() 
             Some(-200.),
             Some(-160.),
             None,
-            Some(-202.),
-            Some(-190.),
-            Some(-185.)
+            Some(158.),
+            Some(170.),
+            Some(175.)
         ]
     );
     assert_eq!(result.gain_crossings.len(), 3);
@@ -495,7 +495,7 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
 }
 
 #[test]
-fn tuning_margins_minimize_signed_values_independently() {
+fn tuning_margins_minimize_directional_distances_independently() {
     let points = [
         sample(1., -2., -170.),
         sample(4., -1., 170.),
@@ -504,12 +504,13 @@ fn tuning_margins_minimize_signed_values_independently() {
     ];
     let result = response(points, true);
     assert_eq!(result.phase_crossings.len(), 3);
-    assert_eq!(result.summary.gain_margin, Some(-3.));
-    assert!((result.summary.phase_crossover.unwrap() - 8.).abs() < 1e-10);
-    assert_eq!(result.summary.phase_margin, Some(-7.5));
+    assert_eq!(result.summary.gain_margin, Some(-1.));
+    assert_eq!(result.summary.gain_margin_for_decrease, Some(false));
+    assert!((result.summary.phase_crossover.unwrap() - 32.).abs() < 1e-10);
+    assert!((result.summary.phase_margin.unwrap() + 10. / 6.).abs() < 1e-10);
     assert_eq!(
         result.summary.gain_crossover,
-        Some(result.gain_crossings[0].hz)
+        Some(result.gain_crossings[1].hz)
     );
     assert_eq!(
         response(points, false).summary.gain_crossover,
@@ -1322,6 +1323,15 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
         assert!(e.get("ops").is_none());
     }
     let r = run(&rows, Some(94.)).unwrap();
+    // A preceding phase lead can put the same design point one full turn
+    // higher on the plot. It must still admit the same PI coefficients.
+    let mut lead = vec![sample(50., 6., 95.), sample(80., 3., 170.)];
+    lead.extend(rows);
+    let shifted = run(&lead, Some(94.)).unwrap();
+    for i in [0, 1] {
+        let coefficient = |v: &serde_json::Value| v["ops"][i]["value"].as_f64().unwrap();
+        assert!((coefficient(&shifted) - coefficient(&r)).abs() < 1e-10);
+    }
     assert!((r["ops"][0]["value"].as_f64().unwrap() - 0.02762199).abs() < 1e-7);
     assert!((r["ops"][1]["value"].as_f64().unwrap() - 140.363).abs() < 0.001);
     assert!(

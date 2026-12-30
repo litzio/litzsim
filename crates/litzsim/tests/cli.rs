@@ -8126,10 +8126,12 @@ fn ac_sweep_switching_current_preserves_both_margins() {
     let s = &v["summary"];
     assert_eq!(s["phaseMarginStatus"], "confirmed");
     // Independent 40/20 mA runs at 100/50 ns. The ascending crossing
-    // has +25.67 degrees of phase on the grid branch, hence +205.67.
-    for (hz, margin) in [(494., 205.67), (1271., 58.33)] {
+    // has +25.67 degrees of phase, 154.33 degrees from the negative real axis.
+    assert_eq!(s["gainMarginForDecrease"], false);
+    for (hz, margin, direction) in [(494., 154.33, "rising"), (1271., 58.33, "falling")] {
         assert!(v["crossings"].as_array().unwrap().iter().any(|c| {
             c["status"] == "confirmed"
+                && c["direction"] == direction
                 && c["frequency_Hz"]
                     .as_f64()
                     .is_some_and(|f| (f / hz - 1.).abs() < 0.005)

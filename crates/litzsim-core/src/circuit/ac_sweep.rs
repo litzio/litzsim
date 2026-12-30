@@ -204,8 +204,16 @@ pub struct Point {
     pub warned: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Falling,
+    Rising,
+}
+
 #[derive(serde::Serialize)]
 pub struct Crossing {
+    pub direction: Option<Direction>,
     #[serde(rename = "frequency_Hz")]
     pub hz: f64,
     #[serde(rename = "gain_dB")]
@@ -226,6 +234,8 @@ pub struct Margins {
     pub phase_margin: Option<f64>,
     #[serde(rename = "gainMargin_dB")]
     pub gain_margin: Option<f64>,
+    #[serde(rename = "gainMarginForDecrease")]
+    pub gain_margin_for_decrease: Option<bool>,
     #[serde(rename = "phaseMarginStatus")]
     pub phase_status: &'static str,
     #[serde(rename = "gainMarginStatus")]
@@ -243,7 +253,13 @@ pub struct Response {
 
 /// Interpolate in log frequency. Count an exact hit (or plateau) just once,
 /// at its first sample. A hit at the start of a trace needs no other sample.
-fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
+fn crossing(
+    a: Point,
+    b: Point,
+    x: f64,
+    y: f64,
+    after: impl Iterator<Item = f64>,
+) -> Option<Crossing> {
     let t = if y == 0. && (x != 0. || a.hz == b.hz) {
         1.
     } else if x * y < 0. {
@@ -253,6 +269,7 @@ fn crossing(a: Point, b: Point, x: f64, y: f64) -> Option<Crossing> {
     };
     let lerp = |left: f64, right: f64| left + t * (right - left);
     Some(Crossing {
+        direction: crossing_direction(x, y, after),
         hz: if t == 1. {
             b.hz
         } else {
@@ -278,17 +295,54 @@ fn phase_near(phase: f64, anchor: f64) -> f64 {
     phase + 360. * ((anchor - phase) / 360.).round()
 }
 
-fn loop_phase(phase: f64, previous: Option<f64>) -> f64 {
-    match previous {
-        Some(anchor) => phase_near(phase, anchor),
-        // Start each continuous loop trace on (-270, 90]. This includes
-        // both a small phase lead and a delayed double integrator.
-        None => phase - 360. * ((phase - 90.) / 360.).ceil(),
+// At an exact hit, look past a plateau but never past a gap. Same-side
+// neighbors are a touch. Keep the signed margin if direction is unknown.
+fn crossing_direction(
+    left: f64,
+    mut right: f64,
+    mut after: impl Iterator<Item = f64>,
+) -> Option<Direction> {
+    if right == 0. {
+        right = after.find(|&x| x != 0.).unwrap_or(0.);
+    }
+    if left * right > 0. || left == right {
+        None
+    } else if right > left {
+        Some(Direction::Rising)
+    } else {
+        Some(Direction::Falling)
     }
 }
 
-fn phase_margin(phase: f64) -> f64 {
-    phase + 180.
+fn margin(direction: Option<Direction>, signed: f64) -> f64 {
+    if direction == Some(Direction::Rising) {
+        signed.abs()
+    } else {
+        signed
+    }
+}
+
+fn phase_margin(direction: Option<Direction>, phase: f64) -> f64 {
+    // Signed distance to the nearest negative real axis in (-180, 180].
+    margin(direction, 180. - (-phase).rem_euclid(360.))
+}
+
+fn for_decrease(direction: Option<Direction>, gain_db: f64) -> bool {
+    direction == Some(Direction::Rising) && gain_db > 0.
+}
+
+impl Crossing {
+    fn phase_margin(&self) -> f64 {
+        phase_margin(self.direction, self.phase_deg)
+    }
+    fn gain_margin(&self) -> f64 {
+        margin(self.direction, -self.gain_db)
+    }
+}
+
+fn minimum_phase_margin(hits: &[Crossing]) -> Option<&Crossing> {
+    hits.iter()
+        .min_by(|a, b| a.phase_margin().total_cmp(&b.phase_margin()))
 }
 
 // Adjacent unwrapped samples span at most half a turn. At most one
@@ -297,52 +351,57 @@ fn phase_level(a: f64, b: f64) -> f64 {
     phase_near(-180., a.midpoint(b))
 }
 
-/// Transfer ratios keep the first measured phase. Loop margins use the
-/// continuous phase and restart after every gap.
+/// Restart the plotted phase at the measured value after each gap.
+/// Only local differences and crossing direction enter the margins.
 pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool) -> Response {
     let mut phases = Vec::new();
     let mut gain_crossings = Vec::new();
     let mut phase_crossings = Vec::new();
     let mut previous: Option<Point> = None;
-    for point in points {
+    let points: Vec<_> = points.into_iter().collect();
+    for (i, &point) in points.iter().enumerate() {
         let Some(mut b) = point else {
             previous = None;
             phases.push(None);
             continue;
         };
-        let anchor = previous.map(|p| p.phase_deg);
-        b.phase_deg = if loop_gain {
-            loop_phase(b.phase_deg, anchor)
-        } else {
-            phase_near(b.phase_deg, anchor.unwrap_or(b.phase_deg))
-        };
         let a = previous.unwrap_or(b);
+        b.phase_deg = phase_near(b.phase_deg, a.phase_deg);
         phases.push(Some(b.phase_deg));
-        if let Some(mut hit) = crossing(a, b, gain_offset(a.gain_db), gain_offset(b.gain_db)) {
+        let after = || points[i + 1..].iter().map_while(|p| *p);
+        if let Some(mut hit) = crossing(
+            a,
+            b,
+            gain_offset(a.gain_db),
+            gain_offset(b.gain_db),
+            after().map(|p| gain_offset(p.gain_db)),
+        ) {
             hit.gain_db = 0.;
             gain_crossings.push(hit);
         }
         if loop_gain
             && let level = phase_level(a.phase_deg, b.phase_deg)
-            && let Some(mut hit) = crossing(a, b, a.phase_deg - level, b.phase_deg - level)
+            && let Some(mut hit) = crossing(
+                a,
+                b,
+                a.phase_deg - level,
+                b.phase_deg - level,
+                after().map(|p| phase_near(p.phase_deg, level) - level),
+            )
         {
             hit.phase_deg = level;
             phase_crossings.push(hit);
         }
         previous = Some(b);
     }
-    // The two signed minima can occur at unrelated frequencies. A transfer
-    // ratio has no phase margin, so keep its first 0 dB crossing.
     let gain = if loop_gain {
-        gain_crossings
-            .iter()
-            .min_by(|a, b| a.phase_deg.total_cmp(&b.phase_deg))
+        minimum_phase_margin(&gain_crossings)
     } else {
         gain_crossings.first()
     };
     let phase = phase_crossings
         .iter()
-        .min_by(|a, b| (-a.gain_db).total_cmp(&-b.gain_db));
+        .min_by(|a, b| a.gain_margin().total_cmp(&b.gain_margin()));
     let status = |found| {
         if !loop_gain {
             "notApplicable"
@@ -355,10 +414,9 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
     let summary = Margins {
         gain_crossover: gain.map(|c| c.hz),
         phase_crossover: phase.map(|c| c.hz),
-        phase_margin: gain
-            .filter(|_| loop_gain)
-            .map(|c| phase_margin(c.phase_deg)),
-        gain_margin: phase.map(|c| -c.gain_db),
+        phase_margin: gain.filter(|_| loop_gain).map(Crossing::phase_margin),
+        gain_margin: phase.map(Crossing::gain_margin),
+        gain_margin_for_decrease: phase.map(|c| for_decrease(c.direction, c.gain_db)),
         phase_status: status(gain.is_some()),
         gain_status: status(phase.is_some()),
         warned: gain
