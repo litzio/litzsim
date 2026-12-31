@@ -333,7 +333,7 @@ fn prepare<'a>(
     document: &'a Document,
     routes: &BTreeMap<String, RouteTree>,
 ) -> Result<(Layout<'a>, Vec<Obstacle<'a>>, usize), Error> {
-    let mut connections = document.circuit().connections();
+    let mut connections = document.circuit().try_connections()?;
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks =
         inherited_clocks(document.numeric(), &connections, true).unwrap_or_default();
