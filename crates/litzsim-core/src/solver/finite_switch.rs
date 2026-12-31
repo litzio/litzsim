@@ -1420,7 +1420,7 @@ fn crossing(
 // the cloned controller measures its interval from the last control boundary.
 // `left` is the solution at `start`. Only comparators that drive the power
 // stage (`power`) or only observers (`!power`) are searched.
-type ComparatorCandidate = (usize, usize, bool, f64, f64, [f64; 2]);
+type ComparatorCandidate = (usize, usize, bool, f64, f64, control::Probes);
 
 fn comparator_edges<'a>(
     control: &Control<'a>,
@@ -1468,7 +1468,7 @@ fn comparator_edges<'a>(
     {
         let high = control.gate_high("comparator", output, start)?;
         let probes = trial.extrema(index, start, end);
-        if probes[0] < end || difference != 0. && (difference > 0.) != high {
+        if probes.interior(end) || difference != 0. && (difference > 0.) != high {
             candidates.push((index, output, high, difference, 0., probes));
         }
     }
@@ -1495,22 +1495,27 @@ fn comparator_edges<'a>(
         let mut initial = sign * before;
         let mut limit = end;
         let mut margin = sign * after;
-        for at in probes {
-            if at < end {
+        for at in probes.times(end) {
+            // A direct sensor reads the source at the extremum, not the
+            // accepted left solution. Leave the endpoint MNA trial intact.
+            let difference = if let Some(value) = control.sine_sensor_difference(index, at) {
+                value
+            } else {
                 differences_at(trial, at, left, differences, None)?;
-                let value = sign * differences[index];
-                if value < 0. {
-                    limit = at;
-                    margin = value;
-                    break;
-                }
-                // A tie at the grid boundary may already have switched the
-                // output before the raw zero. Start at the last confirmed
-                // interior level so we cannot rediscover that old crossing.
-                if value > 0. {
-                    lower = at;
-                    initial = value;
-                }
+                differences[index]
+            };
+            let value = sign * difference;
+            if value < 0. {
+                limit = at;
+                margin = value;
+                break;
+            }
+            // A tie at the grid boundary may already have switched the
+            // output before the raw zero. Start at the last confirmed
+            // interior level so we cannot rediscover that old crossing.
+            if value > 0. {
+                lower = at;
+                initial = value;
             }
         }
         if margin >= 0. {
@@ -1525,9 +1530,16 @@ fn comparator_edges<'a>(
                 at,
                 &rows.x,
                 differences,
-                (probes[0] < end && initial > 0.).then_some(index),
+                (probes.interior(end) && initial > 0.).then_some(index),
             )?;
             Ok(sign * differences[index])
+        };
+        // Refine a direct sensor crossing only on intervals containing
+        // an extremum. Ordinary endpoint crossings keep their old width.
+        let width = if probes.interior(end) && control.has_sine_sensor(index) {
+            width.min(ROOT_TIME_TOLERANCE)
+        } else {
+            width
         };
         let (hi, after) = bracket_root(lower, limit, initial, margin, width, false, search)?;
         save_comparator_edge(

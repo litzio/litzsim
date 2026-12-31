@@ -1,4 +1,5 @@
 mod extrema;
+pub(super) use extrema::Probes;
 pub(super) mod injection;
 pub(super) mod sides;
 mod startup;
@@ -1232,6 +1233,7 @@ pub(super) struct Control<'a> {
     resistance_consumers: BTreeMap<usize, &'a str>,
     comparators: Vec<usize>,
     extrema_paths: Vec<Vec<usize>>,
+    sine_sensors: Vec<Option<extrema::SineSensor>>,
     physical_sources: Vec<usize>,
     observation_sources: Vec<usize>,
     clocked_blocks: [Vec<usize>; 2],
@@ -2223,6 +2225,7 @@ impl<'a> Control<'a> {
                 .filter(|&i| interval_inputs[i])
                 .collect(),
             interval_ticks,
+            sine_sensors: Vec::new(),
             extrema_paths: comparators
                 .iter()
                 .map(|output| extrema::path(&blocks, &order, &comparator_paths[output]))
@@ -2393,6 +2396,11 @@ impl<'a> Control<'a> {
                     .expect("sensor has an electrical device");
             }
         }
+        self.sine_sensors = self
+            .comparators
+            .iter()
+            .map(|&output| extrema::SineSensor::bind(&self.blocks, output, devices))
+            .collect();
     }
 
     pub(super) fn has_trial_boundary(&self, time: f64) -> bool {
@@ -3769,6 +3777,10 @@ impl<'a> Control<'a> {
         let inputs = &self.blocks[output].inputs;
         let plus = self.values[inputs[0]];
         let minus = self.values[inputs[1]];
+        Self::level_difference(plus, minus)
+    }
+
+    fn level_difference(plus: f64, minus: f64) -> f64 {
         let scale = plus.abs().max(minus.abs());
         let difference = plus - minus;
         if super::within_relative_tie(difference, scale) {

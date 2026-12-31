@@ -2325,6 +2325,38 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     assert_eq!(full.rows().last().unwrap()[0], longer);
 }
 
+#[test]
+fn sine_voltage_sensor_finds_both_edges_around_the_crest() {
+    // Crest at 137.5 us. Reversing both the leads and gain preserves the pulse.
+    for (p, n, gain) in [("U.p", "U.n", 1), ("U.n", "U.p", -1)] {
+        let case = json!({
+            "version":36, "simulation":{"timeStep_s":25e-6,"stopTime_s":1e-3}, "layout":{},
+            "parts":{
+                "S":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1000,"phase_deg":40.5}},
+                "U":{"type":"voltageSensor","parameters":{"gain":gain}},
+                "B":{"type":"constant","parameters":{"value":(0.01 * std::f64::consts::PI).cos()}},
+                "Cmp":{"type":"comparator","parameters":{},"record":{"output":true}},
+                "V":{"type":"dc","parameters":{"voltage_V":10}},
+                "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+                "Q":{"type":"nmos","parameters":{},"record":{"current":true}},
+                "G":{"type":"ground","parameters":{}}
+            },
+            "nets":{
+                "sense":["S.p",p], "plus":["U.out","Cmp.plus"], "minus":["B.out","Cmp.minus"],
+                "gate":["Cmp.out","Q.g"], "supply":["V.p","R.p"], "load":["R.n","Q.d"],
+                "gnd":["G.ref","V.n","Q.s","S.n",n]
+            }
+        });
+        super::pulse_edges(
+            case,
+            "Cmp_out",
+            [25e-6, 100e-6],
+            Some("Q_A"),
+            [(132.5e-6, 1.), (142.5e-6, 0.)],
+        );
+    }
+}
+
 fn product_case() -> serde_json::Value {
     json!({
         "version":36, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
