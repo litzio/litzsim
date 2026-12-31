@@ -118,7 +118,7 @@ jobs:
       # core-tests: every integration test and doc test of the core
       - name: Test core integration
         if: steps.docs.outputs.result != 'true' && matrix.part == 'core-tests'
-        run: cargo test --profile $env:CI_PROFILE -p litzsim-core-tests
+        run: cargo test --profile $env:CI_PROFILE -p litzsim-core-tests --features reference-comparison
       - name: Test core documentation examples
         if: steps.docs.outputs.result != 'true' && matrix.part == 'core-tests'
         run: cargo test --profile $env:CI_PROFILE -p litzsim-core --doc
