@@ -67,6 +67,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(circuit, "왼쪽에 보기").click();
   await button(circuit, "스윕").click();
   for (const [label, values] of [["주파수", "10000, 20000"], ["위상", "0, 90"]]) {
+    if (label === "위상") await button(panel, "설정 ⌄").click();
     await search();
     const choice = text => picker.getByRole("button", { name: new RegExp("^ZOH_V · " + text) });
     await expect(choice("주파수")).toBeVisible();

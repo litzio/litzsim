@@ -1,3 +1,4 @@
+import { Guidance, ellipsis } from "./guidance.jsx";
 import React from "react";
 import { fileCommands, followOutsideRuns, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
@@ -59,8 +60,8 @@ const styles = {
   rail: { zIndex: 5, width: "var(--layout-activity-bar-width)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) var(--space-1)", borderRight: border, background: "var(--id-color-surface-subtle)" },
   library: { background: "var(--id-color-surface)", zIndex: 4, flex: "0 1 auto", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
-  status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
-  // Beside the line about limited blocks, the hint gives up its width first so that the bar stays one row.
+  status: { display: "flex", whiteSpace: "nowrap", overflowX: "auto", fontVariantNumeric: "tabular-nums", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
+  // Leave room for the progress and warning controls.
   shortHint: { flex: "1 1 8rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   // A folder row: the whole width folds and unfolds its group.
   groupToggle: { display: "flex", alignItems: "center", gap: "var(--space-1)", width: "100%", minHeight: "var(--size-control-compact)", padding: "0 var(--space-1)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", font: "inherit", textAlign: "start", cursor: "pointer" },
@@ -216,12 +217,8 @@ function NamePopover({ ui, anchor, drawing, type, value, side, part, count, chec
           }} />
         같은 이름 {count}개 모두 바꾸기
       </label>}
-      {mergeWarning && <div id={mergeId} role="status" className="type-helper">
-        같은 이름이 이미 있어 두 연결이 합쳐집니다.
-      </div>}
-      {isLabel ? <ui.FieldError id={problemId}>{problem}</ui.FieldError>
-        : problem && <span id={problemId} role="alert" className="type-helper"
-          style={{ color: "var(--id-color-danger)", maxWidth: "13rem", overflowWrap: "anywhere" }}>{problem}</span>}
+      <Guidance id={problem ? problemId : mergeId} error={problem}
+        hint={mergeWarning && "같은 이름이 이미 있어 두 연결이 합쳐집니다."} />
       <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
         <ui.Button type="button" size="sm" disabled={pending} onClick={() => dismiss(true)}>취소</ui.Button>
         <ui.Button type="submit" size="sm" variant="default" disabled={pending}>적용</ui.Button>
@@ -335,9 +332,18 @@ function PartValuePopover({ session, fields, setTyping, save }) {
         if (reason === "escape" && session.nextInputs.pending?.size && document.activeElement?.closest("[data-left-view='variables']")) return;
         if (!open) void dismiss(reason);
       }}>
-      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
+      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: !id ? "min(23rem, 80vw)" : part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
         onFocusCapture={event => {
           if (event.target.matches("input:not([type=checkbox]), select")) lastField.current = event.target;
+        }}
+        onChangeCapture={event => {
+          // Pin before the clock mode swaps its rows. The right-hand anchor includes the mark's width.
+          if (event.target.matches("select") && !moved) {
+            const root = form.current;
+            const box = root.closest('[role="dialog"]').getBoundingClientRect();
+            root.style.width = root.getBoundingClientRect().width + "px";
+            pin(box.left - mark.current.offsetWidth, box.top, box);
+          }
         }}
         onChange={() => setTyping(true)}
         onSubmit={event => event.preventDefault()}
@@ -2092,7 +2098,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function noteStop(action, { info, live }) {
-    setBlocked({ text: refusedText(action, ownersOf(info), info), live });
+    setBlocked({ action, text: refusedText(action, ownersOf(info), info), live });
   }
 
   function returnToVariable(name, field) {
@@ -3402,13 +3408,19 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
+  const sweepStatus = !ac.active && sweep.result && (sweep.active || !run) ? sweep.status : null;
+  const footerHint = extractNotice?.sheet === sheet ? extractNotice.message
+    : ac.picking ?? ac.previewHint ?? (ac.active ? "AC 스윕 · " + ac.hint
+    : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
+    : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소"
+    : partEdit?.id ? `${partEdit.id} 편집 중 · Enter나 닫기로 적용, Esc로 취소` : hint);
   const clearRouteNotice = () => { if (routeNotice) setRouteNotice(null); };
   const clearExtractionNotice = () => { clearRouteNotice(); if (extractNotice) setExtractNotice(null); };
   return <FieldCommits.Provider value={inputCommits}><RefusedDrafts.Provider value={valueDrafts}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
     actions={<div onPointerDownCapture={clearRouteNotice} onKeyDownCapture={clearRouteNotice} onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
-      style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
+      style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-1)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       {/* Leaving a refused field submits it again. That must not disable the button under the click. */}
@@ -3438,11 +3450,16 @@ export function Editor({ ui, adapter, fileOpen }) {
           onKeyDown={beginPress}
           onClick={runFromValue} />
       </div>
-      {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={blocked.text} /></span>}
-      <RunStatus ui={ui} run={shownRun} display={display} />
-      {!ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
+      <span style={{ ...ellipsis, flex: "0 0 7rem", fontVariantNumeric: "tabular-nums" }}
+        title={blocked?.text ?? sweepStatus?.label ?? display.finish}>
+        {blocked ? <span aria-hidden="true"><ui.Status tone="warning" label={blocked.action + " 안 함"} /></span>
+          : sweepStatus && <ui.Status {...sweepStatus} label={sweep.active
+            ? sweep.result.completed + " / " + sweep.result.values.length : sweepStatus.label} />}
+        <RunStatus ui={ui} run={shownRun} display={{ ...display, finish: !blocked && !sweepStatus && display.finish &&
+          <span data-run-finish="" style={{ ...ellipsis, maxWidth: "calc(7rem - 2 * var(--space-3))" }}>{display.finish}</span> }} />
+      </span>
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
+        data-open-waveform="" style={{ width: "5.25rem" }} onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
@@ -3623,15 +3640,13 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
         </div>
-        <footer style={styles.status} aria-live="polite">
+        <footer style={styles.status} aria-live={blocked ? undefined : "polite"}>
           {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
-          {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
+          {blocked ? <span role="status" data-run-blocked="" style={styles.shortHint} title={blocked.text}>{blocked.text}</span>
+          : notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
-          </span> : <span data-hint="" style={limitedBlocks(limitedRun).length ? styles.shortHint : undefined}>{extractNotice?.sheet === sheet ? extractNotice.message
-            : ac.picking ?? ac.previewHint ?? (ac.active ? "AC 스윕 · " + ac.hint
-            : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
-            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : partEdit?.id ? `${partEdit.id} 편집 중 · Enter나 닫기로 적용, Esc로 취소` : hint)}</span>}
-          {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
+          </span> : <span data-hint="" style={styles.shortHint} title={footerHint}>{footerHint}</span>}
+          {appliedStep && <span style={ellipsis} title={appliedStep}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}

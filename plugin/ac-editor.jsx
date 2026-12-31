@@ -1,3 +1,4 @@
+import { ellipsis } from "./guidance.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { acMessage, drawingChannels, drawingTarget, matchesAcCircuit, siteName } from "./ac-sweep.js";
 import { Conditions } from "./response-conditions.jsx";
@@ -147,11 +148,12 @@ function loopBlocks(document) {
 export function AcLoops({ ui, adapter, sheet, ac, disabled, start, open }) {
   const { rootDocument: document } = sheet;
   const [loops, setLoops] = useState({});
+  const targets = React.useMemo(() => loopBlocks(document).map(({ id, injection }) =>
+    ({ id, target: injection ? { pin: id + ".out" } : { blockId: id } })), [document]);
   useEffect(() => {
     let live = true;
     pending.current = null;
     hover.current = focus.current = null;
-    const targets = loopBlocks(document).map(({ id, injection }) => ({ id, target: injection ? { pin: id + ".out" } : { blockId: id } }));
     Promise.all(targets.map(loop => adapter.call("acTarget", { document, target: loop.target }).then(
       reply => ({ ...loop, selection: reply.selection }), error => ({ ...loop, problem: acMessage(error) }))))
       .then(list => { if (live) setLoops({ document, list }); });
@@ -159,7 +161,7 @@ export function AcLoops({ ui, adapter, sheet, ac, disabled, start, open }) {
   }, [adapter, document]);
   const { result } = ac;
   const recent = result && loopText(result);
-  const list = loops.document === document ? loops.list : [];
+  const list = loops.document === document ? loops.list : targets;
   const hover = useRef(null);
   const focus = useRef(null);
   const [form, setForm] = useState(null);
@@ -217,6 +219,8 @@ export function AcLoops({ ui, adapter, sheet, ac, disabled, start, open }) {
       const to = settings.to_Hz ?? selection?.recommendedMax_Hz;
       const band = { from_Hz: to <= 100 ? to / 10 : 100, to_Hz: to, ...settings };
       const role = { inner: "안쪽 루프", outer: "바깥 루프" }[selection?.role];
+      const site = problem ?? (selection ? "주입 " + siteName(selection.site) : "확인하는 중…");
+      const held = selection?.heldCommand && selection.heldCommand.from.split(".")[0] + " 지령 고정";
       return <div key={id} role="group" aria-label={id} tabIndex={0}
         onPointerEnter={() => { hover.current = id; if (!current) highlight(); }}
         onPointerLeave={() => { hover.current = null; if (!current) highlight(); }}
@@ -227,15 +231,18 @@ export function AcLoops({ ui, adapter, sheet, ac, disabled, start, open }) {
         style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "4px 6px", alignItems: "center",
           padding: "var(--space-2)", background: highlighted === id ? "var(--id-color-surface-selected)" : undefined,
           border: "var(--border-width) solid var(--id-color-border)", borderRadius: "var(--id-radius-md)" }}>
-        <div style={{ overflowWrap: "anywhere" }}><b>{id}</b> <span style={muted}>{role}</span></div>
-        <ui.Button size="sm" variant="default" disabled={blocked || !!problem} onClick={() => measure(loop)}>측정</ui.Button>
-        <div style={{ ...muted, gridColumn: "1/-1", overflowWrap: "anywhere" }}>{problem ?? "주입 " + siteName(selection.site)}
-          {selection?.heldCommand && <div style={{ color: "var(--id-color-warning)" }}>{selection.heldCommand.from.split(".")[0]} 지령 고정</div>}
+        <div style={ellipsis} title={[id, role].filter(Boolean).join(" ")}><b>{id}</b> <span style={muted}>{role}</span></div>
+        <ui.Button size="sm" variant="default" disabled={blocked || !selection} onClick={() => measure(loop)}>측정</ui.Button>
+        <div style={{ ...muted, gridColumn: "1/-1", display: "flex", minWidth: 0 }} title={[site, held].filter(Boolean).join(" · ")}>
+          <span style={ellipsis}>{site}</span>
+          {held && <span style={{ ...ellipsis, flexShrink: 0, maxWidth: "60%", color: "var(--id-color-warning)" }}> · {held}</span>}
         </div>
-        {selection && <ui.Button ref={node => anchorReady(loop, node)} size="sm" variant="outline"
-          style={{ gridColumn: "1/-1", justifySelf: "stretch", paddingInline: 4, maxWidth: "100%", whiteSpace: "normal", wordBreak: "keep-all", height: "auto", minHeight: 26, fontSize: "var(--font-size-xs)" }}
+        {selection ? <ui.Button ref={node => anchorReady(loop, node)} size="sm" variant="outline"
+          title={conditionLabel(band, snapshot)}
+          style={{ gridColumn: "1/-1", justifySelf: "stretch", paddingInline: 4, maxWidth: "100%", height: 28, fontSize: "var(--font-size-xs)" }}
           aria-haspopup="dialog" aria-expanded={current?.id === id} onClick={e => edit(loop, e.currentTarget)}>
-          {conditionLabel(band, snapshot)} <Chevron open /></ui.Button>}
+          <span style={ellipsis}>{conditionLabel(band, snapshot)}</span> <Chevron open /></ui.Button>
+          : <span aria-hidden="true" style={{ gridColumn: "1/-1", height: 28 }} />}
         {current?.id === id && <Conditions {...{ ui, adapter, file }} revision={{ value: sheet.revision, document }}
           session={{ name: id, active: blocked, result: { settings: band, target, selection } }}
           conditions={current.conditions} anchor={{ current: current.anchor }} error={current.error}

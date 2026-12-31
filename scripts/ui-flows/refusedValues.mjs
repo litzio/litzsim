@@ -302,6 +302,8 @@ export async function run(page, work, log, expect, evidence) {
     await button(pll, "저장").click();
     await expect.poll(() => saves.length, { message: "저장 요청" }).toBe(before + 1);
     await expect(reason).toHaveCount(0);
+    // The request event precedes the disk write. As in save(), wait for the command to finish.
+    await expect(button(pll, "저장")).toBeEnabled();
   }
   await symbol("TH").dblclick();
   const turn = await max.inputValue();
@@ -357,6 +359,7 @@ export async function run(page, work, log, expect, evidence) {
     await expect(mode).toHaveValue("wrap");
     await expect(alert).toHaveCount(0);
     await savePll();
+    expect(saves.at(-1).parts.TH.parameters.limitMode, "저장 요청의 한계 동작").toBe("wrap");
     expect(pllFile().parts.TH.parameters.limitMode).toBe("wrap");
   });
   expect(failures, "실패한 순서").toEqual([]);

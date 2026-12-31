@@ -1,6 +1,6 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, chooseFile, holdOperation, start, stableFields } from "../ui-actions.mjs";
+import { button, stableFields, chooseFile, holdOperation, start } from "../ui-actions.mjs";
 
 export const feature = "AC 스윕 측정 전 조건과 경로";
 export const expected = "포인터·초점·우클릭으로 같은 도면을 미리 보고, 측정 조건을 묶음별로 유지한다. 식에서 이동하고 직접 선택은 길을 그리지 않는다";
@@ -30,7 +30,11 @@ export async function run(page, work, log, expect, evidence) {
     return b.left >= r.left && b.top >= r.top && b.right <= r.left + pane.clientWidth && b.bottom <= r.top + pane.clientHeight;
   })), "표시가 도면 안에 있음").toBe(true);
 
+  const loaded = await holdOperation(page, "acTarget", expect);
   await button(circuit, "AC 스윕").click();
+  await stableFields(circuit.getByText("다른 위치는 도면에서 우클릭"), expect, {
+    actions: [["주입 위치 조회", () => loaded(async () => {})]],
+  });
   await button(circuit, "전체 보기").click();
   await inner.hover();
   await expect(preview.locator("polyline")).toHaveCount(9);

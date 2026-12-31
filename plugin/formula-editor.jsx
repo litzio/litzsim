@@ -1,3 +1,4 @@
+import { ellipsis } from "./guidance.jsx";
 import React from "react";
 import { isComposing } from "./field-edits.js";
 import { matchingCandidates, problemText, wordAt } from "./formula.js";
@@ -18,7 +19,7 @@ const text = {
  * With `height` it is one line of that height. The field and what it reports below are items of the
  * parent's grid, so the field can move there without being made again.
  */
-export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle, textAlign, pending, maxLines, onChange, onKeyDown, children, ...input }) {
+export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle, textAlign, controls, typeset, maxLines, onChange, onKeyDown, children, ...input }) {
   const area = React.useRef(null);
   const mark = React.useRef(null);
   const names = React.useRef(null);
@@ -66,9 +67,9 @@ export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle
     };
   });
 
-  // A pending preview keeps the height of the last one, so the rows below stay while typing.
+  // Keep the last typeset height even while the draft is empty, invalid or temporarily numeric.
   function measure(node) {
-    if (node && !pending) reported.current = node.offsetHeight;
+    if (node && typeset) reported.current = node.getBoundingClientRect().height;
   }
 
   function follow(value, caret) {
@@ -123,24 +124,40 @@ export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle
   }
 
   const line = height !== undefined;
-  const report = problem || children;
-  if (!report && !pending) reported.current = 0;
+  const sizing = line
+    ? { height, paddingBlock: `calc((${height}px - 18px) / 2 - var(--border-width))`, whiteSpace: "pre", overflow: "hidden" }
+    : { fieldSizing: "content", maxHeight: `calc(${maxLines} * 18px + 2 * var(--space-1) + 2 * var(--border-width))` };
+  const message = problem && problemText(problem, value);
+  const report = (
+    <div ref={measure} style={{ display: "flex", alignItems: "center", gap: "var(--space-1)", gridColumn: "1 / -1",
+      flex: 1, minWidth: 0, minHeight: !typeset && reported.current ? reported.current : 22 }}>
+      {problem && <div role="alert" title={message} id={id + "-problem"} style={{ ...muted, ...ellipsis, color: "var(--id-color-danger)" }}>
+        {located ? <button type="button" title={"틀린 자리 고르기 · " + message} onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            area.current.focus();
+            area.current.setSelectionRange(problem.start, problem.end);
+          }}
+          style={{ ...ellipsis, maxWidth: "100%", display: "block", padding: 0, border: "none", background: "none", font: "inherit", color: "inherit", textAlign: "start", cursor: "pointer" }}>
+          {message}</button> : message}</div>}
+      {children}
+    </div>
+  );
+
   return <>
     <div style={{ position: "relative", minWidth: 0, ...boxStyle, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)" }}>
-      {located && <div ref={placeMark} aria-hidden="true" style={{ ...text, position: "absolute", inset: 0, overflow: "auto",
+      {located && <div ref={placeMark} aria-hidden="true" style={{ ...text, position: "absolute", inset: 0, overflow: "hidden", textAlign,
+        ...(line && sizing),
         border: "var(--border-width) solid transparent", color: "transparent", pointerEvents: "none" }}>
         {value.slice(0, problem.start)}
         <mark style={{ color: "transparent", background: "var(--id-color-surface-danger)", textDecoration: "underline wavy var(--id-color-danger)" }}>
           {value.slice(problem.start, problem.end) || " "}</mark>
-        {value.slice(problem.end) + " "}
+        {value.slice(problem.end) + (line ? "" : " ")}
       </div>}
       <ui.Textarea {...input} ref={area} data-variable-field="value" value={value} rows={line ? 1 : Math.min(maxLines, value.split("\n").length)}
         spellCheck={false} autoComplete="off" aria-invalid={!!problem} aria-describedby={problem ? id + "-problem" : undefined}
         aria-controls={list ? id + "-names" : undefined} aria-activedescendant={active ? `${id}-${list.active}` : undefined}
         style={{ ...text, position: "relative", display: "block", resize: "none", overflow: "auto", background: "transparent",
-          textAlign, ...(!value && { fontFamily: "inherit" }), ...(line
-            ? { height, paddingBlock: `calc((${height}px - 18px) / 2 - var(--border-width))`, whiteSpace: "pre", overflow: "hidden" }
-            : { fieldSizing: "content", maxHeight: `calc(${maxLines} * 18px + 2 * var(--space-1) + 2 * var(--border-width))` }) }}
+          textAlign, ...(!value && { fontFamily: "inherit" }), ...sizing }}
         onScroll={event => { if (mark.current) mark.current.scrollTop = event.currentTarget.scrollTop; }}
         onChange={event => {
           const { value, selectionStart } = event.currentTarget;
@@ -168,17 +185,6 @@ export function FormulaEditor({ ui, value, candidates, problem, height, boxStyle
         {!items.length && <li style={{ ...muted, padding: "2px var(--space-2)" }}>맞는 이름이 없습니다.</li>}
       </ul>}
     </div>
-    {(report || (pending && reported.current > 0)) && <div ref={measure}
-      style={{ display: "grid", gap: "var(--space-1)", gridColumn: "1 / -1", minWidth: 0, minHeight: pending ? reported.current : undefined }}>
-      {problem && <div role="alert" id={id + "-problem"} style={{ ...muted, color: "var(--id-color-danger)", overflowWrap: "anywhere" }}>
-        {located ? <button type="button" title="틀린 자리 고르기" onMouseDown={event => event.preventDefault()}
-          onClick={() => {
-            area.current.focus();
-            area.current.setSelectionRange(problem.start, problem.end);
-          }}
-          style={{ padding: 0, border: "none", background: "none", font: "inherit", color: "inherit", textAlign: "start", cursor: "pointer" }}>
-          {problemText(problem, value)}</button> : problemText(problem, value)}</div>}
-      {children}
-    </div>}
+    {controls ? controls(report) : report}
   </>;
 }

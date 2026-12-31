@@ -1,33 +1,16 @@
 import { join } from "node:path";
-import { button, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, holdOperation, stableFields, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "지운 값과 기본값";
 export const expected = "블록 값·저장 간격은 기본값으로 돌아가고 DCR은 기본값으로 채워지며, 빈 저항은 실행을 막지만 ×나 도면으로 닫으면 이전 값을 유지한다";
 export const files = [
   "plugin/editor.jsx", "plugin/editor-commands.js", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx",
-  "plugin/source-preview.jsx", "plugin/value-fields.js", "plugin/extract-variable.js",
+  "plugin/guidance.jsx", "plugin/source-preview.jsx", "plugin/value-fields.js", "plugin/extract-variable.js",
 ];
 
-export async function stableFields(panel, expect) {
+export async function checkValueDialog(panel, expect) {
   const input = panel.locator("input[data-parameter]").first();
-  const original = await input.inputValue();
-  const boxes = () => panel.evaluate(form => [form.closest('[role="dialog"]'), ...form.querySelectorAll("input, select")]
-    .map(element => {
-      const { x, y, width, height } = element.getBoundingClientRect();
-      return [x, y, width, height];
-    }));
-  await input.focus();
-  await panel.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  });
-  const before = await boxes();
-  for (const text of ["", "?", "0", "1+".repeat(35) + "1", original]) {
-    await input.fill(text);
-    expect(await boxes(), text + " 입력 직후").toEqual(before);
-    await panel.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
-    expect(await boxes(), text + " 입력 600ms 뒤").toEqual(before);
-  }
+  await stableFields(panel.locator('xpath=ancestor::*[@role="dialog"][1]'), expect, { input });
   await input.press("Escape");
   await expect(panel).toBeHidden();
 }
@@ -77,8 +60,13 @@ export async function run(page, work, log, expect, evidence) {
   const stopTime = field("stopTime_s");
   const originalStop = await stopTime.inputValue();
   await stopTime.fill("");
-  await button(circuit, "실행").click();
+  await stableFields(circuit, expect, {
+    selector: 'button[title="Ctrl+Z"], button[aria-label="실행 설정"], [data-open-waveform], footer',
+    actions: [["실행 거절", () => button(circuit, "실행").click()]],
+  });
   await expect(blocked).toHaveText("실행 안 함 · 종료 시각: 비어 있음");
+  await expect(circuit.locator("footer").getByRole("status").filter({ hasText: "실행 안 함" })).toHaveCount(1);
+  await expect(circuit.getByText("실행 안 함", { exact: true })).toBeVisible();
   await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
   await stopTime.press("Escape");
   await button(circuit, "실행 설정").click();
@@ -115,9 +103,13 @@ export async function run(page, work, log, expect, evidence) {
   await expect(stopTime).toHaveValue(originalStop);
   await close.click();
   for (const id of ["R1", "D1", "V1"]) {
+    const preview = id === "V1" && await holdOperation(page, "sourcePreview", expect);
     await part(id).dblclick();
-    if (id === "V1") await expect(panel.locator("svg").first()).toBeVisible();
-    await stableFields(panel, expect);
+    if (preview) await stableFields(panel, expect, { actions: [["출력 미리보기", async () => {
+      await preview(async () => {});
+      await expect(panel.locator("[data-source-preview]")).toBeVisible();
+    }]] });
+    await checkValueDialog(panel, expect);
   }
 
   await part("R1").dblclick();
@@ -198,6 +190,11 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
   await expect(resistance, "막은 값의 칸").toBeFocused();
   await expect(resistance).toHaveValue("");
+  for (const width of [1440, 640]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await blocked.evaluate(node => node.scrollWidth - node.clientWidth), "거절 이유 전체 표시").toBe(0);
+    await page.screenshot({ path: join(evidence, "blocked-" + width + ".png") });
+  }
   await shot("blocked");
   await button(page, "색상 모드: 라이트").click();
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
@@ -257,7 +254,7 @@ export async function run(page, work, log, expect, evidence) {
   const variable = field("Rload");
   await canvas.press("Enter");
   await expect(variable).toHaveAttribute("placeholder", "기본값 1k");
-  await stableFields(panel, expect);
+  await checkValueDialog(panel, expect);
   await canvas.press("Enter");
   await submit(variable, "4");
   await expect(panel).toBeHidden();

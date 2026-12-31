@@ -1,3 +1,4 @@
+import { Guidance, ellipsis } from "./guidance.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
 import { CORE_STOPPED, failureText, runFailureText, sameFile, renamedSweepForm, sweepInterval, sweepIntervals, sweepProblem, sweepWarningText } from "./rules.js";
@@ -52,6 +53,9 @@ const targetName = target => (target.op.in ?? "회로") + " · " + target.label;
 function SearchPicker({ ui, label, placeholder, text, side, sections, selected, pick, children, footer }) {
   const [anchor, setAnchor] = useState(null);
   const [query, setQuery] = useState("");
+  function keepHeight(node) {
+    if (node && !node.style.height) node.style.height = node.getBoundingClientRect().height + "px";
+  }
   const term = query.trim().toLowerCase();
   const shown = sections.map(section => ({ ...section, items: section.items.filter(item => item.search.toLowerCase().includes(term)) }));
   return <div style={row}>
@@ -66,7 +70,7 @@ function SearchPicker({ ui, label, placeholder, text, side, sections, selected, 
         <ui.Input compact autoFocus aria-label={placeholder} placeholder={placeholder} value={query}
           onChange={event => setQuery(event.target.value)} />
         {children}
-        <div style={{ overflow: "auto", maxHeight: "min(40vh, 300px)" }}>
+        <div ref={keepHeight} style={{ overflow: "auto", maxHeight: "min(40vh, 300px)" }}>
           {shown.map(({ title, items }) => !!items.length && <React.Fragment key={title ?? ""}>
             {title && <div style={{ ...muted, padding: "var(--space-1)", background: "var(--id-color-surface-subtle)" }}>{title}</div>}
             {items.map(item => <ui.Button size="sm" variant="ghost" key={item.key}
@@ -149,7 +153,10 @@ export function useSweep(adapter, file, setError) {
     const { from, to, from_s, to_s } = sweepInterval(form, sheet.rootDocument.simulation);
     const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
     const { batch, ...settings } = plan;
-    const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision };
+    // Batch rows report resolved intervals only for formulas in the admitted circuit.
+    const { timeStep_s, outputStep_s } = sheet.rootDocument.simulation;
+    const showIntervals = typeof timeStep_s === "string" || typeof outputStep_s === "string";
+    const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision, showIntervals };
     setRefusal(null);
     try {
       const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
@@ -229,7 +236,8 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
   const { scope, mode, stats } = form;
   const [data, setData] = useState({});
   const [preview, setPreview] = useState({});
-  const [folded, setFolded] = useState(false);
+  const [expandedBatch, setExpandedBatch] = useState(null);
+  const folded = result && expandedBatch !== result.batchId && (active || result.completed > 0);
   const request = JSON.stringify(mode === "range" ? { range: form.range } : { text: form.list });
   useEffect(() => {
     let live = true;
@@ -264,6 +272,9 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
   const neighbors = ["minus", "center", "plus"];
   const validSlope = !slope || stats.includes(slope.measure) && neighbors.every(k => points.some(p => p.value === slope[k]));
   const ready = target && values.length && stats.length && output && interval && validSlope;
+  const refusal = sweep.refusal?.form === form && sweep.refusal.revision === sheet.revision && sweep.refusal.message;
+  const problem = [invalid, !interval && "0 이상인 시작과 그보다 큰 끝을 입력하세요.", refusal, error].filter(Boolean).join(" · ");
+  const hint = slope && !validSlope ? "측정 항목을 고르고 같은 간격의 세 조건을 선택하세요." : values.join(", ") + " " + unit;
   const input = (label, value, onChange) => <ui.Input compact aria-label={label} placeholder={label}
     value={value} onChange={event => onChange(event.target.value)} />;
   const check = (label, checked, onChange) => <label key={label} style={{ ...row, gap: "var(--space-1)" }}>
@@ -282,14 +293,14 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
       <h3 style={{ margin: 0 }}>파라미터 스윕</h3>
       <div style={row}>
         {result && !active && !folded &&
-          <ui.Button size="sm" variant="ghost" onClick={() => setFolded(true)}>설정 접기</ui.Button>}
+          <ui.Button size="sm" variant="ghost" onClick={() => setExpandedBatch(null)}>설정 접기</ui.Button>}
         <ui.Button size="sm" variant="ghost" onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
       </div>
     </div>
     {result && (active || folded) && <div style={between}>
       <strong>{targetName(result.target)}</strong>
       <span>{result.channel} · {result.from}–{result.to} ms</span>
-      <ui.Button size="sm" variant="ghost" disabled={active} onClick={() => setFolded(false)}>설정 ⌄</ui.Button>
+      <ui.Button size="sm" variant="ghost" disabled={active} onClick={() => setExpandedBatch(result.batchId)}>설정 ⌄</ui.Button>
     </div>}
     {!active && (!result || !folded) && <>
       <div style={{ display: "grid", gridTemplateColumns: "66px minmax(0, 1fr)", gap: "var(--space-2)", alignItems: "center" }}>
@@ -305,13 +316,11 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
               {input(name, form.range[i], text => change({ range: form.range.map((v, j) => i === j ? text : v) }))}
             </div>)}
         </div>
-        {invalid && <span role="alert" style={{ ...danger, gridColumn: 2 }}>{invalid}</span>}
         <span>채널</span>
         {Object.keys(channels).length ? <ChannelPicker ui={ui} channels={channels} channel={channel} change={change} />
           : <span style={muted}>기록할 신호를 선택하세요.</span>}
         <span>구간 (ms)</span>
         <div style={row}>{input("구간 시작 (ms)", from, from => change({ from }))}–{input("구간 끝 (ms)", to, to => change({ to }))}</div>
-        {!interval && <span style={{ ...danger, gridColumn: 2 }}>0 이상인 시작과 그보다 큰 끝을 입력하세요.</span>}
         <span>측정</span>
         <div style={{ ...row, flexWrap: "wrap" }}>
           {Object.entries(labels).map(([id, label]) => check(label, stats.includes(id),
@@ -327,13 +336,10 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
           </div>)}
         </div>}
       </div>
-      {slope && !validSlope && <div style={muted}>측정 항목을 고르고 같은 간격의 세 조건을 선택하세요.</div>}
-      {sweep.refusal?.form === form && sweep.refusal.revision === sheet.revision &&
-        <div role="alert" style={danger}>{sweep.refusal.message}</div>}
-      {error && <div style={danger}>{error}</div>}
       <div style={between}>
-        <span style={{ ...muted, overflowWrap: "anywhere", maxHeight: "5em", overflow: "auto" }}>{values.join(", ")} {unit}</span>
-        <ui.Button variant="default" size="sm" disabled={disabled || !ready} onClick={execute}>
+        <div style={{ flex: 1, minWidth: 0 }}><Guidance error={problem} hint={hint.trim()} /></div>
+        <ui.Button variant="default" size="sm" style={{ width: "9rem", fontVariantNumeric: "tabular-nums" }}
+          disabled={disabled || !ready} onClick={execute}>
           {values.length}개 {result ? "다시 " : ""}실행</ui.Button>
       </div>
     </>}
@@ -355,8 +361,12 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const current = selected === null ? null : byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");
-  const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
+  const showIntervals = result.showIntervals ?? rows.some(row => row.resolvedSimulation);
+  const cell = { ...ellipsis, borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
   const errors = rows.filter(r => r.status === "failed");
+  const summary = active || folded
+    ? "완료 " + result.completed + (active ? " · 실행 중 " + running.length : "") + " · 실패 " + errors.length
+    : targetName(target) + " · " + channel + " · " + from + "–" + to + " ms";
   const warned = rows.filter(r => r.warnings?.length).length;
   const [expanded, expand] = useState(null);
   // Focus opens the explanation before click. Collapsing it on blur would move the next row under the pointer.
@@ -365,17 +375,18 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   return <>
     <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
       <strong>{"조건 " + values.length + "개"}</strong>
-      <span style={muted}>{active || folded
-        ? "완료 " + result.completed + (active ? " · 실행 중 " + running.length : "") + " · 실패 " + errors.length
-        : targetName(target) + " · " + channel + " · " + from + "–" + to + " ms"}</span>
+      <span title={summary} style={{ ...muted, ...ellipsis }}>{summary}</span>
     </div>
-    {warned > 0 && <div role="status">조건 {values.length}개 가운데 {warned}개에서 해석 경고가 났습니다.</div>}
+    <Guidance hint={warned > 0 && `조건 ${values.length}개 가운데 ${warned}개에서 해석 경고가 났습니다.`} />
     <div style={{ overflowX: "auto", flex: "none" }}>
-      <table aria-label="스윕 결과" style={{ width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+      <table aria-label="스윕 결과" style={{ tableLayout: "fixed", minWidth: (12.75 + stats.length * 5) + "rem", width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
         <thead style={{ background: "var(--id-color-surface-subtle)" }}><tr>
-          <th style={cell}>{target.name}{unitLabel(unit)}</th>
-          {stats.map(id => <th key={id} style={cell}>{labels[id]}{unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""))}</th>)}
-          <th style={cell}>상태</th><th style={cell}>파형</th>
+          <th title={target.name + unitLabel(unit)} style={{ ...cell, width: "15%" }}>{target.name}{unitLabel(unit)}</th>
+          {stats.map(id => {
+            const label = labels[id] + unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""));
+            return <th key={id} title={label} style={{ ...cell, paddingInlineStart: 0 }}>{label}</th>;
+          })}
+          <th style={{ ...cell, width: "6rem" }}>상태</th><th style={{ ...cell, width: "3.75rem" }}>파형</th>
         </tr></thead>
         <tbody>{values.map((v, i) => {
           const r = byId.get(caseId(i));
@@ -388,8 +399,10 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           const shown = expanded === i;
           return <React.Fragment key={i}><tr aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
             style={{ cursor: "pointer", ...(picked && selectedStyle) }}>
-            <td style={cell}><ui.Button variant="ghost" size="sm" onClick={() => select(i)}>{v}</ui.Button>
-              {r?.resolvedSimulation && <div style={{ ...muted, whiteSpace: "normal" }}>{sweepIntervals(r.resolvedSimulation)}</div>}
+            <td style={cell}><ui.Button title={String(v)} style={{ maxWidth: "100%" }} variant="ghost" size="sm" onClick={() => select(i)}><span style={ellipsis}>{v}</span></ui.Button>
+              {showIntervals && <div style={{ ...muted, ...ellipsis, height: "1lh" }} title={r?.resolvedSimulation && sweepIntervals(r.resolvedSimulation)}>
+                {r?.resolvedSimulation && sweepIntervals(r.resolvedSimulation)}
+              </div>}
             </td>
             {stats.map(stat => {
               const n = r?.measures[stat];

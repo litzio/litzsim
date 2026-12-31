@@ -1,3 +1,4 @@
+import { ellipsis } from "./guidance.jsx";
 import React from "react";
 import { formatValue } from "./plot.js";
 
@@ -37,7 +38,7 @@ function previewFailureText(error) {
     ? "갱신 시점을 정하는 PWM이 블록마다 달라 정의에서는 미리 볼 수 없습니다." : error.message;
 }
 
-export function SourcePreview({ adapter, request }) {
+export function SourcePreview({ adapter, request, type }) {
   const [result, setResult] = React.useState(null);
   React.useEffect(() => {
     let active = true;
@@ -48,10 +49,14 @@ export function SourcePreview({ adapter, request }) {
     return () => { active = false; };
   }, [adapter, request.document, request.in, request.partId]);
 
-  return <section aria-label="출력 미리보기" style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
+  // Title, time axis and, where applicable, voltage units or the event/sample note.
+  const lines = ["dc", "sine", "step", "ramp", "timedSwitch", "constant"].includes(type) ? 3 : 2;
+  return <section aria-label="출력 미리보기" style={{ ...labelStyle, width: 0, minWidth: "100%", display: "flex",
+    flexDirection: "column", gap: "var(--space-1)",
+    height: `calc(88px + ${lines} * (1lh + var(--space-1)))` }}>
     <h4 style={{ margin: 0 }}>출력 미리보기</h4>
     {result?.preview ? <PreviewPlot {...result.preview} />
-      : result?.error ? <p role="alert" style={{ ...labelStyle, color: "var(--id-color-warning)" }}>{result.error}</p>
+      : result?.error ? <p role="alert" title={result.error} style={{ ...labelStyle, ...ellipsis, color: "var(--id-color-warning)" }}>{result.error}</p>
       : <p role="status" style={labelStyle}>불러오는 중…</p>}
   </section>;
 }
@@ -72,6 +77,8 @@ function PreviewPlot({ points, unit, holdSamples, decimated, events }) {
   }).join(" ");
   const showValue = value => unit === "state" ? (value ? "닫힘" : "열림")
     : formatValue(value, unit === "V" ? unit : "", 4);
+  const notes = events.map(({ time, kind }) => eventLabels[kind] + " · " + formatValue(time, "s"));
+  if (decimated) notes.push("일부 제어 샘플 생략");
   return <>
     {unit === "V" && <p style={labelStyle}>설정 전압 (V)</p>}
     <div style={{ display: "grid", gridTemplateColumns: "max-content minmax(0, 1fr)", gap: "var(--space-1)" }}>
@@ -95,7 +102,6 @@ function PreviewPlot({ points, unit, holdSamples, decimated, events }) {
         <span>0 s</span><span>{formatValue(end, "s", 4)}</span>
       </div>
     </div>
-    {events.map(({ time, kind }) => <p key={kind} style={labelStyle}>{eventLabels[kind]} · {formatValue(time, "s")}</p>)}
-    {decimated && <p style={labelStyle}>일부 제어 샘플 생략</p>}
+    {notes.length > 0 && <div style={{ ...labelStyle, ...ellipsis }} title={notes.join(" · ")}>{notes.join(" · ")}</div>}
   </>;
 }

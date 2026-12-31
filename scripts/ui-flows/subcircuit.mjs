@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkTrace, chooseFile, cursorAverage, holdOperation, pageClipboard, shownFolder, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, chooseFile, cursorAverage, holdOperation, pageClipboard, shownFolder, stableFields, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "서브회로 만들기와 내부 편집";
 export const expected = "선택한 부하를 서브회로로 묶고 포트 이름·단자 쪽과 내부 저항을 정의의 변수로 바꾸면 인덕터 전류가 바뀐 부하를 따른다. 블록과 정의를 저장하고 첫 배치의 값과 다시 가져올 때 바뀔 하위 정의를 확인한다";
@@ -18,7 +18,12 @@ export async function run(page, work, log, expect, evidence) {
   await part("R1").click({ button: "right" });
   await page.getByRole("menuitem", { name: "서브회로로 만들기…" }).click();
   const naming = page.getByRole("dialog", { name: "서브회로로 만들기" });
-  await submit(naming.getByRole("textbox", { name: "정의 이름" }), "Load");
+  const definition = naming.getByRole("textbox", { name: "정의 이름" });
+  await stableFields(naming, expect, { actions: [["이름 거절", async () => {
+    await submit(definition, "bad/name");
+    await expect(naming.getByRole("alert")).toBeVisible();
+  }]] });
+  await submit(definition, "Load");
   await naming.waitFor({ state: "hidden" });
   await expect(part("R1"), "묶은 소자는 바깥 도면에서 빠짐").toHaveCount(0);
 

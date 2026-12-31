@@ -44,6 +44,19 @@ export async function run(page, work, log, expect, evidence) {
       }
       if (!wide && dark) await button(panel, "왼쪽에 보기").click();
       await expect(panel.getByText(`조건 2개 가운데 ${count}개에서 해석 경고가 났습니다.`)).toBeVisible();
+      if (name === "coarse" && !dark) {
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 640, height: viewport.height });
+        await expect.poll(() => table.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth),
+          { message: "640px에서도 경고와 열기가 가로 스크롤 없이 보임" }).toBe(0);
+        expect(await table.locator("th").evaluateAll(headers => headers.filter(node => node.scrollWidth > node.clientWidth)
+          .map(node => node.textContent)), "단위까지 모두 보이는 열 머리글").toEqual([]);
+        await expect(cell(1, 0).locator(":scope > div"), "숫자 간격이면 계산식 줄이 없음").toHaveCount(0);
+        expect(await cell(1, 3).evaluate(node => node.scrollWidth - node.clientWidth), "경고 단추 전체 표시").toBe(0);
+        await page.screenshot({ path: join(evidence, wide ? "wide-640.png" : "left-640.png") });
+        await page.setViewportSize(viewport);
+        await page.screenshot({ path: join(evidence, wide ? "wide-1440.png" : "left-1440.png") });
+      }
       if (count === 1) await expect(cell(2, 3)).toHaveText(name === "mixed" ? "실패" : "완료");
       for (let i = 1; i <= count; i++) {
         await expect(cell(i, 3)).toContainText("완료");
