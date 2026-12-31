@@ -394,8 +394,14 @@ test("sweeps survive gaps in polling and reattach by circuit until stop or dispo
   await children[0].closed;
   assert.ok(beforeEof.every(pid => !processAlive(pid)));
 
+  const replacement = children.length;
   const beforeDispose = await startSolvers();
   await host.dispose();
+  // A killed owner cannot join its workers. They see EOF only as it exits.
+  if (children[replacement].child.signalCode === "SIGKILL") {
+    await Promise.all(beforeDispose.map(solverPid =>
+      waitFor(() => ({ solverPid, alive: processAlive(solverPid) }), status => !status.alive)));
+  }
   assert.ok(beforeDispose.every(pid => !processAlive(pid)));
 });
 
