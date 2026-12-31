@@ -448,7 +448,7 @@ fn check_three_phase_rectifier(
 
 #[test]
 fn three_phase_rectifier_warns_about_the_unresolved_startup_peak() {
-    use litzsim_core::solver::{simulate_with_warnings, warnings};
+    use litzsim_core::solver::warnings;
     use serde_json::json;
     let mut input = three_phase_rectifier(
         [5000., 220., 2.2e-6, 22., 1e-6, 240e-6],
@@ -460,6 +460,68 @@ fn three_phase_rectifier_warns_about_the_unresolved_startup_peak() {
             part.as_object_mut().unwrap().remove("record");
         }
     }
+    check_startup_peak(input.clone());
+
+    let cap = json!({"type":"capacitor","parameters":{
+        "capacitance_F":1e-8,"initialVoltage_V":0,"esr_ohm":0}});
+    let mut aux = input.clone();
+    aux["parts"]["U"] = json!({"type":"dc","parameters":{"voltage_V":12}});
+    aux["parts"]["Rf"] = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+    aux["parts"]["Cf"] = cap.clone();
+    aux["nets"]["aux"] = json!(["U.p", "Rf.p"]);
+    aux["nets"]["filter"] = json!(["Rf.n", "Cf.p"]);
+    aux["nets"]["g"] = json!(["G.ref", "V0.n", "V1.n", "V2.n", "U.n", "Cf.n"]);
+    check_startup_peak(aux.clone());
+
+    let mut moved = aux.clone();
+    moved["nets"]["g"].as_array_mut().unwrap().remove(0);
+    moved["nets"]["ret"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("G.ref"));
+    check_startup_peak(moved);
+
+    aux["parts"].as_object_mut().unwrap().remove("U");
+    aux["nets"].as_object_mut().unwrap().remove("aux");
+    aux["nets"]["g"] = json!(["G.ref", "V0.n", "V1.n", "V2.n", "Cf.n"]);
+    aux["nets"]["s0"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rf.p"));
+    check_startup_peak(aux);
+
+    // A capacitor across an ideal source cannot bypass the load.
+    let warned = |v: &serde_json::Value| {
+        let doc = Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap();
+        warnings(&doc).iter().any(|w| w.code == "inrushTimeStep")
+    };
+    for k in 0..3 {
+        input["parts"][format!("C{k}")] = cap.clone();
+        input["nets"][format!("s{k}")]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("C{k}.n")));
+        input["nets"]["g"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("C{k}.p")));
+    }
+    assert!(warned(&input));
+    input["parts"]["Co"] = cap;
+    input["nets"]["out"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Co.p"));
+    input["nets"]["ret"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Co.n"));
+    assert!(!warned(&input));
+}
+
+fn check_startup_peak(mut input: serde_json::Value) {
+    use litzsim_core::solver::{simulate_with_warnings, warnings};
+    use serde_json::json;
     let [peak, fine] = [1e-6, 1e-6 / 32.].map(|h| {
         input["simulation"]["timeStep_s"] = json!(h);
         let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
