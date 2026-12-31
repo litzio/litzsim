@@ -274,6 +274,9 @@ impl Pair {
             let slot = offset + i;
             for (result, line) in out.iter_mut().zip(values) {
                 for (c, [x, y]) in channels.iter().zip(line) {
+                    if c.name.ends_with(Channel::TYPE2_PI) {
+                        continue;
+                    }
                     if !x.is_finite() || !y.is_finite() {
                         return Err(unavailable());
                     }

@@ -124,9 +124,9 @@ const S_EXPRESSION: &[&str] = &["sExpression"];
 const LIMIT: &[&str] = &["limit"];
 
 pub(super) const INFINITY: &str = "inf";
-pub(super) const INFINITY_USE: &str = "inf cannot be used here. Only the limits of a pi, a limiter or a clamping integrator can be unlimited: write inf alone as max or -inf alone as min";
+pub(super) const INFINITY_USE: &str = "inf cannot be used here. Only the limits of a pi, a type2 (Type II), a limiter or a clamping integrator can be unlimited: write inf alone as max or -inf alone as min";
 
-const INFINITY_SPELLING: &str = "For no limit, write inf alone as max or -inf alone as min of a pi, a limiter or a clamping integrator";
+const INFINITY_SPELLING: &str = "For no limit, write inf alone as max or -inf alone as min of a pi, a type2 (Type II), a limiter or a clamping integrator";
 
 /// `Inf` or `infinity` in any case, written for the `inf` of a limit.
 fn misspelled_infinity(name: &str) -> bool {
@@ -154,7 +154,7 @@ const CONSTANTS: &[Constant] = &[
     Constant {
         name: INFINITY,
         contexts: LIMIT,
-        description: "No limit: inf alone as max or -inf alone as min of a pi, a limiter or a clamping integrator",
+        description: "No limit: inf alone as max or -inf alone as min of a pi, a type2 (Type II), a limiter or a clamping integrator",
     },
 ];
 

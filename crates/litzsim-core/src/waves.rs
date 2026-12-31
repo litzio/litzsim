@@ -214,6 +214,13 @@ pub struct Channel {
 }
 
 impl Channel {
+    // A dot cannot occur in a part ID, including a named signal probe.
+    pub(crate) const TYPE2_PI: &str = ".pi";
+
+    pub(crate) fn type2_pi(part_path: &str) -> String {
+        format!("{part_path}{}", Self::TYPE2_PI)
+    }
+
     pub(crate) fn part_name(part_path: &str, suffix: &str) -> String {
         format!("{part_path}_{suffix}")
     }

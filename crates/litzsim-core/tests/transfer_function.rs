@@ -449,6 +449,8 @@ fn type2(fp: f64, min: Value, max: Value) -> Value {
 fn series(v: &Value) -> Value {
     let mut v = v.clone();
     let p = &v["parts"]["TF"]["parameters"];
+    let kp = p["gain"].as_f64().unwrap();
+    let ki = kp * (TAU * p["zeroFrequency_Hz"].as_f64().unwrap());
     let w = TAU * p["poleFrequency_Hz"].as_f64().unwrap();
     let (min, max) = (p["min"].clone(), p["max"].clone());
     let start = 0_f64.clamp(
@@ -462,7 +464,8 @@ fn series(v: &Value) -> Value {
             }
         }
     }
-    v["parts"]["PI"] = json!({"type":"pi","parameters":{"kp":1,"ki":100.*TAU,"initialIntegral":0,"min":min,"max":max}});
+    v["parts"]["PI"] =
+        json!({"type":"pi","parameters":{"kp":kp,"ki":ki,"initialIntegral":0,"min":min,"max":max}});
     v["parts"]["P"] = transfer(&[w], &[1., w]);
     v["parts"]["P"]["parameters"]["initialState"] = json!([start / w]);
     v["parts"]["TF"] =
@@ -470,6 +473,104 @@ fn series(v: &Value) -> Value {
     v["nets"]["mid"] = json!(["PI.out", "P.in"]);
     v["nets"]["pole"] = json!(["P.out", "TF.in"]);
     v
+}
+
+#[test]
+fn type2_sweep_observes_pi_clipping_behind_the_pole() {
+    use litzsim_core::circuit::{ac_sweep::adaptive, step::ac_target};
+    let sweep = |v: &Value, hz: f64, peak| {
+        let p = ac_target::explicit(&document(v), "INJ", "INJ_in", "INJ_out", true).unwrap();
+        let settings = adaptive::Settings {
+            from: hz,
+            to: hz,
+            points: 1,
+            peak,
+            jobs: 1,
+            measure_periodic: false,
+        };
+        let result = adaptive::measure(&p, &settings, &|| false, |_| {}).unwrap();
+        assert!(!serde_json::to_string(&result).unwrap().contains(".pi\""));
+        result
+    };
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-analog-pi.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    for id in ["LOAD", "R2", "PI"] {
+        v["parts"].as_object_mut().unwrap().remove(id);
+        v["layout"].as_object_mut().unwrap().remove(id);
+    }
+    v["nets"].as_object_mut().unwrap().remove("load");
+    v["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "LOAD.n");
+    v["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "R2.p");
+    v["parts"]["CMD"]["parameters"]["value"] = json!(9);
+    v["parts"]["L1"]["parameters"] = json!({"inductance_H":1e-5,"initialCurrent_A":3.6});
+    v["parts"]["C1"]["parameters"] =
+        json!({"capacitance_F":0.00022,"esr_ohm":0.05,"initialVoltage_V":9});
+    v["parts"]["INJ"] = json!({"type":"acInjection","parameters":{}});
+    v["nets"]["feedback_2"] = json!(["INJ.in", "Tag_vout_2.p"]);
+    v["nets"]["injected"] = json!(["INJ.out", "ERR.in2"]);
+    v["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+    v["nets"]["duty"] = json!(["TF.out", "CMP1.plus"]);
+    v["parts"]["TF"] = json!({"type":"type2","parameters":{
+        "gain":3,"zeroFrequency_Hz":500,"poleFrequency_Hz":20000,"min":0.05,"max":0.9},"record":{"output":true}});
+    v["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":0.004});
+    let wave = run(&v);
+    let y = column(&wave, "TF_out");
+    assert!(wave.channels().iter().all(|c| !c.name.ends_with(".pi")));
+    assert!(
+        wave.rows()
+            .filter(|r| r[0] >= 0.0036)
+            .all(|r| r[y] > 0.05 && r[y] < 0.9)
+    );
+    let reference = sweep(&series(&v), 1000., None);
+    assert_eq!(reference.reasons, ["limit"]);
+    assert_eq!(reference.limits[0]["blockId"], "PI");
+
+    // The expanded path must identify the owner, even without output recording.
+    let nested: Value = serde_json::from_str(include_str!("subcircuits/nested.litzsim")).unwrap();
+    let mut stage = nested["subcircuits"]["Stage"].clone();
+    stage.as_object_mut().unwrap().remove("variables");
+    stage["parts"]["G1"] = v["parts"]["TF"].take();
+    stage["parts"]["G1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
+    v["subcircuits"] = json!({"Stage":stage});
+    v["parts"]["TF"] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+    let blocked = sweep(&v, 1000., None);
+    assert_eq!(blocked.reasons, reference.reasons);
+    assert!(blocked.rows.is_empty());
+    assert_eq!(blocked.limits.len(), 1);
+    assert_eq!(blocked.limits[0]["blockId"], "TF/G1");
+
+    // Only the excitation clips the PI, so both circuits must reduce the tone.
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    for id in ["ZOH_V", "PI"] {
+        v["parts"].as_object_mut().unwrap().remove(id);
+        v["layout"].as_object_mut().unwrap().remove(id);
+    }
+    v["nets"].as_object_mut().unwrap().remove("feedback");
+    v["nets"]["injected"] = json!(["INJ.out", "ERR.in2"]);
+    v["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+    v["nets"]["duty"] = json!(["TF.out", "PWM.duty"]);
+    v["parts"]["TF"] = json!({"type":"type2","parameters":{
+        "gain":0.1,"zeroFrequency_Hz":50,"poleFrequency_Hz":200,"min":0,"max":0.5024}});
+    let reference = sweep(&series(&v), 500., Some(0.15));
+    let measured = sweep(&v, 500., Some(0.15));
+    assert!(measured.reasons.is_empty() && measured.limits.is_empty());
+    let (a, b) = (&measured.rows[0], &reference.rows[0]);
+    assert!(b.peak < 0.15 && b.reading.values().is_some());
+    assert_eq!(a.peak, b.peak);
+    assert_eq!(a.reading.reasons, b.reading.reasons);
+    assert_eq!(a.reading.values(), b.reading.values());
 }
 
 fn limited(v: &Value) -> (Waveform, litzsim_core::solver::LimitReport) {

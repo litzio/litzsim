@@ -701,8 +701,13 @@ pub(super) fn warm<'a>(
             reasons.push("unsettled")
         }
         let watch = watch.ok_or_else(unavailable)?;
-        let (hit, mode) = scan.finish(&watch, dt);
+        let (mut hit, mode) = scan.finish(&watch, dt);
         if !hit.is_empty() {
+            let mut seen = std::collections::BTreeSet::new();
+            hit.retain(|h| {
+                let id = h["blockId"].as_str().unwrap();
+                doc.circuit().parts[id].kind() != PartKind::Type2 || seen.insert(id.to_owned())
+            });
             reasons.push("limit")
         }
         let [dc, rms] = dc.read();

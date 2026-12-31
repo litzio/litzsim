@@ -558,6 +558,9 @@ pub(crate) struct Record {
     pub(crate) current: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) output: bool,
+    /// Private observation on analysis copies, never a circuit setting.
+    #[serde(skip)]
+    pub(crate) type2_pi: bool,
 }
 
 impl Record {

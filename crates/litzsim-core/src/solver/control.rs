@@ -1614,8 +1614,12 @@ impl<'a> Control<'a> {
                 interval_switching: false,
             });
         }
+        let mut probes = Vec::new();
         for &(owner, name) in &extras {
             let (id, part) = parts[owner];
+            if name == "pi" && part.record.type2_pi {
+                probes.push((Channel::type2_pi(id), blocks.len()));
+            }
             if part.record.output && part.kind() != PartKind::Type2 {
                 recorded.push(blocks.len());
             }
@@ -1652,7 +1656,6 @@ impl<'a> Control<'a> {
                 interval_switching: false,
             });
         }
-        let mut probes = Vec::new();
         if let Some(request) = request {
             let index = indices[request.block_id];
             request.validate(injection::reference(document, &blocks, index)?)?;
