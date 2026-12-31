@@ -19,14 +19,12 @@ export async function run(page, work, log, expect, evidence) {
   const title = circuit.getByRole("heading", { name: "LitzSim", exact: true });
   await expect(title).toBeVisible();
   expect(await title.evaluate(node => node.scrollWidth - node.clientWidth), "제목 전체 표시").toBe(0);
-  await page.screenshot({ path: join(evidence, "idle-1440.png") });
   await page.setViewportSize({ width: 640, height: viewport.height });
   await expect.poll(async () => {
     const run = await button(circuit, "실행").boundingBox();
     const wave = await circuit.locator("[data-open-waveform]").boundingBox();
     return run && wave && Math.abs(run.y - wave.y) <= 0.5;
   }, { message: "긴 실행 설정 옆 파형 단추도 둘째 줄에 표시" }).toBe(true);
-  await page.screenshot({ path: join(evidence, "idle-640.png") });
   await page.setViewportSize(viewport);
   await button(circuit, "전체 보기").click();
   await button(circuit, "변수").click();
@@ -89,4 +87,31 @@ export async function run(page, work, log, expect, evidence) {
   await source("Gnew").press("Escape");
   await expect(source("Gnew")).toHaveValue("Kp + 2*Ki/s");
   await runAgain(circuit, wave);
+  await button(page, "파형 · buck-s-variables.litzsim 닫기").click();
+  await wave.waitFor({ state: "detached" });
+  const finish = circuit.locator("[data-run-finish]");
+  await expect(finish).toHaveText(/^완료 · .+/);
+  await expect(circuit.getByText(/buck-s-variables.litzsim · 저장하지 않은 변경/)).toBeVisible();
+  for (const width of [1440, 640]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    await expect.poll(() => title.evaluate(node => node.scrollWidth - node.clientWidth),
+      { message: "저장하지 않은 변경이 있는 회로 제목 전체 표시" }).toBe(0);
+    const run = await button(circuit, "실행").boundingBox();
+    const waveButton = await circuit.locator("[data-open-waveform]").boundingBox();
+    expect(Math.abs(waveButton.y - run.y), "완료 표시 뒤에도 같은 줄").toBeLessThanOrEqual(0.5);
+    expect(await finish.evaluate(node => node.scrollWidth - node.clientWidth), "걸린 시간 전체 표시").toBe(0);
+    const clipped = await finish.evaluate(node => {
+      const sample = node.cloneNode();
+      Object.assign(sample.style, { position: "absolute", visibility: "hidden" });
+      node.parentElement.append(sample);
+      const overflow = ["완료 · 0.9초", "완료 · 12.3초", "완료 · 1분 23초"].filter(text => {
+        sample.textContent = text;
+        return sample.scrollWidth > sample.clientWidth;
+      });
+      sample.remove();
+      return overflow;
+    });
+    expect(clipped, "완료와 시간 표시 폭").toEqual([]);
+    await page.screenshot({ path: join(evidence, "completed-" + width + ".png") });
+  }
 }

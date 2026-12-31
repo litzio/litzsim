@@ -74,7 +74,6 @@ test("short completion and other terminal outcomes keep the first observed durat
   const run = observeRun(null, initial, 1020, startedAt);
   for (const [state, label] of [["completed", "완료"], ["failed", "실행 실패"], ["canceled", "중지됨"]]) {
     const ended = observeRun(run, sample(0.1, state), 1080);
-    assert.equal(runDisplay(ended, 1080).terminal, label);
     assert.equal(runDisplay(ended, 1080).finish, `${label} · 80 ms`);
     assert.equal(runDisplay(ended, 1080).visible, false);
     assert.equal(observeRun(ended, sample(0.05), 1200), ended);

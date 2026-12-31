@@ -3450,12 +3450,13 @@ export function Editor({ ui, adapter, fileOpen }) {
           onKeyDown={beginPress}
           onClick={runFromValue} />
       </div>
-      <span style={{ ...ellipsis, flex: "0 0 6.25rem", fontVariantNumeric: "tabular-nums" }}
+      <span style={{ ...ellipsis, flex: "0 0 7rem", fontVariantNumeric: "tabular-nums" }}
         title={blocked?.text ?? sweepStatus?.label ?? display.finish}>
         {blocked ? <span aria-hidden="true"><ui.Status tone="warning" label={blocked.action + " 안 함"} /></span>
           : sweepStatus && <ui.Status {...sweepStatus} label={sweep.active
             ? sweep.result.completed + " / " + sweep.result.values.length : sweepStatus.label} />}
-        <RunStatus ui={ui} run={shownRun} display={{ ...display, finish: !blocked && !sweepStatus && display.terminal }} />
+        <RunStatus ui={ui} run={shownRun} display={{ ...display, finish: !blocked && !sweepStatus && display.finish &&
+          <span data-run-finish="" style={{ ...ellipsis, maxWidth: "calc(7rem - 2 * var(--space-3))" }}>{display.finish}</span> }} />
       </span>
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" style={{ width: "5.25rem" }} onClick={() => perform(() => showWaveform(latest.current.storage.file))}>

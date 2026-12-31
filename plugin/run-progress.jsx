@@ -99,7 +99,7 @@ export function RunStatus({ ui, run, display, waveform = false }) {
         border: "var(--border-width) solid var(--id-color-accent)", borderRadius: "var(--id-radius-md)" }}>
         <RunLabel display={display} label={display.finish ?? display.wave} />
       </span>
-      : display.finish && <span aria-hidden="true"><ui.Status tone={tone} variant={waveform ? "plain" : undefined} label={display.finish} /></span>}
+      : display.finish && <span aria-hidden="true"><ui.Status tone={tone} hideIndicator={!waveform} variant={waveform ? "plain" : undefined} label={display.finish} /></span>}
     <style>{`
       .litzsim-run-waiting {
         animation: litzsim-run-sweep calc(4 * var(--duration-normal)) var(--ease-motion) infinite alternate;
