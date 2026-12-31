@@ -340,12 +340,11 @@ fn prepare<'a>(
     document: &'a Document,
     routes: &BTreeMap<String, RouteTree>,
 ) -> Result<(Layout<'a>, Vec<Obstacle<'a>>, usize), Error> {
-    // Clock inference can expand even unwired blocks in a pending edit.
+    // An expanded import can reach clock inference and symbol placement
+    // before the batch's final validation, even for unwired parts.
     let circuit = document.numeric().circuit();
     for (id, part) in &circuit.parts {
-        if part.kind() == PartKind::Subcircuit && part.block.is_none() {
-            return Err(Error::missing_block_definition(id));
-        }
+        part.validate_for_layout(id)?;
     }
     let mut connections = document.circuit().try_connections()?;
     let signal_nets = connections.signal_nets().collect();
