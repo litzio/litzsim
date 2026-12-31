@@ -1534,9 +1534,9 @@ fn comparator_edges<'a>(
             )?;
             Ok(sign * differences[index])
         };
-        // Refine both sides of a sensor pulse, including the return
-        // crossing after the last extremum. Use the actual electrical solve.
-        let width = if control.has_sine_sensor(index) {
+        // Refine a direct sensor crossing only on intervals containing
+        // an extremum. Ordinary endpoint crossings keep their old width.
+        let width = if probes.interior(end) && control.has_sine_sensor(index) {
             width.min(ROOT_TIME_TOLERANCE)
         } else {
             width
