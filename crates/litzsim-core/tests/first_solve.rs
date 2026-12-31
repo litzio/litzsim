@@ -548,15 +548,43 @@ fn first_sample_and_accepted_storage_jumps_are_distinct() {
             let (w, a) = simulate_with_warnings(&d, |_| false).unwrap();
             let expected = [-10., 0., 0., 5., -10.][case] * 1e-5 / (h * 1e-4);
             assert!((values(&w, "SM_out", 1e-13)[0] - expected).abs() < 1e-6);
-            assert_eq!(a.len(), [2, 1, 0, 1, 2][case], "{case}: {a:?}");
-            if case == 0 || case == 4 {
+            assert_eq!(a.len(), [3, 2, 0, 1, 2][case], "{case}: {a:?}");
+            let first_sample = case == 0 || case == 4;
+            if first_sample {
                 assert_eq!(a[0].code, "firstSampleConflict");
+                assert_eq!(a[0].part_ids, ["C"]);
+                assert!(a[0].message.starts_with("At 0 s "));
             }
+            let edge = (5e-6 / h).round() * h;
             if case != 2 {
-                let jump = a.last().unwrap();
+                let jump = &a[usize::from(first_sample)];
                 assert_eq!(jump.code, "sourceStorageConflict");
                 assert_eq!(jump.part_ids, [if case < 2 { "C2" } else { "C" }]);
+                let at = [edge, edge, 0., 0., 2. * edge][case];
+                assert!(jump.message.contains(&format!("at {at} s.")));
                 assert_eq!(jump.message.contains("first sample"), case == 3);
+                assert!(jump.current_jump.is_none());
+            }
+            if case < 2 {
+                // The same 5 V step across C2 also leaves a recorded current pair.
+                let i = column(&w, "C2_A");
+                let mut rows = w.rows().skip_while(|row| row[0] < edge);
+                let left = rows.next().unwrap();
+                let right = rows.next().unwrap();
+                let next = rows.next().unwrap();
+                assert_eq!((left[0], right[0]), (edge, edge));
+                // C ΔV / (h × 10⁻⁴) for 10 µF and 5 V.
+                assert_eq!((left[i], right[i]), (0., 0.5 / h));
+                let current = a.last().unwrap();
+                assert_eq!(current.code, "currentJump");
+                assert_eq!(current.part_ids, ["C2"]);
+                let record = current.current_jump.as_ref().unwrap();
+                assert_eq!(record.count, 1);
+                assert_eq!(record.first, record.peak);
+                assert_eq!(record.first.time_s, edge);
+                assert_eq!(record.first.left_a, left[i]);
+                assert_eq!(record.first.right_a, right[i]);
+                assert_eq!(record.first.next_interval_s, Some(next[0] - edge));
             }
         }
     }
