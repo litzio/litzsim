@@ -410,7 +410,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
         )
         .0;
         let assembled = assemble(document, &connections, &probes, control.as_ref())?;
-        let mut warnings = source_paths(&assembled.devices, step.applied_s);
+        let mut warnings = source_paths(&assembled.devices, assembled.size, step.applied_s);
         warnings.extend(coarse_step_warning(
             document,
             control.as_ref(),
@@ -1117,7 +1117,7 @@ fn check_probe_reference(
 
 /// Follow unbranched series resistors and ideal ammeters on either side of a
 /// capacitor, then look for a voltage source across the resulting node pair.
-fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
+fn source_paths(devices: &[Device<'_>], size: usize, step: f64) -> Vec<Warning> {
     let mut attached = BTreeMap::<Node, Vec<usize>>::new();
     let mut sources = BTreeMap::<(Node, Node), Vec<usize>>::new();
     for (index, device) in devices.iter().enumerate() {
@@ -1190,6 +1190,9 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
             });
         }
     }
+    warnings.extend(finite_switch::inrush_warning(
+        devices, size, &attached, &sources, step,
+    ));
     warnings
 }
 

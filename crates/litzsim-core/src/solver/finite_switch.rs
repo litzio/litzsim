@@ -5,6 +5,7 @@ mod chatter;
 mod control_update;
 mod events;
 mod forward_root;
+mod inductor_cutsets;
 mod initial_loops;
 mod integration;
 #[cfg(any(test, litzsim_probe))]
@@ -17,6 +18,7 @@ use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
+pub(super) use inductor_cutsets::inrush_warning;
 use integration::Integration;
 use limits::Limits;
 use recording::{Changes, Channels, Reading, Recorder};
@@ -317,6 +319,7 @@ struct Rows {
     factors: FactorCache,
     instant_factors: FactorCache,
     loops: Vec<initial_loops::Loop>,
+    cutsets: Vec<inductor_cutsets::Cutset>,
     trial_factor: factor::Factors,
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
@@ -444,6 +447,7 @@ impl Rows {
             factors: FactorCache::default(),
             instant_factors: FactorCache::default(),
             loops: initial_loops::find(devices, size),
+            cutsets: inductor_cutsets::find(devices, size),
             trial_factor: factor::Factors::default(),
             trial_key: None,
             trial_width: None,
@@ -901,6 +905,23 @@ impl Rows {
                 }
             }
             cached = self.instant_factors.find(&self.key);
+        }
+        if instant && sample.h == 0. {
+            for cut in &self.cutsets {
+                let row = cut.row;
+                if self.gauges.contains(&row) || (pinned && self.pinned[row]) {
+                    continue;
+                }
+                // Only initial currents are user-supplied. Later states
+                // already satisfy KCL from the advancing solve.
+                if sample.time == 0. && !cut.consistent(devices) {
+                    return Err(StageError::Singular(row, sample));
+                }
+                self.b[row] = 0.;
+                if self.stamp_matrix {
+                    cut.stamp(devices, &mut self.a);
+                }
+            }
         }
         if pinned {
             for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {
@@ -1596,7 +1617,11 @@ impl<'a> BranchPoint<'a> {
             #[cfg(test)]
             None,
         )?;
-        let before = source_paths(&state.electrical.devices, state.integration.applied_s);
+        let before = source_paths(
+            &state.electrical.devices,
+            state.electrical.x.len(),
+            state.integration.applied_s,
+        );
         Ok(Self {
             state: std::sync::Mutex::new(state),
             before,
@@ -1639,7 +1664,11 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
         channels,
         ..
     } = state;
-    let mut warnings = source_paths(&electrical.devices, integration.applied_s);
+    let mut warnings = source_paths(
+        &electrical.devices,
+        electrical.x.len(),
+        integration.applied_s,
+    );
     warnings.extend(electrical.startup_warnings);
     warnings.extend(electrical.source_warning);
     warnings.extend(coarse_step);
