@@ -585,7 +585,7 @@ function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, preview
   </div>;
 }
 
-export function Editor({ ui, adapter, fileOpen }) {
+export function Editor({ ui, adapter, fileOpen, language }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
   const [inspection, setInspection] = useState(null);
@@ -3251,7 +3251,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       collapsedExamples={panels.collapsedExamples}
       toggleExample={category => updatePanels(view => ({ collapsedExamples: toggleGroup(view.collapsedExamples, category) }))}
       createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}
-      notices={<ui.Notifications items={editorNotices(error, run, start)} />} />;
+      notices={<ui.Notifications items={editorNotices(error, run, start, language)} />} />;
   }
 
   const drawnSheet = check?.ok ? editorSheet(check.response.document, check.layout, sheet.trail) : sheet;
@@ -3464,7 +3464,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         data-open-waveform="" style={{ width: "5.25rem" }} onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={[...editorNotices(error, run, start), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
+    <ui.Notifications items={[...editorNotices(error, run, start, language), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
     {pendingDisk && <ui.InPlaceStatus>
       <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>

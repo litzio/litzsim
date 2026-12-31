@@ -1123,19 +1123,33 @@ export function startupWarningText(warning) {
   }
 }
 
+// Compare all devices before rounding or limiting the list of names.
+function currentJumpText(jumps, language) {
+  if (!jumps.length) return;
+  let largest = jumps[0];
+  for (const jump of jumps) {
+    if (!jump.currentJump?.peak) return jump.message;
+    if (Math.abs(jump.currentJump.peak.right_A) > Math.abs(largest.currentJump.peak.right_A)) largest = jump;
+  }
+  const id = largest.partIds[0];
+  const { peak } = largest.currentJump;
+  const time = formatSI(peak.time_s, { unit: "s", digits: 4 });
+  const current = (value, digits) => formatSI(value, { unit: "A", digits }).replace(/^-/, "−");
+  const left = current(peak.left_A, 3), right = current(peak.right_A, 4);
+  const names = jumps.slice(0, 3).map(w => w.partIds[0]).join(", ");
+  const more = jumps.length - 3;
+  if (language === "ko") {
+    if (jumps.length === 1) return `${id} 전류가 같은 시각(${time})에 ${left}에서 ${right}로 1,000배 넘게 뛰어 평균과 RMS가 크게 달라질 수 있습니다.`;
+    const parts = more > 0 ? `${names} 외 ${more}개` : names;
+    return `${parts}의 전류가 같은 시각에 1,000배 넘게 뛰었습니다. 가장 큰 기록은 ${id}의 ${time}, ${left} → ${right}입니다. 평균과 RMS가 크게 달라질 수 있습니다.`;
+  }
+  if (jumps.length === 1) return `At ${time}, ${id} current jumped more than 1,000-fold from ${left} to ${right}, which can substantially change the mean and RMS.`;
+  const parts = more > 0 ? `${names} and ${more} more` : names;
+  return `Current jumped more than 1,000-fold between rows at the same time for ${parts}. The largest reading was on ${id} at ${time} (${left} → ${right}). This can substantially change the mean and RMS.`;
+}
+
 export function runWarningText(warning) {
-  if (warning.code !== "currentJump") return startupWarningText(warning);
-  const { currentJump, partIds, message } = warning;
-  if (!currentJump) return message;
-  const { count, first, peak } = currentJump;
-  const time = t => formatSI(t, { unit: "s" });
-  const current = i => formatSI(i, { unit: "A", digits: 5 });
-  const pair = row => `${time(row.time_s)}에 ${current(row.left_A)} → ${current(row.right_A)}`;
-  const values = count === 1 ? pair(first) : first.time_s === peak.time_s
-    ? `${count}회 중 첫 기록이 최대입니다. ${pair(first)}`
-    : `${count}회 중 처음 ${pair(first)} · 최대 ${pair(peak)}`;
-  const next = peak.nextInterval_s == null ? "" : ` (다음 행까지 ${time(peak.nextInterval_s)})`;
-  return `${partIds[0]} 전류 크기가 같은 시각에 1,000배 넘게 뛰었습니다. ${values}${next}. 이 행이 평균과 RMS를 크게 바꿀 수 있습니다.`;
+  return warning.code === "currentJump" ? currentJumpText([warning], "ko") : startupWarningText(warning);
 }
 
 export function sweepWarningText(warning) {
@@ -1151,18 +1165,19 @@ export function sweepWarningText(warning) {
   return [...partIds, message].join(" · ");
 }
 
-/** Each current warning has a stable card per run and device, even when several jump together. */
-export function editorNotices(error, run, start) {
+/** Current jumps share one stable card per run, separate from startup and chatter. */
+export function editorNotices(error, run, start, language) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  const warnings = (run?.warnings ?? []).flatMap(w => {
-    const message = runWarningText(w);
-    if (!message) return [];
-    const id = w.code === "currentJump" ? `currentJump:${run.runId}:${w.partIds[0]}` : `startup:${run.runId}:${w.code}`;
-    return [{ id, severity: "warning", message }];
+  const warnings = run?.warnings ?? [];
+  const startup = warnings.flatMap(w => {
+    const message = startupWarningText(w);
+    return message ? [{ id: `startup:${run.runId}:${w.code}`, severity: "warning", message }] : [];
   });
-  return [error, ...warnings, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
+  const message = currentJumpText(warnings.filter(w => w.code === "currentJump"), language);
+  const jump = message && { id: `currentJump:${run.runId}`, severity: "warning", message };
+  return [error, ...startup, jump, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's

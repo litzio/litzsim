@@ -3131,24 +3131,36 @@ test("첫 포착 경고는 스위치와 비교기 경로를 실행과 스윕에 
   assert.equal(card.severity, "warning");
 });
 
-test("전류 경고는 소자마다 첫 값과 최대 크기를 남기고 기존 비교기 이동을 유지한다", () => {
+test("전류 카드는 실행마다 최대 크기 한 건을 보여 주고 기존 비교기 이동을 유지한다", () => {
   const first = { time_s: 10e-6, left_A: 0, right_A: 1200, nextInterval_s: 1e-6 };
-  const peak = { time_s: 20e-6, left_A: -2, right_A: -3500 };
+  const peak = { time_s: 20e-6, left_A: -2, right_A: -3500, nextInterval_s: 1e-6 };
   const jump = (id, last) => ({ code: "currentJump", partIds: [id], message: "English detail",
     currentJump: { count: 2, first, peak: last } });
   const run = { runId: "r", state: "completed", warnings: [
-    { code: "comparatorChatter", partIds: ["CMP"] }, jump("X2/Dah", peak), jump("Q1", first), jump("Q2", peak),
+    { code: "comparatorChatter", partIds: ["CMP"] }, jump("X2/Dah", { ...peak, right_A: 3499.99 }),
+    jump("Q1", first), jump("Q2", first), jump("X2/Dal", peak),
   ] };
-  const cards = editorNotices(null, run);
-  assert.equal(new Set(cards.map(card => card.id)).size, 4);
-  assert.deepEqual(editorNotices(null, structuredClone(run)), cards);
-  assert.equal(cards[0].severity, "warning");
-  assert.equal(cards[0].message, sweepWarningText(run.warnings[1]));
-  assert.match(cards[0].message, /X2\/Dah.*2회.*처음 10 µs에 0 A → 1.2 kA.*최대 20 µs에 -2 A → -3.5 kA.*평균과 RMS/);
-  assert.doesNotMatch(cards[0].message, /다음 행까지|undefined|English/);
-  assert.match(cards[1].message, /Q1.*첫 기록이 최대.*다음 행까지 1 µs/);
+  const notices = (input, language = "ko") => editorNotices(null, input, null, language);
+  const cards = notices(run);
+  assert.deepEqual(cards.map(card => card.id), ["currentJump:r", "chatter:r:1"]);
+  assert.deepEqual(notices(structuredClone(run)), cards);
+  const [card] = cards;
+  assert.equal(card.severity, "warning");
+  assert.equal(card.message, "X2/Dah, Q1, Q2 외 1개의 전류가 같은 시각에 1,000배 넘게 뛰었습니다. 가장 큰 기록은 X2/Dal의 20 µs, −2 A → −3.5 kA입니다. 평균과 RMS가 크게 달라질 수 있습니다.");
+  const [english] = notices(run, "en");
+  assert.equal(english.id, card.id);
+  assert.match(english.message, /1,000-fold.*X2\/Dah, Q1, Q2 and 1 more.*X2\/Dal at 20 µs \(−2 A → −3.5 kA\).*mean and RMS/);
+  assert.doesNotMatch(english.message, /10 µs|jumps|interval|undefined|English detail/);
   assert.deepEqual(warningPartIds(run), ["CMP", "X2/Dah", "Q1"]);
   assert.deepEqual(warningPartIds(run, "CMP"), ["X2/Dah", "Q1", "Q2"]);
+  const one = { ...run, runId: "s", warnings: [jump("C2", peak)] };
+  const [single] = notices(one);
+  assert.notEqual(single.id, card.id);
+  assert.equal(single.message, "C2 전류가 같은 시각(20 µs)에 −2 A에서 −3.5 kA로 1,000배 넘게 뛰어 평균과 RMS가 크게 달라질 수 있습니다.");
+  assert.equal(single.message, sweepWarningText(one.warnings[0]));
+  assert.match(notices(one, "en")[0].message, /^At 20 µs, C2 current jumped more than 1,000-fold from −2 A to −3.5 kA, .*mean and RMS\.$/);
+  const pair = { ...run, warnings: [jump("Q1", first), jump("Q2", first)] };
+  assert.match(notices(pair)[0].message, /^Q1, Q2의 전류.*가장 큰 기록은 Q1의 10 µs, 0 A → 1.2 kA/);
 });
 
 test("첫 표본과 저장 상태 변화가 한 경고에 담겨도 실행과 스윕에 두 원인을 모두 표시한다", () => {
