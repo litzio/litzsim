@@ -323,10 +323,17 @@ pub fn layout_with_routes<'a>(
     document: &'a Document,
     routes: &BTreeMap<String, RouteTree>,
 ) -> Result<Layout<'a>, Error> {
+    Ok(layout_and_grid(document, routes)?.0)
+}
+
+pub(crate) fn layout_and_grid<'a>(
+    document: &'a Document,
+    routes: &BTreeMap<String, RouteTree>,
+) -> Result<(Layout<'a>, routing::Grid), Error> {
     let (mut result, obstacles, fixed_turns) = prepare(document, routes)?;
-    let bend_count = routing::route(document, &obstacles, &mut result, routes) + fixed_turns;
-    result.quality = LayoutQuality::summarize(document, &result, bend_count);
-    Ok(result)
+    let (turns, grid) = routing::route(document, &obstacles, &mut result, routes, None);
+    result.quality = LayoutQuality::summarize(document, &result, turns + fixed_turns);
+    Ok((result, grid))
 }
 
 fn prepare<'a>(
@@ -459,6 +466,25 @@ fn prepare<'a>(
 }
 
 impl Layout<'_> {
+    // An unconnected part can add search rows and columns even far from the
+    // wires. Replay the old sheet on that exact grid, without the new
+    // obstacles. An add preserves every net, so the unattached pins identify
+    // all missing branches, including ones outside the first reported net.
+    pub(crate) fn same_failures_without_part(
+        &self,
+        before: &Document,
+        old: &Layout<'_>,
+        grid: routing::Grid,
+    ) -> Result<bool, Error> {
+        if self.unattached.is_empty() || self.unattached.len() > old.unattached.len() {
+            return Ok(false);
+        }
+        let routes = &before.circuit().routes;
+        let (mut trial, obstacles, _) = prepare(before, routes)?;
+        routing::route(before, &obstacles, &mut trial, routes, Some(grid));
+        Ok(trial.unattached == self.unattached)
+    }
+
     // Only endpoints on the same file net meet. Turns, junctions and
     // attached terminals are explicit endpoints in both kinds of routing.
     pub(crate) fn pin_components(&self) -> BTreeMap<&str, usize> {
