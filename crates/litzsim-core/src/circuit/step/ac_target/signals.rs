@@ -336,7 +336,7 @@ pub(super) fn validate(
         let mut e = refusal(
             u,
             "injectionBetween",
-            "기준과 출력 사이에 교란이 있습니다. 교란 직후를 기준으로 선택하세요.",
+            "분모와 분자 사이에 주입 지점이 있습니다. 주입 후단을 분모로 선택하세요.",
         );
         e.expected = Some(after.into());
         e.related_ids.push(y.into());

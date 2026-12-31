@@ -16,7 +16,7 @@ import {
 const warning = "var(--id-color-warning)";
 const danger = "var(--id-color-danger)";
 const inkOf = { output: inks.gain, reference: "var(--id-color-success)" };
-const roles = { output: "출력", reference: "기준" };
+const roles = { output: "분자", reference: "분모" };
 
 /**
  * The chosen signals over the measured points, worked out by the core from the sweep it keeps.
@@ -128,7 +128,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   function showReason({ currentTarget }) { setReason(current => current ? null : { anchor: currentTarget }); }
   const label = [gainText(base?.gains), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
   const automatic = session.snapshot && Object.values(session.snapshot).every(value => !value?.trim());
-  const status = result.operating && <span title="여유를 잰 운전점">{milliseconds(result.operating.to_s)} · 출력 {quantity(result.operating.mean, result.operating.unit)}</span>;
+  const status = result.operating && <span title="여유를 측정한 운전점">{milliseconds(result.operating.to_s)} · 출력 {quantity(result.operating.mean, result.operating.unit)}</span>;
 
   return <>
     <div className="litzsim-response-row" style={{ marginTop: 8 }}>
@@ -160,7 +160,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
         {" ÷ "}<b style={{ color: inkOf.reference }}>{signalName(selection, selected.reference)}</b></span>}
     </div>}
     {loop && custom && <div className="litzsim-response-row litzsim-response-pair">
-      <span>출력이나 기준을 바꾸려면 도면에서 신호를 고르세요.</span>
+      <span>분자나 분모를 바꾸려면 도면에서 신호를 고르세요.</span>
       {Object.keys(roles).map(role => <ui.Button key={role} size="sm" variant="ghost" disabled={!whole || !revision.editor || stale}
         aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>{roles[role]}</ui.Button>)}
     </div>}
@@ -173,7 +173,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
     {pairError && <div className="litzsim-response-row" role="alert" style={{ color: danger }}>
       <span>{acMessage(pairError)}</span>
       {pairError.reason === "injectionBetween" && pairError.expected &&
-        <ui.Button size="sm" onClick={() => setChoice({ ...choice, reference: pairError.expected })}>교란 직후를 기준으로</ui.Button>}
+        <ui.Button size="sm" onClick={() => setChoice({ ...choice, reference: pairError.expected })}>주입 후단을 분모로</ui.Button>}
     </div>}
 
     {original.settings.mode === "loop" && <ResponseCompensator {...{ ui, adapter, file, revision, tuning, measure }} blockId={selection?.blockId} waiting={!canTune} />}
@@ -189,10 +189,10 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
           {periodic ? <span style={{ color: warning, fontWeight: 600 }}>△ 운전점이 {periodText(original.operating?.period_s)} 변해 곡선 전체를 믿기 어려움</span>
             : trouble.length ? <span style={{ color: warning, fontWeight: 600 }}>△ {trouble[0].label} · {trouble[0].span}{trouble.length > 1 && ` 외 ${trouble.length - 1}가지`}</span>
             : null}
-          {!periodic && !trouble.length && <span>{endings[original.state]} · 측정점 {result.rows.length}개{extra > 0 && ` + 교차 자리 ${extra}점`}</span>}
+          {!periodic && !trouble.length && <span>{endings[original.state]} · 측정점 {result.rows.length}개{extra > 0 && ` + 교차점 확인 ${extra}개`}</span>}
           {(periodic || trouble.length > 0) && original.state !== "completed" && <span>{endings[original.state]}</span>}
           {(fixed || status) && <span>{fixed && <b style={{ color: "var(--id-color-text)" }}>부하 {loadText(fixed)} 고정</b>}{fixed && status && " · "}{status}</span>}
-          {held && <span title="PWM이 읽어 유지한 값으로 응답을 나눴습니다.">유지한 값 기준 · {held.sampleAt ?? held.pin}</span>}
+          {held && <span title="PWM이 읽어 유지한 값으로 응답을 나눴습니다.">분모는 유지한 값 · {held.sampleAt ?? held.pin}</span>}
           {stale && <b style={{ color: warning }}>이전 결과</b>}
         </>}
       <span className="litzsim-response-end">
@@ -206,11 +206,11 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
       <span>{acMessage(original.error, "측정하지 못했습니다.")}</span>
       {original.error?.targetId && <ui.Button size="sm" onClick={() => tuning.locate(original.error.targetId)}>{original.error.targetId} 보기</ui.Button>}
     </div>}
-    {direct && <div className="litzsim-response-row" style={{ color: warning }}>기준 신호가 약한 점이 있습니다.
-      <ui.Button size="sm" onClick={() => { setChoice(null); measure({ target: direct }); }}>조작량에 직접 교란해 다시 재기</ui.Button></div>}
+    {direct && <div className="litzsim-response-row" style={{ color: warning }}>분모 신호가 약한 점이 있습니다.
+      <ui.Button size="sm" onClick={() => { setChoice(null); measure({ target: direct }); }}>조작량에 직접 주입해 다시 측정</ui.Button></div>}
 
     {loads?.length > 0 && !notice && <div className="litzsim-response-row litzsim-response-hold">
-      <span>부하를 고정하고 다시 재기</span>
+      <span>부하를 고정하고 다시 측정</span>
       <LoadButtons {...{ ui, loads, measure }} pressed={original.settings} disabled={active} asIs={asIs} />
       <span className="litzsim-response-end">회로 원본은 그대로</span>
     </div>}
@@ -229,21 +229,21 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
         {trace && <StoppedTrace {...{ trace, selection }} operating={original.operating} />}
         {notice.periodic && <>
           {(loads?.length ? loads : [null]).map((load, i) => <div key={load?.pin ?? "none"} className="litzsim-response-row" style={{ marginTop: 10 }}>
-            {load && <><span>{loads.length > 1 && pinOwner(load.pin) + " "}부하를 고정하고 재기</span>
+            {load && <><span>{loads.length > 1 && pinOwner(load.pin) + " "}부하를 고정하고 측정</span>
               {load.values.map(value => <ui.Button key={value} size="sm" variant="default"
                 onClick={() => measure({ load: { fixedLoad: { pin: load.pin, value } } })}>{loadText({ value }, load.unit)}</ui.Button>)}</>}
-            {!i && <span className="litzsim-response-end"><ui.Button size="sm" disabled={!notice.asIs} onClick={() => measure({ load: { periodic: "measure" } })}>그대로 재기</ui.Button></span>}
+            {!i && <span className="litzsim-response-end"><ui.Button size="sm" disabled={!notice.asIs} onClick={() => measure({ load: { periodic: "measure" } })}>그대로 측정</ui.Button></span>}
           </div>)}
           <div className="litzsim-response-muted" style={{ marginTop: 6 }}>회로 원본은 그대로</div>
         </>}
         {notice.peak && <div className="litzsim-response-row" style={{ marginTop: 10 }}>
-          <ui.Button size="sm" variant="default" onClick={() => setConditions(conditionForm(session))}>교란 크기 입력</ui.Button></div>}
+          <ui.Button size="sm" variant="default" onClick={() => setConditions(conditionForm(session))}>주입 크기 입력</ui.Button></div>}
       </div>}
     </ResponseChart>
 
     <div className="litzsim-response-row">
       <ui.Button size="sm" variant="ghost" aria-expanded={!folded} disabled={!points.length} onClick={() => setFolded(!folded)}>
-        <Chevron open={!folded} />측정점 {points.length ? result.rows.length : original.settings.points}개{extra > 0 && ` + 교차 자리 ${extra}점`}</ui.Button>
+        <Chevron open={!folded} />측정점 {points.length ? result.rows.length : original.settings.points}개{extra > 0 && ` + 교차점 확인 ${extra}개`}</ui.Button>
     </div>
     {!folded && points.length > 0 && <div className="litzsim-response-fold">
       <table className="litzsim-response-points">
@@ -264,7 +264,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
           {trouble.map(({ code, points, span, label }) => <div key={code}><b>{label}</b> · {span}<br />{reasonTexts[code] ?? [...new Set(points.map(pointText))].join(" · ")}</div>)}
           {unchecked.map(c => <div key={c.id}><b>{{ gain: "0 dB 교차", phase: "−180° 교차", touch: "0 dB 접점" }[c.kind]} 확인 못함</b><br />{uncheckedText(c, original)}</div>)}
         </>}
-        {periodic && loads?.length > 0 && <div className="litzsim-response-row">부하를 고정하고 다시 재기
+        {periodic && loads?.length > 0 && <div className="litzsim-response-row">부하를 고정하고 다시 측정
           <LoadButtons {...{ ui, loads, measure }} fixedOnly /></div>}
       </div>}
     </ui.Popover>
@@ -280,7 +280,7 @@ function PointState({ point }) {
   if (point.status === "failed") return <span style={{ color: danger }}>실패 · {pointText(point)}</span>;
   const reasons = [...pointReasons(point).map(code => reasonNames[code]), pointText(point)].filter(Boolean);
   if (reasons.length) return <span style={{ color: warning }}>△ {reasons.join(" · ")}</span>;
-  return { turn: "꺾이는 자리", cross: "교차 자리", range: "교차 구간" }[point.source] ?? "—";
+  return { turn: "꺾이는 자리", cross: "교차점", range: "교차 구간" }[point.source] ?? "—";
 }
 
 function PointReason({ point }) {
@@ -292,7 +292,7 @@ function PointReason({ point }) {
     {text && <div>{text}</div>}
     {point.measured && windowDelta && sizeDelta && <table>
       <thead><tr><th /><th>이득 차이</th><th>위상 차이</th></tr></thead>
-      <tbody>{[["앞뒤 구간", windowDelta[0]], ["교란 절반", sizeDelta]].map(([label, [gain, phase]]) =>
+      <tbody>{[["앞뒤 구간", windowDelta[0]], ["주입 크기 절반", sizeDelta]].map(([label, [gain, phase]]) =>
         <tr key={label}><th>{label}</th><td>{gain.toFixed(2)} dB</td><td>{phase.toFixed(1)}°</td></tr>)}</tbody>
     </table>}
   </>;
@@ -378,11 +378,11 @@ function Conditions({ ui, adapter, file, revision, session, conditions, setCondi
       <span>주파수 (Hz)</span><span>{field("from_Hz", "시작 주파수", String(settings.from_Hz))} – {field("to_Hz", "끝 주파수", String(settings.to_Hz))}</span>
       {above.length > 0 && <span role="status" style={{ gridColumn: "1/-1", color: warning }}>△ 권장 대역보다 높은 점 {above.length}개 · {hertz(Math.min(...above))}부터</span>}
       <span>측정점 수</span><span>{field("points", "측정점 수", String(settings.points))}</span>
-      <span>교란 크기</span><span>{field("peak", "교란 크기", "자동")}{settings.peak == null && basePeak != null &&
+      <span>주입 크기</span><span>{field("peak", "주입 크기", "자동")}{settings.peak == null && basePeak != null &&
         <span className="litzsim-response-muted">자동 {quantity(basePeak, unit)}</span>}</span>
-      <span>동시 실행 수</span><span>{field("jobs", "동시 실행 수", String(settings.jobs ?? "자동"))}</span>
+      <span>병렬 계산 수</span><span>{field("jobs", "병렬 계산 수", String(settings.jobs ?? "자동"))}</span>
       {(problem || error) && <span role="alert" style={{ gridColumn: "1/-1", color: danger }}>{problem ? "0보다 큰 수를 입력하세요. 비우면 자동입니다." : error}</span>}
-      <span style={{ gridColumn: "1/-1", textAlign: "end" }}><ui.Button size="sm" variant="default" disabled={!!problem || session.active} onClick={run}>이 조건으로 재기</ui.Button></span>
+      <span style={{ gridColumn: "1/-1", textAlign: "end" }}><ui.Button size="sm" variant="default" disabled={!!problem || session.active} onClick={run}>이 조건으로 측정</ui.Button></span>
     </div>}
   </ui.Popover>;
 }

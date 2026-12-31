@@ -5,7 +5,7 @@ const ink = {
   site: "var(--id-color-accent-plum-paper)", output: "var(--id-color-accent-blue-paper)",
   reference: "var(--id-color-success-paper, var(--id-color-highlight-green-paper))", held: "var(--id-color-warning-paper)",
 };
-const labels = { site: "+∿ 교란", output: "출력", reference: "기준", held: "지령 고정" };
+const labels = { site: "+∿ AC 주입", output: "분자", reference: "분모", held: "지령 고정" };
 const between = (x, a, b) => x >= Math.min(a, b) && x <= Math.max(a, b);
 
 // Keep badge size in screen pixels, even on a large sheet fitted into a split tab.
@@ -77,7 +77,7 @@ export function AcMarkers({ layout, trail, selection, zoom, pick, targetPin }) {
         rx={5} stroke={ink.site} strokeDasharray="5 3" fill="none" vectorEffect="non-scaling-stroke" />)}
     {Object.entries(points).map(([key, at]) => {
       if (!at) return null;
-      const width = key === "site" || key === "held" ? 74 : 44;
+      const width = key === "site" ? 88 : key === "held" ? 74 : 44;
       const box = badge(at, width, zoom, obstacles, bounds, solid);
       const color = "color-mix(in srgb, " + ink[key] + " 73%, black)";
       const clickable = pick && (key === "output" || key === "reference");

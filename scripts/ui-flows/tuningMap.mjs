@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { checkResponseZoom, responseSizes, button, holdOperation, start } from "../ui-actions.mjs";
 
 export const feature = "응답 탭의 PI 응답 지도에서 후보 적용과 되돌리기";
-export const expected = "우클릭한 PI의 지도가 응답 탭에서 만들어지고, 고른 후보를 적용하면 도면의 PI 이득이 바뀌고 한 번에 복원되며 주변 지도에서 이전 지도로 돌아온다. 잰 루프가 있으면 후보를 보드선도에서 미리 보고, 지도에서 적용하며 다시 잴 수 있다";
+export const expected = "우클릭한 PI의 지도가 응답 탭에서 만들어지고, 고른 후보를 적용하면 도면의 PI 이득이 바뀌고 한 번에 복원되며 주변 지도에서 이전 지도로 돌아온다. 측정한 루프가 있으면 후보를 보드선도에서 미리 보고, 지도에서 적용하며 다시 측정할 수 있다";
 export const files = [
   "plugin/response-zoom.jsx",
   "plugin/editor.jsx", "plugin/ac-editor.jsx", "plugin/schematic.jsx", "plugin/response-screen.jsx", "plugin/response-map.jsx", "plugin/tuning-map.js",
@@ -23,7 +23,7 @@ export async function run(page, work, log, expect, evidence) {
   await page.getByRole("menuitem", { name: "튜닝", exact: true }).click();
   const map = page.getByRole("tabpanel", { name: /^응답/ });
   await expect(button(map, "PI 응답 지도")).toHaveAttribute("aria-pressed", "true");
-  const again = button(map, "다시 재기");
+  const again = button(map, "다시 측정");
   await again.waitFor({ timeout: 60_000 });
   const cell = { name: /Hz · .*° · .*% · .* ms$/ };
   const candidate = map.getByRole("button", { ...cell, pressed: false }).first();
@@ -110,7 +110,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(map, "원래대로").click();
   await button(map, "PI 응답 지도").click();
   const held = await holdOperation(page, "acSweepStart", expect);
-  await button(map, "적용하고 다시 재기").click();
+  await button(map, "적용하고 다시 측정").click();
   await held(input => { log("Applied exactly " + input.document.parts.PI.parameters.kp); expect(input.document.parts.PI.parameters.kp).toBe(Number(chosen)); });
   await expect(bode).toHaveAttribute("aria-pressed", "true");
   await button(map, "■ 중지").waitFor();

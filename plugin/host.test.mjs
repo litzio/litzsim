@@ -413,14 +413,14 @@ test("AC targets are named by their place and refusals in plain words", () => {
   assert.deepEqual(drawingTarget(sheet, { pin: "PI.out" }), { pin: "X1/PI.out" });
   assert.deepEqual(drawingTarget(sheet, { net: "iL" }), { net: "X1/iL" });
   assert.equal(pointWarnings({ warnings: ["weakReference", "weakCommand", "unsettled", "sparseSamples"] }),
-    "기준 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
+    "분모 신호 약함 · 조작량 신호 약함 · 정착 부족 · 표본 간격이 큼");
   assert.match(pointWarnings({ warnings: ["continuousCommand"] }), /PWM/);
   assert.equal(acMessage({ reason: "ambiguousLoop", message: "Expected a unique error sum and feedback branch" }),
     "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.");
   const multi = { reason: "feedbackPwm", message: "여러 변조기로 이어집니다. 신호선을 선택하세요." };
   assert.equal(acMessage(multi), multi.message);
   const chatter = { code: "comparatorChatter", targetId: "X1/CMP", message: "Comparator X1/CMP switched 5000 times" };
-  assert.match(acMessage(chatter), /^비교기 X1\/CMP가 .*교란 크기를 .*히스테리시스/);
+  assert.match(acMessage(chatter), /^비교기 X1\/CMP가 .*주입 크기를 .*히스테리시스/);
   assert.equal(mapReason(chatter), acMessage(chatter));
   assert.equal(acMessage({ reason: "variablePwm" }), stepMessage({ reason: "variablePwm" }));
   const held = { heldCommand: { from: "REF.out" }, signals: { ref: { pin: "REF.out", unit: "1" } } };

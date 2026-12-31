@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { checkResponseZoom, button, checkCurves, start } from "../ui-actions.mjs";
 
-export const feature = "AC 스윕을 고르면 바로 재고 응답 탭에서 결과를 본다";
-export const expected = "주기 부하는 멈춰 고정할 값을 묻고, 고정하면 고역, 전체 곡선, 교차 확인을 거쳐 여유가 확정된다. 전체 곡선 뒤에는 재는 동안에도 응답과 보상기 값을 바꾸며, 중지한 측정과 지난 측정을 기록에서 다시 본다";
+export const feature = "AC 스윕을 고르면 바로 측정하고 응답 탭에서 결과를 본다";
+export const expected = "주기 부하는 멈춰 고정할 값을 묻고, 고정하면 고주파, 전체 곡선, 교차점 확인을 거쳐 여유가 확정된다. 전체 곡선 뒤에는 측정하는 동안에도 응답과 보상기 값을 바꾸며, 중지한 측정과 지난 측정을 기록에서 다시 본다";
 export const files = [
   "plugin/response-zoom.jsx",
   "plugin/response.js", "plugin/response-screen.jsx", "plugin/response-session.jsx", "plugin/response-bode.jsx",
@@ -30,7 +30,7 @@ export async function run(page, work, log, expect, evidence) {
   await drawing.locator('[data-part="PI_V"]').click({ button: "right" });
   await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
   await expect(response.getByText(/^기동 · VC 전압$/)).toBeVisible();
-  await expect(field("Kp"), "재기 전 회로의 값").toHaveValue("0.08");
+  await expect(field("Kp"), "측정 전 회로의 값").toHaveValue("0.08");
   await expect(field("Kp")).toBeDisabled();
   await expect(circuit.getByText(/^AC 스윕 · 기동/)).toBeVisible();
   await shot("1-startup");
@@ -39,19 +39,19 @@ export async function run(page, work, log, expect, evidence) {
   await expect(notice).toContainText("LOAD 출력이 RLOAD 저항을 5 Ω과 2.5 Ω 사이에서 바꿔");
   await expect(notice, "멈춘 기동 파형").toContainText(/VC 전압 .*–.* V/);
   await expect(trust).toContainText("△ 멈춤 · 운전점이 주기적으로 변함");
-  await expect(button(response, "다시 재기")).toBeDisabled();
+  await expect(button(response, "다시 측정")).toBeDisabled();
   await expect(button(circuit, "실행"), "멈춘 뒤 실행 단추").toBeEnabled();
   await shot("2-periodic");
 
   // High band, whole curve, then the crossings one by one.
   await button(notice, "5 Ω").click();
-  await expect(chart.getByText("저역 재는 중")).toHaveCount(2, wait);
-  await checkCurves(chart, expect, "고역 곡선");
+  await expect(chart.getByText("저주파 측정 중")).toHaveCount(2, wait);
+  await checkCurves(chart, expect, "고주파 곡선");
   await expect(metric("위상 여유").locator("span")).toHaveText("—");
   await expect(button(response, "전력단")).toBeDisabled();
   await shot("3-high");
   await wholeCurve();
-  await expect(chart.getByText("저역 재는 중")).toHaveCount(0);
+  await expect(chart.getByText("저주파 측정 중")).toHaveCount(0);
   await expect(crossings("estimated"), "확인 전 교차").not.toHaveCount(0);
   await expect(chart.getByText(/◇ 교차 · 점 사이 계산/)).toBeVisible();
   await expect(metric("위상 여유")).toContainText("위상 여유 · 확인 중");
@@ -61,7 +61,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(response.getByText("VC 전압 (V) ÷ PI_V 듀티 (0–1)")).toBeVisible();
   await expect(response.locator("[data-metric]")).toHaveCount(0);
   await expect(button(response, "■ 중지")).toBeEnabled();
-  await checkCurves(chart, expect, "재는 동안의 전력단 곡선");
+  await checkCurves(chart, expect, "측정하는 동안의 전력단 곡선");
   await button(response, "루프 이득").click();
   await expect(crossings("confirmed")).not.toHaveCount(0, wait);
   await shot("5-crossings");
@@ -70,24 +70,24 @@ export async function run(page, work, log, expect, evidence) {
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
   await expect(metric("이득 여유")).toHaveText("이득 여유 · 확정4.0 dB");
   await expect(metric("0 dB 교차")).toHaveText("0 dB 교차 · 3곳 중 여유 최소10.3 kHz");
-  await expect(trust).toContainText("완료 · 측정점 21개 + 교차 자리 10점부하 5 Ω 고정 · 10 ms · 출력 5.01 V");
+  await expect(trust).toContainText("완료 · 측정점 21개 + 교차점 확인 10개부하 5 Ω 고정 · 10 ms · 출력 5.01 V");
   await expect(crossings("confirmed")).toHaveCount(4);
   await expect(chart.locator("[data-margin]")).toHaveCount(2);
   await expect(field("Kp")).toHaveValue("0.08");
-  await expect(drawing.locator("[data-ac-marker]"), "도면의 교란·출력·기준 표시").toHaveCount(3);
+  await expect(drawing.locator("[data-ac-marker]"), "도면의 AC 주입·분자·분모 표시").toHaveCount(3);
   await shot("6-done");
   await checkResponseZoom(page, response, expect, shot, false);
-  const points = button(response, "측정점 21개 + 교차 자리 10점");
+  const points = button(response, "측정점 21개 + 교차점 확인 10개");
   await points.click();
   await expect(response.getByRole("row")).toHaveCount(32);
   await points.click();
 
   // A signal can also be picked on the drawing.
   await button(response, "직접 선택").click();
-  await response.getByRole("button", { name: "출력", exact: true }).click();
-  await expect(circuit.getByText("도면에서 출력 신호를 누르세요.")).toBeVisible();
+  await response.getByRole("button", { name: "분자", exact: true }).click();
+  await expect(circuit.getByText("도면에서 분자 신호를 누르세요.")).toBeVisible();
   await drawing.locator('[data-part="ERR"]').first().click();
-  await expect(response.getByRole("combobox", { name: "출력 신호" }).or(response.getByRole("button", { name: "출력 신호" }))).toContainText("ERR");
+  await expect(response.getByRole("combobox", { name: "분자 신호" }).or(response.getByRole("button", { name: "분자 신호" }))).toContainText("ERR");
   await shot("6-signals");
   await button(response, "루프 이득").click();
   await expect(metric("위상 여유")).toContainText("9.0°");
@@ -116,12 +116,12 @@ export async function run(page, work, log, expect, evidence) {
   await typed("끝 주파수", "");
   await expect(form.getByRole("status")).toHaveCount(0);
   await typed("측정점 수", "0");
-  await expect(button(form, "이 조건으로 재기")).toBeDisabled();
+  await expect(button(form, "이 조건으로 측정")).toBeDisabled();
   await typed("측정점 수", "20000");
-  await button(form, "이 조건으로 재기").click();
+  await button(form, "이 조건으로 측정").click();
   await expect(form.getByRole("alert")).toContainText("측정점 수로 나눌 수 없습니다");
   await typed("측정점 수", "11");
-  await button(form, "이 조건으로 재기").click();
+  await button(form, "이 조건으로 측정").click();
   await expect(form).toBeHidden();
 
   // Closing the tab does not end the sweep, and reopening shows where it is.
@@ -129,7 +129,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(response).toBeHidden();
   await button(circuit, "AC 스윕").click();
   const loop = circuit.getByRole("region", { name: "AC 스윕" }).getByRole("group", { name: "PI_V" });
-  await expect(button(loop, "재기")).toBeDisabled();
+  await expect(button(loop, "측정")).toBeDisabled();
   await loop.getByRole("button", { name: /^측정 중/ }).click();
   await expect(trust).toBeVisible();
   await wholeCurve();
@@ -140,7 +140,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(chart.locator('[data-curve="predicted"]')).toHaveCount(2);
   await shot("10-predicted");
   await response.screenshot({ path: join(evidence, "predicted-panel.png") });
-  await button(response, "적용하고 다시 재기").click();
+  await button(response, "적용하고 다시 측정").click();
   await expect(chart.locator('[data-curve="base"]')).toHaveCount(2, wait);
   await expect(chart.getByText(/┄ 이전 · Kp 0\.08 · Ki 80 · 부하 2\.5 Ω/)).toBeVisible();
   await wholeCurve();
@@ -174,7 +174,7 @@ export async function run(page, work, log, expect, evidence) {
 
   // The periodic load can be measured as it is. Its curve says so, and stopping leaves the part measured.
   await load("그대로").click();
-  await expect(trust).toContainText(/고역 [1-9] \/ 6점/, wait);
+  await expect(trust).toContainText(/고주파 [1-9] \/ 6점/, wait);
   await shot("12-periodic-running");
   await button(response, "■ 중지").click();
   await expect(trust).toContainText("△ 운전점이 5 ms 주기로 변해 곡선 전체를 믿기 어려움", wait);

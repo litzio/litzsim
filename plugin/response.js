@@ -84,20 +84,20 @@ export const isFlagged = point => point.status === "failed" ||
   [point.reasons, point.warnings, point.solverWarnings].some(list => list?.length);
 
 export const reasonNames = {
-  limit: "한계에 닿음", gridSensitivity: "지령 변화가 해석 간격에 비해 작음", conductionChanged: "교란 중 소자의 도통이 달라짐",
-  amplitude: "교란 크기에 따라 달라짐", unsettled: "정착하지 않음", periodic: "운전점이 주기적으로 변함",
+  limit: "한계에 닿음", gridSensitivity: "지령 변화가 해석 간격에 비해 작음", conductionChanged: "주입 중 소자의 도통이 달라짐",
+  amplitude: "주입 크기에 따라 달라짐", unsettled: "정착하지 않음", periodic: "운전점이 주기적으로 변함",
 };
 const reasonPoints = {
-  limit: "한계에 닿은 점", gridSensitivity: "지령 변화가 해석 간격에 비해 작은 점", conductionChanged: "교란 중 소자의 도통이 달라진 점",
-  amplitude: "교란 크기에 따라 달라지는 점", unsettled: "정착하지 않은 점",
+  limit: "한계에 닿은 점", gridSensitivity: "지령 변화가 해석 간격에 비해 작은 점", conductionChanged: "주입 중 소자의 도통이 달라진 점",
+  amplitude: "주입 크기에 따라 달라지는 점", unsettled: "정착하지 않은 점",
 };
 export const reasonTexts = {
-  limit: "지령이 한계에 닿아 응답이 달라졌습니다. 교란을 줄여도 풀리지 않았습니다.",
-  gridSensitivity: "교란이 만든 PWM 지령의 변화가 해석 간격으로 나타내기에 작습니다. 회로의 해석 간격을 줄여 다시 재세요.",
-  conductionChanged: "교란의 크기나 방향에 따라 스위치나 다이오드가 켜지는 순서가 달라졌습니다.",
-  amplitude: "교란을 세 번까지 줄여도 크기를 절반으로 하면 응답이 달라집니다.",
+  limit: "지령이 한계에 닿아 응답이 달라졌습니다. 주입 크기를 줄여도 풀리지 않았습니다.",
+  gridSensitivity: "주입에 따른 PWM 지령 변화가 해석 간격에 비해 작습니다. 회로의 해석 간격을 줄여 다시 측정하세요.",
+  conductionChanged: "주입 크기나 방향에 따라 스위치나 다이오드가 켜지는 순서가 달라졌습니다.",
+  amplitude: "주입 크기를 최대 세 번 줄였지만 절반으로 줄일 때마다 응답이 달라집니다.",
   unsettled: "더 기다린 뒤에도 앞뒤 두 구간의 값이 맞지 않습니다.",
-  periodic: "교란의 응답과 운전점의 변화가 섞입니다.",
+  periodic: "주입에 따른 응답과 운전점의 변화가 섞입니다.",
 };
 
 /** The core says why the size mattered in a warning next to `amplitude`. That cause takes its place. */
@@ -116,7 +116,7 @@ export function troubles(points) {
   groups.push(["warning", points.filter(p => p.status !== "failed" && !p.reasons?.length && isFlagged(p))]);
   return groups.filter(([, list]) => list.length).map(([code, list]) => ({
     code, points: list, span: span(list),
-    label: `${reasonPoints[code] ?? (code === "failed" ? "재지 못한 점" : "경고가 있는 점")} ${list.length}개`,
+    label: `${reasonPoints[code] ?? (code === "failed" ? "측정하지 못한 점" : "경고가 있는 점")} ${list.length}개`,
   }));
 }
 
@@ -192,9 +192,9 @@ export function marginNote(m, result) {
 
 const diagnostics = {
   possibleTouch: "곡선이 0 dB에 닿는지 넘는지 정할 수 없습니다.",
-  unresolved: "다섯 번 재도 교차 주파수가 한곳으로 모이지 않았습니다.",
+  unresolved: "다섯 번 측정해도 교차 주파수가 한곳으로 모이지 않았습니다.",
   uncertain: "측정 차이가 커서 교차 주파수를 정할 수 없습니다.",
-  missingMeasurement: "교차 근처에 재지 못한 점이 있습니다.",
+  missingMeasurement: "교차 근처에 측정하지 못한 점이 있습니다.",
 };
 /** Why a crossing stayed unchecked. The core has no diagnostic for one it never came to. */
 export const uncheckedText = ({ diagnostic }, { state }) => diagnostics[diagnostic] ??
@@ -211,9 +211,9 @@ export function stages(result) {
   const total = event?.remaining == null ? null : event.confirmed + event.remaining;
   const names = [
     "기동" + (event?.simulated_s > 0 ? ` ${milliseconds(event.simulated_s)}${at ? "" : "째"}` : ""),
-    "고역" + (!highPoints ? "" : at === 1 ? ` ${high} / ${highPoints}점` : ` ${highPoints}점`),
-    "저역" + (settings.points ? at === 2 ? ` ${rows.length} / ${settings.points}점` : `까지 ${settings.points}점` : ""),
-    ...(loop ? ["교차 확인" + (at === 3 && total ? ` ${event.confirmed} / ${total}곳` : "")] : []),
+    "고주파" + (!highPoints ? "" : at === 1 ? ` ${high} / ${highPoints}점` : ` ${highPoints}점`),
+    "저주파" + (settings.points ? at === 2 ? ` ${rows.length} / ${settings.points}점` : `까지 ${settings.points}점` : ""),
+    ...(loop ? ["교차점 확인" + (at === 3 && total ? ` ${event.confirmed} / ${total}곳` : "")] : []),
   ];
   return names.map((label, i) => ({ label, state: i < at ? "done" : i === at ? "now" : "wait" }));
 }
@@ -327,18 +327,18 @@ export function limitText({ blockId, output, min, max }) {
 export function stopNotice(sweep, loads) {
   const { reasons, operating, error, state, limits } = sweep;
   if (error?.code === "peakRequired") {
-    return { title: "교란 크기를 정할 수 없음", text: "교란을 넣는 신호의 평균이 0입니다. 교란 크기를 직접 입력하세요.", peak: true };
+    return { title: "주입 크기를 정할 수 없음", text: "주입 대상 신호의 평균이 0입니다. 주입 크기를 직접 입력하세요.", peak: true };
   }
   if (state !== "blocked") return null;
   if (reasons.includes("limit")) {
-    return { title: "지령이 한계에 닿아 재지 않음", text: `기동을 마쳐도 ${limits?.length ? limits.map(limitText).join(", ") : "지령이 한계"}에 닿아 있습니다. 운전점을 바꾼 뒤 다시 재세요.` };
+    return { title: "지령이 한계에 닿아 측정하지 않음", text: `기동을 마쳐도 ${limits?.length ? limits.map(limitText).join(", ") : "지령이 한계"}에 닿아 있습니다. 운전점을 바꾼 뒤 다시 측정하세요.` };
   }
   if (reasons.includes("periodic")) {
     const [load] = loads ?? [];
     const asIs = operating?.periodicAvailable !== false;
-    const cannot = "주기가 20 ms보다 길거나 반복이 일정하지 않아 그대로는 잴 수 없습니다.";
+    const cannot = "주기가 20 ms보다 길거나 반복이 일정하지 않아 그대로는 측정할 수 없습니다.";
     if (!load) return { title: `운전점이 ${periodText(operating?.period_s)} 변함`, periodic: true, asIs,
-      text: `교류 전원처럼 계속 변하는 신호가 있어 운전점이 하나가 아닙니다. ${asIs ? "그대로 재면 주기 전체에 걸쳐 재며, 안정 여유는 참고만 하세요." : cannot}` };
+      text: `교류 전원처럼 계속 변하는 신호가 있어 운전점이 하나가 아닙니다. ${asIs ? "‘그대로 측정’을 선택하면 주기 전체에 걸쳐 측정합니다. 안정 여유는 참고만 하세요." : cannot}` };
     const owner = pin => pin.slice(0, pin.lastIndexOf("."));
     const values = load.values.map(value => loadText({ value }, load.unit)).join("과 ");
     return { title: `부하가 ${operating?.period_s ? hertz(1 / operating.period_s) + "로" : "주기적으로"} 변함`,
@@ -346,7 +346,7 @@ export function stopNotice(sweep, loads) {
   }
   const drift = operating?.projectedDrift;
   const advice = drift >= .01
-    ? `재는 동안에도 약 ${quantity(drift * 100, "", 2)}% 변할 것으로 보여 종료 시각만 늘려서는 해결되지 않을 수 있습니다. 부하와 충전 조건을 확인하거나 측정 조건의 시작 주파수를 올리세요.`
+    ? `측정하는 동안에도 약 ${quantity(drift * 100, "", 2)}% 변할 것으로 보여 종료 시각만 늘려서는 해결되지 않을 수 있습니다. 부하와 충전 조건을 확인하거나 측정 조건의 시작 주파수를 올리세요.`
     : "회로의 종료 시각을 늘리세요.";
-  return { title: "운전점이 정착하지 않아 재지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다. ${advice}${canRepick(sweep) ? " 직접 선택에서 다른 출력을 골라 다시 잴 수도 있습니다." : ""}` };
+  return { title: "운전점이 정착하지 않아 측정하지 않음", text: `${operating ? milliseconds(operating.to_s) + "까지 " : ""}기동해도 출력이 일정해지지 않았습니다. ${advice}${canRepick(sweep) ? " 직접 선택에서 다른 분자 신호를 골라 다시 측정할 수도 있습니다." : ""}` };
 }
