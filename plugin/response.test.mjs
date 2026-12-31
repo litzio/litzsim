@@ -2,11 +2,42 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
+  absoluteGain, gainFactor, gainTicks, gainUnit,
   acceptSweep, circuitConditions, conditionKey, conditionLabel, comparable, conditionForm, conditionProblem, crossingText, curvePoints, decreaseText, gainText, limitText, margin, marginNote, marginText,
   measureSettings, otherPair, predictedMargin, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 import { acDrawing, markerCamera, wireRoute } from "./ac-drawing.js";
 import { blockGains, draftValues } from "./compensator.js";
+
+test("Bode magnitudes follow the selected signals and margins use unsigned distance", () => {
+  const unit = (a, b) => gainUnit({ selected: { kind: "custom", output: "out", reference: "in" },
+    signals: { out: { unit: a }, in: { unit: b } } });
+  assert.deepEqual([unit("V", "A"), unit("V", "V"), unit("V", "1"), unit("1", "V"), unit("V"), gainUnit()],
+    ["V/A", "", "V", "1/V", "", ""]);
+  assert.deepEqual([-120, -1.57, 0, 120].map(db => absoluteGain(db)), ["10⁻⁶", "0.835", "1", "10⁶"]);
+  assert.equal(gainFactor(-4.6), "×1.7");
+  assert.equal(gainFactor(4.6), "×1.7");
+});
+
+test("Bode ticks keep their spacing in dB and label even a sliver between decades", () => {
+  const labels = room => gainTicks(0, 20, room).map(t => t.name);
+  assert.deepEqual(labels(8), ["1", "2", "3", "5", "7", "10"]);
+  assert.deepEqual(labels(4), ["1", "2", "5", "10"]);
+  assert.deepEqual(labels(2), ["1", "10"]);
+  assert.deepEqual(gainTicks(0, .01, 8).map(t => t.name), ["1", "1.0002", "1.0004", "1.0006", "1.0008", "1.001"]);
+  for (const [low, high] of [[-180, -121], [110, 190], [-400, 400], [1, 19], [1, 1.00000001], [100, 100.00000000000001]]) {
+    for (const room of [2, 8]) {
+      const marks = gainTicks(low, high, room);
+      assert.ok(marks.length);
+      assert.equal(new Set(marks.map(t => t.name)).size, marks.length);
+      marks.forEach(({ level, name }, i) => {
+        assert.ok(level >= low && level <= high);
+        assert.doesNotMatch(name, /NaN|Infinity/);
+        if (i) assert.ok(level - marks[i - 1].level >= (high - low) * .7 / room);
+      });
+    }
+  }
+});
 
 /** The recorded digital buck at each event: startup, high band, whole curve, first confirmed margin, end. */
 function recorded() {

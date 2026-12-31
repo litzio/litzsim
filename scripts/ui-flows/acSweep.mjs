@@ -76,7 +76,7 @@ export async function run(page, work, log, expect, evidence) {
   await response.screenshot({ path: join(evidence, "crossings-panel.png") });
   await finished();
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
-  await expect(metric("이득 여유")).toHaveText("이득 여유 · 확정4.0 dB");
+  await expect(metric("이득 여유")).toHaveText("이득 여유 · 확정4.0 dB · ×1.6");
   await expect(metric("0 dB 교차")).toHaveText("0 dB 교차 · 3곳 중 여유 최소10.3 kHz");
   await expect(trust).toContainText("완료 · 측정점 21개 + 교차점 확인 10개부하 5 Ω 고정 · 10 ms · 출력 5.01 V");
   await expect(crossings("confirmed")).toHaveCount(4);
@@ -84,11 +84,37 @@ export async function run(page, work, log, expect, evidence) {
   await expect(field("Kp")).toHaveValue("0.08");
   await expect(drawing.locator("[data-ac-marker]"), "도면의 AC 주입·분자·분모 표시").toHaveCount(3);
   await shot("6-done");
+  const abs = button(response, "abs");
+  await expect(button(response, "dB")).toHaveAttribute("aria-pressed", "true");
+  const paths = () => chart.locator("[data-curve]").evaluateAll(nodes => nodes.map(n => n.getAttribute("d")));
+  const initial = await paths();
+  await stableFields(response, expect, {
+    selector: ".litzsim-response-chart, button, .litzsim-response-trust",
+    actions: [["이득 표시", () => abs.press("Enter")]],
+  });
+  await expect(abs).toHaveAttribute("aria-pressed", "true");
+  expect(await paths()).toEqual(initial);
+  await expect(chart.locator('[data-margin="gain"]')).toHaveText("×1.6");
+  const plot = response.locator(".litzsim-response-chart");
+  await plot.press("+");
+  await expect.poll(paths).not.toEqual(initial);
+  const zoomed = await paths();
+  await button(response, "dB").click();
+  expect(await paths()).toEqual(zoomed);
+  await abs.click();
+  expect(await paths()).toEqual(zoomed);
+  await plot.press("Home");
   await checkResponseZoom(page, response, expect, shot, false);
   const points = button(response, "측정점 21개 + 교차점 확인 10개");
   await points.click();
   await expect(response.getByRole("row")).toHaveCount(32);
+  await expect(response.getByRole("columnheader")).toHaveText(["주파수 (Hz)", "이득 (dB)", "이득 (abs)", "위상 (°)", "상태"]);
+  await shot("table");
   await points.click();
+
+  await button(response, "계단 응답").click();
+  await button(response, "보드선도").click();
+  await expect(abs).toHaveAttribute("aria-pressed", "true");
 
   // A signal can also be picked on the drawing.
   await button(response, "직접 선택").click();
@@ -111,6 +137,8 @@ export async function run(page, work, log, expect, evidence) {
   await expect(trust).toContainText("중지됨 · 측정점 21개", wait);
   await expect(trust).toContainText("부하 2.5 Ω 고정");
   await expect(button(circuit, "실행")).toBeEnabled();
+  await chart.hover();
+  await expect(response.getByRole("tooltip")).toContainText(/이전.*dB · [0-9]/);
   await shot("8-canceled");
 
   // Conditions: a refused value stays in the form with the reason, a corrected one starts.
@@ -147,6 +175,9 @@ export async function run(page, work, log, expect, evidence) {
   await field("Kp").fill("0.02");
   await expect(metric("위상 여유")).toContainText("위상 여유 · 예상");
   await expect(chart.locator('[data-curve="predicted"]')).toHaveCount(2);
+  await expect(abs).toHaveAttribute("aria-pressed", "true");
+  await chart.hover();
+  await expect(response.getByRole("tooltip")).toContainText(/예상.*dB · [0-9]/);
   await shot("10-predicted");
   await response.screenshot({ path: join(evidence, "predicted-panel.png") });
   await button(response, "적용하고 다시 측정").click();
@@ -202,5 +233,6 @@ export async function run(page, work, log, expect, evidence) {
   await response.getByRole("button", { name: /^측정 기록 6/ }).click();
   await record(4).getByRole("button").click();
   await expect(metric("위상 여유")).toHaveText("위상 여유 · 확정9.0°");
+  await expect(abs).toHaveAttribute("aria-pressed", "true");
   await shot("13-reopened");
 }

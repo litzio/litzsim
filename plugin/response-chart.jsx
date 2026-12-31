@@ -2,7 +2,7 @@ import React, { useId, useState } from "react";
 import { usePlot } from "./response-zoom.jsx";
 import { formatSI } from "./parts.js";
 import { autoRange, niceStep, tickLabels, ticks } from "./plot.js";
-import { curvePoints, hertz, isFlagged } from "./response.js";
+import { absoluteGain, gainFactor, gainTicks, curvePoints, hertz, isFlagged } from "./response.js";
 
 const muted = "var(--id-color-text-muted)";
 const text = "var(--id-color-text)";
@@ -51,7 +51,7 @@ function frequencyLabels(from, to, x, zoomed) {
  * Gain over phase on one logarithmic axis. Only the axes are worked out here: every mark
  * is a core row or crossing. `prediction` draws over the measured points, `base` behind them.
  */
-export function ResponseChart({ range, result, base, baseLabel, prediction, margins, active, cursor, setCursor, openPoint, children }) {
+export function ResponseChart({ ui, abs, showGain, unit, range, result, base, baseLabel, prediction, margins, active, cursor, setCursor, openPoint, children }) {
   const clip = useId();
   const panels = [];
   const plot = usePlot(range, LEFT, RIGHT, panels);
@@ -112,8 +112,9 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
     const y = value => top + (high - value) / (high - low) * (end - top);
     const room = Math.max(2, (end - top) / 26);
     const step = index && high - low >= 30 ? [15, 30, 45, 60, 90, 180, 360].find(s => (high - low) / s < room) ?? niceStep(high - low, room) : niceStep(high - low, room);
-    const levels = empty ? [] : ticks(low, high, step) ?? [];
-    const names = levels.length ? tickLabels(levels, step) : [];
+    const ratios = abs && !index && !empty ? gainTicks(low, high, room) : null;
+    const levels = empty ? [] : ratios?.map(t => t.level) ?? ticks(low, high, step) ?? [];
+    const names = ratios?.map(t => t.name) ?? (levels.length ? tickLabels(levels, step) : []);
     const path = rows => rows.map((p, i) => p[key] == null ? "" :
       (rows[i - 1]?.[key] == null ? "M" : "L") + x(p.frequency_Hz) + "," + y(p[key])).join("");
     const levelAt = hz => { const at = index ? between(points, hz) : null; return at?.measured ? turn(at.phase) : reference; };
@@ -121,7 +122,8 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
     const checked = crossings.filter(c => c.kind === (index ? "phase" : "gain") && (c.range_Hz || c.frequency_Hz));
     return <g key={key} data-response={key}>
       <clipPath id={clip + index}><rect x={zoomed ? LEFT : LEFT - 5} y={top} width={right - LEFT + (zoomed ? 0 : 10)} height={end - top} /></clipPath>
-      <text x={LEFT} y={top - 9} fill={color} fontWeight="650">{index ? "위상 (°)" : "이득 (dB)"}</text>
+      <text x={LEFT} y={top - 9} fill={color} fontWeight="650">{index ? "위상 (°)" : "이득"}</text>
+      {!index && abs && unit && <text x={LEFT + 122} y={top - 9} fill={color} fontWeight="650">{unit}</text>}
       {beyond !== null && <>
         <rect x={beyond} y={top} width={right - beyond} height={end - top} fill={warning} opacity=".06" />
         <line x1={beyond} x2={beyond} y1={top} y2={end} stroke={warning} strokeDasharray="3 4" />
@@ -139,7 +141,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
       })}
       {labels.map(hz => <line key={hz} x1={x(hz)} x2={x(hz)} y1={top} y2={end} stroke={grid} />)}
       {levels.map((level, i) => <g key={level}>
-        <text textAnchor="end" x={LEFT - 7} y={y(level) + 4}>{names[i]}</text>
+        <text textAnchor="end" x={LEFT - 7} y={y(level) + 4} textLength={ratios && names[i].length > 5 ? LEFT - 10 : undefined} lengthAdjust="spacingAndGlyphs">{names[i]}</text>
         <line x1={LEFT} x2={right} y1={y(level)} y2={y(level)} stroke={grid} />
       </g>)}
       <rect x={LEFT} y={top} width={right - LEFT} height={end - top} stroke="var(--id-color-border)" fill="none" />
@@ -194,7 +196,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
       <path d={`M${ax} ${ay}V${by}`} stroke={inks[key]} strokeWidth="1.6" />
       <path d={`M${ax} ${ay}l-4 ${head}h8Z M${ax} ${by}l-4 ${-head}h8Z`} />
       <text x={ax + (flip ? -8 : 8)} y={tight ? Math.min(ay, by) - 9 : (ay + by) / 2 + 4} textAnchor={flip ? "end" : "start"}
-        stroke={surface} strokeWidth="4" paintOrder="stroke" fontWeight="650">{m.value.toFixed(1)}{units[key]}</text>
+        stroke={surface} strokeWidth="4" paintOrder="stroke" fontWeight="650">{abs && key === "gain" ? gainFactor(m.value) : m.value.toFixed(1) + units[key]}</text>
     </g>;
   }
 
@@ -206,6 +208,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
   ].filter(Boolean).join("   ");
   const guide = selected && x(selected.frequency_Hz);
   const other = selected && (prediction ? ahead : older).find(p => p.frequency_Hz === selected.frequency_Hz);
+  const gain = p => p.gain.toFixed(2) + " dB · " + absoluteGain(p.gain) + (unit ? " " + unit : "");
   return <div {...plot.props} className="litzsim-response-chart litzsim-response-plot" onPointerMove={move} onPointerLeave={() => setCursor(null)} onClick={click}>
     {width > 80 && <svg width={width} height={height} fill={muted} role="img" aria-label="이득과 위상">
       {["gain", "phase"].map(panel)}
@@ -213,15 +216,21 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
       <text x={LEFT} y={height - 6} xmlSpace="preserve">{legend}</text>
       <text x={right} y={height - 6} textAnchor="end">{width > 480 || !legend ? "주파수 (Hz) · 로그" : "Hz"}</text>
     </svg>}
+    <span role="group" aria-label="이득 표시" className="litzsim-response-segments" data-chart-card="" style={{ left: LEFT + 32 }}
+      onFocus={() => setCursor(null)}>
+      {["dB", "abs"].map(value => <ui.Button key={value} size="sm" variant="ghost" aria-pressed={abs === (value === "abs")}
+        onClick={() => showGain(value)}>{value}</ui.Button>)}
+    </span>
     {children}
     {selected && <div role="tooltip" className="litzsim-response-tip" style={{
-      left: guide + 175 < width ? guide + 10 : guide - 174, top: Math.max(0, Math.min(pointer + 10, height - 110)) }}>
+      left: guide, top: pointer,
+      transform: `translate(clamp(${-guide}px, ${guide < width / 2 ? "10px" : "calc(-100% - 10px)"}, calc(${width - guide}px - 100%)), min(10px, calc(${height - pointer}px - 100%)))` }}>
       <b>{hertz(selected.frequency_Hz)}</b>
       {selected.measured ? <>
-        <div style={{ color: inks.gain }}>이득　{selected.gain.toFixed(2)} dB</div>
+        <div style={{ color: inks.gain }}>이득　{gain(selected)}</div>
         <div style={{ color: inks.phase }}>위상　{selected.phase.toFixed(1)}°</div>
       </> : <div>측정하지 못함</div>}
-      {other?.measured && <div>{prediction ? "예상" : "이전"}　{other.gain.toFixed(2)} dB · {other.phase.toFixed(1)}°</div>}
+      {other?.measured && <div>{prediction ? "예상" : "이전"}　{gain(other)} · {other.phase.toFixed(1)}°</div>}
       {!active && isFlagged(selected) && <div style={{ color: warning }}>△ 눌러서 이유 보기</div>}
     </div>}
   </div>;

@@ -1,8 +1,56 @@
 import { fileKey } from "./rules.js";
 import { responseNames } from "./ac-sweep.js";
 import { formatSI } from "./parts.js";
+import { niceStep, ticks } from "./plot.js";
 
 // Decisions of the response tab. Signals, signs, crossings, margins and reasons are the core's.
+
+export function gainUnit(selection) {
+  const unit = role => selection?.signals?.[selection.selected?.[role]]?.unit;
+  const a = unit("output"), b = unit("reference");
+  if (!a || !b || a === b) return "";
+  return b === "1" ? a : a + "/" + b;
+}
+
+// Split off whole decades before exponentiation, including when zoomed far out.
+export function absoluteGain(db, digits = 3) {
+  const decade = Math.floor(db / 20);
+  const mantissa = Number((10 ** ((db - decade * 20) / 20)).toPrecision(digits));
+  const power = decade + (mantissa === 10 ? 1 : 0);
+  const factor = mantissa === 10 ? 1 : mantissa;
+  if (power >= -3 && power < 5) return String(Number(factor + "e" + power));
+  const exponent = String(power).replace(/[-0-9]/g, c => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(c)]);
+  return (factor === 1 ? "" : factor + "×") + "10" + exponent;
+}
+
+export const gainFactor = db => "×" + absoluteGain(Math.abs(db), 2);
+
+/** Keep coordinates in dB. Within a small fraction of a decade, subdivide the visible magnitudes. */
+export function gainTicks(low, high, room) {
+  const span = high - low, gap = span * .7 / room;
+  const marks = [];
+  function add(level, digits) {
+    if (level < low || level > high || marks.length && level - marks.at(-1).level < gap) return;
+    const name = absoluteGain(level, digits);
+    if (name !== marks.at(-1)?.name) marks.push({ level, name });
+  }
+  if (span < 14) {
+    const base = 20 * Math.floor(low / 20);
+    const a = 10 ** ((low - base) / 20), b = 10 ** ((high - base) / 20);
+    const step = niceStep(b - a, room);
+    for (const v of ticks(a, b, step) ?? []) {
+      if (v > 0) add(base + 20 * Math.log10(v), Math.min(15, Math.max(3, 1 + Math.floor(Math.log10(v)) - Math.floor(Math.log10(step)))));
+    }
+  } else {
+    const factors = gap < 2.9 ? [1, 2, 3, 5, 7] : gap < 6 ? [1, 2, 5] : [1];
+    const stride = 20 * Math.ceil(gap / 20);
+    for (const base of ticks(low - 20, high, stride) ?? []) {
+      for (const factor of factors) add(base + 20 * Math.log10(factor));
+    }
+  }
+  if (!marks.length) add(low + span / 2, 6);
+  return marks;
+}
 
 export const hertz = value => formatSI(value, { unit: "Hz", digits: 3 });
 export const milliseconds = value => formatSI(value, { unit: "s", digits: 3 });

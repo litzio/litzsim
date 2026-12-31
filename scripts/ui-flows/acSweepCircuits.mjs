@@ -86,9 +86,15 @@ export async function run(page, work, log, expect, evidence) {
   const loop = parts(view(/^응답 · loop\.litzsim/));
   await expect(loop.trust).toContainText("완료 · 측정점 21개", wait);
   await expect(loop.metric("위상 여유")).toHaveText("위상 여유 · 확정93.8°");
-  await expect(loop.metric("이득 여유")).toHaveText("이득 여유 · 확정4.6 dB");
+  await expect(loop.metric("이득 여유")).toHaveText("이득 여유 · 확정4.6 dB · ×1.7");
   await expect(loop.metric("0 dB 교차")).toHaveText("0 dB 교차 · 확정105 Hz");
   await shot("3-loop");
+  await button(loop.panel, "abs").click();
+  await expect(loop.chart.locator('[data-margin="gain"]')).toHaveText("×1.7");
+  await expect(loop.panel.getByRole("tooltip")).toHaveCount(0);
+  await shot("3-loop-abs");
+  await loop.panel.screenshot({ path: join(evidence, "loop-panel.png") });
+  await button(loop.panel, "dB").click();
 
   await button(loop.panel, "직접 선택").click();
   await loop.panel.getByRole("combobox", { name: "분자 신호" }).selectOption("VC_V");
@@ -118,7 +124,7 @@ export async function run(page, work, log, expect, evidence) {
   const third = view(/^nested\.litzsim/);
   await button(third.getByRole("region", { name: "AC 스윕" }), "최근 6.47 kHz · 53.4°").click();
   const lower = parts(view(/^응답 · nested\.litzsim/));
-  await expect(lower.metric("이득 여유")).toHaveText("이득 여유 · 확정16.6 dB이득을 낮출 때", wait);
+  await expect(lower.metric("이득 여유")).toHaveText("이득 여유 · 확정16.6 dB · ×6.8이득을 낮출 때", wait);
   await expect(lower.metric("위상 여유")).toHaveText("위상 여유 · 확정53.4°");
   await expect(lower.chart.locator('[data-margin="gain"]')).toContainText("16.6 dB");
   await shot("5-lower-gain");
@@ -131,6 +137,8 @@ export async function run(page, work, log, expect, evidence) {
   await expect(button(loop.panel, "■ 중지")).toBeVisible();
   await expect(loop.trust).toContainText("완료 · 측정점 21개", wait);
   await expect.poll(() => loop.panel.locator(".litzsim-response").evaluate(e => e.scrollWidth <= e.clientWidth), "가로 넘침").toBe(true);
+  await button(loop.panel, "abs").click();
+  expect(await loop.metric("이득 여유").locator("span").first().evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
   await shot("4-loop-640");
   await page.getByRole("tab", { name: /^loop\.litzsim/ }).click();
   await button(second, "AC 스윕").click();
