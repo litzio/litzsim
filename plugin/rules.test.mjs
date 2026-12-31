@@ -1,13 +1,13 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { frequencyCurve, responseAt, responseAxis } from "./frequency-response.js";
+import { frequencyCurve, responseAt, responseAxis, responsePath } from "./frequency-response.js";
 import { acMessage, pointWarnings } from "./ac-sweep.js";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { previewRequest, requestEdit } from "./edit-preview.js";
-import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
+import { coefficientSlots, expandedExpressionLatex, slotCoefficients, transferExpression, transferLatex, transferNames, transferParameterOps } from "./transfer-function.js";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
@@ -1442,6 +1442,17 @@ test("frequency preview matches analytic gains and phases at filter design point
   assert.equal(responseAt(NOTCH1, 100).gain_dB, -Infinity);
   const notch = frequencyCurve(NOTCH1, [100]).points;
   assert.deepEqual(responseAxis(notch, "gain"), { min: -80, max: 0, labels: [-80, -40, 0] });
+  const allPass = frequencyCurve({ numerator: [-.0000375, 1], denominator: [.0000375, 1] }, []);
+  assert.deepEqual(responseAxis(allPass.points, "gain").labels, [-1, 0, 1]);
+  assert.deepEqual(responseAxis([{ gain: .14 }, { gain: .14 }], "gain").labels, [-.86, .14, 1.14]);
+  for (const [peak, top] of [[-13.2, 0], [1.1, 20], [-21, -20]]) {
+    assert.deepEqual(responseAxis([{ gain: peak }, { gain: -160 }], "gain").labels, [top - 80, top - 40, top]);
+  }
+  const path = gains => responsePath(gains.map((gain, i) => ({ frequency_Hz: 10 ** i,
+    gain: Number.isFinite(gain) ? gain : null, gain_dB: gain })), "gain", -80, Math.log10, v => -v);
+  assert.equal(path([-60, -100, -120, -40]), "M0.00 60.00L0.50 80.00M2.50 80.00L3.00 40.00");
+  assert.equal(path([-90, -100]), "");
+  assert.equal(path([-20, -Infinity, -20]), "M0.00 20.00L1.00 80.00L2.00 20.00");
   assert.deepEqual(responseAxis(notch, "phase").labels, [-90, 0, 90]);
   assert.deepEqual(responseAxis(frequencyCurve(LPF1, [1000]).points, "phase").labels, [-90, -45, 0]);
   assert.deepEqual(responseAxis([{ phase: -108 }, { phase: -91 }], "phase").labels, [-110, -100, -90]);
@@ -1503,6 +1514,54 @@ test("filter edits keep their scalar sources, limit slots and computed transfer 
     assert.equal(error.path, "/parts/F/type");
   }
 });
+
+test("both transfer inputs retain core coefficients exactly through apply", async () => {
+  const sheet = await call("inspect", { file: root + "examples/buck-transfer-function.litzsim" });
+  const replace = (state, next) => apply(state, transferParameterOps("TF1", state.document.parts.TF1.parameters, next));
+  const source = sheet.transferFunctions.TF1;
+  assert.equal(transferExpression({ numerator: [.02, 50], denominator: [1, 0] }), "(0.02*s+50)/(s)");
+  for (const [numerator, denominator, expected] of [
+    [[-.0000375, 1], [.0000375, 1], "(-0.0000375*s+1)/(0.0000375*s+1)"],
+    [[-1, 0, 1e22, 0], [1, 0, -2.123456789012345, 0, 0, 0, 0, 0, 5e-324],
+      "(-s^3+1e+22*s)/(s^8-2.123456789012345*s^6+5e-324)"],
+    [[0], [1, 0], "(0)/(s)"],
+  ]) {
+    const coefficients = await replace(sheet, { numerator, denominator });
+    const text = transferExpression(coefficients.layout.transferFunctions.TF1);
+    assert.equal(text, expected);
+    const roundTrip = await replace(coefficients, { expression: text });
+    assert.deepEqual(roundTrip.layout.transferFunctions.TF1.numerator, numerator);
+    assert.deepEqual(roundTrip.layout.transferFunctions.TF1.denominator, denominator);
+  }
+  const expression = await replace(sheet, { expression: transferExpression(source) });
+  for (const key of ["numerator", "denominator"]) assert.deepEqual(expression.layout.transferFunctions.TF1[key], source[key]);
+
+  const composed = await apply(expression, [
+    ...Object.entries({ T_d: 75e-6, Gc: "(1-s*T_d/2)/(1+s*T_d/2)", K: 1.2345678901234567 })
+      .map(([name, value]) => ({ op: "setVariable", name, value })),
+    { op: "setParameter", id: "TF1", key: "expression", value: "K*Gc/(1+s*T_d)" },
+  ]);
+  const ratio = composed.layout.transferFunctions.TF1;
+  assert.deepEqual(transferNames(ratio), ["K", "Gc", "T_d"]);
+  const rows = { numerator: coefficientSlots(ratio.numerator, ratio.order), denominator: coefficientSlots(ratio.denominator, ratio.order) };
+  const result = await replace(composed, slotCoefficients(rows));
+  for (const key of ["numerator", "denominator"]) assert.deepEqual(result.layout.transferFunctions.TF1[key], ratio[key]);
+  const withNames = await replace(result, { numerator: ["K*2"], denominator: ["T_d", 1] });
+  assert.deepEqual(transferNames(withNames.layout.transferFunctions.TF1), ["K", "T_d"]);
+});
+
+test("unmarked transfer curves have a finite positive range even without a corner", () => {
+  for (const [numerator, denominator] of [
+    [[1], [1, 0]], [[1, 0], [1, 1]], [[1e-26, 1], [1e-25, 1]], [[0], [1, 0]],
+    [[1], [1e-8, 8e-7, 28e-6, 56e-5, .007, .056, .28, .8, 1]],
+  ]) {
+    const { low, high, zero } = frequencyCurve({ numerator, denominator }, []);
+    assert.ok(10 ** low > 0 && low < high && Number.isFinite(10 ** high));
+    assert.equal(zero, numerator[0] === 0);
+  }
+  assert.equal(frequencyCurve({ numerator: [1], denominator: [1, 2 * Math.PI * 1000, 0] }, []).low, 2);
+});
+
 
 test("transfer function coefficients are typed as text and checked only by the core", async () => {
   const blank = await call("new");

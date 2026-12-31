@@ -1,74 +1,45 @@
 import { formatSI, parseSI } from "./parts.js";
 
-export const COEFFICIENT_POWERS = [3, 2, 1, 0];
 export const COEFFICIENT_KEYS = ["numerator", "denominator"];
 
-export const PRESETS = {
-  lpf1: { label: "1차 LPF", fields: [["K", "1"], ["fc (Hz)", "1k"]] },
-  lpf2: { label: "2차 LPF", fields: [["K", "1"], ["f₀ (Hz)", "1k"], ["ζ", "0.707"]] },
-  leadLag: { label: "Lead–Lag / Type II", fields: [["K", "1"], ["fz (Hz)", "1k"], ["fp (Hz)", "10k"]] },
-  pr: { label: "PR 보상기", fields: [["Kp", "1"], ["Kr", "10"], ["f₀ (Hz)", "50"], ["ωc (rad/s)", "5"]] },
-};
-
-function withoutLeadingZeros(row) {
-  const first = row.findIndex(value => value !== 0);
-  return first < 0 ? [0] : row.slice(first);
-}
-
-function coefficients(numerator, denominator) {
-  if (![...numerator, ...denominator].every(Number.isFinite)) throw Error("계수는 유한한 숫자여야 합니다.");
-  const [n, d] = [numerator, denominator].map(withoutLeadingZeros);
-  if (d[0] === 0) throw Error("분모는 0일 수 없습니다.");
-  if (d.length < 2) throw Error("분모는 1차 이상이어야 합니다. 상수 이득에는 이득 블록을 사용하세요.");
-  if (n.length > 4 || d.length > 4) throw Error("최고 차수는 3차입니다.");
-  if (n.length > d.length) throw Error("분자 차수는 분모 차수를 초과할 수 없습니다.");
-  return { numerator: n, denominator: d };
-}
-
-const omega = hz => 2 * Math.PI * hz;
-
-export function presetCoefficients(preset, values, typeII = false) {
-  const fields = PRESETS[preset].fields;
-  const [gain, second, third, fourth] = fields.map(([label], index) => {
-    const value = parseSI(values[index] ?? "");
-    if (!Number.isFinite(value)) throw Error(`${label}에 유한한 숫자를 입력하세요.`);
-    if ((label.endsWith("(Hz)") || label.endsWith("(rad/s)")) && value <= 0) {
-      throw Error(`${label}에 0보다 큰 값을 입력하세요.`);
-    }
-    if (label === "ζ" && value < 0) throw Error("ζ에 0 이상의 값을 입력하세요.");
-    return value;
-  });
-  switch (preset) {
-    case "lpf1":
-      return coefficients([gain], [1 / omega(second), 1]);
-    case "lpf2": {
-      const tau = 1 / omega(second);
-      return coefficients([gain], [tau ** 2, 2 * third * tau, 1]);
-    }
-    case "leadLag":
-      return coefficients([gain / omega(second), gain], typeII ? [1 / omega(third), 1, 0] : [1 / omega(third), 1]);
-    case "pr": {
-      // Kp + 2 Kr ωc s / (s² + 2 ωc s + ω₀²).
-      const damping = 2 * fourth;
-      const stiffness = omega(third) ** 2;
-      return coefficients([gain, damping * (gain + second), gain * stiffness], [1, damping, stiffness]);
-    }
-  }
-}
-
-export function coefficientSlots(values) {
-  return COEFFICIENT_POWERS.map(power => values.at(-1 - power)?.toString() ?? "");
+export function coefficientSlots(values, order) {
+  return Array.from({ length: order + 1 }, (_, i) => values.at(i - order - 1)?.toString() ?? "");
 }
 
 export function slotCoefficients(rows, source = {}) {
-  const [numerator, denominator] = COEFFICIENT_KEYS.map(key => withoutLeadingZeros(rows[key].map((text, index) => {
-    if (!text.trim()) return 0;
-    if (source[key]?.at(-1 - COEFFICIENT_POWERS[index]) === text) return text;
-    const value = parseSI(text);
-    return Number.isFinite(value) ? value : text;
-  })));
-  if ([...numerator, ...denominator].some(value => typeof value === "string")) return { numerator, denominator };
-  return coefficients(numerator, denominator);
+  return Object.fromEntries(COEFFICIENT_KEYS.map(key => {
+    const values = rows[key].map((text, i) => {
+      if (!text.trim()) return 0;
+      const original = source[key]?.at(i - rows[key].length);
+      if (original?.toString() === text) return original;
+      const value = parseSI(text);
+      return Number.isFinite(value) ? value : text;
+    });
+    // Keep explicit leading zeros already in the file. Added empty powers are padding.
+    while (values.length > 1 && values[0] === 0 && values.length > (source[key]?.length ?? 0)) values.shift();
+    return [key, values];
+  }));
+}
+
+export function transferExpression({ numerator, denominator }) {
+  function polynomial(row) {
+    let text = "";
+    row.forEach((value, index) => {
+      if (value === 0) return;
+      const power = row.length - index - 1;
+      const magnitude = Math.abs(value);
+      text += value < 0 ? "-" : text ? "+" : "";
+      if (!power || magnitude !== 1) text += String(magnitude) + (power ? "*" : "");
+      if (power) text += power === 1 ? "s" : "s^" + power;
+    });
+    return text || "0";
+  }
+  return "(" + polynomial(numerator) + ")/(" + polynomial(denominator) + ")";
+}
+
+export function transferNames({ syntax }) {
+  const nodes = syntax.expression ?? [...syntax.numerator, ...syntax.denominator].flat();
+  return [...new Set(nodes.filter(node => node.kind === "name").map(node => node.name))];
 }
 
 // The core supplies postorder nodes. Only these node types and tokens can emit TeX.
