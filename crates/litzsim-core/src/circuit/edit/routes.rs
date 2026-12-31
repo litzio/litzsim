@@ -285,6 +285,7 @@ pub(super) fn check_instances(
 #[derive(Clone, Copy)]
 pub(super) enum RouteEdit<'a> {
     Other,
+    Add,
     Set(&'a str),
     Rename(&'a str, &'a str),
     Parts(&'a BTreeMap<String, String>),
@@ -453,7 +454,7 @@ fn check_edit(
     omit: Option<&mut BTreeSet<String>>,
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
-    let drawing = layout::layout(after).map_err(|e| {
+    let (drawing, grid) = layout::layout_and_grid(after, &after.0.routes).map_err(|e| {
         let net = e.target_id.clone().unwrap_or_default();
         failure(e.at("invalidRoute", path(&net)), None)
     })?;
@@ -566,6 +567,11 @@ fn check_edit(
         let Some((a, b)) = disconnected(pins, &previous, &current, &newly_isolated, root) else {
             continue;
         };
+        if matches!(edit, RouteEdit::Add)
+            && drawing.same_failures_without_part(before, &old, grid)?
+        {
+            return Ok(());
+        }
         // A split names the victim. Only release a wire if omitting it
         // repairs this net under the same component and isolation rules.
         if let Some(skip) = omit {
