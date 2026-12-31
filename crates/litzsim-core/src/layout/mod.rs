@@ -466,7 +466,7 @@ fn prepare<'a>(
 }
 
 impl Layout<'_> {
-    // A disconnected part adds search rows and columns even far from the
+    // An unconnected part can add search rows and columns even far from the
     // wires. Replay the old sheet on that exact grid, without the new
     // obstacles. An add preserves every net, so the unattached pins identify
     // all missing branches, including ones outside the first reported net.
@@ -476,7 +476,7 @@ impl Layout<'_> {
         old: &Layout<'_>,
         grid: routing::Grid,
     ) -> Result<bool, Error> {
-        if self.unattached.len() > old.unattached.len() {
+        if self.unattached.is_empty() || self.unattached.len() > old.unattached.len() {
             return Ok(false);
         }
         let routes = &before.circuit().routes;

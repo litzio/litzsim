@@ -1215,8 +1215,10 @@ fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
 
 fn check_add_with_undrawn_wire(pasted: &Document) {
     let before = json!(pasted);
+    let revision = pasted.revision();
     let add = |kind: &str, grid: [i32; 2]| {
-        edit(pasted, None, json!([{"op":"add","type":kind,"grid":grid}]))
+        let batch = ops(json!([{"op":"add","type":kind,"grid":grid}]));
+        apply(pasted, &revision, &batch)
     };
     // Covering the wire can trade one failed branch for another, too.
     for (grid, reason, net) in [
@@ -1236,14 +1238,19 @@ fn check_add_with_undrawn_wire(pasted: &Document) {
         ("constant", [300, 0]),
     ] {
         let added = add(kind, grid).unwrap();
-        let reopened = reopen_and_undo(pasted, &added);
-        let stored = json!(&reopened);
-        assert_eq!(stored["nets"], before["nets"]);
-        assert_eq!(stored["routes"], before["routes"]);
+        assert_eq!(added.receipt.created.len(), 1);
+        let id = &added.receipt.created[0];
+        let reopened = reopen_and_undo(pasted, &added.document);
+        let mut stored = json!(&reopened);
+        let mut take = |field: &str| stored[field].as_object_mut().unwrap().remove(id).unwrap();
+        assert_eq!(take("parts")["type"], kind);
+        assert_eq!(take("layout"), json!({"x":grid[0],"y":grid[1]}));
+        assert_eq!(stored, before);
         let drawing = litzsim_core::layout::layout(&reopened).unwrap();
         let mut failures = drawing.issues.iter().filter(|i| i.code == "routeFailed");
         let [a, b] = &failures.next().unwrap().targets;
-        assert_eq!(drawing.pins[&a.id].net_id, drawing.pins[&b.id].net_id);
+        let net = drawing.pins[&a.id].net_id.unwrap();
+        assert_eq!(drawing.pins[&b.id].net_id, Some(net));
         assert!(failures.next().is_none());
     }
 }

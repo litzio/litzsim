@@ -36,7 +36,7 @@ type Cost = (usize, usize, i64);
 
 // Search a grid of representative rows and columns rather than stepping over
 // every empty cell between distant terminals. The steps still follow the grid.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Grid {
     x: Vec<i64>,
     y: Vec<i64>,

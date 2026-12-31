@@ -484,7 +484,7 @@ fn check_edit(
     if conflicts.peek().is_none() && split.peek().is_none() {
         return Ok(());
     }
-    let old = layout::layout(before)?;
+    let (old, old_grid) = layout::layout_and_grid(before, &before.0.routes)?;
     for issue in conflicts {
         let newly_fixed =
             changed.is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net));
@@ -568,6 +568,7 @@ fn check_edit(
             continue;
         };
         if matches!(edit, RouteEdit::Add)
+            && grid != old_grid
             && drawing.same_failures_without_part(before, &old, grid)?
         {
             return Ok(());
