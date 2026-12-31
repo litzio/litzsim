@@ -1093,6 +1093,7 @@ fn accept_source_conflicts(
         basis: None,
         message: format!("Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."),
         part_ids: changed,
+        current_jump: None,
         time_constant_s: Some(0.),
         frequency_hz: None,
         recommended_step_s: None,
@@ -1661,6 +1662,7 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
         integration,
         coarse_step,
         controls,
+        channels,
         ..
     } = state;
     let mut warnings = source_paths(
@@ -1673,6 +1675,12 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
     warnings.extend(coarse_step);
     warnings.extend(controls.division_warnings);
     warnings.extend(controls.chatter.warnings);
+    // AC observation segments collect diagnostics without a saved waveform.
+    if wave.row_count() != 0
+        && let Some(channels) = channels
+    {
+        channels.warn_current_jumps(&electrical.devices, integration.applied_s, &mut warnings);
+    }
     (wave, warnings, integration)
 }
 

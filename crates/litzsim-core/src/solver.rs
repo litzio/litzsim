@@ -10,6 +10,7 @@ mod control;
 pub(crate) use control::injection::load_levels;
 pub use control::injection::{AcInjection, injection_reference_hz};
 pub(crate) use control::injection::{SweepControl, sweep_control};
+mod current_jump;
 mod digital_pwm;
 mod factor;
 mod finite_switch;
@@ -20,6 +21,7 @@ mod resonance;
 #[cfg(test)]
 mod side_tests;
 
+pub use current_jump::{CurrentJump, CurrentJumpSample};
 pub use finite_switch::BranchPoint;
 pub use finite_switch::end_state::{EndState, simulate_with_end_state};
 pub(crate) use finite_switch::{ac, branch_tick};
@@ -63,6 +65,8 @@ pub struct Warning {
     pub basis: Option<StepBasis>,
     pub message: String,
     pub part_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_jump: Option<Box<CurrentJump>>,
     #[serde(rename = "timeConstant_s", skip_serializing_if = "Option::is_none")]
     pub time_constant_s: Option<f64>,
     #[serde(rename = "frequency_Hz", skip_serializing_if = "Option::is_none")]
@@ -387,6 +391,7 @@ fn coarse_step_warning(
             "Time step {step:.4e} s exceeds the recommended {recommended:.4e} s at {frequency} Hz ({basis}). Check convergence with a smaller step."
         ),
         part_ids: guidance.part_ids,
+        current_jump: None,
         time_constant_s: None,
         frequency_hz: Some(frequency),
         recommended_step_s: Some(recommended),
@@ -1178,6 +1183,7 @@ fn source_paths(devices: &[Device<'_>], size: usize, step: f64) -> Vec<Warning> 
                 basis: None,
                 message: "Inrush current peak depends on the time step".into(),
                 part_ids: path.into_iter().map(str::to_owned).collect(),
+                current_jump: None,
                 time_constant_s: Some(time_constant),
                 frequency_hz: None,
                 recommended_step_s: None,

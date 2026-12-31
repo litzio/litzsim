@@ -7,7 +7,7 @@ import { circuitTab, startTab, waveformTab } from "./editor-commands.js";
 // remembers the view (folded library groups, hidden panels) and the last result, the
 // channel to the waveform screen, the file Litzio asked to open, and unsaved state.
 // A standalone shell can supply the same adapter.
-export default function Screen({ React, ui, invoke, storage, pickPath, confirm, openScreen, channel, fileOpen, setUnsaved }) {
+export default function Screen({ React, ui, invoke, storage, pickPath, confirm, openScreen, channel, fileOpen, setUnsaved, language }) {
   const adapter = React.useMemo(() => ({
     call: coreCall(invoke),
     // Without a start folder Litzio chooses its own starting place.
@@ -34,5 +34,5 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     openResponse: file => openScreen?.("response", { file, beside: true }) || openScreen?.("response", { file }),
     setUnsaved,
   }), [invoke, pickPath, confirm, storage, channel, openScreen, setUnsaved]);
-  return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} />;
+  return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} language={language} />;
 }

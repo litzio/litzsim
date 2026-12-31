@@ -12,7 +12,7 @@ import { clockTargetChoices, clockTargetName, clockTargetsKept, unusedClockInput
 import { CircuitPath, ClockTargetPopover, DefinitionInUsePopover, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
 import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, chatteringParts, checkConnection, circuitResult, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitResult, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits, warningPartIds,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, VALUE_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, circuitStorageKey, failureText, fileName, fileOpenRequest, hasUnsavedWork, integrationStepText, libraryGroups, matchesCircuit, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
@@ -585,7 +585,7 @@ function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, preview
   </div>;
 }
 
-export function Editor({ ui, adapter, fileOpen }) {
+export function Editor({ ui, adapter, fileOpen, language }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
   const [inspection, setInspection] = useState(null);
@@ -3251,7 +3251,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       collapsedExamples={panels.collapsedExamples}
       toggleExample={category => updatePanels(view => ({ collapsedExamples: toggleGroup(view.collapsedExamples, category) }))}
       createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}
-      notices={<ui.Notifications items={editorNotices(error, run, start)} />} />;
+      notices={<ui.Notifications items={editorNotices(error, run, start, language)} />} />;
   }
 
   const drawnSheet = check?.ok ? editorSheet(check.response.document, check.layout, sheet.trail) : sheet;
@@ -3273,7 +3273,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
   const info = ownEntry(definitionInfo, sheet.scope);
   const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
-  const chattering = chatteringParts(run).filter(id => id !== errorPart).slice(0, 3);
+  const warningParts = warningPartIds(run, errorPart);
   const resolved = sheet.layout.resolvedSimulation ?? currentInspection?.resolvedSimulation;
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
@@ -3464,7 +3464,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         data-open-waveform="" style={{ width: "5.25rem" }} onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={[...editorNotices(error, run, start), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
+    <ui.Notifications items={[...editorNotices(error, run, start, language), ...[pasteInfo, transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
     {pendingDisk && <ui.InPlaceStatus>
       <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
@@ -3654,7 +3654,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
             {locatedPart(sheet.rootDocument, errorPart) &&
               <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
-            {chattering.map(id => locatedPart(sheet.rootDocument, id) &&
+            {warningParts.map(id => locatedPart(sheet.rootDocument, id) &&
               <ui.Button key={id} size="sm" variant="ghost" onClick={() => revealTarget(id)}>{id} 보기</ui.Button>)}
           </span>
           <LimitLine ui={ui} run={limitedRun} open={limitsOpen} setOpen={setLimitsOpen} reveal={revealTarget} />

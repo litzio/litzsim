@@ -1848,6 +1848,50 @@ fn control_execution_reports_the_cycle_and_driverless_inputs() {
 const LOAD_STEP: &str = include_str!("../../../examples/rc-load-step.litzsim");
 
 #[test]
+fn current_jump_uses_only_recorded_pairs_including_the_final_one() {
+    let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
+    // Close SW1 directly across the charged capacitor, between output ticks.
+    circuit["parts"].as_object_mut().unwrap().remove("R2");
+    circuit["layout"].as_object_mut().unwrap().remove("R2");
+    circuit["nets"].as_object_mut().unwrap().remove("branch");
+    circuit["nets"]["output"] = json!(["R1.n", "C1.p", "SW1.p"]);
+    circuit["parts"]["C1"]["record"]["current"] = json!(true);
+    let edge = 755e-6;
+    let run = |value: &Value| simulate_with_warnings(&document(value), |_| false).unwrap();
+    let (wave, warnings) = run(&circuit);
+    assert_eq!(warnings.len(), 2);
+    let mut rows = wave.rows().skip_while(|row| row[0] < edge);
+    let left = rows.next().unwrap();
+    let right = rows.next().unwrap();
+    let next = rows.next().unwrap();
+    assert_eq!((left[0], right[0]), (edge, edge));
+    for id in ["SW1", "C1"] {
+        let column = channel(&wave, &format!("{id}_A"));
+        let w = warnings.iter().find(|w| w.part_ids == [id]).unwrap();
+        assert_eq!(w.code, "currentJump");
+        let jump = w.current_jump.as_ref().unwrap();
+        assert_eq!(jump.count, 1);
+        assert_eq!(jump.first, jump.peak);
+        assert_eq!(jump.first.time_s, edge);
+        assert_eq!(jump.first.left_a, left[column]);
+        assert_eq!(jump.first.right_a, right[column]);
+        assert_eq!(jump.first.next_interval_s, Some(next[0] - edge));
+    }
+    let voltage_only = litzsim_core::waves::record_only(&["C1_V".into()], || run(&circuit));
+    assert!(voltage_only.1.is_empty());
+    circuit["simulation"]["outputStep_s"] = json!(20e-6);
+    assert!(run(&circuit).1.is_empty());
+    circuit["simulation"]["stopTime_s"] = json!(edge);
+    let (_, final_warnings) = run(&circuit);
+    assert_eq!(final_warnings.len(), 2);
+    for w in final_warnings {
+        let jump = w.current_jump.unwrap();
+        assert_eq!(jump.first.time_s, edge);
+        assert_eq!(jump.first.next_interval_s, None);
+    }
+}
+
+#[test]
 fn timed_switch_closes_a_parallel_rc_load_off_grid() {
     let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
     let edge = 755e-6;

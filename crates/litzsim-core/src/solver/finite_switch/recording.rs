@@ -37,6 +37,7 @@ pub(super) struct Channels<'a> {
     /// `None` without a recorded control output.
     sides: Option<Sides<'a>>,
     event: Event,
+    current_jumps: BTreeMap<usize, CurrentJump>,
 }
 
 /// Both sides of the last time that was read with an event.
@@ -44,6 +45,7 @@ pub(super) struct Channels<'a> {
 struct Event {
     time: f64,
     values: [Vec<f64>; 2],
+    pending_pair: bool,
     /// The former recorded left values of the control outputs.
     former: Vec<f64>,
     kept: Vec<Kept>,
@@ -100,6 +102,7 @@ impl<'a> Channels<'a> {
         let event = Event {
             time: f64::NAN,
             values: Default::default(),
+            pending_pair: false,
             former: Vec::new(),
             kept: Vec::new(),
         };
@@ -107,8 +110,46 @@ impl<'a> Channels<'a> {
             probes,
             sides,
             event,
+            current_jumps: BTreeMap::new(),
         };
         (channels, names)
+    }
+
+    // A later event at the same time can replace the right row. Wait for the
+    // next stored time (or the end of the run), even across a batch branch.
+    // Pairs in store_steady differ only in control outputs.
+    fn accept_pair(&mut self, next: Option<f64>) {
+        self.event.pending_pair = false;
+        let time_s = self.event.time;
+        let [left, right] = &self.event.values;
+        for (column, &(device, quantity)) in self.probes.iter().enumerate() {
+            if quantity == RecordQuantity::Current {
+                CurrentJump::observe(
+                    &mut self.current_jumps,
+                    device,
+                    CurrentJumpSample {
+                        time_s,
+                        left_a: left[column],
+                        right_a: right[column],
+                        next_interval_s: next.map(|t| t - time_s),
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn warn_current_jumps(
+        mut self,
+        devices: &[Device],
+        step: f64,
+        warnings: &mut Vec<Warning>,
+    ) {
+        if self.event.pending_pair {
+            self.accept_pair(None);
+        }
+        for (device, jump) in self.current_jumps {
+            warnings.push(jump.warning(devices[device].id, step));
+        }
     }
 }
 
@@ -209,6 +250,9 @@ impl<'a> Recorder<'a> {
             return Ok(());
         }
         let again = self.channels.event.time == at.time;
+        if !again && self.channels.event.pending_pair {
+            self.channels.accept_pair(Some(at.time));
+        }
         let finite = if evaluated || switched || again {
             self.store_event(at, settled, evaluated, switched, again)
         } else {
@@ -270,6 +314,7 @@ impl<'a> Recorder<'a> {
             probes,
             sides,
             event,
+            ..
         } = &mut self.channels;
         // Time zero has only a right side.
         let started = at.time == 0.0;
@@ -318,7 +363,8 @@ impl<'a> Recorder<'a> {
         // A boundary ends an interval, whose times all come after its start. So
         // another event of this time can only be an earlier observation, and
         // that switches nothing.
-        if switched && !started || left != right {
+        event.pending_pair = switched && !started || left != right;
+        if event.pending_pair {
             let sides = [&*left, right].map(|side| side.iter().copied());
             let [left, right] = sides;
             self.wave.push_pair(at.time, left, right)

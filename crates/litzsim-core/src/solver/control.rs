@@ -3938,6 +3938,7 @@ impl<'a> Control<'a> {
             basis: None,
             message: format!("Division by zero in {} at {time} s: {action}.", block.id),
             part_ids: vec![block.id.into()],
+            current_jump: None,
             time_constant_s: None,
             frequency_hz: None,
             recommended_step_s: None,

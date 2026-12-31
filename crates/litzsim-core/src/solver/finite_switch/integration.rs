@@ -811,6 +811,7 @@ impl Startup<'_> {
                 ids.join(", ")
             ),
             part_ids: ids,
+            current_jump: None,
             time_constant_s: None,
             frequency_hz: None,
             recommended_step_s: None,

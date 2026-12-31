@@ -222,6 +222,7 @@ pub(in crate::solver) fn inrush_warning(
                         basis: None,
                         message: "An inductive startup peak may depend on the time step. Check convergence with a smaller step.".into(),
                         part_ids: parts().map(|d| d.id.to_owned()).collect(),
+                        current_jump: None,
                         time_constant_s: Some(tau),
                         frequency_hz: None,
                         recommended_step_s: None,

@@ -237,6 +237,8 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 
 [나눗셈 예제](examples/divide.litzsim)에서는 50 µs에 분모가 0이 될 때의 출력과 [실행 경고](docs/guide/runs.md)를 확인할 수 있습니다.
 
+같은 시각에 기록된 전류가 1,000배 넘게 뛰면 실행이 끝난 뒤 [전류 급증 경고](docs/guide/cli.md#전류-급증-경고)에서 소자와 두 값을 확인하세요. 이 행이 평균과 RMS를 크게 바꿀 수 있습니다.
+
 [단일단 OBC](examples/obc-single-stage.litzsim)는 직류 링크 없이 계통에서 배터리로 전력을 전달합니다. [파형 읽기와 전류 제어](docs/guide/obc-single-stage.md)에서 계통 전류와 충전 전류를 비교해 보세요.
 
 [기초 블록 변조 예제](examples/obc-single-stage-primitive.litzsim)에서는 같은 회로의 게이트를 적분기와 비교기로 만듭니다. [위상 지령을 한 주기 동안 유지하는 이유](docs/guide/obc-single-stage-primitive.md)를 파형으로 확인해 보세요.
