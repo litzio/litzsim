@@ -288,7 +288,7 @@ pub(super) fn check_instances(
 #[derive(Clone, Copy)]
 pub(super) enum RouteEdit<'a> {
     Other,
-    Add,
+    UnconnectedPart,
     Set(&'a str),
     Rename(&'a str, &'a str),
     Parts(&'a BTreeMap<String, String>),
@@ -573,9 +573,9 @@ fn check_edit(
         let Some((a, b)) = disconnected(pins, &previous, &current, &newly_isolated, root) else {
             continue;
         };
-        if matches!(edit, RouteEdit::Add)
+        if matches!(edit, RouteEdit::UnconnectedPart)
             && grid != old_grid
-            && drawing.same_failures_without_part(before, &old, grid)?
+            && drawing.same_failures_on_grid(before, &old, grid)?
         {
             return Ok(());
         }
