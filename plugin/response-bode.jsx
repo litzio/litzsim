@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { acMessage, directTarget, pairOf, pinOwner, pointWarnings, signalName } from "./ac-sweep.js";
+import { acMessage, responseNames, directTarget, pairOf, pinOwner, pointWarnings, signalName } from "./ac-sweep.js";
 import { draftValues } from "./compensator.js";
-import { editorRequest, useCompensator } from "./compensator.jsx";
+import { Conditions } from "./response-conditions.jsx";
+import { useCompensator } from "./compensator.jsx";
 import { postSignal, sameFile } from "./rules.js";
 import { responseRange, ViewButtons } from "./response-zoom.jsx";
 import { inks, ResponseChart, Trace } from "./response-chart.jsx";
@@ -9,7 +10,7 @@ import { ResponseCompensator } from "./response-compensator.jsx";
 import { Chevron, Metric } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
-  between, comparable, conditionForm, conditionProblem, conditionSettings, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
+  between, comparable, conditionForm, conditionLabel, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
   milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 
@@ -78,7 +79,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
     choose({ ...pairOf(selected), [pick.role]: value });
     setPick(null);
   }
-  return { pick: enabled ? pick : null, start, take };
+  return { locate: key => postSignal(adapter.channel, { type: "acLocate", file, sweepId, key }), pick: enabled ? pick : null, start, take };
 }
 
 export function ResponseBode({ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
@@ -103,7 +104,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   const repick = canRepick(original);
   const shown = pairError || repick ? choice ?? selected : selected;
   const custom = choice ? !!choice.custom : selected?.kind === "custom";
-  const drawing = useDrawing(adapter, file, sweepId, selection, whole && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
+  const drawing = useDrawing(adapter, file, sweepId, custom && selection ? { ...selection, selected: { ...selected, kind: "custom" } } : selection, whole && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
 
   const canTune = tunable(original);
   const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, original.done, original.selection?.blockId);
@@ -127,7 +128,6 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   const periodic = original.reasons?.includes("periodic");
   function showReason({ currentTarget }) { setReason(current => current ? null : { anchor: currentTarget }); }
   const label = [gainText(base?.gains), base?.settings.fixedLoad && "부하 " + loadText(base.settings.fixedLoad)].filter(Boolean).join(" · ");
-  const automatic = session.snapshot && Object.values(session.snapshot).every(value => !value?.trim());
   const status = result.operating && <span title="여유를 측정한 운전점">{milliseconds(result.operating.to_s)} · 출력 {quantity(result.operating.mean, result.operating.unit)}</span>;
 
   return <>
@@ -143,26 +143,27 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
       <span className="litzsim-response-end">
         <ui.Button ref={conditionsButton} size="sm" variant="ghost" aria-expanded={!!conditions} aria-haspopup="dialog"
           onClick={() => setConditions(conditions ? null : conditionForm(session))}>
-          {hertz(original.settings.from_Hz)}–{hertz(original.settings.to_Hz)}{session.snapshot && (automatic ? " · 자동" : " · 직접")} <Chevron open /></ui.Button>
+          {conditionLabel(original.settings, session.snapshot)} <Chevron open /></ui.Button>
       </span>
     </div>
     <Conditions {...{ ui, adapter, file, revision, session, conditions, setConditions, measure, error: conditionsError }} anchor={conditionsButton} />
 
-    {selection && !loop && <div className="litzsim-response-row litzsim-response-pair">
-      {custom ? Object.keys(roles).map((role, i) => <React.Fragment key={role}>
-        {i === 1 && "÷"}<b style={{ color: inkOf[role] }}>{roles[role]}</b>
-        <span style={{ width: 170 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!whole && !repick}
-          value={shown[role]} options={Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }))}
-          onValueChange={value => setChoice({ ...pairOf(shown), [role]: value, custom: true })} /></span>
-        {revision.editor && !stale && <ui.Button size="sm" variant="ghost" disabled={!whole}
-          aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>도면에서</ui.Button>}
-      </React.Fragment>) : <span>{selected.sign < 0 && "−"}<b style={{ color: inkOf.output }}>{signalName(selection, selected.output)}</b>
-        {" ÷ "}<b style={{ color: inkOf.reference }}>{signalName(selection, selected.reference)}</b></span>}
-    </div>}
-    {loop && custom && <div className="litzsim-response-row litzsim-response-pair">
-      <span>분자나 분모를 바꾸려면 도면에서 신호를 고르세요.</span>
-      {Object.keys(roles).map(role => <ui.Button key={role} size="sm" variant="ghost" disabled={!whole || !revision.editor || stale}
-        aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>{roles[role]}</ui.Button>)}
+    {selection && <div className="litzsim-response-row litzsim-response-pair">
+      <b>{responseNames[custom ? "custom" : selected.kind]} =</b>
+      {!custom && selected.sign < 0 && <b title="음의 귀환이라 부호를 뒤집습니다." tabIndex={0}>−</b>}
+      {Object.keys(roles).map((role, i) => <React.Fragment key={role}>
+        {i === 1 && <b>÷</b>}
+        {custom ? <span style={{ display: "inline-flex", alignItems: "center", gap: 4, maxWidth: "100%" }}>
+          <b style={{ color: inkOf[role] }}>{roles[role]}</b>
+          <span style={{ width: 158, minWidth: 0 }}><ui.Select compact hideLabel label={roles[role] + " 신호"} disabled={!whole && !repick}
+            value={shown[role]} options={Object.keys(selection.signals).map(value => ({ value, label: signalName(selection, value) }))}
+            onValueChange={value => setChoice({ ...pairOf(shown), [role]: value, custom: true })} /></span>
+          {revision.editor && !stale && <ui.Button size="sm" variant="ghost" disabled={!whole} aria-label={roles[role] + " 도면에서 선택"}
+            aria-pressed={drawing.pick?.role === role} onClick={() => drawing.start(role)}>도면에서</ui.Button>}
+        </span> : <ui.Button size="sm" variant="outline" title="도면에서 보기" disabled={!revision.editor || stale}
+          style={{ color: inkOf[role], maxWidth: "100%", whiteSpace: "normal", height: "auto", minHeight: 26, overflowWrap: "anywhere" }}
+          onClick={() => drawing.locate(role)}><b>{roles[role]}</b> {signalName(selection, selected[role])}</ui.Button>}
+      </React.Fragment>)}
     </div>}
     {drawing.pick && <div className="litzsim-response-row" role="status">
       {drawing.pick.options?.length ? drawing.pick.options.map(value =>
@@ -341,48 +342,4 @@ function StoppedTrace({ trace, selection, operating }) {
     <p className="litzsim-response-muted"><span>{signalName(selection, trace.channel).replace(/ \(.*\)$/, "")} {Math.min(...values).toFixed(2)}–{Math.max(...values).toFixed(2)} {trace.unit}</span>
       <span>{between([from, end], milliseconds)}</span></p>
   </div>;
-}
-
-/** Points the core would measure above its recommended band, asked while the range is typed. */
-function useBand(adapter, file, { value, editor }, result, conditions) {
-  const [reply, setReply] = useState({});
-  const typed = conditions && !conditionProblem(conditions) && (conditions.from_Hz?.trim() || conditions.to_Hz?.trim());
-  const key = typed && value ? JSON.stringify([value, conditionSettings(result, conditions)]) : null;
-  useEffect(() => {
-    if (!key) return;
-    let live = true;
-    const settings = JSON.parse(key)[1];
-    const timer = setTimeout(async () => {
-      try {
-        if (editor) await editorRequest(adapter.channel, file, value, "tuningSource");
-        const { aboveRecommendedBand } = await adapter.call("acSweepPreview", { file, expectedRevision: value, editor, settings });
-        if (live) setReply({ key, above: aboveRecommendedBand });
-      } catch { if (live) setReply({}); } // Starting tells what is wrong with the conditions.
-    }, 200);
-    return () => { live = false; clearTimeout(timer); };
-  }, [adapter, file, value, editor, key]);
-  return reply.key === key ? reply.above ?? [] : [];
-}
-
-function Conditions({ ui, adapter, file, revision, session, conditions, setConditions, measure, anchor, error }) {
-  const { settings, basePeak, selection } = session.result;
-  const problem = conditions && conditionProblem(conditions);
-  const above = useBand(adapter, file, revision, session.result, conditions);
-  const unit = Object.values(selection?.signals ?? {}).find(s => s.kind === "after")?.unit;
-  const field = (key, label, placeholder) => <span style={{ width: 84 }}><ui.Input compact aria-label={label} value={conditions[key]}
-    placeholder={placeholder} aria-invalid={problem === key || undefined} onChange={e => setConditions({ ...conditions, [key]: e.target.value })} /></span>;
-  const run = () => { if (!problem && !session.active) measure({ conditions }); };
-  return <ui.Popover label="측정 조건" anchor={anchor.current} open={!!conditions} align="end" onOpenChange={open => { if (!open) setConditions(null); }}>
-    {conditions && <div className="litzsim-response-conditions" onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input")) run(); }}>
-      <h3>측정 조건</h3>
-      <span>주파수 (Hz)</span><span>{field("from_Hz", "시작 주파수", String(settings.from_Hz))} – {field("to_Hz", "끝 주파수", String(settings.to_Hz))}</span>
-      {above.length > 0 && <span role="status" style={{ gridColumn: "1/-1", color: warning }}>△ 권장 대역보다 높은 점 {above.length}개 · {hertz(Math.min(...above))}부터</span>}
-      <span>측정점 수</span><span>{field("points", "측정점 수", String(settings.points))}</span>
-      <span>주입 크기</span><span>{field("peak", "주입 크기", "자동")}{settings.peak == null && basePeak != null &&
-        <span className="litzsim-response-muted">자동 {quantity(basePeak, unit)}</span>}</span>
-      <span>병렬 계산 수</span><span>{field("jobs", "병렬 계산 수", String(settings.jobs ?? "자동"))}</span>
-      {(problem || error) && <span role="alert" style={{ gridColumn: "1/-1", color: danger }}>{problem ? "0보다 큰 수를 입력하세요. 비우면 자동입니다." : error}</span>}
-      <span style={{ gridColumn: "1/-1", textAlign: "end" }}><ui.Button size="sm" variant="default" disabled={!!problem || session.active} onClick={run}>이 조건으로 측정</ui.Button></span>
-    </div>}
-  </ui.Popover>;
 }

@@ -1,3 +1,4 @@
+import { fileKey } from "./rules.js";
 import { responseNames } from "./ac-sweep.js";
 import { formatSI } from "./parts.js";
 
@@ -239,6 +240,23 @@ export function conditionForm({ result, snapshot }) {
   const { settings } = result;
   return Object.fromEntries(conditionKeys.map(key => [key,
     snapshot ? snapshot[key] ?? "" : settings[key] == null ? "" : String(settings[key])]));
+}
+
+// A projection changes the ratio, not the group that was measured.
+export function conditionKey(file, target) {
+  return JSON.stringify([fileKey(file), target.blockId, target.pin, target.net, target.injectAt]);
+}
+
+export function conditionLabel(settings, snapshot) {
+  const points = snapshot?.points?.trim();
+  const automatic = snapshot && conditionKeys.every(key => !snapshot[key]?.trim());
+  return hertz(settings.from_Hz) + "–" + hertz(settings.to_Hz)
+    + (points ? " · " + points + "점" : "") + (snapshot ? automatic ? " · 자동" : " · 직접" : "");
+}
+
+export function circuitConditions(file, target, forms, snapshot = forms.get(conditionKey(file, target)) ?? {}) {
+  const settings = conditionSettings({ target, settings: {} }, snapshot);
+  return { settings, snapshot };
 }
 
 export function conditionProblem(form) {

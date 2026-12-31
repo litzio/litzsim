@@ -11,7 +11,7 @@ export async function run(page, work, log, expect, evidence) {
   const shot = name => page.screenshot({ path: join(evidence, `${name}.png`) });
   const menu = async target => {
     await canvas.locator(target).click({ button: "right" });
-    return page.getByRole("menuitem", { name: /^AC 스윕/ });
+    return page.getByRole("menuitem", { name: /^AC 스윕(?: ·|$)/ });
   };
   await button(page, "전체 보기").click();
 

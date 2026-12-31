@@ -27,6 +27,7 @@ import { VariablePanel } from "./variable-panel.jsx";
 import { watchLatestRun } from "./recent-runs.js";
 import { activeRun, runAction, runPress, RUN_POLL_MS } from "./run-progress.js";
 import { AcLoops, useAcEditor, useMapMenu } from "./ac-editor.jsx";
+import { acDrawing, markerCamera } from "./ac-drawing.js";
 import { acMessage } from "./ac-sweep.js";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -632,18 +633,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [waveMenu, setWaveMenu] = useState(null);
   const menuRequest = useRef(0);
   const menuGrid = useRef(undefined);
-  useEffect(() => {
-    if (!menuWire) return;
-    // ContextMenu has no dismissal callback. Clear the scope at the next input.
-    const clear = () => setMenuWire(null);
-    const escape = event => { if (event.key === "Escape") clear(); };
-    window.addEventListener("pointerdown", clear, true);
-    window.addEventListener("keydown", escape, true);
-    return () => {
-      window.removeEventListener("pointerdown", clear, true);
-      window.removeEventListener("keydown", escape, true);
-    };
-  }, [menuWire]);
+
   const [hoverSegment, setHoverSegment] = useState(null);
   const [preview, setPreview] = useState(null);
   const visibleWires = preview || wiring ? EMPTY_SELECTION.wires : selected.wires;
@@ -683,7 +673,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const preferredWidth = widthPreview ?? panels[widthKey];
   const leftPanelStyle = {
     ...styles.library,
-    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 260 : leftView === "variables" ? 260 : sidebarWidth),
+    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 224 : leftView === "variables" ? 260 : sidebarWidth),
     minWidth: leftView === "variables" ? sidebarWidth : "var(--layout-sidebar-width-narrow)",
   };
   const viewState = useRef(null);
@@ -1494,6 +1484,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       x: current.view.x, y: current.view.y, zoom: current.zoom, left,
       scrollLeft: pane.scrollLeft, fraction: Math.abs(remainder) <= 0.5 ? remainder : 0,
     };
+    revealAcMarkers(pane);
   });
 
   function zoomTo(next, scene, at) {
@@ -1774,7 +1765,44 @@ export function Editor({ ui, adapter, fileOpen }) {
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
-  const ac = useAcEditor(adapter, file, sheet, settings => { startAcSweep(settings); });
+  const ac = useAcEditor(adapter, file, sheet, startAcSweep, () => { if (leftView !== "ac") toggleView("ac"); });
+  // Reframe once for a new target or available area. Wheel and pan events
+  // deliberately do not participate, nor do progress updates for the same pair.
+  const marker = ac.markers && { ...ac.markers, width: canvasSize[0] || undefined };
+  const markerKey = marker && JSON.stringify([file, sheet.revision, sheet.scope, marker.trail.map(t => t.id),
+    marker.sweepId, marker.selection.site, marker.selection.selected, marker.popup, marker.menu]);
+  const followed = useRef({});
+  function revealAcMarkers(pane) {
+    const { clientWidth: width, clientHeight: height } = pane;
+    const locate = marker?.locate;
+    const last = followed.current;
+    if (last.key === markerKey && last.locate === locate && last.width === width && last.height === height) return;
+    followed.current = { key: markerKey, locate, width, height };
+    if (!markerKey || pan.current || preview || !width || !height) return;
+    const { view, zoom } = geometry.current;
+    const { left, top } = pane.getBoundingClientRect();
+    const covers = Array.from(document.querySelectorAll('[role="menu"], [role="dialog"], [role="toolbar"][aria-label="확대"]'))
+      .filter(e => e.getClientRects().length).map(e => {
+        const r = e.getBoundingClientRect();
+        return { min: [r.left-left, r.top-top], max: [r.right-left, r.bottom-top] };
+      });
+    const next = markerCamera(z => acDrawing(sheet.layout, marker, z), zoom,
+      [view.x + pane.scrollLeft / zoom, view.y + pane.scrollTop / zoom],
+      [width, height], covers, locate?.key, ZOOM.min);
+    if (next) zoomTo(next.zoom, next.scene, next.at);
+  }
+  useEffect(() => {
+    if (!menuWire && !ac.menu) return;
+    // ContextMenu has no dismissal callback. Clear the scope at the next input.
+    const clear = () => { setMenuWire(null); ac.clearMenu(); };
+    const escape = event => { if (event.key === "Escape") clear(); };
+    window.addEventListener("pointerdown", clear, true);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("pointerdown", clear, true);
+      window.removeEventListener("keydown", escape, true);
+    };
+  }, [menuWire, ac.menu]);
   const mapMenu = useMapMenu(adapter, file, sheet, withCommittedInputs, () => latest.current.sheet, () => ac.open("map"));
   const [tuning, setTuning] = useState(null);
   const tuningCommand = useRef();
@@ -2106,7 +2134,8 @@ export function Editor({ ui, adapter, fileOpen }) {
    * Measures the drawn circuit at once and shows the response tab. `request` is what the tab sent
    * when it asked. Its problem goes back there, and here it becomes a notification.
    */
-  async function startAcSweep(settings, request) {
+  async function startAcSweep(settings, request, conditions) {
+    const plan = request ? { settings, snapshot: request.snapshot } : ac.read(settings.target, conditions);
     let problem = "회로 탭에서 편집 상태와 입력 중인 값을 확인하세요.";
     const started = await withCommittedInputs(async () => {
       // The tab may have stopped a sweep this screen has not heard the end of. The Host refuses a second one.
@@ -2119,11 +2148,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       const { sheet: current, storage } = latest.current;
       if (!sameFile(file, storage.file)) return;
       try {
-        await adapter.call("acSweepStart", { document: current.rootDocument, expectedRevision: current.revision, file, settings,
-          snapshot: request ? request.snapshot : {} });
+        await adapter.call("acSweepStart", { document: current.rootDocument, expectedRevision: current.revision, file, ...plan });
+        ac.remember(plan.settings.target, plan.snapshot);
       } catch (failure) {
         problem = acMessage(failure);
-        if (request) return;
+        if (request || conditions) return;
         throw Error(problem);
       }
       updateRun(null);
@@ -3523,7 +3552,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
             panelRef={leftPanelRef} frameRef={frameRef} stageRef={stageRef} previewWidth={setWidthPreview}
             saveWidth={width => updatePanels(() => ({ [widthKey]: width }))} />}
-          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, flexDirection: "column" } : styles.stage}>
+          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : { ...styles.stage,
+            ...sheet.scope && { flexDirection: "column" }, ...leftView === "ac" && { minWidth: 245 } }}>
           {sheet.scope && <CircuitPath ui={ui} trail={sheet.trail} onNavigate={navigate} />}
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
@@ -3543,9 +3573,9 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic acMarkers={tuning?.site && tuning.revision === sheet.revision
+                <Schematic acMarkers={!ac.markers?.preview && tuning?.site && tuning.revision === sheet.revision
                   ? { trail: sheet.trail, selection: { site: tuning.site, signals: {}, selected: {} } }
-                  : ac.markers} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                  : marker} layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
                   tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
                     ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   limitedIds={limitedSymbols(limitedBlocks(limitedRun).filter(item => limitsOpen || item.untilEnd), sheet.trail)}
@@ -3602,7 +3632,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
           </span> : <span data-hint="" style={limitedBlocks(limitedRun).length ? styles.shortHint : undefined}>{extractNotice?.sheet === sheet ? extractNotice.message
-            : ac.picking ?? (ac.active ? "AC 스윕 · " + ac.hint
+            : ac.picking ?? ac.previewHint ?? (ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
             : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint)}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}

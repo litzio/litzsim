@@ -40,7 +40,9 @@ function Response({ ui, adapter, file, request }) {
   const [view, setView] = useView(adapter, file, request);
   const [revision, setRevision] = useState({});
   const [chosen, setChosen] = useState(null);
-  const [conditions, setConditions] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const conditions = draft?.sweepId === result?.sweepId ? draft?.values : null;
+  const setConditions = values => { setProblem(null); setDraft(values && { sweepId: result?.sweepId, values }); };
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState(null);
   // These outlive a change of view.
@@ -203,10 +205,8 @@ const styles = `
   .litzsim-response-cell:enabled { cursor: pointer; }
   .litzsim-response-cell:is(:enabled:hover, :focus-visible, [aria-pressed=true]) { border-color: var(--id-color-accent-blue); }
   .litzsim-response-cell[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--id-color-accent-blue); }
-  .litzsim-response-conditions, .litzsim-response-why { font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
-  .litzsim-response-conditions { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; }
-  .litzsim-response-conditions > span:nth-of-type(even) { display: flex; align-items: center; gap: 6px; }
-  .litzsim-response-conditions h3, .litzsim-response-why h3 { grid-column: 1/-1; margin: 0 0 4px; font-size: var(--font-size-md); }
+  .litzsim-response-why { font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
+  .litzsim-response-why h3 { grid-column: 1/-1; margin: 0 0 4px; font-size: var(--font-size-md); }
   .litzsim-response-why { display: grid; gap: 8px; }
   .litzsim-response-why th { text-align: left; font-weight: 400; padding-right: 12px; }
   @container (min-width: 970px) { .litzsim-response-map { grid-template: auto / minmax(450px, 39%) minmax(0, 1fr); gap: 12px; } }
