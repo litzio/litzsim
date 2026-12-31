@@ -1,6 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
-import { frequencyCurve, responseAt } from "./frequency-response.js";
+import { frequencyCurve, responseAt, responseAxis } from "./frequency-response.js";
 import { acMessage, pointWarnings } from "./ac-sweep.js";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1440,6 +1440,11 @@ test("frequency preview matches analytic gains and phases at filter design point
   check(NOTCH1, mid - 25, half, -45);
   check(NOTCH1, mid + 25, half, 45);
   assert.equal(responseAt(NOTCH1, 100).gain_dB, -Infinity);
+  const notch = frequencyCurve(NOTCH1, [100]).points;
+  assert.deepEqual(responseAxis(notch, "gain"), { min: -80, max: 0, labels: [-80, -40, 0] });
+  assert.deepEqual(responseAxis(notch, "phase").labels, [-90, 0, 90]);
+  assert.deepEqual(responseAxis(frequencyCurve(LPF1, [1000]).points, "phase").labels, [-90, -45, 0]);
+  assert.deepEqual(responseAxis([{ phase: -108 }, { phase: -91 }], "phase").labels, [-110, -100, -90]);
   check(PR1, 50, db(11), 0);
   for (const hz of [1000, 10000]) {
     const z = hz / 1000, p = hz / 10000;

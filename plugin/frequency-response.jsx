@@ -1,18 +1,15 @@
 import React from "react";
-import { frequencyCurve } from "./frequency-response.js";
-import { niceStep, ticks } from "./plot.js";
+import { frequencyCurve, responseAxis } from "./frequency-response.js";
+import { ticks } from "./plot.js";
 import { hertz } from "./response.js";
 import { inks } from "./response-chart.jsx";
 
 const left = 39, right = 307, muted = "var(--id-color-text-muted)", grid = "var(--id-color-border-subtle)";
 
 function panel(points, key, top, height, x) {
-  const values = points.map(p => p[key]).filter(Number.isFinite);
-  if (!values.length) return null;
-  const high = Math.max(...values);
-  const low = key === "gain" ? Math.max(high - 80, Math.min(...values)) : Math.min(...values);
-  const step = Math.max(1, niceStep(high - low, key === "gain" ? 4 : 2));
-  const min = Math.floor(low / step) * step, max = Math.max(min + step, Math.ceil(high / step) * step);
+  const axis = responseAxis(points, key);
+  if (!axis) return null;
+  const { min, max, labels } = axis;
   const y = v => top + height * (max - Math.max(min, v)) / (max - min);
   let move = true, path = "";
   for (const point of points) {
@@ -22,10 +19,9 @@ function panel(points, key, top, height, x) {
     move = false;
   }
   return <g>
-    {ticks(min, max, step).map((v, i) => <g key={v}>
+    {labels.map(v => <g key={v}>
       <line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke={grid} />
-      {i % Math.ceil(13 * (max - min) / (step * height)) === 0 &&
-        <text x={left - 4} y={y(v)} dominantBaseline="central" textAnchor="end">{v}</text>}
+      <text x={left - 4} y={y(v)} dominantBaseline="central" textAnchor="end">{v}</text>
     </g>)}
     <path d={path} fill="none" stroke={inks[key]} strokeWidth="1.5" />
   </g>;
@@ -51,11 +47,11 @@ export function FrequencyResponse({ ratio, marks, note }) {
     <svg role="img" aria-label="주파수 특성" viewBox="0 0 316 146" width="100%" height="146" style={{ display: "block", cursor: "crosshair" }}
       onPointerMove={e => setCursor(new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM().inverse()).x)}
       onPointerLeave={() => setCursor(null)} fill={muted} fontSize="10">
-      {labels.map(i => line(10 ** i, grid))}
+      {!zero && labels.map(i => line(10 ** i, grid))}
       {labels.map(i => <text key={i} x={x(10 ** i)} y="141" textAnchor={i === low ? "start" : i === high ? "end" : "middle"}>{hertz(10 ** i)}</text>)}
-      {[...new Set(marks)].map(hz => line(hz, muted, "3 3"))}
-      {panel(points, "gain", 7, 65, x)}
-      {panel(points, "phase", 84, 40, x)}
+      {!zero && [...new Set(marks)].map(hz => line(hz, muted, "3 3"))}
+      {panel(points, "gain", 7, 52, x)}
+      {panel(points, "phase", 90, 34, x)}
       {selected && line(selected.frequency_Hz, "currentColor")}
       {!points.some(p => p.measured) && <text x="158" y="70" textAnchor="middle">{zero ? "이득 0 · 위상 없음" : "응답을 계산할 수 없습니다"}</text>}
     </svg>

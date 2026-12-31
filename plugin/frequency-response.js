@@ -1,3 +1,4 @@
+import { niceStep, ticks } from "./plot.js";
 import { curvePoints } from "./response.js";
 
 // Core coefficients are in descending powers of s. Horner's rule at s = jω.
@@ -16,6 +17,29 @@ export function responseAt({ numerator, denominator }, frequency_Hz) {
     gain_dB: 20 * (Math.log10(n.magnitude) - Math.log10(d.magnitude)),
     phase_deg: n.magnitude && d.magnitude ? Math.atan2(Math.sin(angle), Math.cos(angle)) * 180 / Math.PI : null,
   };
+}
+
+// Leave room for three phase labels and up to four gain labels in the compact plot.
+export function responseAxis(points, key) {
+  const values = points.map(p => p[key]).filter(Number.isFinite);
+  if (!values.length) return null;
+  const high = Math.max(...values), low = Math.min(...values);
+  const gain = key === "gain";
+  const step = gain ? Math.max(1, niceStep(Math.min(80, high - low), 3))
+    : [10, 15, 30, 45, 90, 180, 360].find(s => Math.ceil(high / s) - Math.floor(low / s) <= 2) ?? 720;
+  let min = Math.floor(low / step) * step;
+  let max = Math.ceil(high / step) * step;
+  if (max - min < 2 * step) {
+    if (high <= 0) min = max - 2 * step;
+    else max = min + 2 * step;
+  }
+  // A notch can have no finite sample at its minimum. Clip before rounding ticks.
+  if (gain && (max - min > 80 || points.some(p => p.gain_dB === -Infinity))) {
+    const top = Math.ceil(high) || 0;
+    return { min: top - 80, max: top, labels: [top - 80, top - 40, top] };
+  }
+  const labels = ticks(min, max, step);
+  return { min, max, labels: labels.length > 4 ? labels.filter((_, i) => i % 2 === 0) : labels };
 }
 
 export function frequencyCurve(ratio, marks) {

@@ -84,6 +84,7 @@ export async function run(page, work, log, expect, evidence) {
   await field("gain").fill("0");
   await expect(ready).toContainText("이득 0");
   await expect(chart.locator("path")).toHaveCount(0);
+  await expect(chart.locator("line[stroke-dasharray]")).toHaveCount(0);
   await shot("zero");
   await field("gain").fill("1");
   await expect(chart.locator("path")).toHaveCount(2);
