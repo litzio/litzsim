@@ -319,3 +319,40 @@ export async function holdOperation(page, operation, expect) {
     await page.unroute(url, intercept);
   };
 }
+
+// Pass a selector for controls shared by all states. The scope itself is also measured.
+export async function stableFields(scope, expect, {
+  input = scope.locator("input[data-parameter]").first(),
+  selector = "input, select, button:not([data-fill-default])",
+  expression = "1+2", actions,
+} = {}) {
+  const boxes = () => scope.evaluate((root, selector) => [
+    root, ...(selector ? root.querySelectorAll(selector) : []),
+  ].map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return [x, y, width, height];
+  }), selector);
+  if (!actions) {
+    await input.focus();
+    const original = await input.inputValue();
+    actions = [original, "", "?", "0", expression, "1+".repeat(35) + "1", original]
+      .map(text => [text, () => input.fill(text)]);
+  }
+  await scope.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  const before = await boxes();
+  for (const [label, act] of actions) {
+    await act();
+    for (const ms of [0, 700]) {
+      if (ms) await delay(ms);
+      const after = await boxes();
+      expect(after, label).toHaveLength(before.length);
+      after.forEach((box, index) => {
+        const delta = Math.max(...box.map((value, i) => Math.abs(value - before[index][i])));
+        expect(delta, `${label} +${ms}ms #${index} [${before[index]}] → [${box}]`).toBeLessThanOrEqual(0.5);
+      });
+    }
+  }
+}
