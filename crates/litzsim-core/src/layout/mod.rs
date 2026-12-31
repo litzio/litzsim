@@ -369,6 +369,10 @@ fn prepare<'a>(
     let mut captions = Vec::new();
     let mut split_sums = BTreeSet::new();
     for part in document.layout_parts() {
+        // A wire edit can draw an expanded import before the batch is validated.
+        if part.kind == PartKind::Subcircuit && part.block.is_none() {
+            return Err(Error::missing_block_definition(part.id));
+        }
         let measurement = inspection
             .measurements
             .get(part.id)

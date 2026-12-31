@@ -96,6 +96,9 @@ impl Circuit {
         let candidates = match (route, junction) {
             (Some(tree), None) => vec![tree.clone()],
             (None, Some(at)) => layout::junction_routes(&view, net, at).map_err(|e| {
+                if e.path.is_some() {
+                    return e;
+                }
                 e.at("junctionGrid", path(net))
                     .in_scene(Rect::point(scene(at)))
             })?,
@@ -454,6 +457,9 @@ fn check_edit(
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
     let drawing = layout::layout(after).map_err(|e| {
+        if e.path.is_some() {
+            return failure(e, None);
+        }
         let net = e.target_id.clone().unwrap_or_default();
         failure(e.at("invalidRoute", path(&net)), None)
     })?;

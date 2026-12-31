@@ -1985,11 +1985,14 @@ impl Circuit {
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
                 if part.kind.known() == Some(PartKind::Subcircuit) {
-                    let name = part.definition.clone().expect("validated block");
-                    let definition = self.require_definition(&name)?;
+                    let name = part
+                        .definition
+                        .as_deref()
+                        .ok_or_else(|| Error::missing_block_definition(id))?;
+                    let definition = self.require_definition(name)?;
                     if !definition.variables.contains_key(key) {
                         return Err(super::subcircuit::unknown_parameter(
-                            id, &name, definition, key,
+                            id, name, definition, key,
                         ));
                     }
                     let part = self.parts.get_mut(id).unwrap();

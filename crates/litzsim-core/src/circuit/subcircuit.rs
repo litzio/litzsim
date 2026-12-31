@@ -488,12 +488,10 @@ impl Circuit {
         part: &Part,
         pending: bool,
     ) -> Result<(), Error> {
-        let name = part.definition.as_deref().ok_or_else(|| {
-            Error::invalid(id, "subcircuit part requires a definition").at(
-                "undefined",
-                format!("/parts/{}/definition", super::variables::pointer_token(id)),
-            )
-        })?;
+        let name = part
+            .definition
+            .as_deref()
+            .ok_or_else(|| Error::missing_block_definition(id))?;
         let definition = self.require_definition(name).map_err(|mut error| {
             error.target_id = Some(id.into());
             error.at(
@@ -651,6 +649,15 @@ impl Circuit {
         )).at("inUse", format!("{}{}", definition_path(name), super::variables::variable_path(variable)));
         error.uses = uses;
         Err(error)
+    }
+}
+
+impl Error {
+    pub(crate) fn missing_block_definition(id: &str) -> Self {
+        Self::invalid(id, "subcircuit part requires a definition").at(
+            "undefined",
+            format!("/parts/{}/definition", super::variables::pointer_token(id)),
+        )
     }
 }
 

@@ -1567,6 +1567,54 @@ fn expanding_an_import_checks_the_references_it_must_rewrite() {
 }
 
 #[test]
+fn editing_an_expanded_draft_needs_the_block_definition_only_when_used() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    source["parts"]["X1"] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+    source["layout"]["X1"] = json!({"x":30,"y":30});
+    source["subcircuits"] = json!({"Stage":{
+        "parts":{"K":{"type":"constant","parameters":{"value":1}}}, "nets":{}, "layout":{}
+    }});
+    let doc = document(&source);
+    let import = json!({
+        "op":"importSubcircuit","replace":true,
+        "source":{"file":"stage.litzsim","definition":"Stage"},
+        "bundle":{"Stage":{
+            "parts":{"Y":{"type":"subcircuit","parameters":{}}}, "nets":{}, "layout":{}
+        }}
+    });
+    let expand = json!({"op":"expandSubcircuit","id":"X1"});
+    let cut = json!({"op":"removeBranch","terminals":["V1.p","R1.p"],"from":[0,32],"to":[96,32]});
+
+    // Dropping the draft before drawing the wire still permits the cut.
+    let updated = edit(&doc, None, json!([
+        import, expand, {"op":"delete","id":"X1_Y"}, {"op":"removeSubcircuit","name":"Stage"}, cut
+    ])).unwrap();
+    let reopened = Document::from_bytes(&updated.to_bytes()).unwrap();
+    assert_eq!(reopened.inspect().pin_nets["V1.p"], None);
+
+    for op in [
+        json!({"op":"setParameter","id":"X1_Y","key":"k","value":1}),
+        cut,
+        json!({"op":"setNetRoute","netId":"output","junctionGrid":[7,1]}),
+        json!({"op":"setNetRoute","netId":"input","route":{
+            "points":[[0,1],[3,1]],"edges":[[0,1]],"pins":{"V1.p":0,"R1.p":1}
+        }}),
+    ] {
+        let error = edit(&doc, None, json!([import, expand, op])).unwrap_err();
+        assert_eq!(error.code, "operationFailed", "{error:?}");
+        assert_eq!(error.operation, Some(3), "{error:?}");
+        assert_eq!(error.target_id.as_deref(), Some("X1_Y"), "{error:?}");
+        assert_eq!(error.reason, Some("undefined"), "{error:?}");
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/parts/X1_Y/definition"),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn expanding_keeps_inner_states_and_freezes_math_and_nested_overrides() {
     let mut source = fixture("nested.litzsim");
     source["subcircuits"]["Drive"]["parts"]["V1"]["state"] = json!("disabled");
