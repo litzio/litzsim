@@ -360,6 +360,91 @@ fn rectifiers_reverse_through_a_brief_blocking_interval() {
     }
 }
 
+// Holding the three inductor currents leaves the common voltage of the
+// rectifier undetermined. Neither a spurious common voltage nor a change in
+// the stored currents may decide which junction crosses first.
+fn check_three_phase_rectifier(
+    [f, v, l, load, h, stop]: [f64; 6],
+    series: Option<[f64; 3]>,
+    drops: [f64; 6],
+) {
+    use serde_json::json;
+    let mut input = json!({
+        "version":37, "layout":{}, "simulation":{"stopTime_s":stop},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":load},"record":{"voltage":true}}
+        },
+        "nets":{"g":["G.ref","V0.n","V1.n","V2.n"],"out":["R.p","D0.k","D2.k","D4.k"],
+                "ret":["R.n","D1.a","D3.a","D5.a"]}
+    });
+    for (k, phase) in [0, 240, 120].into_iter().enumerate() {
+        input["parts"][format!("V{k}")] = json!({"type":"sine","parameters":{
+            "amplitude_V":v,"frequency_Hz":f,"phase_deg":phase,"internalResistance_ohm":0}});
+        input["parts"][format!("L{k}")] = json!({"type":"inductor","parameters":{
+            "inductance_H":l,"initialCurrent_A":0},"record":{"voltage":true}});
+        input["nets"][format!("s{k}")] = json!([format!("V{k}.p"), format!("L{k}.p")]);
+        let pin = if let Some(r) = series {
+            input["parts"][format!("X{k}")] =
+                json!({"type":"resistor","parameters":{"resistance_ohm":r[k]}});
+            input["nets"][format!("l{k}")] = json!([format!("L{k}.n"), format!("X{k}.p")]);
+            format!("X{k}.n")
+        } else {
+            format!("L{k}.n")
+        };
+        input["nets"][format!("a{k}")] =
+            json!([pin, format!("D{}.a", 2 * k), format!("D{}.k", 2 * k + 1)]);
+    }
+    for (i, vf) in drops.into_iter().enumerate() {
+        input["parts"][format!("D{i}")] = json!({"type":"diode",
+            "parameters":{"forwardVoltage_V":vf},"record":{"voltage":true,"current":true}});
+    }
+    let [(order, rms), (fine_order, fine_rms)] = [h, h / 32.].map(|step| {
+        input["simulation"]["timeStep_s"] = json!(step);
+        let wave = run_value(&input);
+        assert_eq!(wave.last_time(), Some(stop));
+        for k in 0..3 {
+            assert!(measures(&wave, &format!("L{k}_V"))[2] < 4. * v);
+        }
+        let diodes = [0, 1, 2, 3, 4, 5]
+            .map(|i| ["V", "A"].map(|unit| column(&wave, &format!("D{i}_{unit}"))));
+        let mode = |row: &[f64]| {
+            std::array::from_fn::<_, 6, _>(|i| {
+                let [u, a] = diodes[i];
+                (row[u] - drops[i] - 1e-5 * row[a]).abs() < (row[u] - 1e7 * row[a]).abs()
+            })
+        };
+        let mut order = Vec::new();
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            if left[0] == right[0] && left[0] > 0. {
+                order.push((mode(left), mode(right)));
+            }
+        }
+        (order, measures(&wave, "R_V")[1])
+    });
+    assert!(order.len() >= 12);
+    assert_eq!(order, fine_order);
+    assert!((rms / fine_rms - 1.).abs() < 0.01, "{rms}, {fine_rms} V");
+}
+
+#[test]
+fn three_phase_rectifier_starts_with_unequal_series_resistances() {
+    check_three_phase_rectifier(
+        [6450., 29.8, 0.85e-6, 22., 3.06e-6, 349e-6],
+        Some([4.32e-3, 2.43e-3, 42.7e-3]),
+        [1., 1.07, 0.899, 0.307, 1.06, 0.991],
+    );
+}
+
+#[test]
+fn three_phase_rectifier_keeps_the_forward_crossing_at_held_current() {
+    check_three_phase_rectifier(
+        [21e3, 38., 6.2e-6, 2.1, 1e-6, 110e-6],
+        None,
+        [0.26, 0.29, 0.23, 1.2, 0.53, 0.26],
+    );
+}
+
 #[test]
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};
