@@ -44,12 +44,22 @@ function clearing(info) {
 }
 
 /** `info` is the part type's entry in the core's part list, or undefined until it arrives. */
-export function parameterFields(part, symbol, info) {
+export function parameterFields(part, symbol, info, resolved = part.parameters) {
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
     .map(([name, value]) => {
-      const label = part.type === "subcircuit" ? name : ownEntry(PARAMETER_LABELS, name) ?? name;
+      let label = part.type === "subcircuit" ? name : ownEntry(PARAMETER_LABELS, name) ?? name;
+      if (name === "frequency_Hz") {
+        if (part.type === "lowPassFilter") label = resolved?.order === 2 ? "고유 주파수 (f₀)" : "차단 주파수 (fc)";
+        if (part.type === "notchFilter") label = "중심 주파수 (f₀)";
+        if (part.type === "prController") label = "공진 주파수 (f₀)";
+      }
+      if (name === "gain") {
+        if (["lowPassFilter", "notchFilter"].includes(part.type)) label = "이득 (K)";
+        if (part.type === "type2") label = "중간 대역 이득 (K)";
+        if (part.type === "leadLag") label = "직류 이득 (K)";
+      }
       const coreUnit = ownEntry(symbol?.parameterUnits, name);
       const unit = UNIT_LABELS[coreUnit] ?? coreUnit ?? "";
       const field = {
@@ -65,6 +75,11 @@ export function parameterFields(part, symbol, info) {
           { value: "round", label: "원형" }, { value: "rectangular", label: "사각형" },
         ] };
       }
+      if (part.type === "lowPassFilter" && name === "order" && typeof value === "number") return {
+        ...field, value: String(value), read: values => String(values[name]),
+        operations: (next, values, id) => setParameter(id, name, Number(next), values),
+        options: [{ value: "1", label: "1차" }, { value: "2", label: "2차" }],
+      };
       if (part.type === "carrier" && name === "waveform") return {
         ...field, value: String(value), read: values => String(values[name]),
         operations: (next, values, id) => setParameter(id, name, Number(next), values),
@@ -155,6 +170,6 @@ export function shownFields(sheet, id, info) {
   const resolved = ownEntry(sheet.layout.resolvedParameters, id);
   const defaults = definitionDefaults(sheet.document, part, resolved);
   return parameterFields({ ...part, parameters: valueParameters(sheet.document, part, resolved) },
-    sheet.layout.symbols.find(symbol => symbol.id === id), info)
+    sheet.layout.symbols.find(symbol => symbol.id === id), info, resolved)
     .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
 }

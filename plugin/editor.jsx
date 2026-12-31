@@ -3,7 +3,7 @@ import React from "react";
 import { fileCommands, followOutsideRuns, openExamples, pickerStart, runCommands, runTuningCommand, saveCircuit, watchExamplesRequests } from "./editor-commands.js";
 import { previewRequest, requestEdit } from "./edit-preview.js";
 import { blockGains, tuningPart } from "./compensator.js";
-import { CATEGORIES, CHOICES, formatSI, ROTATE_SHORTCUT, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
+import { CATEGORIES, CHOICES, formatSI, ROTATE_SHORTCUT, isFilter, libraryCategories, partLabel, partShortcuts, readShortcuts, shortcutOf, tileId, writeShortcuts } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile, ShortcutList } from "./part-tile.jsx";
 import { partHelp, tileTitle } from "./part-help.js";
@@ -234,7 +234,7 @@ function partValueSession(options, close, restore) {
   const lastField = { current: null };
   const drafts = new Map();
   const requestDismiss = partDismissals();
-  const session = { ...options, form, lastField, drafts, dismiss, nextInputs: { pending: new Map() } };
+  const session = { ...options, form, lastField, drafts, listeners: new Set(), dismiss, nextInputs: { pending: new Map() } };
   return session;
 
   function dismiss(reason) {
@@ -270,6 +270,7 @@ function PartValuePopover({ session, fields, setTyping, save }) {
   const { ui, sheet } = fields;
   const part = id && sheet.document.parts[id];
   const title = id ?? "실행 설정";
+  const filter = isFilter(part?.type);
   const subtitle = part ? [partLabel(part.type), part.definition].filter(Boolean).join(" · ") : sheet.scope && "회로 전체";
   const mark = React.useRef(null);
   const [moved, setMoved] = React.useState(false);
@@ -332,13 +333,14 @@ function PartValuePopover({ session, fields, setTyping, save }) {
         if (reason === "escape" && session.nextInputs.pending?.size && document.activeElement?.closest("[data-left-view='variables']")) return;
         if (!open) void dismiss(reason);
       }}>
-      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: !id ? "min(23rem, 80vw)" : part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem" }}
+      <form ref={form} data-edit-fields="" style={{ display: "grid", gap: "var(--space-2)", padding: "0 var(--space-2) var(--space-2)", minWidth: !id ? "min(23rem, 80vw)" : part?.type === "subcircuit" ? "18rem" : "16rem", maxWidth: "26rem",
+        ...(filter && { width: 354, boxSizing: "border-box", maxHeight: "calc(100vh - 40px)", overflowY: "auto" }) }}
         onFocusCapture={event => {
           if (event.target.matches("input:not([type=checkbox]), select")) lastField.current = event.target;
         }}
         onChangeCapture={event => {
           // Pin before the clock mode swaps its rows. The right-hand anchor includes the mark's width.
-          if (event.target.matches("select") && !moved) {
+          if (event.target.matches("select") && !moved && !filter) {
             const root = form.current;
             const box = root.closest('[role="dialog"]').getBoundingClientRect();
             root.style.width = root.getBoundingClientRect().width + "px";
