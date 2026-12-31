@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub mod batch;
 mod compute;
 mod deletion_identity;
+mod end_state;
 mod history;
 pub mod storage;
 pub mod sweeps;
@@ -1711,6 +1712,9 @@ fn publish_result(
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
+        if status.state == State::Completed {
+            end_state::discard(path);
+        }
     }
     published?;
     Ok((status, _control))
@@ -2020,6 +2024,10 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
             status.state = State::Completed;
             status.simulated_time = status.stop_time;
             status.written_time = Some(status.stop_time);
+            // A missing auxiliary file must not discard a successful waveform.
+            if let Err(error) = end_state::publish(path, status) {
+                eprintln!("Failed to publish end state: {error}");
+            }
             Ok(())
         })(),
         Err(error) => Err(error),
@@ -2039,6 +2047,8 @@ fn cleanup_staged(path: &Path) {
         STAGED_INIT,
         STAGED_METRICS,
         STAGED_LIMITS,
+        end_state::PENDING,
+        "end-state.json.tmp",
         "status.json.tmp",
         WORKER_ERROR,
     ] {
@@ -2078,10 +2088,11 @@ pub fn solve(path: &Path) -> bool {
     // The supervisor launches a fresh executable by path. Identify the actual
     // worker, in parallel with solving, before the supervisor publishes exit.
     let result = thread::scope(|scope| {
-        if !path.join("case.json").exists() {
+        let ordinary = matches!(path.join("case.json").try_exists(), Ok(false));
+        if ordinary {
             let _ = thread::Builder::new().spawn_scoped(scope, || record_build(path));
         }
-        solve_staged(path)
+        solve_staged(path, ordinary)
     });
     if let Err(error) = result {
         let _ = fs::write(path.join(WORKER_ERROR), error.to_string());
@@ -2102,16 +2113,28 @@ fn update_status(path: &Path, change: impl FnOnce(&mut Status)) -> Result<(), Va
     write_status(path, &status).map_err(io_error)
 }
 
-fn solve_staged(path: &Path) -> Result<(), Value> {
+fn solve_staged(path: &Path, ordinary: bool) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     if std::env::var_os("LITZSIM_BACKGROUND_SOLVE").is_some() {
         compute::lower_priority();
     }
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
+    let mut end = None;
     stage_simulation(path, &owner_closed, |observe, limits| {
-        solver::simulate_with_limits(&flat, &[], None, limits, observe)
-    })
+        if !ordinary {
+            return solver::simulate_with_limits(&flat, &[], None, limits, observe);
+        }
+        let (result, state) = solver::simulate_with_end_state(&flat, limits, observe)?;
+        end = Some(state);
+        Ok(result)
+    })?;
+    if let Some(end) = end
+        && let Err(error) = end_state::stage(path, opened.revision, end)
+    {
+        eprintln!("Failed to stage end state: {error}");
+    }
+    Ok(())
 }
 
 /// The warnings a solver has sent through its waveform since the last call.
@@ -2545,6 +2568,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
             "supervisorExited",
             "Run supervisor exited before completing the run",
         ));
+        end_state::discard(path);
         write_status(path, &status).map_err(io_error)?;
         cleanup_staged(path);
     }
