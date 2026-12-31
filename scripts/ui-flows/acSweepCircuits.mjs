@@ -117,6 +117,6 @@ export async function run(page, work, log, expect, evidence) {
   await button(second, "AC 스윕").click();
   await expect(second.getByRole("region", { name: "AC 스윕" })).toBeHidden();
   await button(second, "전체 보기").click();
-  await expect(second.locator("[data-ac-marker] text")).toHaveText(["+∿ AC 주입", "분자", "분모"]);
+  await expect(second.locator("[data-ac-marker] text")).toHaveText(["AC 주입", "INJ", "분자", "주입 전단 (V)", "분모", "주입 후단 (V)"]);
   await shot("4-drawing-640");
 }

@@ -1,6 +1,9 @@
 //! Resolve on a private copy, using expanded names for both drawing and execution.
 //! A check may compile clocks, but never integrates the model.
+mod paths;
 mod signals;
+
+pub use paths::SignalPath;
 
 use super::{
     AnalysisView, Document, Error, Network, number, reaches, refusal, tuning,
@@ -53,6 +56,8 @@ pub struct Selection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedback_merge: Option<String>,
     pub responses: Vec<Response>,
+    /// Drawing only. Keys match the suggested response kinds.
+    pub paths: BTreeMap<&'static str, SignalPath>,
     pub default_response: &'static str,
     pub selected: Response,
 }
@@ -151,6 +156,7 @@ fn sites(path: &Network<'_>) -> BTreeMap<String, Site> {
 
 struct Loop<'a> {
     pi: &'a str,
+    drive: &'a str,
     role: Role,
     sensor: &'a str,
     injection: Option<&'a str>,
@@ -294,6 +300,7 @@ impl<'a> Network<'a> {
         Ok((
             Loop {
                 pi,
+                drive,
                 role,
                 sensor: feedback.sense,
                 injection: feedback.injection,
@@ -562,6 +569,7 @@ fn build(
         [Channel::part_name(&injection, "in")].into(),
     )?;
     let selection = Selection {
+        paths: paths::trace(&path, control.as_ref(), &site, &signals, &responses),
         modulator,
         block_id: control.as_ref().map(|c| c.pi.into()),
         feedback_merge: control

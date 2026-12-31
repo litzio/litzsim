@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boostSweep, canceledSweep, digitalSteps, periodicSweep } from "../scripts/ui-fixtures/ac-response.mjs";
 import {
-  acceptSweep, comparable, conditionForm, conditionProblem, crossingText, curvePoints, decreaseText, gainText, limitText, margin, marginNote, marginText,
+  acceptSweep, circuitConditions, conditionKey, conditionLabel, comparable, conditionForm, conditionProblem, crossingText, curvePoints, decreaseText, gainText, limitText, margin, marginNote, marginText,
   measureSettings, otherPair, predictedMargin, recordRows, responseKinds, rippleAdvice, shortNumber, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
+import { acDrawing, markerCamera, wireRoute } from "./ac-drawing.js";
 import { blockGains, draftValues } from "./compensator.js";
 
 /** The recorded digital buck at each event: startup, high band, whole curve, first confirmed margin, end. */
@@ -226,4 +227,60 @@ test("a place without a loop offers the free choice of signals once", () => {
 test("only long numbers are shortened for reading", () => {
   assert.deepEqual(["0.10637733770593506", "98.80268837215915", "24000000", "0.0117775", "1/20", "2*Kp_of_inner_loop", "", "1."].map(shortNumber),
     ["0.1063773", "98.80269", "24000000", "0.0117775", "1/20", "2*Kp_of_inner_loop", "", "1."]);
+});
+
+test("circuit measurement retains only typed conditions for this file and group", () => {
+  const target = { blockId: "A/PI" }, file = "first.litzsim";
+  const form = { points: "12", from_Hz: "1000", to_Hz: "", peak: "0.01", jobs: "2" };
+  const saved = new Map([[conditionKey(file, target), form]]);
+  const plan = circuitConditions("FIRST.litzsim", target, saved);
+  assert.deepEqual(plan, { settings: { target, from_Hz: 1000, points: 12, peak: .01, jobs: 2 }, snapshot: form });
+  assert.equal(conditionLabel({ ...plan.settings, to_Hz: 10000 }, plan.snapshot), "1 kHz–10 kHz · 12점 · 직접");
+  assert.deepEqual(circuitConditions(file, { ...target, output: "new" }, saved).snapshot, form);
+  assert.deepEqual(circuitConditions("second.litzsim", target, saved).snapshot, {});
+  assert.deepEqual(circuitConditions(file, { blockId: "B/PI" }, saved).snapshot, {});
+  assert.deepEqual(circuitConditions(file, { pin: "A/PI.out" }, saved).snapshot, {});
+  const reset = conditionForm({ result: plan, snapshot: {} });
+  assert.deepEqual(circuitConditions(file, target, saved, reset).settings, { target });
+  assert.equal(conditionLabel({ from_Hz: 100, to_Hz: 10000 }, reset), "100 Hz–10 kHz · 자동");
+});
+
+test("an incomplete path ends without an arrow, even in a nested sheet; custom keeps the badges", () => {
+  const wire = (from, to, netId = "s") => ({ from, to, netId });
+  const layout = { symbols: [], labels: [], pins: {
+    "A.out": { at: [100, 10], netId: "s" }, "B.in": { at: [40, 30], netId: "s" },
+    "C.in": { at: [70, 30], netId: "other" },
+  }, segments: [wire([0,10], [100,10]), wire([40,10], [40,30]), wire([70,0], [70,30], "other")] };
+  assert.deepEqual(wireRoute(layout, "A.out", "B.in"), [[100,10],[40,10],[40,30]]);
+  assert.deepEqual(wireRoute(layout, "A.out", "C.in"), []);
+  const from = "X/A.out", to = "X/B.in";
+  const selection = { site: { from, to: [to] }, selected: { kind: "loopGain", loopGain: true, output: "a", reference: "b" },
+    signals: { a: { kind: "before", pin: from }, b: { kind: "after", pin: to } },
+    paths: { loopGain: { complete: false, segments: [[from, to]] } } };
+  const draw = () => acDrawing(layout, { selection, trail: [{ id: "X" }], width: 240 }, 1);
+  const { items, legs } = draw();
+  assert.equal(legs.length, 1);
+  assert.equal(legs[0].arrows, false);
+  assert.equal(items.length, 3);
+  assert.equal(new Set(items.map(b => b.y)).size, 1);
+  const sorted = items.toSorted((a, b) => a.x - b.x);
+  assert.deepEqual(sorted.map(b => b.key), ["reference", "site", "output"]);
+  assert.ok(sorted[0].bounds.max[0] < sorted[1].bounds.min[0]);
+  selection.selected.kind = "custom";
+  assert.equal(draw().legs.length, 0);
+  assert.equal(draw().items.length, 3);
+});
+
+test("camera preserves visible marks, moves around a cover, and shrinks only if necessary", () => {
+  const draw = z => ({ items: [30, 160].map(x => ({ at: [x*z, 50*z], bounds: {
+    min: [x*z-10, 40*z], max: [x*z+10, 60*z],
+  } })) });
+  assert.equal(markerCamera(draw, 1, [0,0], [200,120]), undefined);
+  const moved = markerCamera(draw, 1, [30,0], [200,120]);
+  assert.equal(moved.zoom, 1);
+  assert.equal(moved.scene[0], 14);
+  const covered = markerCamera(draw, 1, [0,0], [200,120], [{ min: [0,45], max: [180,120] }]);
+  assert.equal(covered.zoom, 1);
+  assert.ok(covered.scene[1] > 0);
+  assert.ok(markerCamera(draw, 1, [0,0], [130,120]).zoom < 1);
 });

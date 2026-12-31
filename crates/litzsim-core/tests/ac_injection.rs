@@ -1425,6 +1425,125 @@ fn target(options: Value) -> Request {
 }
 
 #[test]
+fn ac_target_follows_the_drawn_wires_in_response_order() {
+    let dual = include_str!("../../../examples/buck-dual-loop.litzsim");
+    let single = include_str!("../../../examples/buck-ac-sweep.litzsim");
+    for (source, id, expected) in [
+        (
+            dual,
+            "PI_I",
+            [
+                "Tag_iL_2.p>ZOH_I.in ZOH_I.out>ERR_I.in2 ERR_I.out>PI_I.in PI_I.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>CS.p CS.out>Tag_iL_1.p",
+                "PI_I.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>CS.p CS.out>Tag_iL_1.p",
+                "ERR_I.out>PI_I.in PI_I.out>PWM.duty",
+            ],
+        ),
+        (
+            dual,
+            "PI_V",
+            [
+                "Tag_vout_2.p>ZOH_V.in ZOH_V.out>ERR_V.in2 ERR_V.out>PI_V.in PI_V.out>I_REF.in I_REF.out>ERR_I.in1 ERR_I.out>PI_I.in PI_I.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>CS.p CS.n>VS.p VS.out>Tag_vout_1.p",
+                "I_REF.out>ERR_I.in1 ERR_I.out>PI_I.in PI_I.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>CS.p CS.n>C1.p",
+                "ERR_V.out>PI_V.in PI_V.out>I_REF.in I_REF.out>ERR_I.in1",
+            ],
+        ),
+        (
+            single,
+            "PI",
+            [
+                "INJ.out>ZOH_V.in ZOH_V.out>ERR.in2 ERR.out>PI.in PI.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>VS.p VS.out>Tag_vout_1.p Tag_vout_2.p>INJ.in",
+                "PI.out>PWM.duty PWM.out>Tag_gate_1.p Tag_gate_2.p>Q1.g Q1.s>L1.p L1.n>VC.p",
+                "ERR.out>PI.in PI.out>PWM.duty",
+            ],
+        ),
+    ] {
+        let doc = Document::from_bytes(source.as_bytes()).unwrap();
+        let selection = check(&doc, &target(json!({"blockId":id}))).unwrap();
+        for (kind, want) in ["loopGain", "plant", "compensator"]
+            .into_iter()
+            .zip(expected)
+        {
+            let path = &selection.paths[kind];
+            let actual = path
+                .segments
+                .iter()
+                .map(|p| p.join(">"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(actual, want, "{id} {kind}");
+            assert!(path.complete);
+        }
+    }
+}
+
+#[test]
+fn ac_target_paths_use_connected_pins_in_examples() {
+    let mut pending = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")];
+    while let Some(file) = pending.pop() {
+        if file.is_dir() {
+            pending.extend(file.read_dir().unwrap().map(|item| item.unwrap().path()));
+            continue;
+        }
+        if !file.extension().is_some_and(|ext| ext == "litzsim") {
+            continue;
+        }
+        let doc = Document::from_bytes(&std::fs::read(&file).unwrap()).unwrap();
+        let flat = doc.flatten().unwrap();
+        let pins = flat.inspect();
+        for (id, p) in doc.flat_json().unwrap()["parts"].as_object().unwrap() {
+            let req = match p["type"].as_str() {
+                Some("pi") => target(json!({"blockId":id})),
+                Some("acInjection") => target(json!({"pin":format!("{id}.out")})),
+                _ => continue,
+            };
+            let Ok(selection) = check(&doc, &req) else {
+                continue;
+            };
+            for (kind, path) in selection.paths {
+                for [a, b] in &path.segments {
+                    assert!(pins.pin_nets[a].is_some());
+                    assert_eq!(pins.pin_nets[a], pins.pin_nets[b], "{file:?} {id} {kind}");
+                }
+                for pair in path.segments.windows(2) {
+                    let (a, b) = (&pair[0][1], &pair[1][0]);
+                    assert!(
+                        a.rsplit_once('.').unwrap().0 == b.rsplit_once('.').unwrap().0
+                            || pins.resolved_pin_nets[a] == pins.resolved_pin_nets[b],
+                        "{file:?} {id} {kind} {a} {b}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ac_target_stops_at_the_modulator_when_several_switches_follow() {
+    for (source, id, drive) in [
+        (DIGITAL, "PI_V", "DPWM1.duty"),
+        (
+            include_str!("../../../examples/cllc-stage.litzsim"),
+            "X1/PI",
+            "X1/PWM.frequency",
+        ),
+        (
+            include_str!("../../../examples/clllc-current-loop.litzsim"),
+            "PI",
+            "PWM.frequency",
+        ),
+    ] {
+        let doc = Document::from_bytes(source.as_bytes()).unwrap();
+        let s = check(&doc, &target(json!({"blockId":id}))).unwrap();
+        for kind in ["loopGain", "plant"] {
+            let path = &s.paths[kind];
+            assert!(!path.complete);
+            assert_eq!(path.segments.last().unwrap()[1], drive);
+        }
+        assert!(s.paths["compensator"].complete);
+    }
+}
+
+#[test]
 fn ac_target_resolves_physical_pairs_and_enables_disabled_channels_only_in_copy() {
     let original = include_str!("../../../examples/buck-ac-sweep.litzsim");
     let mut v: Value =
@@ -1449,6 +1568,8 @@ fn ac_target_resolves_physical_pairs_and_enables_disabled_channels_only_in_copy(
     assert_eq!(s.signals["Controller_out"].kind, "duty");
     assert_eq!(s.responses[2].reference, "ERR_out");
     assert_eq!(s.selected.kind, "custom");
+    assert!(!s.paths.contains_key("custom"));
+    assert_eq!(s.paths["loopGain"].segments[0], ["Break.out", "ZOH_V.in"]);
     for name in ["L1_A", "Controller_out", "ERR_out"] {
         assert!(!s.signals[name].recorded);
         assert!(

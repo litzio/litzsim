@@ -593,7 +593,8 @@ export async function activate({ storage } = {}) {
     return document ? interactive.invoke("stepResponsePreview", { document }) : reply;
   }
   /** What the core would measure under these conditions, without starting. */
-  async function acPreview({ settings, ...payload }) {
+  async function acPreview({ settings, document: working, ...payload }) {
+    if (working) return interactive.invoke("acSweepPreview", { document: working, settings });
     const { document, ...reply } = await tuningDocument(payload);
     return document ? interactive.invoke("acSweepPreview", { document, settings }) : reply;
   }

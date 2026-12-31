@@ -4,6 +4,7 @@ import { checkResponseZoom, button, checkCurves, start } from "../ui-actions.mjs
 export const feature = "AC 스윕을 고르면 바로 측정하고 응답 탭에서 결과를 본다";
 export const expected = "주기 부하는 멈춰 고정할 값을 묻고, 고정하면 고주파, 전체 곡선, 교차점 확인을 거쳐 여유가 확정된다. 전체 곡선 뒤에는 측정하는 동안에도 응답과 보상기 값을 바꾸며, 중지한 측정과 지난 측정을 기록에서 다시 본다";
 export const files = [
+  "plugin/ac-drawing.js", "plugin/response-conditions.jsx",
   "plugin/response-zoom.jsx",
   "plugin/response.js", "plugin/response-screen.jsx", "plugin/response-session.jsx", "plugin/response-bode.jsx",
   "plugin/response-chart.jsx", "plugin/response-compensator.jsx", "plugin/response-records.jsx", "plugin/response-parts.jsx", "plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/ac-markers.jsx",
@@ -28,6 +29,10 @@ export async function run(page, work, log, expect, evidence) {
 
   // Choosing the menu item starts the sweep. This load switches at 200 Hz, so it stops after the startup.
   await drawing.locator('[data-part="PI_V"]').click({ button: "right" });
+  await expect(page.locator("[data-preview] [data-ac-marker]")).toHaveCount(3);
+  await expect(page.locator("[data-preview] polyline")).toHaveCount(4);
+  await expect(page.locator("[data-preview] polyline").last().locator("..").locator("path")).toHaveCount(0);
+  await shot("digital-preview");
   await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
   await expect(response.getByText(/^기동 · VC 전압$/)).toBeVisible();
   await expect(field("Kp"), "측정 전 회로의 값").toHaveValue("0.08");
@@ -58,7 +63,7 @@ export async function run(page, work, log, expect, evidence) {
   await shot("4-curve");
   // The measured curve is already there to read as another response while the crossings are checked.
   await button(response, "전력단").click();
-  await expect(response.getByText("VC 전압 (V) ÷ PI_V 듀티 (0–1)")).toBeVisible();
+  await expect(response.locator(".litzsim-response-pair")).toContainText(/전력단 =\s*분자\s*VC 전압 \(V\)\s*÷\s*분모\s*PI_V 듀티 \(0–1\)/);
   await expect(response.locator("[data-metric]")).toHaveCount(0);
   await expect(button(response, "■ 중지")).toBeEnabled();
   await checkCurves(chart, expect, "측정하는 동안의 전력단 곡선");
@@ -84,7 +89,7 @@ export async function run(page, work, log, expect, evidence) {
 
   // A signal can also be picked on the drawing.
   await button(response, "직접 선택").click();
-  await response.getByRole("button", { name: "분자", exact: true }).click();
+  await button(response, "분자 도면에서 선택").click();
   await expect(circuit.getByText("도면에서 분자 신호를 누르세요.")).toBeVisible();
   await drawing.locator('[data-part="ERR"]').first().click();
   await expect(response.getByRole("combobox", { name: "분자 신호" }).or(response.getByRole("button", { name: "분자 신호" }))).toContainText("ERR");
