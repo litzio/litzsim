@@ -471,11 +471,11 @@ fn prepare<'a>(
 }
 
 impl Layout<'_> {
-    // An unconnected part can add search rows and columns even far from the
-    // wires. Replay the old sheet on that exact grid, without the new
-    // obstacles. An add preserves every net, so the unattached pins identify
-    // all missing branches, including ones outside the first reported net.
-    pub(crate) fn same_failures_without_part(
+    // Adding or deleting an unconnected part can change search rows and
+    // columns even far from the wires. Replay the old obstacles on the new
+    // grid. Every routed terminal remains on it because no net changed.
+    // Compare missing branches across all nets, not just the first split.
+    pub(crate) fn same_failures_on_grid(
         &self,
         before: &Document,
         old: &Layout<'_>,
