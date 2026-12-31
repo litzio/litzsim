@@ -34,7 +34,7 @@ export async function run(page, work, log, expect, evidence) {
   await response.getByRole("combobox", { name: "분자 신호" }).selectOption("Vs 감지 전압 (V)");
   await shot("0-unsettled");
   await button(response, "다시 측정").click();
-  await expect(response.locator('[data-chart-card]')).toContainText("Vs 감지 전압", wait);
+  await expect(response.locator(".litzsim-response-card")).toContainText("Vs 감지 전압", wait);
   await expect(button(response, "■ 중지")).toHaveCount(0, wait);
   await idle();
 
