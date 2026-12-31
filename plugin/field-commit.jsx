@@ -6,14 +6,18 @@ export const RefusedDrafts = React.createContext(undefined);
 export const PartValueDrafts = React.createContext(null);
 
 /** A host close request can arrive before React delivers the input's blur. */
-export function usePartValueDraft(input, submission) {
-  const drafts = React.useContext(PartValueDrafts);
+export function usePartValueDraft(input, submission, guidance) {
+  const session = React.useContext(PartValueDrafts);
   React.useLayoutEffect(() => {
     const control = input.current;
     const element = control?.matches("input, select") ? control : control?.querySelector("select");
-    if (!drafts || !element) return;
-    drafts.set(element, submission);
-    return () => drafts.delete(element);
+    if (!session || !element) return;
+    session.drafts.set(element, { ...submission, guidance });
+    session.refreshGuidance?.();
+    return () => {
+      session.drafts.delete(element);
+      session.refreshGuidance?.();
+    };
   });
 }
 

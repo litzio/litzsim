@@ -5,27 +5,29 @@ const muted = "var(--id-color-text-muted)";
 const labelStyle = { margin: 0, color: muted, fontSize: "var(--font-size-xs)" };
 const eventLabels = { step: "계단 지정", rampEnd: "램프 끝", switch: "스위치 전환" };
 
-export function useEditPreview(context, operations) {
+export function useEditPreview(context, operations, { delay = 150, localError } = {}) {
   const { adapter, document, revision, in: scope } = context ?? {};
   const serialized = operations?.length ? JSON.stringify(operations) : null;
   const request = React.useMemo(() => {
+    if (localError) return { localError };
     if (!adapter || !serialized) return null;
     return { document, in: scope, expectedRevision: revision, ops: JSON.parse(serialized) };
-  }, [adapter, document, revision, scope, serialized]);
+  }, [adapter, document, revision, scope, serialized, localError]);
   const [result, setResult] = React.useState(null);
   React.useLayoutEffect(() => {
     if (!request) return;
     let active = true;
     const timer = setTimeout(async () => {
       try {
+        if (request.localError) return setResult({ request, error: Error(request.localError) });
         const response = await adapter.call("preview", request);
         if (active && response.revision === request.expectedRevision) setResult({ request, response });
       } catch (error) {
         if (active) setResult({ request, error });
       }
-    }, 150);
+    }, delay);
     return () => { active = false; clearTimeout(timer); };
-  }, [adapter, request]);
+  }, [adapter, request, delay]);
   return request && (result?.request === request ? result : { pending: true });
 }
 

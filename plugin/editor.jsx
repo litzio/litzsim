@@ -17,7 +17,7 @@ import {
   panelShortcut, partStateActions, partStateShortcut, pasteClipboard, pasteNotice, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, ownedParts, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, finishPartValues, partDismissals, fieldKeys, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, ownedParts, PORT_TYPES, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
 import { DisplayOptions, Icon, PartValueFields, SimulationFields, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -241,28 +241,21 @@ function partValueSession(options, close, restore) {
   return session;
 
   function dismiss(reason) {
+    if (reason === "close") session.keepPrevious = true;
     // Selects submit on change. Revisiting a rejected choice must not apply it on close.
     const submit = () => {
       if (lastField.current?.matches("input")) drafts.get(lastField.current)?.submit();
     };
     const settle = () => dismissPartValues(reason, () => session.commits.accepted(), () => restore(session));
     return requestDismiss(reason, submit, settle, accepted => {
-      if (accepted && reason === "escape") {
-        for (const draft of drafts.values()) draft.change(null);
-      }
-      // A reopened refusal belongs to the shared store even before this session has submitted it.
-      const remaining = [...drafts.values()].filter(draft => draft.hasDraft());
-      if (session.leave && reason !== "escape" && remaining.length
-        && remaining.every(draft => draft.refused())) {
-        close(session);
-        return false;
-      }
-      if (accepted && (reason === "escape" || !remaining.length)) {
+      const outcome = finishPartValues(session, reason, accepted);
+      if (outcome.close) {
         const outsideField = reason !== "enter" && reason !== "escape"
           ? form.current?.ownerDocument.activeElement : null;
-        close(session, outsideField);
-        return true;
+        close(session, outsideField, outcome.message);
+        return outcome.accepted;
       }
+      session.keepPrevious = session.leave = false;
       requestAnimationFrame(() => {
         const root = form.current;
         const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
@@ -275,7 +268,7 @@ function partValueSession(options, close, restore) {
 }
 
 function PartValuePopover({ session, fields, setTyping, save }) {
-  const { id, commits, form, lastField, drafts, dismiss } = session;
+  const { id, commits, form, lastField, dismiss } = session;
   const [anchor, setAnchor] = React.useState(session.anchor);
   const { ui, sheet } = fields;
   const part = id && sheet.document.parts[id];
@@ -370,11 +363,11 @@ function PartValuePopover({ session, fields, setTyping, save }) {
           }} onPointerMove={move} onLostPointerCapture={() => { drag.current = null; }}>
           <strong style={{ overflowWrap: "anywhere" }}>{title}</strong>
           <span className="type-helper" style={{ overflowWrap: "anywhere" }}>{subtitle}</span>
-          <ui.Button type="button" variant="ghost" size="sm" aria-label="닫기" title="닫기"
-            style={{ ...styles.iconButton, marginInlineStart: "auto" }} onClick={() => dismiss("other")}>×</ui.Button>
+          <ui.Button type="button" variant="ghost" size="sm" aria-label="닫기" title="닫기 · 바꾼 값을 적용합니다 (취소는 Esc)"
+            style={{ ...styles.iconButton, marginInlineStart: "auto" }} onClick={() => dismiss("close")}>×</ui.Button>
         </div>
         <FieldCommits.Provider value={commits}>
-          <PartValueDrafts.Provider value={drafts}>
+          <PartValueDrafts.Provider value={session}>
             {id ? <PartValueFields {...fields} selectedId={id} nextInputs={session.nextInputs} /> : <SimulationFields {...fields} />}
           </PartValueDrafts.Provider>
         </FieldCommits.Provider>
@@ -2550,6 +2543,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   /** While a clicked terminal waits, only empty grid clicks extend the draft. */
   function onPointerStart(event) {
+    // Right-click opens commands such as AC sweep, which must still check refused drafts.
+    if (event.button === 0 && activePartEdit.current?.id) void activePartEdit.current.dismiss("close");
     backgroundClick.current = false;
     symbolClick.current.down = null;
     const active = drawing.current;
@@ -2596,7 +2591,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function onSymbolDown(id, event) {
-    if (activePartEdit.current) activePartEdit.current.leave = true;
+    if (activePartEdit.current && !activePartEdit.current.id) activePartEdit.current.leave = true;
     if (space.current || event.button !== 0) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
@@ -2914,9 +2909,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function closePartEdit(session, outsideField) {
+  function closePartEdit(session, outsideField, message) {
     if (activePartEdit.current !== session) return;
     activePartEdit.current = null;
+    if (message) setExtractNotice({ sheet: latest.current.sheet, message });
     valueDrafts.resumeInline(session.nextInputs);
     setPartEdit(null);
     setTyping(false);
@@ -3634,7 +3630,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           </span> : <span data-hint="" style={limitedBlocks(limitedRun).length ? styles.shortHint : undefined}>{extractNotice?.sheet === sheet ? extractNotice.message
             : ac.picking ?? ac.previewHint ?? (ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
-            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : hint)}</span>}
+            : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 · Enter 적용 · Shift+Enter 줄바꿈 · Esc 취소" : partEdit?.id ? `${partEdit.id} 편집 중 · Enter나 닫기로 적용, Esc로 취소` : hint)}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}

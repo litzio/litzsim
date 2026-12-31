@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runTuningCommand } from "./editor-commands.js";
-import { addVariableKeys, canEditPartValues, clearedValue, dismissPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
+import { addVariableKeys, canEditPartValues, clearedValue, dismissPartValues, finishPartValues, partDismissals, fieldKeys, checkPastedEdits, pastedVariableEdits, pastedVariableRows, valueDraft, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps, refusedDrafts, refusedText, variableSubmissions } from "./field-edits.js";
 import { arrayText, clockParameterOps, fieldCommits, hasUnsavedWork, pruneVariableDrafts, renameOps, renamedSweepForm, updateVariableDraft } from "./rules.js";
 import { clockFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
@@ -135,6 +135,33 @@ test("part value dismissal awaits acceptance and a refused draft keeps the popov
       assert.equal(await outcome, accepted, reason);
     }
   }
+});
+
+test("explicit close keeps the last applied value per refused field and clears only those drafts", () => {
+  const discarded = [];
+  const value = (label, shown, draft, refused = true) => ({
+    label, shown, draft, isName: label === "이름", hasDraft: () => draft !== null,
+    refused: () => refused, change: text => discarded.push([label, text]),
+  });
+  const r = value("저항", "1k", "");
+  const session = { id: "R1", drafts: [r] };
+  const finish = () => finishPartValues(session, "other", false);
+  assert.deepEqual(finishPartValues(session, "enter", false), { close: false, accepted: false });
+  session.leave = true;
+  assert.deepEqual(finish(), { close: true, accepted: false });
+  assert.deepEqual(discarded, []);
+  session.keepPrevious = true;
+  assert.deepEqual(finish(), { close: true, accepted: true, message: "R1 저항: 비어 있어 이전 값(1k)을 유지했습니다" });
+  r.shown = "25k";
+  session.drafts.push(value("이름", "R1", null));
+  assert.equal(finish().message, "R1 저항: 비어 있어 이전 값(25k)을 유지했습니다");
+  session.drafts = [value("저항", "25k", "?"), value("이름", "R1", "C1")];
+  assert.equal(finish().message, "R1 저항 외 1개: 쓸 수 없는 값이라 이전 값(25k)을 유지했습니다");
+  session.drafts.shift();
+  assert.equal(finish().message, "R1 이름: 쓸 수 없는 이름이라 이전 이름(R1)을 유지했습니다");
+  session.drafts.push(value("저항", "25k", "2", false));
+  assert.equal(finish().close, false);
+  assert.deepEqual(discarded, [["저항", null], ["저항", null], ["저항", null], ["이름", null], ["이름", null]]);
 });
 
 test("a second Enter submits the latest draft and joins the pending dismissal", async () => {

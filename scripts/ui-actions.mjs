@@ -193,7 +193,7 @@ export async function composeHangul(input, expect, key = "Enter") {
   await input.fill("");
   await session.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
   await expect(input).toHaveValue("한");
-  const code = { Enter: 13, Tab: 9 }[key];
+  const code = { Enter: 13, Tab: 9, Escape: 27 }[key];
   await session.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: 229 });
   await session.send("Input.insertText", { text: "한" });
   await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code });
