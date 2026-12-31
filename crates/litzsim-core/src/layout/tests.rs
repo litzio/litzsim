@@ -3144,8 +3144,9 @@ fn upright_marks(part: &crate::circuit::LayoutPart<'_>) -> Vec<Vec<[i32; 2]>> {
         | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Carrier
         | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
         | Step | Ramp | Sampler | Limiter | Not | And | Or | Xor | Port | InputPort
-        | OutputPort | Subcircuit | Gain | Pi | TransferFunction | AcInjection | MathFunction
-        | Sin | Cos | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
+        | OutputPort | Subcircuit | Gain | Pi | LowPassFilter | NotchFilter | PrController
+        | Type2 | LeadLag | TransferFunction | AcInjection | MathFunction | Sin | Cos | Atan2
+        | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
             vec![]
         }
     }

@@ -95,7 +95,7 @@ fn v27_multiply_and_divide_open_as_one_block_on_every_sheet() {
     assert_eq!(version, Some(27));
     // Write every reference out: top level, both used definitions, the unused
     // one, required bends and the pins of a fixed route.
-    let mut expected = PRODUCTS_V27.replacen(r#""version": 27"#, r#""version": 36"#, 1);
+    let mut expected = PRODUCTS_V27.replacen(r#""version": 27"#, r#""version": 37"#, 1);
     for (old, new, count) in [
         (
             r#""type": "multiply", "parameters": {}"#,

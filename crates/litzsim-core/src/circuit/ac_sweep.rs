@@ -81,7 +81,7 @@ pub fn recording_for(
         use PartKind::*;
         match part.kind() {
             Integrator if part.parameters["limitMode"] == "wrap" => {}
-            Pi | Limiter | Integrator => limit((name, "out"), value("min"), value("max")),
+            Pi | Type2 | Limiter | Integrator => limit((name, "out"), value("min"), value("max")),
             DutyPwm | DigitalPwm => {
                 if let Some(driver) = driver("duty") {
                     limit(driver, 0., 1.);
@@ -109,8 +109,9 @@ pub fn recording_for(
             | Pwm | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | MathFunction
-            | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
-            | InputPort | OutputPort | Subcircuit => {}
+            | TransferFunction | LowPassFilter | NotchFilter | PrController | LeadLag
+            | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+            | Subcircuit => {}
         }
     }
     if !parts[id].record.output {

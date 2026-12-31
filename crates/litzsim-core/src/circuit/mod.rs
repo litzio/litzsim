@@ -97,7 +97,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 36;
+const FILE_VERSION: i32 = 37;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1156,6 +1156,9 @@ impl Document {
             }
             Error::new("invalidCircuit", error.to_string())
         })?;
+        if upgraded_from.is_some() {
+            circuit.reject_legacy_filters()?;
+        }
         if upgraded_from.is_some_and(|version| version < 28) {
             circuit.merge_products()?;
         }
@@ -1702,6 +1705,11 @@ impl Circuit {
                 | PartKind::Limiter
                 | PartKind::Integrator
                 | PartKind::Pi
+                | PartKind::LowPassFilter
+                | PartKind::NotchFilter
+                | PartKind::PrController
+                | PartKind::Type2
+                | PartKind::LeadLag
                 | PartKind::AcInjection
                 | PartKind::Not
                 | PartKind::Sin
@@ -1720,7 +1728,12 @@ impl Circuit {
                     continue;
                 }
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
-                    return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+                    let error = Error::invalid(id, format!("unknown parameter: {key}"));
+                    return Err(if kind.is_filter() {
+                        error.at("domain", variables::parameter_path(id, key))
+                    } else {
+                        error
+                    });
                 }
                 if !(pending_expressions && value.is_string())
                     && library::unlimited(kind, key, value).is_none()
@@ -1737,7 +1750,12 @@ impl Circuit {
                 if !part.parameters.contains_key(*key)
                     && !definition.optional_numbers().any(|(name, _)| name == *key)
                 {
-                    return Err(Error::invalid(id, format!("missing parameter: {key}")));
+                    let error = Error::invalid(id, format!("missing parameter: {key}"));
+                    return Err(if kind.is_filter() {
+                        error.at("domain", variables::parameter_path(id, key))
+                    } else {
+                        error
+                    });
                 }
             }
         }

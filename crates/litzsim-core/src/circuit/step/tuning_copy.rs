@@ -653,23 +653,24 @@ fn disturbance(part: &Part) -> Disturbance {
         | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
-        | OutputPort | Subcircuit => Disturbance::None,
+        | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag
+        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => Disturbance::None,
     }
 }
 
 fn checks_saturation(part: &Part) -> bool {
     use PartKind::*;
     match part.kind() {
-        Pi | Limiter => true,
+        Pi | Type2 | Limiter => true,
         DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
         | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
         | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Integrator | MathFunction | TransferFunction
-        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
-        | Subcircuit => false,
+        | LowPassFilter | NotchFilter | PrController | LeadLag | AcInjection | Not | And | Or
+        | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => false,
     }
 }
 

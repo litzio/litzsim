@@ -28,7 +28,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=35 => {
+            17..=36 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -61,6 +61,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v34 -> v35 adds dcCurrent without changing existing parts.
                 // v35 -> v36 drops simulation.integrationMethod below. Every
                 // circuit now uses the method that was the default.
+                // v36 -> v37 adds dedicated filters without reinterpreting any transfer functions.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 if version == 35 {
@@ -287,5 +288,24 @@ impl Circuit {
         for (parts, routes) in std::iter::once((&self.parts, &mut self.routes)).chain(sheets) {
             routes.retain(|_, tree| !ends_at_moved(tree.pins.keys(), |id| parts.get(id)));
         }
+    }
+}
+
+impl Circuit {
+    pub(super) fn reject_legacy_filters(&self) -> Result<(), Error> {
+        let check = |parts: &BTreeMap<String, Part>| {
+            for (id, part) in parts {
+                if part.kind.known().is_some_and(PartKind::is_filter) {
+                    return Err(Error::invalid(id, "This block requires circuit version 37")
+                        .at("domain", format!("/parts/{id}/type")));
+                }
+            }
+            Ok(())
+        };
+        check(&self.parts)?;
+        for (name, sheet) in &self.subcircuits {
+            check(&sheet.parts).map_err(|error| in_definition(error, name))?;
+        }
+        Ok(())
     }
 }

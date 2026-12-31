@@ -81,6 +81,8 @@ PWM과 다른 고정 주기로 표본을 잡는 샘플러는 `soc`의 `frequency
 
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
 
+차단 주파수나 영점·극점으로 지정할 때는 `lowPassFilter`, `notchFilter`, `prController`, `type2`, `leadLag`의 `parts TYPE`에서 필드와 단위를 확인한다. PR의 공진 폭은 rad/s, 나머지 주파수와 노치 폭은 Hz다. 변수와 식은 원문으로 넣고 `inspect --json --only transferFunctions`에서 계산한 계수를 확인한다. Type II는 내부 PI와 최종 출력에 `min`, `max`를 적용한다. 계수는 한계가 작동하지 않을 때의 식이다. 기존 전달함수를 임의로 변환하지 않는다. 저장하면 v37이 되어 이전 실행기에서 열 수 없다.
+
 고정 주파수 PWM 하나와 상수·계단 지령 또는 저항 부하에서는 `step-response FILE --preview`로 후보와 리비전을 확인하고 `step-response FILE`로 기본 계단을 실행한다. 전후 비교는 사본에서 편집 연산 배열을 `compareOps`에 넣고 `step-response FILE --request step.json --expect REV`로 피크·정착 시간과 경고를 확인한다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`을 함께 준다.
 
 계단 지령의 전후 값은 `stimulus.before`와 `stimulus.after`로 바꿀 수 있다. 부하 시험은 블록의 변경 후 값을 처음부터 유지한다. 제외·거절 사유는 미리보기의 `excluded[].reason`, 실패 응답의 `error.reason`과 `error.excluded[].reason`에서 확인한다.

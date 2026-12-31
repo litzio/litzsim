@@ -1230,7 +1230,8 @@ test("the control library, recording and wire styles follow the core layout", as
     ["acInjection", undefined], ["mathFunction", undefined], ["sin", undefined], ["cos", undefined], ["atan2", undefined],
     ["abcToAlphaBeta", undefined], ["alphaBetaToAbc", undefined],
     ["alphaBetaToDq", undefined], ["dqToAlphaBeta", undefined], ["gain", undefined],
-    ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
+    ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined],
+    ["lowPassFilter", undefined], ["notchFilter", undefined], ["prController", undefined], ["type2", undefined], ["leadLag", undefined], ["carrier", undefined],
     ["comparator", undefined], ["not", undefined], ["and", undefined], ["or", undefined], ["xor", undefined],
   ]);
   assert.equal(partLabel("digitalPwm"), "디지털 PWM");
@@ -1345,6 +1346,8 @@ test("new control and switch types use the same display names in the library and
     ["acInjection", "AC 주입"], ["mathFunction", "수식"], ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
     ["abcToAlphaBeta", "클라크 변환 (abc → αβ)"], ["alphaBetaToAbc", "역 클라크 변환 (αβ → abc)"],
     ["alphaBetaToDq", "파크 변환 (αβ → dq)"], ["dqToAlphaBeta", "역 파크 변환 (dq → αβ)"],
+    ["lowPassFilter", "저역 통과 필터"], ["notchFilter", "노치 필터"], ["prController", "PR 제어기"],
+    ["type2", "Type II 보상기"], ["leadLag", "Lead–Lag 보상기"],
     ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["and", "AND 게이트"], ["or", "OR 게이트"], ["xor", "XOR 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
@@ -1413,6 +1416,55 @@ test("a NOT of a continuous signal on a gate fails the run with the rejected out
       + "NOT에는 PWM·비교기 출력 또는 디지털 PWM의 게이트 출력을 연결하세요.");
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("filter edits keep their scalar sources, limit slots and computed transfer through copy and reopen", async () => {
+  const types = ["lowPassFilter", "notchFilter", "prController", "type2", "leadLag"];
+  const ids = ["LPF1", "NOTCH1", "PR1", "TYPE21", "LEAD1"];
+  const set = (id, key, value) => ({ op: "setParameter", id, key, value });
+  const added = await apply(await call("new"), [
+    ...types.map((type, i) => ({ op: "add", type, grid: [5 * i, 0] })),
+    { op: "setVariable", name: "fsw", value: "40k" },
+    ...ids.map((id, i) => set(id, i < 3 ? "frequency_Hz" : "poleFrequency_Hz", "fsw / 2")),
+    set("LPF1", "order", "1+1"), set("LPF1", "dampingRatio", "1/sqrt(2)"),
+    set("NOTCH1", "gain", 0), set("PR1", "kr", -1), set("TYPE21", "min", "-1/2"),
+    set("LEAD1", "gain", "-2"),
+  ]);
+  assert.deepEqual(ids.map(id => added.layout.transferFunctions[id].directFeedthrough), [false, false, true, false, true]);
+  const changed = await apply(added, [
+    set("LPF1", "order", 1), { op: "renameVariable", name: "fsw", newName: "rate" },
+    { op: "rename", id: "LPF1", newId: "Filter" },
+  ]);
+  assert.equal(changed.layout.transferFunctions.Filter.order, 1);
+  const { text } = await call("copy", { document: changed.document, partIds: ["Filter"] });
+  const pasted = await apply(changed, [{ op: "paste", fragment: JSON.parse(text), grid: [0, 5] }]);
+  const copy = Object.keys(pasted.document.parts).find(id => !Object.hasOwn(changed.document.parts, id));
+  assert.deepEqual(pasted.document.parts[copy], changed.document.parts.Filter);
+  const final = await apply(pasted, [set("Filter", "order", 2)]);
+  const { document, transferFunctions } = await call("inspect", { document: final.document });
+  assert.equal(document.version, 37);
+  assert.deepEqual(transferFunctions, final.layout.transferFunctions);
+  assert.equal(document.parts.Filter.parameters.dampingRatio, "1/sqrt(2)");
+  assert.equal(document.parts.TYPE21.parameters.max, "inf");
+  assert.equal(document.parts.TYPE21.parameters.min, "-1/2");
+  assert.equal(transferFunctions.Filter.order, 2);
+  for (const { parameters } of Object.values(document.parts)) {
+    assert.equal(parameters.frequency_Hz ?? parameters.poleFrequency_Hz, "rate / 2");
+    assert.ok(!("numerator" in parameters));
+  }
+  for (const [id, key, value] of [["Filter", "order", 3], ["Filter", "dampingRatio", 0],
+    ["NOTCH1", "bandwidth_Hz", -1], ["PR1", "bandwidth_rad_s", 0], ["TYPE21", "min", 2],
+    ["LEAD1", "zeroFrequency_Hz", 0], ["Filter", "initialState", [0]], ["PR1", "sampleClock", {}]]) {
+    const ops = [set(id, key, value)];
+    if (id === "TYPE21") ops.push(set(id, "max", 1));
+    const { error } = await send("apply", { document, expectedRevision: final.revision, ops });
+    assert.equal(error.targetId, id);
+    assert.equal(error.path, `/parts/${id}/parameters/${key}`);
+  }
+  for (const part of Object.values(document.parts)) {
+    const { error } = await send("inspect", { document: { ...document, version: 36, parts: { F: part }, layout: {} } });
+    assert.equal(error.path, "/parts/F/type");
   }
 });
 
@@ -2584,14 +2636,14 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const types = groups => groups.flatMap(group => group.parts.map(tileId));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
-    ["sources", 6], ["passive", 5], ["switches", 3], ["control", 33], ["connections", 1], ["meters", 3],
+    ["sources", 6], ["passive", 5], ["switches", 3], ["control", 38], ["connections", 1], ["meters", 3],
   ]);
   assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
     ["센서", ["voltageSensor", "currentSensor"]],
     ["지령·신호원", ["constant", "step", "ramp", "acInjection"]],
     ["연산", ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
-    ["제어기·블록", ["pi", "integrator", "transferFunction", "limiter", "sampler"]],
+    ["제어기·블록", ["pi", "integrator", "transferFunction", "lowPassFilter", "notchFilter", "prController", "type2", "leadLag", "limiter", "sampler"]],
     ["PWM·변조·논리", ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not", "and", "or", "xor"]],
   ]);
 
