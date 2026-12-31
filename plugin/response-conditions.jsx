@@ -4,7 +4,7 @@ import { useInputFeedback } from "./response-parts.jsx";
 import { editorRequest } from "./compensator.jsx";
 import { conditionForm, conditionProblem, conditionSettings, hertz, quantity } from "./response.js";
 
-const styles = `
+export const conditionStyles = `
   .litzsim-response-conditions { font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
   .litzsim-response-conditions { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; }
   .litzsim-response-conditions > span:nth-of-type(even) { display: flex; align-items: center; gap: 6px; }
@@ -43,7 +43,7 @@ export function Conditions({ ui, adapter, file, revision, session, conditions, s
   const run = () => { if (!problem && !session.active) measure({ conditions }); };
   return <ui.Popover label="측정 조건" anchor={anchor.current} open={!!conditions} align="end" onOpenChange={open => { if (!open) setConditions(null); }}>
     {conditions && <div className="litzsim-response-conditions" {...feedback.events} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input")) run(); }}>
-      <style>{styles}</style>
+      <style>{conditionStyles}</style>
       <h3>측정 조건{session.name && " · " + session.name}</h3>
       <span>주파수 (Hz)</span><span>{field("from_Hz", "시작 주파수", String(settings.from_Hz))} – {field("to_Hz", "끝 주파수", String(settings.to_Hz))}</span>
       <Guidance error={problem ? !feedback.typing && "0보다 큰 수를 입력하세요. 비우면 자동입니다." : error}

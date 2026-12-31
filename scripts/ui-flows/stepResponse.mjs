@@ -7,7 +7,7 @@ export const expected = "AC 스윕 없이도 실행되어 주기 평균과 편�
 export const files = [
   "plugin/response-zoom.jsx",
   "plugin/editor.jsx", "plugin/ac-editor.jsx", "plugin/response-screen.jsx", "plugin/response-step.jsx", "plugin/response-step-chart.jsx",
-  "plugin/response-compensator.jsx", "plugin/response-parts.jsx", "plugin/step-response.js",
+  "plugin/response-compensator.jsx", "plugin/response-conditions.jsx", "plugin/response-parts.jsx", "plugin/step-response.js",
   "plugin/run-progress.jsx", "plugin/run-progress.js", "plugin/run-table.jsx", "plugin/run-changes.js",
 ];
 
@@ -42,9 +42,27 @@ export async function run(page, work, log, expect, evidence) {
   // The other views start empty without a sweep, and coming back finds the result and the conditions.
   const conditions = step.getByRole("button", { name: /관찰 .* ms$/ });
   const popover = page.getByRole("dialog", { name: "계단 조건" });
-  await conditions.click();
-  await stableFields(popover, expect, { input: popover.getByRole("textbox", { name: "관찰" }) });
-  await page.keyboard.press("Escape");
+  const duration = popover.getByRole("textbox", { name: "관찰" });
+  const viewport = page.viewportSize();
+  for (const width of [1440, 640]) {
+    await page.setViewportSize({ ...viewport, width });
+    await conditions.click();
+    if (width === 1440) await stableFields(popover, expect, { input: duration });
+    const original = await duration.inputValue();
+    await shot(`conditions-${width}-light`);
+    const label = await popover.getByText("관찰 (ms)", { exact: true }).boundingBox();
+    const field = await duration.boundingBox();
+    const offset = Math.abs(label.y + label.height / 2 - field.y - field.height / 2);
+    log(`${width}px 관찰 이름과 칸의 중심 높이 차이 ${offset}px`);
+    expect(label.x + label.width < field.x && offset <= 0.5, `관찰 이름과 칸의 중심 높이 차이 ${offset}px`).toBe(true);
+    await duration.fill("?");
+    await duration.press("Enter");
+    await expect(popover.getByRole("alert")).toBeVisible();
+    await shot(`conditions-${width}-light-error`);
+    await duration.fill(original);
+    await page.keyboard.press("Escape");
+  }
+  await page.setViewportSize(viewport);
   const observe = async (text, run) => {
     await conditions.click();
     await popover.getByRole("textbox", { name: "관찰" }).fill(text);

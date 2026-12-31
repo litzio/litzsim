@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { editorRequest, useCompensator } from "./compensator.jsx";
 import { ResponseCompensator } from "./response-compensator.jsx";
+import { conditionStyles } from "./response-conditions.jsx";
 import { tunable } from "./response.js";
 import { Guidance, ellipsis } from "./guidance.jsx";
 import { Chevron, Choices, Metric, useInputFeedback } from "./response-parts.jsx";
@@ -172,6 +173,7 @@ function Conditions({ ui, form, change, loop, stimulus, feedback, problem, disab
   const field = (key, label) => <span style={{ width: 84 }}><ui.Input compact aria-label={label} value={form[key]}
     onChange={e => change({ [key]: e.target.value })} /></span>;
   return <div className="litzsim-response-conditions" {...feedback.events} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input") && !disabled) execute(); }}>
+    <style>{conditionStyles}</style>
     <h3>계단 조건</h3>
     <span>계단 대상</span><span><ui.Select compact hideLabel label="계단 대상" value={form.id ?? ""} placeholder="선택…"
       options={loop.stimuli.filter(s => s.kind === form.kind).map(s => ({ value: s.id, label: s.id }))}
