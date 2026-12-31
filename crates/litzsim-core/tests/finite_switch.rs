@@ -402,6 +402,51 @@ fn three_phase_rectifier(
     input
 }
 
+fn bridge_mode(wave: &Waveform, drops: [f64; 6]) -> impl Fn(&[f64]) -> [bool; 6] {
+    let diodes =
+        [0, 1, 2, 3, 4, 5].map(|i| ["V", "A"].map(|unit| column(wave, &format!("D{i}_{unit}"))));
+    move |row: &[f64]| {
+        std::array::from_fn::<_, 6, _>(|i| {
+            let [u, a] = diodes[i];
+            (row[u] - drops[i] - 1e-5 * row[a]).abs() < (row[u] - 1e7 * row[a]).abs()
+        })
+    }
+}
+
+#[test]
+fn three_phase_bridge_finds_both_edges_of_each_overlap_without_inductors() {
+    use serde_json::json;
+    let drops = [0.866; 6];
+    let mut input = three_phase_rectifier([1000., 1., 1e-6, 1., 19e-6, 1e-3], None, drops);
+    for k in 0..3 {
+        input["parts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&format!("L{k}"));
+        input["nets"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&format!("s{k}"));
+        input["nets"][format!("a{k}")][0] = json!(format!("V{k}.p"));
+    }
+    let [fine, coarse] = [1e-6, 19e-6].map(|step| {
+        input["simulation"]["timeStep_s"] = json!(step);
+        let wave = run_value(&input);
+        let mode = bridge_mode(&wave, drops);
+        wave.rows()
+            .zip(wave.rows().skip(1))
+            .filter(|(l, r)| l[0] == r[0])
+            .map(|(l, r)| (l[0], mode(l), mode(r)))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(fine.len(), 12);
+    assert_eq!(coarse.len(), fine.len());
+    for ((t, before, after), (u, left, right)) in fine.into_iter().zip(coarse) {
+        assert_eq!((before, after), (left, right));
+        assert!((t - u).abs() <= 19e-9, "{t} vs {u}");
+    }
+}
+
 fn check_three_phase_rectifier(
     values: [f64; 6],
     series: Option<[f64; 3]>,
@@ -423,14 +468,7 @@ fn check_three_phase_rectifier(
         for k in 0..3 {
             assert!(measures(&wave, &format!("L{k}_V"))[2] < 4. * v);
         }
-        let diodes = [0, 1, 2, 3, 4, 5]
-            .map(|i| ["V", "A"].map(|unit| column(&wave, &format!("D{i}_{unit}"))));
-        let mode = |row: &[f64]| {
-            std::array::from_fn::<_, 6, _>(|i| {
-                let [u, a] = diodes[i];
-                (row[u] - drops[i] - 1e-5 * row[a]).abs() < (row[u] - 1e7 * row[a]).abs()
-            })
-        };
+        let mode = bridge_mode(&wave, drops);
         assert_eq!(mode(initial), [false; 6]);
         let mut order = Vec::new();
         for (left, right) in wave.rows().zip(wave.rows().skip(1)) {

@@ -1,5 +1,5 @@
 //! Search-only extrema of a sin(2πft) + b cos(2πft).
-use super::{Device, Kind, Node, same_clock_time};
+use super::{Blocks, Device, Kind, Node, Rows, passive_junction, same_clock_time};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Extrema {
@@ -59,6 +59,117 @@ impl Extrema {
             }
         }
         end
+    }
+}
+
+// In a storage-free block with fixed switch modes the junction margin is
+// DC + a sin(wt) + b cos(wt). DC (including diode drops) cannot move its extrema.
+pub(super) struct Margins {
+    frequency: f64,
+    junctions: Vec<usize>,
+    extrema: Extrema,
+    pub(super) dirty: bool,
+}
+
+impl Margins {
+    pub(super) fn new(
+        devices: &[Device],
+        blocks: &Blocks,
+        junctions: &[usize],
+        step: f64,
+    ) -> Option<Box<Self>> {
+        let mut tones = devices.iter().filter_map(|d| match d.kind {
+            Kind::Sine(_, f, _) => Some(f),
+            _ => None,
+        });
+        let frequency = tones.next()?;
+        // One source already supplies its own extrema.
+        if tones.next()? != frequency
+            || tones.any(|f| f != frequency)
+            || 2. * frequency.abs() * step > 64.
+            || devices
+                .iter()
+                .any(|d| matches!(d.kind, Kind::SignalSource { .. }))
+        {
+            return None;
+        }
+        let mut storage = vec![false; blocks.count];
+        for (i, d) in devices.iter().enumerate() {
+            if d.storage().is_some() {
+                storage[blocks.of_device[i]] = true;
+            }
+        }
+        let junctions: Vec<_> = junctions
+            .iter()
+            .copied()
+            .filter(|&i| !storage[blocks.of_device[i]])
+            .collect();
+        if junctions.is_empty() {
+            return None;
+        }
+        Some(Box::new(Self {
+            frequency,
+            junctions,
+            extrema: Extrema::new(&[], step, false),
+            dirty: true,
+        }))
+    }
+
+    pub(super) fn next(&mut self, devices: &[Device], rows: &Rows, after: f64, end: f64) -> f64 {
+        if self.dirty {
+            self.dirty = false;
+            self.extrema.sources.clear();
+            self.extrema.until = 0.;
+            self.refresh(devices, rows);
+        }
+        self.extrema.next(after, end)
+    }
+
+    // Reuse the completed advancing solve's matrix for both harmonic RHSs.
+    // Neither response is an accepted solution or a sample of the waveform.
+    fn refresh(&mut self, devices: &[Device], rows: &Rows) {
+        let factors = if rows.trial_key.as_ref() == Some(&rows.key) {
+            &rows.trial_factor
+        } else {
+            rows.factors.entries[rows.factors.recent]
+                .1
+                .as_ref()
+                .expect("successful advancing solve")
+        };
+        let mut rhs = vec![0.; rows.x.len()];
+        let mut sine = vec![0.; rows.x.len()];
+        let mut cosine = vec![0.; rows.x.len()];
+        for (axis, response) in [&mut sine, &mut cosine].into_iter().enumerate() {
+            for &i in &rows.time_sources {
+                let d = &devices[i];
+                if let Kind::Sine(a, _, b) = d.kind {
+                    rhs[d.branch()] = [a, b][axis];
+                }
+            }
+            if !factors.apply(&rhs, response) {
+                return;
+            }
+        }
+        for &i in &self.junctions {
+            let d = &devices[i];
+            if passive_junction(d).is_none() {
+                continue;
+            }
+            // Sign reversal swaps the two extrema, leaving their times unchanged.
+            let [a, b] = [&sine, &cosine].map(|x| {
+                if d.conducting {
+                    x[d.branch()]
+                } else {
+                    d.voltage(x)
+                }
+            });
+            if (a != 0. || b != 0.) && a.is_finite() && b.is_finite() {
+                let phase = b.atan2(a * self.frequency.signum()) / std::f64::consts::PI;
+                self.extrema
+                    .sources
+                    .push((2. * self.frequency.abs(), 0.5 - phase));
+            }
+        }
     }
 }
 

@@ -3384,6 +3384,33 @@ fn nmos_with_a_body_diode_forward_voltage_matches_the_static_circuit_equations()
     }
 }
 
+#[test]
+fn an_off_channel_in_parallel_does_not_hide_the_body_diode_pulse() {
+    let phase = |angle: i32| {
+        json!({"type":"sine","parameters":{
+        "amplitude_V":1,"frequency_Hz":1000,"phase_deg":angle,"internalResistance_ohm":0}})
+    };
+    let mut input = body_diode_circuit(phase(-120), 0.);
+    input["parts"]["A"] = phase(0);
+    input["parts"]["Q"]["parameters"]["bodyDiodeForwardVoltage_V"] = json!(1.732);
+    input["nets"]["gnd"] = json!(["G.ref", "V.n", "A.n"]);
+    input["nets"]["source"] = json!(["A.p", "Q.s"]);
+    input["simulation"] = json!({"timeStep_s":19e-6,"stopTime_s":1e-3});
+    let wave = simulate(&document(&input), || false).unwrap();
+    let edges: Vec<_> = wave
+        .rows()
+        .zip(wave.rows().skip(1))
+        .filter(|(l, r)| l[0] == r[0])
+        .map(|(l, _)| l[0])
+        .collect();
+    // At turn-on the 1 ohm load sees both off-state leakages.
+    let half_width = |v: f64| (v / 3_f64.sqrt()).acos() / (std::f64::consts::TAU * 1000.);
+    let peak = 1e-3 / 6.;
+    assert_eq!(edges.len(), 2);
+    assert!((edges[0] - (peak - half_width(1.732 * (1. + 2. / SWITCH_OFF_OHMS)))).abs() <= 19e-9);
+    assert!((edges[1] - (peak + half_width(1.732 * (1. + 1. / SWITCH_OFF_OHMS)))).abs() <= 19e-9);
+}
+
 /// A sine through 1 Ohm drives the closed channel across Vf / Ron = 70 A.
 #[test]
 fn reverse_current_is_shared_with_the_body_diode_only_above_its_threshold() {
