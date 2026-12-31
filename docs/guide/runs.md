@@ -223,11 +223,15 @@ Windows에서 공유 폴더의 실행 목록을 읽는 동안 `status.json` 교�
 [AC 스윕](cli.md#ac-스윕)의 표는 회로 파일 옆 `runs/<회로 이름>/sweeps/<sweepId>.json`에 저장됩니다. `runs FILE --sweeps`의 `sweeps`에는 최근 10개까지 `sweepId`, `startedAt`, `state`, `blockId`, `gains`, `settings.fixedLoad`와 `settings.periodic`, `summary`가 있습니다. `runs FILE --sweep ID`로 상세 결과를 읽습니다.
 
 ```powershell
-$file = "examples/buck-ac-sweep.litzsim"
-$items = (& $cli runs $file --sweeps | ConvertFrom-Json).sweeps
-$saved = (& $cli runs $file --sweep $items[0].sweepId | ConvertFrom-Json).sweep
-$saved.summary
-$saved.rows[0]
+& {
+    $file = "examples/buck-ac-sweep.litzsim"
+    $items = (Invoke-LitzSim runs $file --sweeps).sweeps
+    if (!$items -or !$items[0].sweepId) { throw '먼저 이 회로에서 AC 스윕을 실행하세요.' }
+    $saved = (Invoke-LitzSim runs $file --sweep $items[0].sweepId).sweep
+    if (!$saved.rows) { throw '이 스윕에 저장된 측정점이 없습니다.' }
+    $saved.summary
+    $saved.rows[0]
+}
 ```
 
 `target`과 `selection.site`는 요청과 실제 주입 위치입니다. 안쪽 PI의 고정 지령은 `selection.heldCommand`, `selection.heldChannel`과 `operatingPoint`를 확인하세요. `settings.fixedLoad`는 측정 사본에 적용한 값이고 `operating.loads`는 원래 후보입니다.
@@ -311,9 +315,10 @@ Windows에서는 폴더 안 파일을 다른 프로그램이 열고 있으면 �
 | `delete RUN_DIR` | 고정 여부나 이름과 관계없이 끝난 실행 폴더를 지웁니다. 안쪽에 `runs`가 있으면 `runHoldsRuns`로 거절합니다. 진행 중이면 `runInProgress`, 열린 파일 때문에 지우지 못하면 이유를 담은 `runInUse`를 반환하고 폴더는 그대로 둡니다. |
 
 ```powershell
-& $cli pin $run.runDirectory
-& $cli delete $run.runDirectory
+Invoke-LitzSim pin $run.runDirectory
 ```
+
+`pin`은 자동 정리에서 실행을 보호합니다. `Invoke-LitzSim delete $run.runDirectory`는 고정한 실행도 삭제하므로, 경로를 확인한 뒤 해당 실행을 지울 때만 따로 실행하세요.
 
 ### 쌓인 실행을 회로별로 비우기
 
@@ -333,9 +338,15 @@ Windows에서는 폴더 안 파일을 다른 프로그램이 열고 있으면 �
 CLI의 `clear`는 두 단계로 실행합니다. 먼저 대상과 크기를 확인하고, 응답의 `revision`을 넘겨 그 실행만 지웁니다. 그사이 대상이 달라졌으면 `runsChanged`를 반환하고 아무것도 지우지 않습니다.
 
 ```powershell
-$plan = & $cli clear buck.litzsim | ConvertFrom-Json
-$plan.circuits | Select-Object circuit, runs, sizeBytes, removeBytes
-& $cli clear buck.litzsim --expect $plan.revision
+& {
+    $ErrorActionPreference = 'Stop'
+    $plan = Invoke-LitzSim clear buck.litzsim
+    if (!$plan.revision -or !$plan.circuits) { throw '정리할 실행 목록과 리비전을 확인하세요.' }
+    $plan.circuits | Select-Object circuit, runs, sizeBytes, removeBytes | Out-Host
+    if ((Read-Host '위 목록을 확인하고 비우려면 삭제를 입력하세요') -ceq '삭제') {
+        Invoke-LitzSim clear buck.litzsim --expect $plan.revision
+    }
+}
 ```
 
 | 명령 | 동작 |

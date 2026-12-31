@@ -1,6 +1,6 @@
 # LitzSim CLI
 
-CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 안내합니다. 복사해 실행하는 예시는 기존 작업본과 백업을 보존하고 각 명령의 성공을 확인한 뒤에만 다음 단계로 넘어가도록 작성하세요.
+CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 안내합니다. PowerShell 7에서 저장소 루트를 열고 [CLI 빌드와 빠른 시작](../../README.md#cli-빌드와-빠른-시작)의 `$cli`와 두 함수를 먼저 준비하세요. 각 코드 블록은 한 번에 실행합니다. `Invoke-LitzSim`은 명령이 실패하면 블록을 중단합니다. 다시 실습할 때는 새 출력 이름을 쓰세요.
 
 ## 첫 전기 해의 경고
 
@@ -91,11 +91,15 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 ### 회로도를 SVG로 저장하기
 
-`litzsim schematic FILE OUT.svg [--in NAME] [--issues]`로 저장된 회로도 한 장을 내보냅니다. 예를 들어 다음 두 명령은 각각 RC 전체와 PFC 정의 내부를 그립니다.
+`litzsim schematic FILE OUT.svg [--in NAME] [--issues]`로 저장된 회로도 한 장을 내보냅니다. 예를 들어 다음 두 명령은 각각 RC 전체와 PFC 정의 내부를 그립니다. `schematic-work` 폴더가 이미 있으면 그리기 전에 멈춥니다.
 
 ```powershell
-& $cli schematic examples/rc.litzsim rc.svg
-& $cli schematic examples/pfc-cllc-system.litzsim stage.svg --in PFC --issues
+& {
+    $ErrorActionPreference = 'Stop'
+    $work = (New-Item -ItemType Directory -Path schematic-work).FullName
+    Invoke-LitzSim schematic examples/rc.litzsim "$work/rc.svg"
+    Invoke-LitzSim schematic examples/pfc-cllc-system.litzsim "$work/stage.svg" --in PFC --issues
+}
 ```
 
 출력 경로는 소문자 `.svg`로 끝나야 합니다. **같은 이름의 파일이 있으면 덮어씁니다.** 같은 폴더에서 임시 파일을 완성한 뒤 원자적으로 교체합니다. 빈 도면이나 없는 정의 이름은 거절합니다. `--in`에는 블록의 소자 ID 대신 정의 이름을 씁니다.
@@ -336,21 +340,23 @@ PWM을 다시 고르면 되는 오류에는 그 도면에서 쓸 수 있는 값�
 다음은 충전 시스템 예제에서 블록, 정의, 안쪽 블록을 각각 새 파일로 저장하는 명령입니다.
 
 ```powershell
-litzsim export pfc-cllc-system.litzsim stage.litzsim --name PFC --block X1
-litzsim export pfc-cllc-system.litzsim defaults.litzsim --name PFC
-litzsim export pfc-cllc-system.litzsim control.litzsim --name PfcControl --block X1 --in PFC
+& {
+    Invoke-LitzSim export examples/pfc-cllc-system.litzsim stage.litzsim --name PFC --block X1
+    Invoke-LitzSim export examples/pfc-cllc-system.litzsim defaults.litzsim --name PFC
+    Invoke-LitzSim export examples/pfc-cllc-system.litzsim control.litzsim --name PfcControl --block X1 --in PFC
+}
 ```
 
 `export`는 메인에 블록 하나를 놓고 필요한 하위 정의와 실행 설정을 복사합니다. `--block`은 그 블록의 지정값과 수식에 필요한 변수를 포함하고, 생략하면 정의 기본값을 씁니다. 안쪽 블록과 실행 설정이 서로 다른 동명 변수를 쓰면 사본에서 설정 쪽 변수 이름을 구분합니다. 정의의 출처 경로는 복사하지 않습니다. 기존 파일은 덮어쓰지 않습니다.
 
 바깥 PWM이 필요해 블록 하나로 열 수 없을 때만 메인을 비우고 정의와 하위 정의를 저장합니다. 응답의 `definitionOnly`가 `true`이고 `reason`은 `externalPwmRequired`입니다. 블록에 지정한 값이 빠졌을 때만 `omittedParameters`가 `true`입니다. 가져와 배치하면 정의 기본값을 쓰고 대상 회로에서 PWM을 정합니다.
 
-```powershell
-litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
-litzsim import system.litzsim --expect REV --name PFC --replace
-```
+가져오기와 갱신은 따로 실행합니다. 매번 `inspect`로 현재 리비전을 읽어 `REV`를 바꾸세요.
 
-각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자나 블록 값이 참조하는 변수, 이 파일에서 따르는 PWM이나 지정한 시계 입력이 사라지면 갱신을 거절합니다. 정의 안 PWM의 이름만 바뀌어도 거절합니다. 링크를 끊거나 정의를 가져올 때는 정의 안의 고정선도 함께 복사합니다. 정의를 교체하거나 포트를 편집해 블록 단자 위치가 달라지면 모든 사용처의 고정선을 소자 이동 때처럼 조정합니다. 정의나 사용처에 고정선이 있으면 정의 안과 모든 사용처에서 새 고정선 충돌과 자동 배선 실패를 검사합니다. 포트 편집은 사용처별로 자동 전환을 시도하고, 고정선을 빼도 생기는 단선은 해당 도면의 진단으로 남깁니다. 정의 가져오기는 자동 전환 없이 한 곳이라도 새 문제가 생기면 취소합니다. 오류의 `path`는 문제가 생긴 도면을 가리킵니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
+- 처음 가져올 때는 `litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC`를 실행합니다.
+- 기존 출처에서 정의를 다시 읽어 교체할 때만 `litzsim import system.litzsim --expect REV --name PFC --replace`를 실행합니다.
+
+가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자나 블록 값이 참조하는 변수, 이 파일에서 따르는 PWM이나 지정한 시계 입력이 사라지면 갱신을 거절합니다. 정의 안 PWM의 이름만 바뀌어도 거절합니다. 링크를 끊거나 정의를 가져올 때는 정의 안의 고정선도 함께 복사합니다. 정의를 교체하거나 포트를 편집해 블록 단자 위치가 달라지면 모든 사용처의 고정선을 소자 이동 때처럼 조정합니다. 정의나 사용처에 고정선이 있으면 정의 안과 모든 사용처에서 새 고정선 충돌과 자동 배선 실패를 검사합니다. 포트 편집은 사용처별로 자동 전환을 시도하고, 고정선을 빼도 생기는 단선은 해당 도면의 진단으로 남깁니다. 정의 가져오기는 자동 전환 없이 한 곳이라도 새 문제가 생기면 취소합니다. 오류의 `path`는 문제가 생긴 도면을 가리킵니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
 
 ### 회로 파일과 상주 모드
 
@@ -476,11 +482,14 @@ v3부터 선택 밖의 PWM을 따르는 조각은 복사한 자리를 `origin`(`
 ```
 
 ```powershell
-$file = "examples/rc.litzsim"
-$rev = (& $cli inspect $file --json --only revision | ConvertFrom-Json).revision
-$result = & $cli batch $file --cases points.json --expect $rev | ConvertFrom-Json
-$result.rows[1].measures.avg
-$result.rows[1].slopes[0].value
+& {
+    $file = "examples/rc.litzsim"
+    $rev = (Invoke-LitzSim inspect $file --json --only revision).revision
+    if (!$rev) { throw '회로 리비전이 없습니다.' }
+    $result = Invoke-LitzSim batch $file --cases points.json --expect $rev --jobs 2
+    $result.rows[1].measures.avg
+    $result.rows[1].slopes[0].value
+}
 ```
 
 표준 오류에는 사람이 읽는 표가 나오고 표준 출력에는 JSON 한 개가 나옵니다. 중심 행의 기울기는 반올림 전 평균의 차이를 입력 전압 차이 2 V로 나눈 값입니다. 정착 여부는 파형에서 확인합니다.
@@ -525,8 +534,12 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 고정 주파수 PWM 하나로 제어하는 회로에서 지령이나 출력 양단의 저항 부하를 바꿔 봅니다. AC 주입 블록은 없어도 됩니다. 원본을 저장하지 않고 각 사본을 초기조건부터 실행합니다.
 
 ```powershell
-litzsim step-response examples/buck-ac-sweep.litzsim --preview
-litzsim step-response examples/buck-ac-sweep.litzsim
+& {
+    $preview = Invoke-LitzSim step-response examples/buck-ac-sweep.litzsim --preview
+    $preview
+    if (!$preview.revision) { throw '미리보기 리비전이 없습니다.' }
+    Invoke-LitzSim step-response examples/buck-ac-sweep.litzsim --expect $preview.revision
+}
 ```
 
 `--preview`는 `revision`, 루프별 지령·부하(`stimuli`), 출력(`outputs`), 보상기(`compensators`), 기본값과 제외 사유(`excluded`)를 보여 줍니다. 두 번째 명령은 40 ms에 REF를 2.5 → 2.75 V로 올리고 40 ms 더 관찰합니다. VC_V의 오버슈트는 약 10.18 mV, 정착 시간은 13.7 ms입니다.
@@ -551,10 +564,12 @@ litzsim step-response examples/buck-ac-sweep.litzsim
 `ac-target`은 PI나 신호선을 골라 해석 전에 주입 위치와 나눗셈을 확인합니다. 원본 파일은 그대로 둡니다.
 
 ```powershell
-litzsim ac-target examples/buck-ac-sweep.litzsim --block PI
-litzsim ac-target examples/buck-analog-open-loop.litzsim --net command
-litzsim ac-target examples/buck-ac-sweep.litzsim --block PI --output L1_A --reference PI_out --copy
-litzsim ac-target examples/clllc-current-loop.litzsim --block PI
+& {
+    Invoke-LitzSim ac-target examples/buck-ac-sweep.litzsim --block PI
+    Invoke-LitzSim ac-target examples/buck-analog-open-loop.litzsim --net command
+    Invoke-LitzSim ac-target examples/buck-ac-sweep.litzsim --block PI --output L1_A --reference PI_out --copy
+    Invoke-LitzSim ac-target examples/clllc-current-loop.litzsim --block PI
+}
 ```
 
 - `--block`에는 PI 사용처 경로를 줍니다. 예를 들어 `cllc-stage.litzsim`에서는 `X1/PI`입니다. `--net`은 연결 이름, `--pin`은 `부품.단자`입니다. 보내는 단자는 분기 전체에, 받는 단자는 해당 가지에 신호를 주입합니다. `--inject-at`으로 단자를 바꿀 수 있습니다.
@@ -569,9 +584,14 @@ litzsim ac-target examples/clllc-current-loop.litzsim --block PI
 - `sampleAt`은 지령을 읽는 대상 단자입니다. 이 채널을 분모나 분자로 고르면 실제 읽은 값이 유지되는 구간을 적분합니다. 유지값을 관측할 수 없으면 `responseUnavailable`로 실패합니다.
 
 ```powershell
-$plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
-$plan.sweep | ConvertTo-Json -Depth 100 | Set-Content -Encoding utf8 inner.litzsim
-litzsim ac-sweep inner.litzsim --inject $plan.selection.injection --loop
+& {
+    $ErrorActionPreference = 'Stop'
+    $plan = Invoke-LitzSim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy
+    if (!$plan.sweep -or !$plan.selection.injection) { throw '실행 사본이나 주입 위치가 없습니다.' }
+    $json = ConvertTo-Json -InputObject $plan.sweep -Depth 100
+    $inner = New-Item -ItemType File -Path inner.litzsim -Value $json
+    Invoke-LitzSim ac-sweep $inner.FullName --inject $plan.selection.injection --loop --jobs 2
+}
 ```
 
 `--copy`는 `sweep`에 주입과 필요한 기록을 켠 실행용 회로를 반환합니다. 새 파일 이름을 사용하세요. 이중 루프의 안쪽은 `heldCommand`로 고정할 위치를 먼저 확인합니다. 사본을 만들 때만 원본을 기동해 [튜닝 사본](#pi-튜닝-사본)과 같은 방식으로 마지막 40주기 평균을 구합니다. `operatingPoint.value`가 고정값이며 `heldChannel`은 사본의 고정 지령 채널입니다. 바깥 PI를 고르면 안쪽 루프를 유지합니다.
@@ -583,14 +603,18 @@ litzsim ac-sweep inner.litzsim --inject $plan.selection.injection --loop
 `ac-sweep`에 [대상 선택](#ac-스윕-대상과-실행-사본)과 같은 `--block`, `--pin`, `--net` 중 하나를 줍니다. 필요하면 `--inject-at`으로 주입 위치를, `--output`과 `--reference`로 처음 볼 응답을 정합니다. 실행 사본은 자동으로 만들고 결과는 원본에 연결합니다.
 
 ```powershell
-$file = "examples/buck-ac-sweep.litzsim"
-$loop = litzsim ac-sweep $file --block PI --points 21 | ConvertFrom-Json
-$loop.selection.responses
-$id = $loop.sweepId
-$plant = (litzsim ac-response $file --sweep $id --output VC_V --reference PI_out | ConvertFrom-Json).sweep
-$comp = (litzsim ac-response $file --sweep $id --output PI_out --reference ERR_out | ConvertFrom-Json).sweep
-$plant.rows[0]
-$comp.summary
+& {
+    $file = "examples/buck-ac-sweep.litzsim"
+    $loop = Invoke-LitzSim ac-sweep $file --block PI --points 21 --jobs 2
+    $loop.selection.responses
+    $id = $loop.sweepId
+    if (!$id) { throw '저장된 스윕 ID가 없습니다.' }
+    $plant = (Invoke-LitzSim ac-response $file --sweep $id --output VC_V --reference PI_out).sweep
+    if (!$plant.rows) { throw '플랜트 응답에 측정점이 없습니다.' }
+    $comp = (Invoke-LitzSim ac-response $file --sweep $id --output PI_out --reference ERR_out).sweep
+    $plant.rows[0]
+    $comp.summary
+}
 ```
 
 - `--points N`은 양 끝을 포함합니다. 두 끝이 같으면 한 점이고 범위가 있으면 2~10,000점입니다. 기본은 21점입니다. 코어가 대역별로 정수 주기가 들어가는 주파수를 고르므로 중간 간격은 조금씩 다릅니다.
@@ -618,8 +642,10 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 - `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 변동을 유지하면 모든 점에 `periodic`이 붙습니다. `operating.periodicAvailable`이 false이면 주기가 20 ms를 넘거나 여러 주기가 맞지 않거나 반복을 확인하지 못해 변동을 유지한 채 측정할 수 없습니다. 후보가 있으면 `--fix-load RLOAD.r=5`처럼 한 값을 지정하세요. 사인 전원과 PWM 구동의 주기가 0.5 ms 미만이면 외부 주기 비교에서 제외합니다. 측정 창은 검출한 주기의 정수배를 씁니다.
 
 ```powershell
-litzsim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5
-litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
+& {
+    Invoke-LitzSim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5 --jobs 2
+    Invoke-LitzSim ac-sweep examples/clllc-current-loop.litzsim --block PI --jobs 2
+}
 ```
 
 **교차와 여유 읽기**
@@ -666,11 +692,11 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 고정 주파수 벅에서 출력 전압과 인덕터 전류의 느린 변화를 반복해서 살펴볼 때 씁니다. 출력 경로에 파일이 있으면 실행 전에 `fileExists`로 거절합니다. 새 파일을 만들 때 원본과 사본을 종료 시각까지 모두 실행합니다. 대조를 통과해야 새 `.litzsim` 파일을 씁니다. 원본과 기존 파일은 덮어쓰지 않습니다.
 
 ```powershell
-$result = litzsim average-buck examples/buck.litzsim mean.litzsim | ConvertFrom-Json
-if ($result.ok) {
+& {
+    $result = Invoke-LitzSim average-buck examples/buck.litzsim mean.litzsim
     $result.comparison
     $result.warnings
-    litzsim run mean.litzsim mean.litzwave
+    Invoke-LitzSim run mean.litzsim mean.litzwave
 }
 ```
 
@@ -687,9 +713,11 @@ if ($result.ok) {
 고정 주파수 PWM 회로에서 PI 하나를 지정하면 원본을 저장하지 않고 스윕과 계단 응답에 쓸 사본을 준비합니다. 서브회로 안에서는 `X1/PI`처럼 사용처 경로를 줍니다.
 
 ```powershell
-litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I --check
-litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I --preview
-litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
+& {
+    Invoke-LitzSim tuning-map examples/buck-dual-loop.litzsim --block PI_I --check
+    Invoke-LitzSim tuning-map examples/buck-dual-loop.litzsim --block PI_I --preview
+    Invoke-LitzSim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
+}
 ```
 
 - `--check`는 시뮬레이션 없이 `selection`에 루프 구분(`single`, `inner`, `outer`), 합산·센서·원래 지령, 표본 위치, 주입 ID와 재사용 여부, 원본의 Kp·Ki 편집 경로와 정의를 반환합니다. 센서 출력 바로 뒤, 첫 샘플러 앞에 주입합니다. 그 위치의 기존 주입은 재사용하며 다른 주입은 신호를 그대로 통과시킵니다. 스윕에는 `selection.injection` 하나만 지정하세요.
@@ -916,11 +944,15 @@ Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤,
 
 ### 파형을 SVG로 저장하기
 
-벅의 출력 전압과 PWM 게이트를 처음 200 µs 동안 같은 시간축으로 그립니다.
+벅의 출력 전압과 PWM 게이트를 처음 200 µs 동안 같은 시간축으로 그립니다. 파형과 그림은 새 폴더 `plot-work`에 저장합니다.
 
 ```powershell
-litzsim run examples/buck.litzsim demo.litzwave
-litzsim plot demo.litzwave report.svg --panel VC_V --panel PWM_out --from 0 --to 2e-4
+& {
+    $ErrorActionPreference = 'Stop'
+    $work = (New-Item -ItemType Directory -Path plot-work).FullName
+    Invoke-LitzSim run examples/buck.litzsim "$work/demo.litzwave"
+    Invoke-LitzSim plot "$work/demo.litzwave" "$work/report.svg" --panel VC_V --panel PWM_out --from 0 --to 2e-4
+}
 ```
 
 - `run` 또는 `runs`의 `channels`에서 신호 이름을 확인합니다. [실행 기록](runs.md#실행-기록)에 `resultError`가 있으면 해당 파형 파일이 없거나 손상된 것이므로 다른 실행을 고릅니다. 같은 패널에는 `--panel a,b`처럼 쉼표로 구분하고, 패널을 위에서 아래로 추가할 때마다 `--panel`을 반복합니다. 한 패널만 그리면 `--channels a,b`도 쓸 수 있습니다. 두 옵션을 섞을 수 없습니다.
