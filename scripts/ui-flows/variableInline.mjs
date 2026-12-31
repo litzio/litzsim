@@ -152,9 +152,13 @@ export async function run(page, work, log, expect) {
     }
     await title(shown[6]).click();
     await press("Control+Space");
-    await grid.hover({ position: { x: 20, y: 12 } });
+    // The list may cover either end of the grid. Wheel over the field itself.
+    await value(shown[6]).hover();
+    const scroll = await grid.evaluate(node => node.scrollTop);
     await page.mouse.wheel(0, 60);
+    await expect.poll(() => grid.evaluate(node => node.scrollTop)).toBeGreaterThan(scroll);
     await expect(names, "입력 칸이 보이는 동안").toBeVisible();
+    await value(shown[6]).hover();
     await page.mouse.wheel(0, 1000);
     await expect(names, "입력 칸이 가려진 뒤").toHaveCount(0);
     await expect(value(shown[6]), "가려진 뒤 초점").toBeFocused();

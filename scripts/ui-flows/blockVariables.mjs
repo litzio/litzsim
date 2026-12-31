@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, stableFields, holdOperation, start, submit, waitForRun } from "../ui-actions.mjs";
 import { openCase } from "./limitReport.mjs";
 
 export const feature = "변수 목록과 표에서 서브회로 블록 값 편집";
@@ -69,6 +69,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(row("X2/Lr")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
+  await stableFields(row("X2/Lr"), expect, { input: field });
   await expect(canvas.locator('[data-variable-block="X2"]')).toHaveCount(1);
   await submit(field, "zz");
   await expect(field).toHaveAttribute("aria-invalid", "true");

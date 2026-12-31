@@ -1,5 +1,5 @@
-import { button, holdOperation, start, submit } from "../ui-actions.mjs";
-import { stableFields } from "./emptyValues.mjs";
+import { button, stableFields, holdOperation, start, submit } from "../ui-actions.mjs";
+import { checkValueDialog } from "./emptyValues.mjs";
 
 export const feature = "제어 회로에서 응답 대기 중 값 편집";
 export const expected = "합산기 원래 값 재제출과 샘플러 설정이 순서대로 적용되고 변수 추출이 초점을 뺏지 않는다";
@@ -20,7 +20,7 @@ export async function run(page, work, log, expect) {
 
   await button(page, "전체 보기").click();
   await part("PI_V").dblclick();
-  await stableFields(page.locator("[data-edit-fields]"), expect);
+  await checkValueDialog(page.locator("[data-edit-fields]"), expect);
   await part("ERR_I").dblclick();
   const dialog = page.getByRole("dialog", { name: "ERR_I 값 편집" });
   const signs = dialog.locator('[data-parameter="inputs"]');
@@ -41,7 +41,9 @@ export async function run(page, work, log, expect) {
   const position = page.getByRole("combobox", { name: "샘플링 위치" });
   const reference = page.getByRole("combobox", { name: "기준 PWM" });
   const moving = await holdOperation(page, "apply", expect);
-  await position.selectOption("onCenter");
+  await stableFields(page.locator("[data-edit-title]"), expect, {
+    selector: "button", actions: [["샘플링 위치", () => position.selectOption("onCenter")]],
+  });
   await moving(() => reference.selectOption("PWM1"));
   await expect(button(page, "되돌리기")).toBeEnabled();
   expect(changes.slice(-2).map(ops => ops[0].value)).toEqual([

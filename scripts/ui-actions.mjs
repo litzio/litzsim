@@ -319,3 +319,67 @@ export async function holdOperation(page, operation, expect) {
     await page.unroute(url, intercept);
   };
 }
+
+// Pass a selector for controls shared by all states. The scope itself is also measured.
+export async function stableFields(scope, expect, {
+  input = scope.locator("input[data-parameter]").first(),
+  selector = "input, select, button:not([data-fill-default])",
+  expression = "1+2", actions,
+} = {}) {
+  const boxes = () => scope.evaluate((root, selector) => [
+    root, ...(selector ? root.querySelectorAll(selector) : []),
+  ].map(element => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return [x, y, width, height];
+  }), selector);
+  if (!actions) {
+    await input.focus();
+    const original = await input.inputValue();
+    actions = [original, "", "?", "0", expression, "1+".repeat(35) + "1", original]
+      .map(text => [text, () => input.fill(text)]);
+  }
+  // Only the baseline waits for opening motion. Later movement is what we test.
+  await scope.evaluate(async root => {
+    await document.fonts.ready;
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+    await frame();
+    await frame();
+    const pending = () => {
+      const animations = root.getAnimations({ subtree: true });
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        animations.push(...parent.getAnimations());
+      }
+      return animations.filter(a => a.playState !== "finished" && a.playState !== "idle"
+        && Number.isFinite(a.effect?.getComputedTiming().endTime));
+    };
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(true), 3000); });
+    try {
+      for (let active = pending(); active.length; active = pending()) {
+        const settled = Promise.allSettled(active.map(a => a.finished)).then(frame);
+        if (await Promise.race([settled, deadline])) {
+          const left = pending().map(a => [
+            a.effect.target?.tagName, a.animationName || a.transitionProperty || a.id || "animation", a.playState,
+          ].join(" "));
+          if (left.length) throw Error("기준 좌표 측정 전 3초가 지나도 남은 애니메이션: " + left.join(", "));
+          break;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  const before = await boxes();
+  for (const [label, act] of actions) {
+    await act();
+    for (const ms of [0, 700]) {
+      if (ms) await delay(ms);
+      const after = await boxes();
+      expect(after, label).toHaveLength(before.length);
+      after.forEach((box, index) => {
+        const delta = Math.max(...box.map((value, i) => Math.abs(value - before[index][i])));
+        expect(delta, `${label} +${ms}ms #${index} [${before[index]}] → [${box}]`).toBeLessThanOrEqual(0.5);
+      });
+    }
+  }
+}
