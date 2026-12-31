@@ -1603,8 +1603,8 @@ fn editing_an_expanded_draft_needs_the_block_definition_only_when_used() {
     let reopened = Document::from_bytes(&updated.to_bytes()).unwrap();
     assert_eq!(reopened.inspect().pin_nets["V1.p"], None);
 
-    let check_missing = |draft: &Value, op: &Value| {
-        let error = edit(&doc, None, json!([draft, expand, op])).unwrap_err();
+    let check_missing = |document: &Document, draft: &Value, op: &Value| {
+        let error = edit(document, None, json!([draft, expand, op])).unwrap_err();
         assert_eq!(error.code, "operationFailed", "{error:?}");
         assert_eq!(error.operation, Some(3), "{error:?}");
         assert_eq!(error.target_id.as_deref(), Some("X1_Y"), "{error:?}");
@@ -1623,14 +1623,26 @@ fn editing_an_expanded_draft_needs_the_block_definition_only_when_used() {
             "points":[[0,1],[3,1]],"edges":[[0,1]],"pins":{"V1.p":0,"R1.p":1}
         }}),
     ] {
-        check_missing(&import, &op);
+        check_missing(&doc, &import, &op);
     }
-    check_missing(&wired, &cut);
-    check_missing(&wired, &connect);
+    check_missing(&doc, &wired, &cut);
+    check_missing(&doc, &wired, &connect);
 
     let mut repaired = wired.clone();
     repaired["bundle"]["Stage"]["parts"]["Y"]["definition"] = json!("Leaf");
     edit(&doc, None, json!([wired, repaired, expand, cut])).unwrap();
+
+    // Inferring the PI's clock expands even an unwired block before drawing.
+    let buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    source["parts"]["PI"] = buck["parts"]["PI"].clone();
+    source["layout"]["PI"] = json!({"x":20,"y":20});
+    let with_pi = document(&source);
+    check_missing(&with_pi, &import, &cut);
+    let mut fixed = import.clone();
+    fixed["bundle"]["Stage"]["parts"]["Y"]["definition"] = json!("Leaf");
+    fixed["bundle"]["Leaf"] = source["subcircuits"]["Stage"].clone();
+    edit(&with_pi, None, json!([import, fixed, expand, cut])).unwrap();
 }
 
 #[test]
