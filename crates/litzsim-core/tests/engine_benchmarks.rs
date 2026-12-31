@@ -2291,10 +2291,8 @@ fn sine_extrema_find_the_pulse_between_individual_crests() {
     close(*off, 125e-6 + half_width, 10e-9);
 }
 
-#[test]
-fn sine_extrema_find_the_narrow_line_voltage_pulse_at_a_grounded_neutral() {
+fn grounded_wye_rectifier(vf: f64) -> Value {
     let mut input = series_rectifier();
-    let vf = 1.732;
     input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(vf);
     input["parts"]["V"]["parameters"]["phase_deg"] = json!(-120);
     input["parts"]["W"] = input["parts"]["S"].clone();
@@ -2303,7 +2301,13 @@ fn sine_extrema_find_the_narrow_line_voltage_pulse_at_a_grounded_neutral() {
     input["nets"]["gnd"] = json!(["G.ref", "S.n", "V.n", "W.n", "Z.n"]);
     input["nets"]["offset"] = json!(["V.p", "R.n"]);
     input["nets"]["third"] = json!(["W.p", "Z.p"]);
+    input
+}
 
+#[test]
+fn sine_extrema_find_the_narrow_line_voltage_pulse_at_a_grounded_neutral() {
+    let vf = 1.732;
+    let mut input = grounded_wye_rectifier(vf);
     // The line voltage peaks at T/6. Both edges fall between 152 and 171 us.
     let [fine, coarse] = [1e-6, 19e-6].map(|h| {
         input["simulation"]["timeStep_s"] = json!(h);
@@ -2316,6 +2320,45 @@ fn sine_extrema_find_the_narrow_line_voltage_pulse_at_a_grounded_neutral() {
     };
     close(*start, *on, 19e-9);
     close(*end, *off, 19e-9);
+}
+
+#[test]
+fn sine_extrema_keep_the_line_voltage_pulse_with_a_resistively_grounded_neutral() {
+    let vf = 1.732;
+    let h = 19e-6;
+    let mut input = grounded_wye_rectifier(vf);
+    input["simulation"]["timeStep_s"] = json!(h);
+    input["parts"]["RN"] = json!({"type":"resistor","parameters":{"resistance_ohm":100}});
+    input["nets"]["gnd"] = json!(["G.ref", "RN.n", "Z.n"]);
+    input["nets"]["neutral"] = json!(["S.n", "V.n", "W.n", "RN.p"]);
+
+    let mut mixed = input.clone();
+    mixed["parts"]["W"]["parameters"]["frequency_Hz"] = json!(100);
+    let mut driven = input.clone();
+    driven["parts"]["W"] = json!({"type":"signalVoltage","parameters":{"gain":1}});
+    driven["parts"]["K"] = json!({"type":"constant","parameters":{"value":0.5}});
+    driven["nets"]["cmd"] = json!(["K.out", "W.in"]);
+    let mut shunted = input;
+    shunted["parts"]["C"] = json!({"type":"capacitor","parameters":{
+        "capacitance_F":10e-9,"initialVoltage_V":0,"esr_ohm":0}});
+    shunted["nets"]["third"] = json!(["W.p", "Z.p", "C.p"]);
+    shunted["nets"]["gnd"] = json!(["G.ref", "RN.n", "Z.n", "C.n"]);
+
+    // The neutral cancels: S - V = sqrt(3) cos(w(t - T/6)).
+    // The 1 ohm load drops Vf/Roff at turn-on and zero at turn-off.
+    let peak = BRIDGE_PERIOD / 6.;
+    let half_width = |v: f64| (v / 3_f64.sqrt()).acos() * BRIDGE_PERIOD / TAU;
+    let start = peak - half_width(vf * (1. + 1. / SWITCH_OFF_OHMS));
+    let end = peak + half_width(vf);
+    let cases = [("100 Hz", mixed), ("signal", driven), ("10 nF", shunted)]
+        .map(|(name, circuit)| (name, diode_edges(&default_wave(&circuit), "D", vf)));
+    for (name, edges) in &cases {
+        let [(on, true), (off, false)] = edges.as_slice() else {
+            panic!("{name}: expected one pulse, got {cases:?}")
+        };
+        close(*on, start, h / 1000.);
+        close(*off, end, h / 1000.);
+    }
 }
 
 #[test]
