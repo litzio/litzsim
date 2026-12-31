@@ -486,7 +486,7 @@ v3부터 선택 밖의 PWM을 따르는 조각은 복사한 자리를 `origin`(`
     $file = "examples/rc.litzsim"
     $rev = (Invoke-LitzSim inspect $file --json --only revision).revision
     if (!$rev) { throw '회로 리비전이 없습니다.' }
-    $result = Invoke-LitzSim batch $file --cases points.json --expect $rev --jobs 2
+    $result = Invoke-LitzSim batch $file --cases points.json --expect $rev
     $result.rows[1].measures.avg
     $result.rows[1].slopes[0].value
 }
@@ -590,7 +590,7 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
     if (!$plan.sweep -or !$plan.selection.injection) { throw '실행 사본이나 주입 위치가 없습니다.' }
     $json = ConvertTo-Json -InputObject $plan.sweep -Depth 100
     $inner = New-Item -ItemType File -Path inner.litzsim -Value $json
-    Invoke-LitzSim ac-sweep $inner.FullName --inject $plan.selection.injection --loop --jobs 2
+    Invoke-LitzSim ac-sweep $inner.FullName --inject $plan.selection.injection --loop
 }
 ```
 
@@ -605,7 +605,7 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 ```powershell
 & {
     $file = "examples/buck-ac-sweep.litzsim"
-    $loop = Invoke-LitzSim ac-sweep $file --block PI --points 21 --jobs 2
+    $loop = Invoke-LitzSim ac-sweep $file --block PI --points 21
     $loop.selection.responses
     $id = $loop.sweepId
     if (!$id) { throw '저장된 스윕 ID가 없습니다.' }
@@ -643,8 +643,8 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 ```powershell
 & {
-    Invoke-LitzSim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5 --jobs 2
-    Invoke-LitzSim ac-sweep examples/clllc-current-loop.litzsim --block PI --jobs 2
+    Invoke-LitzSim ac-sweep examples/digital-pwm-buck.litzsim --block PI_V --fix-load RLOAD.r=5
+    Invoke-LitzSim ac-sweep examples/clllc-current-loop.litzsim --block PI
 }
 ```
 
