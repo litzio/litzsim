@@ -79,6 +79,7 @@ impl Chatter {
                     "Comparator {id} switched {CHATTER_EDGES} times within one time step at {time:.4e} s. Check the size of the modulating signal, sampling and hysteresis."
                 ),
                 part_ids: vec![id.into()],
+                current_jump: None,
                 time_constant_s: None,
                 frequency_hz: None,
                 recommended_step_s: None,
