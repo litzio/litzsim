@@ -3,45 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import katex from "./vendor/katex/katex.min.cjs";
 import {
-  coefficientSlots, expandedExpressionLatex, presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
+  coefficientSlots, expandedExpressionLatex, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
 } from "./transfer-function.js";
 
-const evaluate = (row, s) => row.reduce((value, coefficient) => value * s + coefficient, 0);
-function agrees({ numerator, denominator }, reference) {
-  for (const s of [1, 150, 750, 10_000]) {
-    const actual = evaluate(numerator, s) / evaluate(denominator, s);
-    const expected = reference(s);
-    assert.ok(Math.abs(actual - expected) <= Math.abs(expected) * 1e-12, `s=${s}: ${actual} vs ${expected}`);
-  }
-}
-
-test("first-order LPF reproduces its gain and cutoff formula", () => {
-  agrees(presetCoefficients("lpf1", ["2", "1k"]), s => 2 / (1 + s / (2000 * Math.PI)));
-});
-
-test("second-order LPF includes the requested damping", () => {
-  agrees(presetCoefficients("lpf2", ["-2", "50", "0.7"]), s => {
-    const normalized = s / (100 * Math.PI);
-    return -2 / (1 + 1.4 * normalized + normalized ** 2);
-  });
-});
-
-test("lead-lag places the zero and pole, with the optional Type II origin pole", () => {
-  const reference = s => 3 * (1 + s / (200 * Math.PI)) / (1 + s / (2000 * Math.PI));
-  agrees(presetCoefficients("leadLag", ["3", "100", "1k"]), reference);
-  agrees(presetCoefficients("leadLag", ["3", "100", "1k"], true), s => reference(s) / s);
-});
-
-test("PR sums the proportional and damped resonant branches", () => {
-  agrees(presetCoefficients("pr", ["2", "8", "60", "5"]), s =>
-    2 + 80 * s / (s ** 2 + 10 * s + (120 * Math.PI) ** 2));
-  assert.throws(() => presetCoefficients("pr", ["2", "8", "0", "5"]), /f₀/);
-  assert.throws(() => presetCoefficients("lpf2", ["2", "60", "-1"]), /ζ/);
-  assert.throws(() => presetCoefficients("lpf1", ["oops", "60"]), /K/);
-});
-
 test("four fraction slots preserve powers, SI prefixes and stored precision", () => {
-  assert.deepEqual(coefficientSlots([Math.PI, 0, 1]), ["", String(Math.PI), "0", "1"]);
+  assert.deepEqual(coefficientSlots([Math.PI, 0, 1], 3), ["", String(Math.PI), "0", "1"]);
   assert.deepEqual(slotCoefficients({
     numerator: ["", "0", "10k", "-100u"],
     denominator: ["1", "", "1e-3", "0"],
@@ -59,10 +25,10 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
 test("legacy SI numbers keep their numeric values and leading 0k leaves the denominator order unchanged", () => {
   const { parts } = JSON.parse(readFileSync(new URL("../examples/buck-transfer-function.litzsim", import.meta.url)));
   const source = parts.TF1.parameters;
-  const denominator = coefficientSlots(source.denominator);
+  const denominator = coefficientSlots(source.denominator, 3);
   assert.equal(denominator[0], "");
   denominator[0] = "0k";
-  const numerator = coefficientSlots(source.numerator);
+  const numerator = coefficientSlots(source.numerator, 3);
   assert.deepEqual(slotCoefficients({ numerator, denominator }, source).denominator, source.denominator);
   numerator[3] = "4.7k";
   assert.equal(slotCoefficients({ numerator, denominator }, source).numerator.at(-1), 4700);

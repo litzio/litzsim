@@ -42,7 +42,20 @@ export function responseAxis(points, key) {
   return { min, max, labels: labels.length > 4 ? labels.filter((_, i) => i % 2 === 0) : labels };
 }
 
+// Equal magnitudes of the first and last nonzero terms, excluding roots at zero.
+function cornerFrequencies({ numerator, denominator }) {
+  const frequencies = [];
+  for (const row of [numerator, denominator]) {
+    const first = row.findIndex(Boolean), last = row.findLastIndex(Boolean);
+    if (last <= first) continue;
+    const decades = (Math.log10(Math.abs(row[last])) - Math.log10(Math.abs(row[first]))) / (last - first);
+    frequencies.push(10 ** Math.max(-305, Math.min(305, decades)) / (2 * Math.PI));
+  }
+  return frequencies.length ? frequencies : [1000];
+}
+
 export function frequencyCurve(ratio, marks) {
+  if (!marks.length) marks = cornerFrequencies(ratio);
   const low = Math.floor(Math.log10(Math.min(...marks))) - 1;
   const high = Math.ceil(Math.log10(Math.max(...marks))) + 1;
   const samples = new Set(marks);

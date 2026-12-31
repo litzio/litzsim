@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { previewRequest, requestEdit } from "./edit-preview.js";
-import { expandedExpressionLatex, transferLatex } from "./transfer-function.js";
+import { coefficientSlots, expandedExpressionLatex, slotCoefficients, transferExpression, transferLatex, transferNames, transferParameterOps } from "./transfer-function.js";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
@@ -1503,6 +1503,40 @@ test("filter edits keep their scalar sources, limit slots and computed transfer 
     assert.equal(error.path, "/parts/F/type");
   }
 });
+
+test("both transfer inputs retain core coefficients exactly through apply", async () => {
+  const sheet = await call("inspect", { file: root + "examples/buck-transfer-function.litzsim" });
+  const replace = (state, next) => apply(state, transferParameterOps("TF1", state.document.parts.TF1.parameters, next));
+  const source = sheet.transferFunctions.TF1;
+  const expression = await replace(sheet, { expression: transferExpression(source) });
+  for (const key of ["numerator", "denominator"]) assert.deepEqual(expression.layout.transferFunctions.TF1[key], source[key]);
+
+  const composed = await apply(expression, [
+    ...Object.entries({ T_d: 75e-6, Gc: "(1-s*T_d/2)/(1+s*T_d/2)", K: 1.2345678901234567 })
+      .map(([name, value]) => ({ op: "setVariable", name, value })),
+    { op: "setParameter", id: "TF1", key: "expression", value: "K*Gc/(1+s*T_d)" },
+  ]);
+  const ratio = composed.layout.transferFunctions.TF1;
+  assert.deepEqual(transferNames(ratio), ["K", "Gc", "T_d"]);
+  const rows = { numerator: coefficientSlots(ratio.numerator, ratio.order), denominator: coefficientSlots(ratio.denominator, ratio.order) };
+  const result = await replace(composed, slotCoefficients(rows));
+  for (const key of ["numerator", "denominator"]) assert.deepEqual(result.layout.transferFunctions.TF1[key], ratio[key]);
+  const withNames = await replace(result, { numerator: ["K*2"], denominator: ["T_d", 1] });
+  assert.deepEqual(transferNames(withNames.layout.transferFunctions.TF1), ["K", "T_d"]);
+});
+
+test("unmarked transfer curves have a finite positive range even without a corner", () => {
+  for (const [numerator, denominator] of [
+    [[1], [1, 0]], [[1, 0], [1, 1]], [[1e-26, 1], [1e-25, 1]], [[0], [1, 0]],
+    [[1], [1e-8, 8e-7, 28e-6, 56e-5, .007, .056, .28, .8, 1]],
+  ]) {
+    const { low, high, zero } = frequencyCurve({ numerator, denominator }, []);
+    assert.ok(10 ** low > 0 && low < high && Number.isFinite(10 ** high));
+    assert.equal(zero, numerator[0] === 0);
+  }
+  assert.equal(frequencyCurve({ numerator: [1], denominator: [1, 2 * Math.PI * 1000, 0] }, []).low, 2);
+});
+
 
 test("transfer function coefficients are typed as text and checked only by the core", async () => {
   const blank = await call("new");

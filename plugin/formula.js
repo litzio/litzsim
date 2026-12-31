@@ -50,6 +50,11 @@ export function formulaProblem(problem, source, name) {
     return found ? { message, start: found.index, end: found.index + next.length } : { message };
   }
   if (!own || !expression) return instanceProblem(problem);
+  return sourceProblem(problem, source);
+}
+
+export function sourceProblem(problem, source) {
+  const { expression } = problem;
   const { start, end } = expression;
   if (expression.reason === "undefinedVariable") return { message: expressionProblem(problem), start, end, showPosition: false };
   const message = Object.hasOwn(REASONS, expression.reason)
