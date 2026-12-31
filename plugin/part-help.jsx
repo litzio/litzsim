@@ -21,7 +21,7 @@ const styles = {
   link: { justifySelf: "start", color: "var(--id-color-interaction)" },
 };
 
-function Equation({ formula }) {
+export function Equation({ formula }) {
   const [label, latex] = Array.isArray(formula) ? formula : [undefined, formula];
   // KaTeX adds MathML for screen readers beside the drawn equation.
   const html = React.useMemo(() => katex.renderToString(latex, { throwOnError: false }), [latex]);

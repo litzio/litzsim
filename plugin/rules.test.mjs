@@ -1,5 +1,6 @@
 // Run after `cargo build --release`: node --test "plugin/*.test.mjs"
 import assert from "node:assert/strict";
+import { frequencyCurve, responseAt, responseAxis } from "./frequency-response.js";
 import { acMessage, pointWarnings } from "./ac-sweep.js";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -964,7 +965,7 @@ test("unlimited limits say where inf goes and what to set before wrapping", asyn
     }).then(() => assert.fail(`${id}.${key} accepted ${value}`), error => error);
     return expressionProblem(failure);
   };
-  const where = "inf는 PI·리미터와 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+  const where = "inf는 PI·리미터와 Type II 보상기, 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   assert.equal(await problem("R1", "resistance_ohm", "inf"), where);
   assert.equal(await problem("LIM1", "max", "2*inf"), where);
   for (const text of ["Inf", "infinity"]) assert.match(await problem("LIM1", "max", text), /소문자 inf로 씁니다/);
@@ -1416,6 +1417,41 @@ test("a NOT of a continuous signal on a gate fails the run with the rejected out
       + "NOT에는 PWM·비교기 출력 또는 디지털 PWM의 게이트 출력을 연결하세요.");
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("frequency preview matches analytic gains and phases at filter design points", async () => {
+  const kinds = ["lowPassFilter", "notchFilter", "prController", "type2", "leadLag"];
+  const first = await apply(await call("new"), kinds.map((type, i) => ({ op: "add", type, grid: [5 * i, 0] })));
+  const { LPF1, NOTCH1, PR1, TYPE21, LEAD1 } = first.layout.transferFunctions;
+  const db = magnitude => 20 * Math.log10(magnitude);
+  const check = (ratio, hz, gain, phase) => {
+    const point = responseAt(ratio, hz);
+    assert.ok(Math.abs(point.gain_dB - gain) < 1e-8, JSON.stringify(point));
+    assert.ok(Math.abs(point.phase_deg - phase) < 1e-8, JSON.stringify(point));
+  };
+  const half = db(Math.SQRT1_2);
+  check(LPF1, 1000, half, -45);
+  const second = await apply(first, [{ op: "setParameter", id: "LPF1", key: "order", value: 2 },
+    { op: "setParameter", id: "NOTCH1", key: "gain", value: 0 }]);
+  check(second.layout.transferFunctions.LPF1, 1000, db(1 / (2 * .707)), -90);
+  assert.deepEqual(frequencyCurve(second.layout.transferFunctions.NOTCH1, [100]).points, []);
+  const mid = Math.hypot(100, 25);
+  check(NOTCH1, mid - 25, half, -45);
+  check(NOTCH1, mid + 25, half, 45);
+  assert.equal(responseAt(NOTCH1, 100).gain_dB, -Infinity);
+  const notch = frequencyCurve(NOTCH1, [100]).points;
+  assert.deepEqual(responseAxis(notch, "gain"), { min: -80, max: 0, labels: [-80, -40, 0] });
+  assert.deepEqual(responseAxis(notch, "phase").labels, [-90, 0, 90]);
+  assert.deepEqual(responseAxis(frequencyCurve(LPF1, [1000]).points, "phase").labels, [-90, -45, 0]);
+  assert.deepEqual(responseAxis([{ phase: -108 }, { phase: -91 }], "phase").labels, [-110, -100, -90]);
+  check(PR1, 50, db(11), 0);
+  for (const hz of [1000, 10000]) {
+    const z = hz / 1000, p = hz / 10000;
+    const gain = db(Math.hypot(1, z) / Math.hypot(1, p));
+    const phase = (Math.atan(z) - Math.atan(p)) * 180 / Math.PI;
+    check(LEAD1, hz, gain, phase);
+    check(TYPE21, hz, gain - db(z), phase - 90);
   }
 });
 
@@ -2643,7 +2679,9 @@ test("library groups fold one by one, a search opens every match, and folding ne
     ["지령·신호원", ["constant", "step", "ramp", "acInjection"]],
     ["연산", ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
-    ["제어기·블록", ["pi", "integrator", "transferFunction", "lowPassFilter", "notchFilter", "prController", "type2", "leadLag", "limiter", "sampler"]],
+    ["제어기·보상기", ["pi", "prController", "type2", "leadLag"]],
+    ["필터·전달함수", ["lowPassFilter", "notchFilter", "transferFunction"]],
+    ["신호 처리", ["integrator", "limiter", "sampler"]],
     ["PWM·변조·논리", ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not", "and", "or", "xor"]],
   ]);
 
@@ -2670,7 +2708,11 @@ test("library groups fold one by one, a search opens every match, and folding ne
   assert.deepEqual(toggleGroup(collapsed, "control"), ["meters", controllerId]);
   // One button: fold everything while any group is open, then unfold everything.
   const everything = toggleAllGroups(all, collapsed);
-  assert.equal(everything.length, 12);
+  assert.equal(everything.length, 14);
+  for (const [term, kind] of [["LPF", "lowPassFilter"], ["필터", "notchFilter"], ["로우패스", "lowPassFilter"],
+    ["band stop", "notchFilter"], ["공진", "prController"], ["type 2", "type2"], ["lead lag", "leadLag"], ["진상", "leadLag"]]) {
+    assert.ok(types(libraryCategories(layout, term)).includes(kind), term);
+  }
   assert.ok(libraryGroups(all, everything).every(group => !group.open));
   assert.ok(control(libraryGroups(all, everything)).subgroups.every(group => !group.open));
   assert.deepEqual(toggleAllGroups(all, everything), []);

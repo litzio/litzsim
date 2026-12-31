@@ -1,7 +1,11 @@
+import { FrequencyResponse } from "./frequency-response.jsx";
+import { Equation } from "./part-help.jsx";
+import { partHelp } from "./part-help.js";
+import katexCss from "./vendor/katex/katex.css";
 import { Guidance, ellipsis } from "./guidance.jsx";
 import React from "react";
 import {
-  DUTY_UPDATE_LABELS, INTERVAL_LABELS, PARAMETER_LABELS, formatSI, parseSI, scalarInput,
+  DUTY_UPDATE_LABELS, INTERVAL_LABELS, PARAMETER_LABELS, formatSI, isFilter, parseSI, scalarInput,
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
@@ -13,7 +17,7 @@ import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edi
 import { instanceProblem } from "./formula.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
-import { PartValueDrafts, RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
+import { PartValueDrafts, RefusedDrafts, useDraftSnapshot, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -135,13 +139,13 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const suffix = result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
   const fill = <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />;
-  usePartValueDraft(input, submission, { error, fill, name, result: simulation && resultText,
+  usePartValueDraft(input, submission, { error, fill, name, preview, result: simulation && resultText,
     recommendation: !error && draft === shown && guidance });
   if (inline) return inline({ input, draft, shown, change, submit, error, resultText, hasDraft: submission.hasDraft() });
-  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix}>
+  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={clearing.quality ? <Quality suffix={suffix} values={clearing.quality} /> : suffix}>
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       compact size={1} title={resultText || undefined}
-      style={suffix ? { paddingInlineEnd: "42%" } : undefined}
+      style={suffix || clearing.quality ? { paddingInlineEnd: "42%" } : undefined}
       data-circuit-draft={draft !== shown || undefined}
       placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
       onKeyDown={submission.onKeyDown} />
@@ -180,18 +184,11 @@ function CompactValueGrid({ children }) {
     ? rowStyles.grid.gridTemplateColumns : `${labelWidth}px minmax(9rem, 1fr)` }}>{children}</div>;
 }
 
-// The fields already publish their latest submission in the popover registry.
-// Subscribe only this line so typing in one field does not rerender its siblings.
-function ValueGuidance({ hint, simulation }) {
+function ValueGuidance({ hint, simulation, filter }) {
   const session = React.useContext(PartValueDrafts);
-  const subscribe = React.useCallback(refresh => {
-    session.refreshGuidance = refresh;
-    return () => { delete session.refreshGuidance; };
-  }, [session]);
-  const current = React.useSyncExternalStore(subscribe, () => {
-    const fields = [...session.drafts.values()];
-    return fields.find(field => field.problem || field.guidance?.error) ?? fields.find(field => field.notice)
-      ?? (simulation ? fields.at(-1) : undefined);
+  const current = useDraftSnapshot(fields => {
+    return fields.find(field => field.problem || field.guidance?.error) ?? (filter ? fields.find(field => field.guidance?.preview) : undefined)
+      ?? fields.find(field => field.notice) ?? (simulation ? fields.at(-1) : undefined);
   });
   const error = current?.problem ?? current?.guidance?.error;
   if (simulation && !error) {
@@ -205,9 +202,40 @@ function ValueGuidance({ hint, simulation }) {
       {recommendation}
     </Guidance>;
   }
-  return <Guidance compactControl label={current?.label} error={error} hint={current?.notice ?? hint}>
-    {error && current.guidance?.fill}
-  </Guidance>;
+  return <>
+    <Guidance compactControl label={error || current?.notice ? current.label : undefined} error={error} hint={current?.notice ?? hint}>
+      {error && current.guidance?.fill}
+    </Guidance>
+    {filter && <FilterPreview key={filter.id} {...filter} error={error} preview={current?.guidance?.preview} />}
+  </>;
+}
+
+function FilterPreview({ type, id, layout, scope, error, preview }) {
+  const [last, setLast] = React.useState(layout);
+  const stale = !!(error || preview?.pending);
+  const source = stale ? last : preview?.response ?? layout;
+  if (source !== last) setLast(source);
+  const ratio = source.transferFunctions[id];
+  const values = source.resolvedParameters[id];
+  const marks = React.useMemo(() => values.frequency_Hz === undefined
+    ? [values.zeroFrequency_Hz, values.poleFrequency_Hz] : [values.frequency_Hz], [values]);
+  const equation = partHelp(type).formula[type === "lowPassFilter" ? values.order - 1 : 0];
+  return <div data-frequency-preview={stale ? "stale" : "ready"} style={{ gridColumn: "1 / -1", minWidth: 0, opacity: stale ? .45 : 1 }}>
+    <style>{katexCss}</style>
+    <div style={{ display: "grid", placeItems: "center", height: 56 }}>
+      <Equation formula={Array.isArray(equation) ? equation[1] : equation} />
+    </div>
+    <FrequencyResponse ratio={ratio} marks={marks} note={scope && "정의의 기본값 기준"} />
+  </div>;
+}
+
+function Quality({ suffix, values }) {
+  const session = React.useContext(PartValueDrafts);
+  const current = useDraftSnapshot(fields => fields.find(field => field.guidance?.preview || field.problem));
+  const preview = current?.guidance?.preview;
+  if (current?.problem || preview?.error || preview?.pending) return suffix;
+  const { frequency_Hz, bandwidth_Hz } = preview?.response?.resolvedParameters[session.id] ?? values;
+  return [suffix, "Q = " + Number((frequency_Hz / bandwidth_Hz).toPrecision(3))].filter(Boolean).join(" · ");
 }
 
 function ValueField({ text, children, suffix }) {
@@ -413,6 +441,8 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
   const parameters = shownFields(sheet, selectedId, info);
+  const filter = isFilter(part.type);
+  if (part.type === "notchFilter") parameters.find(field => field.name === "bandwidth_Hz").quality = resolved;
   const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage, ...field }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : label} unit={unit}
@@ -432,6 +462,10 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {sineAmplitudeField(false, field)}
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
+          : field.name === "dampingRatio" && part.type === "lowPassFilter" && resolved.order === 1
+          ? <ValueField key={field.name} text={field.label}>
+            <ui.Input compact size={1} disabled data-parameter={field.name} value="" placeholder="2차에서 사용" />
+          </ValueField>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner, nextInputs }}
             disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
     </>}
@@ -451,7 +485,8 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     <CompactValueGrid>
       {values}
       {dutyUpdate && <div style={rowStyles.row}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
-      <ValueGuidance />
+      <ValueGuidance filter={filter && { type: part.type, id: selectedId, layout: sheet.layout, scope: sheet.scope }}
+        hint={filter ? part.type === "type2" ? "한계에 닿지 않을 때의 응답입니다." : partHelp(part.type).summary : undefined} />
       {preview && <div style={{ gridColumn: "1 / -1" }}>
         <SourcePreview type={part.type} key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
           adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />

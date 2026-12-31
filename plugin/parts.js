@@ -103,7 +103,9 @@ const CONTROL_SUBGROUPS = [
   { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp", "acInjection"] },
   { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "divide", "mathFunction", "sin", "cos", "atan2"] },
   { id: "control:transforms", label: "좌표 변환", kinds: ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"] },
-  { id: "control:controllers", label: "제어기·블록", kinds: ["pi", "integrator", "transferFunction", "lowPassFilter", "notchFilter", "prController", "type2", "leadLag", "limiter", "sampler"] },
+  { id: "control:controllers", label: "제어기·보상기", kinds: ["pi", "prController", "type2", "leadLag"] },
+  { id: "control:filters", label: "필터·전달함수", kinds: ["lowPassFilter", "notchFilter", "transferFunction"] },
+  { id: "control:processing", label: "신호 처리", kinds: ["integrator", "limiter", "sampler"] },
   { id: "control:modulation", label: "PWM·변조·논리", kinds: ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not", "and", "or", "xor"] },
 ];
 
@@ -148,6 +150,16 @@ function hangulJamo(text) {
     .replace(/[ㅘㅙㅚㅝㅞㅟㅢㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ]/g, char => COMPOUND_JAMO[char]);
 }
 
+export const isFilter = type => Object.hasOwn(filterSearchTerms, type);
+
+const filterSearchTerms = {
+  lowPassFilter: "lpf low pass lowpass 로우패스 저역통과 filter",
+  notchFilter: "notch band stop 대역 저지 filter",
+  prController: "proportional resonant 비례 공진 보상기",
+  type2: "type ii type 2 타입 compensator",
+  leadLag: "lead lag lead-lag 진상 지상 compensator",
+};
+
 export function libraryCategories({ controlKinds, powerSwitchKinds, definitions, scope, shortcuts }, query = "") {
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
   const trimmed = query.trim();
@@ -170,7 +182,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds, definitions,
     const subgroupLabels = new Map(group.subgroups?.flatMap(subgroup =>
       subgroup.parts.map(part => [part, subgroup.label])));
     const parts = group.parts.filter(part => [
-      part.label, tileId(part), part.key ?? "", group.label, subgroupLabels.get(part) ?? "",
+      part.label, tileId(part), filterSearchTerms[part.type] ?? "", part.key ?? "", group.label, subgroupLabels.get(part) ?? "",
     ].some(text => matches(text.toLowerCase())));
     if (!group.subgroups) return { ...group, parts };
     const matching = new Set(parts);
@@ -243,8 +255,8 @@ export const PARAMETER_LABELS = {
   dampingRatio: "감쇠비 (ζ)",
   bandwidth_Hz: "폭 (−3 dB)",
   bandwidth_rad_s: "공진 폭 (ωc)",
-  zeroFrequency_Hz: "영점 주파수",
-  poleFrequency_Hz: "극점 주파수",
+  zeroFrequency_Hz: "영점 주파수 (fz)",
+  poleFrequency_Hz: "극점 주파수 (fp)",
   initiallyClosed: "초기 닫힘 (0/1)",
   switchTime_s: "스위치 전환 시각",
   isrDelay_s: "ISR 지연",
@@ -270,6 +282,11 @@ const PARAMETER_ORDER = {
   mathFunction: ["inputCount", "expression"],
   phaseShiftPwm: ["legs", "minFrequency_Hz", "maxFrequency_Hz", "deadTime_s"],
   carrier: ["waveform", "frequency_Hz", "amplitude_pp", "offset", "phase_deg"],
+  lowPassFilter: ["order", "frequency_Hz", "dampingRatio", "gain"],
+  notchFilter: ["frequency_Hz", "bandwidth_Hz", "gain"],
+  prController: ["kp", "kr", "frequency_Hz", "bandwidth_rad_s"],
+  type2: ["gain", "zeroFrequency_Hz", "poleFrequency_Hz", "min", "max"],
+  leadLag: ["gain", "zeroFrequency_Hz", "poleFrequency_Hz"],
   pi: ["kp", "ki", "min", "max", "initialIntegral"],
   limiter: ["min", "max"],
   integrator: ["initialValue", "min", "max", "limitMode"],

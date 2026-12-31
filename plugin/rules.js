@@ -827,6 +827,9 @@ function circuitProblem({ reason, targetId, path, relatedIds = [], chain = [], a
       return `${targetId}의 ${field} ${number(actual.frequency_Hz)} Hz와 종료 시각 ${number(actual.stopTime_s)} s에서 예상 사건 수${count}가 10억 회를 넘습니다. ${advice}`;
     }
     case "domain":
+      if (/\/parameters\/(frequency_Hz|zeroFrequency_Hz|poleFrequency_Hz|bandwidth_Hz|bandwidth_rad_s|dampingRatio)$/.test(path)) {
+        return "계산할 수 있는 범위에서 0보다 큰 값을 입력하세요.";
+      }
       return /\/parameters\/(soc|sampleClock)\/phase_deg$/.test(path)
         ? "위상은 0° 이상 360° 미만이어야 합니다." : null;
     case "clockPositionOutOfRange":
@@ -1025,10 +1028,10 @@ export function expressionProblem(failure) {
     return "입력 연산에는 *, /, |와 양의 정수만 쓸 수 있습니다. 기호로 쓸 때는 *나 /가 하나 이상 있어야 합니다. 예: */, **/, 3";
   }
   if (failure.expression?.reason === "infinityNotAllowed") {
-    return "inf는 PI·리미터와 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+    return "inf는 PI·리미터와 Type II 보상기, 한계 동작이 제한인 적분기의 한계에만 쓸 수 있습니다. 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
   if (failure.expression?.reason === "infinitySpelling") {
-    return "한계를 없애는 값은 소문자 inf로 씁니다. PI·리미터와 한계 동작이 제한인 적분기의 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
+    return "한계를 없애는 값은 소문자 inf로 씁니다. PI·리미터와 Type II 보상기, 한계 동작이 제한인 적분기의 상한에는 inf, 하한에는 -inf만 단독으로 입력하세요.";
   }
   if (failure.expression?.reason === "finiteLimitRequired") {
     const [limits] = /(?<=set ).+(?= to)/.exec(failure.message);

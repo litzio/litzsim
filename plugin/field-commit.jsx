@@ -13,12 +13,22 @@ export function usePartValueDraft(input, submission, guidance) {
     const element = control?.matches("input, select") ? control : control?.querySelector("select");
     if (!session || !element) return;
     session.drafts.set(element, { ...submission, guidance });
-    session.refreshGuidance?.();
+    session.listeners.forEach(refresh => refresh());
     return () => {
       session.drafts.delete(element);
-      session.refreshGuidance?.();
+      session.listeners.forEach(refresh => refresh());
     };
   });
+}
+
+// Only update the dependent readouts, without rerendering the input fields.
+export function useDraftSnapshot(select) {
+  const session = React.useContext(PartValueDrafts);
+  const subscribe = React.useCallback(refresh => {
+    session.listeners.add(refresh);
+    return () => session.listeners.delete(refresh);
+  }, [session]);
+  return React.useSyncExternalStore(subscribe, () => select([...session.drafts.values()]));
 }
 
 export function useFieldCommit() {
