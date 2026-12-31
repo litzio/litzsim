@@ -1507,6 +1507,66 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
 }
 
 #[test]
+fn expanding_an_import_checks_the_references_it_must_rewrite() {
+    let stage = json!({
+        "parts":{"K":{"type":"constant","parameters":{"value":1}}},
+        "nets":{}, "layout":{}
+    });
+    let doc = document(&json!({
+        "version":37, "simulation":{"timeStep_s":0.001,"stopTime_s":0.01},
+        "parts":{"X1":{"type":"subcircuit","definition":"Stage","parameters":{}}},
+        "nets":{}, "layout":{}, "subcircuits":{"Stage":stage}
+    }));
+    let import = |body: &Value| {
+        json!({
+            "op":"importSubcircuit","replace":true,"bundle":{"Stage":body},
+            "source":{"file":"stage.litzsim","definition":"Stage"}
+        })
+    };
+    let expand = json!({"op":"expandSubcircuit","id":"X1"});
+    let mut missing = stage.clone();
+    missing["nets"]["N"] = json!(["K.out", "Missing.in"]);
+
+    // A later import can replace a draft before anything reads its terminals.
+    let updated = edit(
+        &doc,
+        None,
+        json!([import(&missing), import(&stage), expand]),
+    )
+    .unwrap();
+    let reopened = Document::from_bytes(&updated.to_bytes()).unwrap();
+    assert_eq!(names(&reopened, "parts"), ["X1_K"]);
+
+    let mut terminal = stage.clone();
+    terminal["nets"]["N"] = json!(["K.out", "bad"]);
+    let mut bend = stage.clone();
+    bend["bends"]["bad"] = json!({"x":1,"y":1});
+    let mut label = stage.clone();
+    label["parts"]["L"] = json!({"type":"label","parameters":{}});
+    let mut clock = stage.clone();
+    clock["parts"]["S"] = json!({"type":"sampler","parameters":{
+        "soc":{"mode":"pwm","pwm":"Missing/PWM","position":0.5}
+    }});
+    for (body, target) in [
+        (missing, "Missing.in"),
+        (terminal, "bad"),
+        (bend, "bad"),
+        (label, "L"),
+        (clock, "S"),
+    ] {
+        let error = edit(&doc, None, json!([import(&body), expand])).unwrap_err();
+        assert_eq!(error.code, "operationFailed", "{error:?}");
+        assert_eq!(error.operation, Some(2), "{error:?}");
+        assert_eq!(error.target_id.as_deref(), Some(target), "{error:?}");
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/subcircuits/Stage"),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn expanding_keeps_inner_states_and_freezes_math_and_nested_overrides() {
     let mut source = fixture("nested.litzsim");
     source["subcircuits"]["Drive"]["parts"]["V1"]["state"] = json!("disabled");
