@@ -547,7 +547,7 @@ litzsim step-response examples/buck-ac-sweep.litzsim
 
 ### AC 스윕 대상과 실행 사본
 
-`ac-target`은 PI나 신호선을 골라 해석 전에 교란 위치와 나눗셈을 확인합니다. 원본 파일은 그대로 둡니다.
+`ac-target`은 PI나 신호선을 골라 해석 전에 주입 위치와 나눗셈을 확인합니다. 원본 파일은 그대로 둡니다.
 
 ```powershell
 litzsim ac-target examples/buck-ac-sweep.litzsim --block PI
@@ -556,16 +556,16 @@ litzsim ac-target examples/buck-ac-sweep.litzsim --block PI --output L1_A --refe
 litzsim ac-target examples/clllc-current-loop.litzsim --block PI
 ```
 
-- `--block`에는 PI 사용처 경로를 줍니다. 예를 들어 `cllc-stage.litzsim`에서는 `X1/PI`입니다. `--net`은 연결 이름, `--pin`은 `부품.단자`입니다. 보내는 단자는 분기 전체에, 받는 단자는 해당 가지에 교란을 넣습니다. `--inject-at`으로 단자를 바꿀 수 있습니다.
+- `--block`에는 PI 사용처 경로를 줍니다. 예를 들어 `cllc-stage.litzsim`에서는 `X1/PI`입니다. `--net`은 연결 이름, `--pin`은 `부품.단자`입니다. 보내는 단자는 분기 전체에, 받는 단자는 해당 가지에 신호를 주입합니다. `--inject-at`으로 단자를 바꿀 수 있습니다.
 - `selection.site`의 `from`과 `to`는 라벨 양끝을 포함한 원래 단자입니다. `reused`는 재사용한 주입 블록 ID이며 새로 넣으면 `null`입니다. 기존 주입 뒤에 여러 입력이 있으면 선택한 입력 앞에만 새로 넣습니다. 관측용 프로브는 입력 수에 포함하지 않습니다. PI를 고르면 귀환 센서 바로 뒤의 기존 주입을 재사용하고 프로브는 원래 연결에 둡니다.
 - `sites`에서 다른 위치를 고릅니다. `recommendedMax_Hz`는 경로에서 가장 느린 표본·갱신·스위칭 주파수의 1/10입니다.
-- `selection.paths`에는 제안된 루프 이득(`loopGain`), 전력단(`plant`), 보상기(`compensator`)별로 도면에 표시할 길이 있습니다. 예를 들어 폐루프 벅의 `paths.compensator`는 `{"segments":[["ERR.out","PI.in"],["PI.out","PWM.duty"]],"complete":true}`입니다. 각 쌍은 원본에서 신호가 지나가는 순서대로 나열한 한 연결의 두 단자입니다. 라벨 양쪽은 별도 쌍으로 나누며 서브회로 안에서는 `X1/PI.out`처럼 사용처 경로를 붙입니다. 직접 선택(`custom`)과 개루프 출력(`output`)에는 길을 제공하지 않습니다.
+- `selection.paths`에는 제안된 루프 이득(`loopGain`), 전력단(`plant`), 보상기(`compensator`)별로 도면에 표시할 길이 있습니다. 예를 들어 폐루프 벅의 `paths.compensator`는 `{"segments":[["ERR.out","PI.in"],["PI.out","PWM.duty"]],"complete":true}`입니다. 루프 이득은 주입 후단에서 전단까지 한 바퀴, 전력단과 보상기는 분모에서 분자까지 이어집니다. 각 쌍은 원본에서 신호가 지나가는 순서대로 나열한 한 연결의 두 단자입니다. 라벨 양쪽은 별도 쌍으로 나누며 서브회로 안에서는 `X1/PI.out`처럼 사용처 경로를 붙입니다. 직접 선택(`custom`)과 개루프 출력(`output`)에는 길을 제공하지 않습니다.
 - `complete`가 `false`이면 확인된 구간만 표시합니다. 예를 들어 여러 스위치를 구동하면 변조기 입력까지만 보여 줍니다. 전력 배선은 단일 스위치 벅에서 인덕터를 거쳐 측정점까지 한 길로 이어질 때만 포함합니다. 길을 정할 수 없으면 `segments`가 비어 있을 수 있으며 측정 가능 여부와 측정값에는 영향을 주지 않습니다.
-- `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −교란 직전 ÷ 직후)입니다. 같은 귀환 쪽 교란으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. PI 출력과 비교기 사이에 전력단 귀환이 합류하면 `selection.feedbackMerge`에 합류 블록 ID가 나오고 루프 이득만 제시합니다. 출력과 기준은 직접 고를 수 있습니다(`custom`). 개루프 벅의 지령선은 출력 전압 ÷ 교란 직후 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다.
+- `responses`와 `selected`의 식은 `sign × output ÷ reference`입니다. PI의 기본 응답(`defaultResponse`)은 루프 이득(`loopGain`, −주입 전단 ÷ 주입 후단)입니다. 같은 귀환 쪽 주입으로 전력단(`plant`, 출력 ÷ 조작량), 보상기(`compensator`, 조작량 ÷ 오차)도 정합니다. PI 출력과 비교기 사이에 전력단 귀환이 합류하면 `selection.feedbackMerge`에 합류 블록 ID가 나오고 루프 이득만 제시합니다. 분자와 분모는 직접 고를 수 있습니다(`custom`). 개루프 벅의 지령선은 출력 전압 ÷ 주입 후단 듀티(`output`)입니다. 경로를 특정하지 못하면 신호선을 골라 직접 지정합니다.
 - `signals`의 키가 `--output`과 `--reference`에 쓸 채널입니다. 각 항목은 원본의 표시 단자(`pin`, `returnPin`), 종류, 단위와 원래 기록 여부를 담습니다. 듀티는 0–1, CLLLC 주파수 지령은 Hz, 위상천이 PWM의 위상 지령(`phase`, `phase3`–`phase6`)은 도(°, `deg`)입니다. 기록이 꺼져 있어도 고를 수 있습니다.
-- 위상천이 PWM의 조작량은 `frequency`와 그 블록의 `legs`에 있는 모든 위상 입력입니다. `--pin PWM.phase3`은 셋째 레그만 교란합니다. 두 레그를 함께 옮기려면 공통 지령을 내보내는 단자를 `--pin`에 줍니다. `--block`으로 고른 PI가 `frequency`나 `phase` 없이 셋째 이후 위상을 둘 이상 움직이면 `ambiguousCommand`로 거절합니다. [고르는 위치에 따라 달라지는 교란](editor.md#위상천이-pwm의-위상에-교란하기)
-- 교란이 기준과 출력 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 출력이나 기준으로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 교란 직후 채널을 기준으로 선택하세요.
-- `sampleAt`은 지령을 읽는 대상 단자입니다. 이 채널을 기준이나 출력으로 고르면 실제 읽은 값이 유지되는 구간을 적분합니다. 유지값을 관측할 수 없으면 `responseUnavailable`로 실패합니다.
+- 위상천이 PWM의 조작량은 `frequency`와 그 블록의 `legs`에 있는 모든 위상 입력입니다. `--pin PWM.phase3`은 셋째 레그에만 주입합니다. 두 레그를 함께 옮기려면 공통 지령을 내보내는 단자를 `--pin`에 줍니다. `--block`으로 고른 PI가 `frequency`나 `phase` 없이 셋째 이후 위상을 둘 이상 움직이면 `ambiguousCommand`로 거절합니다. [고르는 위치에 따라 달라지는 주입](editor.md#위상천이-pwm의-위상에-주입하기)
+- 주입 지점이 분모와 분자 사이에 있으면 `error.reason`이 `injectionBetween`입니다. 신호 프로브를 분자나 분모로 고르면 실행 사본에서 그 신호를 보내는 단자로 판정합니다. `error.expected`에 제안된 주입 후단 채널을 분모로 선택하세요.
+- `sampleAt`은 지령을 읽는 대상 단자입니다. 이 채널을 분모나 분자로 고르면 실제 읽은 값이 유지되는 구간을 적분합니다. 유지값을 관측할 수 없으면 `responseUnavailable`로 실패합니다.
 
 ```powershell
 $plan = litzsim ac-target examples/buck-dual-loop.litzsim --block PI_I --copy | ConvertFrom-Json
@@ -579,7 +579,7 @@ litzsim ac-sweep inner.litzsim --inject $plan.selection.injection --loop
 
 ### 한 번 측정하고 응답 바꾸기
 
-`ac-sweep`에 [대상 선택](#ac-스윕-대상과-실행-사본)과 같은 `--block`, `--pin`, `--net` 중 하나를 줍니다. 필요하면 `--inject-at`으로 교란 위치를, `--output`과 `--reference`로 처음 볼 응답을 정합니다. 실행 사본은 자동으로 만들고 결과는 원본에 연결합니다.
+`ac-sweep`에 [대상 선택](#ac-스윕-대상과-실행-사본)과 같은 `--block`, `--pin`, `--net` 중 하나를 줍니다. 필요하면 `--inject-at`으로 주입 위치를, `--output`과 `--reference`로 처음 볼 응답을 정합니다. 실행 사본은 자동으로 만들고 결과는 원본에 연결합니다.
 
 ```powershell
 $file = "examples/buck-ac-sweep.litzsim"
@@ -593,11 +593,11 @@ $comp.summary
 ```
 
 - `--points N`은 양 끝을 포함합니다. 두 끝이 같으면 한 점이고 범위가 있으면 2~10,000점입니다. 기본은 21점입니다. 코어가 대역별로 정수 주기가 들어가는 주파수를 고르므로 중간 간격은 조금씩 다릅니다.
-- `ac-response`는 [저장한 성분](runs.md#ac-스윕-요약)으로 다른 쌍을 계산합니다. `selection.signals`에서 기준과 출력을 고릅니다. 부호는 제시된 식을 따르고 직접 고른 쌍은 +1입니다. `--sign -1` 또는 `--sign 1`로 바꿀 수 있습니다. 제시된 루프 이득에서만 안정 여유를 구합니다. `injectionBetween`이면 `expected`의 주입 직후 채널을 기준으로 쓰세요.
+- `ac-response`는 [저장한 성분](runs.md#ac-스윕-요약)으로 다른 쌍을 계산합니다. `selection.signals`에서 분모와 분자를 고릅니다. 부호는 제시된 식을 따르고 직접 고른 쌍은 +1입니다. `--sign -1` 또는 `--sign 1`로 바꿀 수 있습니다. 제시된 루프 이득에서만 안정 여유를 구합니다. `injectionBetween`이면 `expected`의 주입 후단 채널을 분모로 쓰세요.
 - 정착과 크기 비교는 처음에 요청한 응답으로 결정합니다. 생략하면 루프가 있는 자리에서는 루프 이득을 씁니다. 다른 쌍은 저장한 네 성분으로 다시 판정합니다. 응답을 바꾼 뒤 이유가 붙으면 그 쌍으로 다시 측정하세요.
-- PWM 입력을 직접 교란하면 각 주기의 읽기 시각부터 다음 갱신까지 듀티·주파수·위상을 유지해 기본파를 구합니다. 같은 선의 신호 프로브도 같습니다. `sampleAt`은 값을 읽은 단자입니다. 센서처럼 떨어진 곳을 교란하면 연속 지령에 대한 응답에 다음 읽기까지의 지연이 들어갑니다. 유지 성분이 필요한데 구할 수 없으면 `responseUnavailable`입니다.
-- 가변 주파수·위상 지령은 직류와 교란 톤들을 제외한 잔차에 대한 신호비 `commandSnr_dB`가 13 dB 미만이면 `weakCommand`로 알립니다. 직접 주입한 지령은 각 부호에서 실제 읽은 시각과 유지 길이로 잔차를 구합니다. 디지털 PWM의 ISR 내부는 직접 교란할 수 없습니다.
-- PWM 지령선에 붙인 신호 프로브를 기준이나 출력으로 선택해도 같은 선의 지령 채널과 같은 경고가 나옵니다. `selection.signals`에는 프로브 이름과 단자가 유지되고, `commandSnr_dB`가 있으면 프로브 이름으로 값을 찾을 수 있습니다.
+- PWM 입력에 직접 주입하면 각 주기의 읽기 시각부터 다음 갱신까지 듀티·주파수·위상을 유지해 기본파를 구합니다. 같은 선의 신호 프로브도 같습니다. `sampleAt`은 값을 읽은 단자입니다. 센서처럼 떨어진 곳에 주입하면 연속 지령에 대한 응답에 다음 읽기까지의 지연이 들어갑니다. 유지 성분이 필요한데 구할 수 없으면 `responseUnavailable`입니다.
+- 가변 주파수·위상 지령은 직류와 주입 톤들을 제외한 잔차에 대한 신호비 `commandSnr_dB`가 13 dB 미만이면 `weakCommand`로 알립니다. 직접 주입한 지령은 각 부호에서 실제 읽은 시각과 유지 길이로 잔차를 구합니다. 디지털 PWM의 ISR 내부에는 직접 주입할 수 없습니다.
+- PWM 지령선에 붙인 신호 프로브를 분모나 분자로 선택해도 같은 선의 지령 채널과 같은 경고가 나옵니다. `selection.signals`에는 프로브 이름과 단자가 유지되고, `commandSnr_dB`가 있으면 프로브 이름으로 값을 찾을 수 있습니다.
 
 ### AC 스윕
 
@@ -607,12 +607,12 @@ $comp.summary
 litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 ```
 
-이 예제는 기본 100 Hz~1 kHz에서 21점을 측정합니다. `--loop`는 주입 직전 신호를 직후 신호로 나눈 뒤 부호를 바꿉니다. `--output CHANNEL`은 지정한 출력을 주입 직후 신호로 나눕니다. 분모를 바꾸려면 `--input CHANNEL`을 줍니다.
+이 예제는 기본 100 Hz~1 kHz에서 21점을 측정합니다. `--loop`는 주입 전단 신호를 주입 후단 신호로 나눈 뒤 부호를 바꿉니다. `--output CHANNEL`은 분자로 지정한 신호를 주입 후단 신호로 나눕니다. 분모를 바꾸려면 `--input CHANNEL`을 줍니다.
 
 - `--from-hz` 기본은 100 Hz입니다. 상한이 100 Hz 이하면 상한의 1/10에서 시작합니다. `--to-hz` 기본은 [기준 주파수](control.md#ac-주입)의 1/10이며 절반 미만까지 지정할 수 있습니다. 권장 대역을 넘으면 `aboveRecommendedBand`가 붙습니다.
-- `--peak`은 신호 단위의 양수로 지정하는 교란 크기의 기준값입니다. 생략하면 기동 끝의 평균 절댓값의 0.4%를 씁니다. 평균 절댓값이 10⁻⁹ 이하이거나 실효값의 1% 이하면 `peakRequired`입니다. 실제 톤별 피크는 `rows[].peak`에서 확인합니다.
-- 한 해석 스텝에서 같은 비교기가 5,000회 전환되면 스윕을 중단하고 `state`에 `failed`, `error.code`에 `comparatorChatter`를 남깁니다. 교란 크기를 줄이거나 `error.targetId`에 나온 비교기의 히스테리시스와 샘플링을 확인하세요.
-- `--jobs`로 동시 실행 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고역부터 재고 저역을 더합니다. 기동과 대기, 측정 창은 자동으로 정합니다. 회로 종료 시각까지 기동하고 선택 신호와 모든 커패시터 전압의 변화가 충분히 작아졌는지 확인합니다. 해석 중 스위칭 전후의 값은 사용자 기록 간격과 무관하게 모두 적분합니다.
+- `--peak`은 신호 단위의 양수로 지정하는 주입 크기의 기준값입니다. 생략하면 기동 끝의 평균 절댓값의 0.4%를 씁니다. 평균 절댓값이 10⁻⁹ 이하이거나 실효값의 1% 이하면 `peakRequired`입니다. 실제 톤별 피크는 `rows[].peak`에서 확인합니다.
+- 한 해석 스텝에서 같은 비교기가 5,000회 전환되면 스윕을 중단하고 `state`에 `failed`, `error.code`에 `comparatorChatter`를 남깁니다. 주입 크기를 줄이거나 `error.targetId`에 나온 비교기의 히스테리시스와 샘플링을 확인하세요.
+- `--jobs`로 병렬 계산 수를 제한합니다. 기본은 일괄 실행의 기본값과 8 중 작은 값입니다. 정착한 상태를 복제해 고주파부터 측정한 뒤 저주파를 측정합니다. 기동과 대기, 측정 창은 자동으로 정합니다. 회로 종료 시각까지 기동하고 선택 신호와 모든 커패시터 전압의 변화가 충분히 작아졌는지 확인합니다. 해석 중 스위칭 전후의 값은 사용자 기록 간격과 무관하게 모두 적분합니다.
 - 종료 뒤 계단·램프·시간 스위치가 측정에 겹치면 `operatingPointChange`로 실패합니다. `error.targetId`에서 부품을, `error.actual`에서 전환 또는 램프 시작 시각(초)을 확인하세요. 변경 후 충분히 정착하도록 회로 종료 시각을 늘리세요. 수식의 `t`로 만든 변화는 미리 검출할 수 없습니다.
 - `state`가 `blocked`이면 `reasons`와 `operating`, 기동 파형 `event.trace`를 확인하세요. `periodic`이면 `operating.period_s`와 `operating.loads`에 나온 후보로 부하를 고정하거나 `--measure-periodic`으로 변동을 유지할 수 있습니다. 변동을 유지하면 모든 점에 `periodic`이 붙습니다. `operating.periodicAvailable`이 false이면 주기가 20 ms를 넘거나 여러 주기가 맞지 않거나 반복을 확인하지 못해 변동을 유지한 채 측정할 수 없습니다. 후보가 있으면 `--fix-load RLOAD.r=5`처럼 한 값을 지정하세요. 사인 전원과 PWM 구동의 주기가 0.5 ms 미만이면 외부 주기 비교에서 제외합니다. 측정 창은 검출한 주기의 정수배를 씁니다.
 
@@ -623,12 +623,12 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 
 **교차와 여유 읽기**
 
-`rows`는 주파수 순의 격자이고 `extra`는 별도로 잰 단일톤입니다. `gain_dB`와 `phase_deg`, 분모와 분자의 피크 `referenceAmplitude`와 `responseAmplitude`를 읽습니다. `status`가 `failed`이면 `error.code`를 확인하세요. 점별 파형은 저장하지 않습니다.
+`rows`는 주파수 순의 격자이고 `extra`는 별도로 측정한 단일톤입니다. `gain_dB`와 `phase_deg`, 분모와 분자의 피크 `referenceAmplitude`와 `responseAmplitude`를 읽습니다. `status`가 `failed`이면 `error.code`를 확인하세요. 점별 파형은 저장하지 않습니다.
 
 - 기동에서 `unsettled`로 보류되고 `operating.projectedDrift`가 0.01 이상이면 현재 기울기로 측정하는 동안 1% 이상 변할 것으로 추정됩니다. 정전류 충전처럼 기울기가 일정하다면 종료 시각만 늘려도 해결되지 않을 수 있습니다. 동작점을 확인하거나 측정할 저주파 범위를 줄이세요.
-- `reasons`의 `unsettled`는 두 창의 차이, `amplitude`는 교란 크기 의존성이나 전도 변화, `limit`은 한계 접촉을 뜻합니다. `warnings`에 `gridSensitivity`도 있으면 해석 간격에 비해 지령 변화가 작습니다. 간격을 줄여 다시 확인하세요.
+- `reasons`의 `unsettled`는 두 창의 차이, `amplitude`는 주입 크기 의존성이나 전도 변화, `limit`은 한계 접촉을 뜻합니다. `warnings`에 `gridSensitivity`도 있으면 해석 간격에 비해 지령 변화가 작습니다. 간격을 줄여 다시 확인하세요.
 - `crossings`의 `kind`가 `gain`이면 0 dB 교차의 위상 여유, `phase`이면 −180°에 360°의 정수배를 더한 모든 위상 교차의 이득 여유입니다. `estimated`는 격자 추정이고 `confirmed`는 별도 측정으로 확인한 값입니다. `range`는 `range_Hz`로만 좁힌 결과입니다. `pointIds`로 근거를 찾습니다.
-- `direction`은 주파수가 증가할 때 교차하는 축의 방향입니다. 이득이 내려가면(`falling`) 위상 여유는 가장 가까운 −180° + 360° × k에서 잰 각도 차이(−180° 초과, 180° 이하)입니다. 이득이 올라가면(`rising`) 그 차이의 절댓값을 씁니다. 접점 등에서 방향을 정하지 못하면 null이며 위상 여유의 부호를 유지합니다. 그래프는 각 구간의 첫 실측 위상부터 이어 그립니다.
+- `direction`은 주파수가 증가할 때 교차하는 축의 방향입니다. 이득이 내려가면(`falling`) 위상 여유는 가장 가까운 −180° + 360° × k에서 측정한 각도 차이(−180° 초과, 180° 이하)입니다. 이득이 올라가면(`rising`) 그 차이의 절댓값을 씁니다. 접점 등에서 방향을 정하지 못하면 null이며 위상 여유의 부호를 유지합니다. 그래프는 각 구간의 첫 실측 위상부터 이어 그립니다.
 - `summary.gainMarginForDecrease`가 true이면 선택한 이득 여유는 **이득을 낮출 때**의 거리입니다. 위상 교차 중 이득이 0 dB에 가장 가까운 지점을 고릅니다. 이득 여유가 양수이고 그 지점의 이득이 0 dB보다 크면 교차 방향에 관계없이 true입니다. 이득 여유가 없거나 미확인이면 null입니다.
 - `summary`에서 `phaseMarginStatus`와 `gainMarginStatus`를 각각 확인합니다. `confirmed`와 `range`는 각 종류에서 가장 작은 여유에 대응합니다. `unchecked`는 미확인, `none`은 측정 범위에 교차 없음, `notApplicable`은 적용 대상이 아님을 뜻합니다. 중지해도 확인을 마친 교차는 남습니다.
 
@@ -636,7 +636,7 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 
 `litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_I`로 안쪽 전류 PI를 측정합니다. 바깥 전압 PI는 `PI_V`로 지정합니다. [튜닝 사본](#pi-튜닝-사본)에서 고른 루프의 기본 계단을 먼저 실행합니다. 기동이 끝나지 않았거나 관찰 중 정착하지 않거나 실행에 실패하면 `unsettledBaseline`과 `before`를 확인하세요. 이때 스윕과 후보 실행은 생략합니다.
 
-조정 전 여유는 `measured`에서 직접 확인한 값입니다. 각 후보의 `summary.basis`가 `estimated`이면 측정점과 교차 확인점을 이용해 계산한 예상입니다. 같은 계수에서도 점 사이의 보간 오차가 남을 수 있습니다. 여유는 복소 평면의 −1까지 이득이나 위상을 얼마나 바꿔야 하는지 나타냅니다. 정착한 실측의 이득 여유는 음수가 되지 않습니다. 위상 교차 중 이득이 0 dB보다 큰 곳에서 하강 횟수에서 상승 횟수를 뺀 값을 기준으로 삼습니다. 예상과 응답 지도에서 이 값이 기준과 달라지면 이득 여유를 음수로 표시합니다. 운전점이 `periodic` 또는 `limit`이면 실측과 예상 모두 하강이 상승보다 많을 때만 음수로 표시합니다.
+조정 전 여유는 `measured`에서 직접 확인한 값입니다. 각 후보의 `summary.basis`가 `estimated`이면 측정점과 추가 측정점을 이용해 계산한 예상입니다. 같은 계수에서도 점 사이의 보간 오차가 남을 수 있습니다. 여유는 복소 평면의 −1까지 이득이나 위상을 얼마나 바꿔야 하는지 나타냅니다. 정착한 실측의 이득 여유는 음수가 되지 않습니다. 위상 교차 중 이득이 0 dB보다 큰 곳에서 하강 횟수에서 상승 횟수를 뺀 값을 기준으로 삼습니다. 예상과 응답 지도에서 이 값이 기준과 달라지면 이득 여유를 음수로 표시합니다. 운전점이 `periodic` 또는 `limit`이면 실측과 예상 모두 하강이 상승보다 많을 때만 음수로 표시합니다.
 
 측정 범위 밖의 교차는 알 수 없습니다. 시작 위상이 −180° 부근이면 작은 위상 차이로도 첫 교차가 범위를 벗어날 수 있습니다. 개루프의 불안정 극 수가 달라지는 편집에도 같은 기준을 적용해 안정을 판단할 수 없습니다. 계수를 적용하고 다시 측정해 정착과 주파수 응답을 확인하세요.
 
@@ -644,7 +644,7 @@ litzsim ac-sweep examples/clllc-current-loop.litzsim --block PI
 - 기본 3×3은 주파수를 약 2배씩 띄우고 위상 여유는 45·60·75°를 우선합니다. 가운데 열의 기준은 원래 루프에서 위상 여유가 가장 작은 교차 주파수입니다. 교차가 없으면 이득이 0 dB에 가장 가까운 유효점을 씁니다. 대역 끝에서는 중심을 안쪽으로 옮깁니다.
 - 기준 주파수의 1/10 이하에서 경고·실패 없는 측정점과 그 사이의 로그 보간값을 씁니다. 측정 공백은 건너뛰어 보간하지 않습니다. 주파수는 가능한 한 유효 숫자 두 자리로 반올림합니다. 반올림한 값이 대역 안의 측정 공백에 걸리면 세 자리까지 시도합니다. 선택한 값으로 PI를 풉니다. 응답의 `frequencies_Hz`와 `phaseMargins_deg`가 실제 목표입니다. 직접 입력한 축은 순서와 값을 유지합니다.
 - Kp나 Ki가 음수가 되는 칸이 한두 개면 범위를 유지하고 사유를 표시합니다. 세 칸 이상이면 중심을 옮겨 보고, 같은 간격에서 45·60·75°로 일곱 칸을 채우기 어려우면 가능한 공통 범위에 여유를 맞춥니다. 그래도 세 칸 이상 비면 경고 없는 이웃 측정점 사이에서 주파수 간격을 더 줄여 아홉 칸을 채울 수 있는지 확인합니다. 예를 들어 단일 벅은 기본 대역에서 100·200·400 Hz와 90·105·120°를 쓰고, 380~680 Hz로 스윕하면 45·60·75°로 아홉 칸을 계산할 수 있습니다. 보간해도 세 열을 만들 수 없으면 유효한 열만 반환합니다.
-- `--request FILE`은 UTF-8 JSON 객체입니다. 아래는 3×3 예입니다. `jobs`는 스윕과 칸의 최대 동시 실행 수입니다. 기본은 논리 CPU 수에서 1을 뺀 값이며 최소 1입니다. 한 지도는 최대 100칸입니다.
+- `--request FILE`은 UTF-8 JSON 객체입니다. 아래는 3×3 예입니다. `jobs`는 스윕과 칸의 최대 병렬 계산 수입니다. 기본은 논리 CPU 수에서 1을 뺀 값이며 최소 1입니다. 한 지도는 최대 100칸입니다.
 
 ```json
 {"frequencies_Hz":[4000,4500,5000],"phaseMargins_deg":[45,50,55],"jobs":3}
@@ -732,10 +732,10 @@ litzsim tuning-map examples/buck-dual-loop.litzsim --block PI_V --copies
 고정 위치를 매 PWM 주기에 한 번 읽는 단일 PI 루프의 [표본 리플 기록](runs.md#고정-위치의-표본-리플-기록)이 있으면 직접 입력(`--ops`)에만 보정을 적용합니다. `predictionMethod`가 `sampledFeedback`이면 측정 이득 M, 새 PI와 기존 PI의 응답 비 r에 대해 D = r + (1−r)Q를 계산하고 M r / D를 예상합니다. `responseRatio`는 기존 M r 방식입니다. 목표 계산, 옛 결과, PWM 켜짐·꺼짐 가운데 표본과 지원하지 않는 경로는 기존 방식을 사용합니다. `advisoryMessage`에서 두 방식의 차이를 확인하세요.
 
 - D 크기가 0.20 미만이거나 1−r의 크기에 `windowDelta`를 곱하고 D 크기로 나눈 값이 0.03을 넘으면 보류합니다. 포화, 미정착, 약한 신호, 표본 주파수의 절반 이상, 측정 실패, 창 자료 누락도 보류합니다.
-- `incompleteFeedback`과 `summary.incomplete`가 있으면 표시한 여유는 계산된 구간에서만 고른 값입니다. `rows[].error.code`를 확인하고 측정 범위와 교란 크기를 검토하세요.
+- `incompleteFeedback`과 `summary.incomplete`가 있으면 표시한 여유는 계산된 구간에서만 고른 값입니다. `rows[].error.code`를 확인하고 측정 범위와 주입 크기를 검토하세요.
 - 계수 직접 입력에서 두 격자점 사이에 확인한 위상 교차가 있으면 그 단일톤도 예상에 씁니다. 세 점에서 이득과 위상이 단조롭게 변할 때 주파수에 대한 이차 보간으로 0 dB 교차를 추정합니다. 변경한 뒤에는 다시 측정하세요.
 
-후보 응답의 `measuredWarning`은 직접 확인한 최소 이득 여유가 6 dB 미만일 때의 안내입니다. 확인 중에는 `summary`의 여유 상태를 함께 보세요. 계수를 바꾼 뒤의 `summary.basis`는 `estimated`입니다. 신뢰할 수 있는 교차 확인점도 예상에 사용합니다. 전체 예상 응답의 `draftTargets`는 입력 후의 원식과 계산값, `draftRevision`은 해당 편집을 반영한 문서 리비전입니다. `warningMessages`는 `warnings` 순서에 맞춘 안내 문장입니다.
+후보 응답의 `measuredWarning`은 직접 확인한 최소 이득 여유가 6 dB 미만일 때의 안내입니다. 확인 중에는 `summary`의 여유 상태를 함께 보세요. 계수를 바꾼 뒤의 `summary.basis`는 `estimated`입니다. 신뢰할 수 있는 추가 측정점도 예상에 사용합니다. 전체 예상 응답의 `draftTargets`는 입력 후의 원식과 계산값, `draftRevision`은 해당 편집을 반영한 문서 리비전입니다. `warningMessages`는 `warnings` 순서에 맞춘 안내 문장입니다.
 
 예상과 경고를 검토한 뒤 반환된 `ops`와 `revision`으로 한 번에 적용하고 **같은 조건에서 재측정**합니다. 응답의 `in`이 정의 이름이면 적용할 때도 `--in 정의명`을 붙입니다.
 

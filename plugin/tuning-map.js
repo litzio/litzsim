@@ -55,5 +55,5 @@ export function stageLabel({ stage, cells, pointsCompleted, pointsTotal, state }
   if (stage === "sweep") return "주파수 측정 " + pointsCompleted + "/" + pointsTotal;
   if (stage === "cells") return "후보 " + cells.completed + "/" + cells.total;
   if (stage === "done") return { completed: "완료", canceled: "중지됨", failed: "계산 실패" }[state] ?? "계산 종료";
-  return "회로 사본 준비 중";
+  return "회로 준비 중";
 }

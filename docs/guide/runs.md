@@ -230,9 +230,9 @@ $saved.summary
 $saved.rows[0]
 ```
 
-`target`과 `selection.site`는 요청과 실제 교란 위치입니다. 안쪽 PI의 고정 지령은 `selection.heldCommand`, `selection.heldChannel`과 `operatingPoint`를 확인하세요. `settings.fixedLoad`는 측정 사본에 적용한 값이고 `operating.loads`는 원래 후보입니다.
+`target`과 `selection.site`는 요청과 실제 주입 위치입니다. 안쪽 PI의 고정 지령은 `selection.heldCommand`, `selection.heldChannel`과 `operatingPoint`를 확인하세요. `settings.fixedLoad`는 측정 사본에 적용한 값이고 `operating.loads`는 원래 후보입니다.
 
-저장 파일에는 원본 작업본 `measuredDocument`와 격자 `rows`, 교차 확인점 `extra`가 있습니다. 각 점의 `spectrum`, `heldSpectrum`에는 채널별로 큰 교란의 뒷창·앞창, 절반 교란의 뒷창·앞창 순으로 복소 성분을 보관합니다. `residualRms`는 지령의 잔차 실효값입니다. 이 자료는 응답 전환과 조정에 쓰며 일반 조회에서는 생략합니다. 점별 파형과 실행 폴더는 만들지 않습니다.
+저장 파일에는 원본 작업본 `measuredDocument`와 격자 `rows`, 추가 측정점 `extra`가 있습니다. 각 점의 `spectrum`, `heldSpectrum`에는 채널별로 주입 크기가 클 때의 뒷창·앞창, 절반일 때의 뒷창·앞창 순으로 복소 성분을 보관합니다. `residualRms`는 지령의 잔차 실효값입니다. 이 자료는 응답 전환과 조정에 쓰며 일반 조회에서는 생략합니다. 점별 파형과 실행 폴더는 만들지 않습니다.
 
 기동부터 진행 상황을 `.jsonl`에 기록합니다. 정상적으로 끝나거나 중지하면 최종 JSON으로 바꿉니다. 프로세스가 도중에 종료되면 마지막으로 완성된 줄까지 `incomplete`로 읽습니다. 이전 형식은 목록에서 제외하며 직접 읽으면 `unsupportedSweepVersion`입니다.
 
@@ -243,7 +243,7 @@ $saved.rows[0]
 | 필드 | 의미 |
 | --- | --- |
 | `sampler`, `pi`, `pwm`, `period_s`, `position` | 펼친 블록 ID와 표본 주기(초), PWM 주기 내 고정 위치 |
-| `reference`, `output` | 원래 루프의 주입 직후 U와 직전 Y의 채널 이름. 측정 이득은 −Y/U입니다. |
+| `reference`, `output` | 원래 루프의 주입 후단 U와 주입 전단 Y의 채널 이름. 측정 이득은 −Y/U입니다. |
 | `q.re`, `q.im` | 같은 창에서 유지 출력 W와 U의 기본파 비를 영차 유지 응답으로 나눈 복소수 Q의 실수부와 허수부. 주파수 f, 주기 T, h=πfT에서 유지 응답은 exp(−jh) sin(h)/h입니다. |
 | `windowDelta` | 두 창에서 구한 복소수 Q의 거리 중 큰 값 |
 | `valid`, `reason` | 보정 가능 여부와 보류 사유 |
@@ -261,7 +261,7 @@ $saved.rows[0]
 | `acSweepStatus` | 같은 연결에서 `sweepId`를 보냅니다. `done: true`인 마지막 응답은 한 번만 받습니다. `ok`는 조회 성공이고 측정 결과는 `state`와 `error`로 구분합니다. |
 | `acSweepStop` | `sweepId`를 보냅니다. `ok: true`는 중지 요청을 접수했다는 뜻입니다. 종료까지 `acSweepStatus`로 확인합니다. 입력 연결을 닫아도 기동과 진행 중인 점을 중지하고 다음 점을 시작하지 않습니다. |
 
-`settings`에는 `{"target":{"blockId":"PI"}}`처럼 자리를 지정하거나 기존 주입 블록에 `{"blockId":"INJ","mode":"loop"}`를 씁니다. 전송비는 `mode`를 `transfer`로 정하고 `output`과 필요하면 `input`을 지정합니다. 범위와 교란, 병렬도는 `from_Hz`, `to_Hz`, `points`, `peak`, `jobs`로 정합니다. `periodic`은 기본 `stop`이며 `measure`로 바꿀 수 있습니다. `fixedLoad`는 `{"pin":"RLOAD.r","value":5}`처럼 지정합니다. 변동을 유지하는 선택과 함께 쓸 수 없습니다.
+`settings`에는 `{"target":{"blockId":"PI"}}`처럼 자리를 지정하거나 기존 주입 블록에 `{"blockId":"INJ","mode":"loop"}`를 씁니다. 전송비는 `mode`를 `transfer`로 정하고 `output`과 필요하면 `input`을 지정합니다. 주파수 범위, 측정점 수, 주입 크기, 병렬 계산 수는 `from_Hz`, `to_Hz`, `points`, `peak`, `jobs`로 정합니다. `periodic`은 기본 `stop`이며 `measure`로 바꿀 수 있습니다. `fixedLoad`는 `{"pin":"RLOAD.r","value":5}`처럼 지정합니다. 변동을 유지하는 선택과 함께 쓸 수 없습니다.
 
 미리보기에는 `bands`와 `frequencies_Hz`, `count`, `selection`, `defaults`가 나옵니다. `error`가 있으면 대상과 설정을 수정하세요. 기동 이후 `event.type`이 `startup`, `high`, `curve`, `crossings`에서 종료 상태로 바뀝니다. `seq`와 `totalPoints`, `highPoints`, `confirmed`와 `remaining`을 읽습니다. `blocked`이면 `event.trace`와 `reasons`를 확인합니다. `failed`이고 `error.code`가 `operatingPointChange`이면 `error.targetId` 부품의 전환이나 램프가 측정과 겹쳤습니다. `error.actual`은 전환 또는 램프 시작 시각(초)입니다.
 
@@ -269,7 +269,7 @@ $saved.rows[0]
 {"op":"acResponse","file":"buck.litzsim","sweepId":"…","pair":{"output":"L1_A","reference":"PI_out","sign":1}}
 ```
 
-`acResponse`의 `pair.sign`은 생략할 수 있습니다. `sweep`에 선택한 응답이 나옵니다. 같은 상주 연결에서는 전체 격자가 완성된 뒤 교차 확인 중에도 응답 전환과 보상기 예상을 쓸 수 있습니다. 그 전에는 `sweepNotReady`입니다. `estimated`는 확인 전 후보이므로 최소 여유로 쓰지 않습니다.
+`acResponse`의 `pair.sign`은 생략할 수 있습니다. `sweep`에 선택한 응답이 나옵니다. 같은 상주 연결에서는 전체 격자가 완성된 뒤 교차점 확인 중에도 응답 전환과 보상기 예상을 쓸 수 있습니다. 그 전에는 `sweepNotReady`입니다. `estimated`는 확인 전 후보이므로 최소 여유로 쓰지 않습니다.
 
 `{"op":"runs","file":"buck.litzsim","sweeps":true}`로 목록을, `{"op":"runs","file":"buck.litzsim","sweepId":"…"}`로 표를 읽습니다.
 

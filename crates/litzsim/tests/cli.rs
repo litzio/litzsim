@@ -10112,7 +10112,7 @@ fn sampled_preview(position: Option<f64>, analog: bool, center: bool, target: bo
             gap["warningMessages"][0]
                 .as_str()
                 .unwrap()
-                .contains("교란 크기")
+                .contains("주입 크기")
         );
     }
     let mut odd = saved.clone();

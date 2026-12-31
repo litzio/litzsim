@@ -2995,6 +2995,6 @@ test("AC 스윕은 첫 구동과 첫 표본 경고를 관련 소자와 함께 �
   const drive = { code: "temporaryDrive", partIds: ["Q1", "CMP"] };
   const sample = { code: "firstSampleConflict", partIds: ["C1"] };
   const text = pointWarnings({ warnings: ["weakReference"], solverWarnings: [drive, sample] });
-  assert.match(text, /기준 신호 약함 · .*임시로 끈 구동.*Q1, CMP · .*첫 표본.*탐침 폭.*C1/);
+  assert.match(text, /분모 신호 약함 · .*임시로 끈 구동.*Q1, CMP · .*첫 표본.*탐침 폭.*C1/);
   assert.doesNotMatch(text, /측정 경고/);
 });

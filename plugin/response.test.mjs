@@ -105,7 +105,7 @@ test("phase is continuous only between neighbouring measured points", () => {
   const points = curvePoints({ rows: [row(1, -170), failed, row(4, 170, { reasons: ["unsettled"] }), row(5, 160, { warnings: ["weakReference"] })] });
   assert.deepEqual(points.map(p => p.phase), [-170, null, 170, 160]);
   assert.deepEqual(troubles(points).map(t => [t.code, t.label, t.span]), [
-    ["unsettled", "정착하지 않은 점 1개", "4 Hz"], ["failed", "재지 못한 점 1개", "3 Hz"], ["warning", "경고가 있는 점 1개", "5 Hz"]]);
+    ["unsettled", "정착하지 않은 점 1개", "4 Hz"], ["failed", "측정하지 못한 점 1개", "3 Hz"], ["warning", "경고가 있는 점 1개", "5 Hz"]]);
   // The core names the cause of a size difference in a warning. The screen tells that cause, not the size.
   const amplitude = (hz, warnings) => row(hz, 0, { reasons: ["amplitude"], warnings });
   assert.deepEqual(troubles(curvePoints({ rows: [amplitude(1, ["gridSensitivity"]), amplitude(2, []), amplitude(3, ["conductionChanged"])] }))
@@ -116,10 +116,10 @@ test("the stages follow the last event without inventing progress", () => {
   const { startup, high, curve, first } = recorded();
   const now = sweep => stages(sweep).filter(s => s.state === "now").map(s => s.label);
   assert.deepEqual(now({ ...startup, event: null, operating: null }), ["기동"]);
-  assert.deepEqual([startup, high, curve, first].map(s => now(s)[0]), ["고역 0 / 11점", "저역 11 / 21점", "교차 확인", "교차 확인 1 / 4곳"]);
+  assert.deepEqual([startup, high, curve, first].map(s => now(s)[0]), ["고주파 0 / 11점", "저주파 11 / 21점", "교차점 확인", "교차점 확인 1 / 4곳"]);
   // A periodic operating point is measured two points at a time.
-  assert.deepEqual(now({ ...high, rows: high.rows.slice(0, 4) }), ["고역 4 / 11점"]);
-  assert.deepEqual(now({ ...curve, event: high.event, rows: [...high.rows, ...curve.rows.filter(r => r.band === "low").slice(0, 2)] }), ["저역 13 / 21점"]);
+  assert.deepEqual(now({ ...high, rows: high.rows.slice(0, 4) }), ["고주파 4 / 11점"]);
+  assert.deepEqual(now({ ...curve, event: high.event, rows: [...high.rows, ...curve.rows.filter(r => r.band === "low").slice(0, 2)] }), ["저주파 13 / 21점"]);
   assert.equal(stages(boostSweep()).length, 3, "no crossings to check without a loop");
 });
 
@@ -162,7 +162,7 @@ test("a stop names its cause and offers only what the core found", () => {
   const held = [slow.operating.loads, []].map(loads => stopNotice(slow, loads));
   assert.deepEqual([notice, ...held].map(n => n.asIs), [true, false, false]);
   assert.equal(held[0].title, "부하가 25 Hz로 변함");
-  for (const { text } of held) assert.match(text, /그대로는 잴 수 없습니다\.$/);
+  for (const { text } of held) assert.match(text, /그대로는 측정할 수 없습니다\.$/);
   assert.equal(stopNotice({ ...stopped, reasons: ["limit", "periodic"] }, null).periodic, undefined);
   assert.equal(stopNotice({ ...stopped, state: "failed", error: { code: "peakRequired" } }, null).peak, true);
   const limits = [{ blockId: "PI", output: 0.3, min: 0, max: 0.3 }];
@@ -176,7 +176,7 @@ test("a stop names its cause and offers only what the core found", () => {
   assert.doesNotMatch(stopNotice(stopped, []).text, /부하|고정/);
   // Only a response that has other outputs can be measured again for one of them.
   const { selection } = boostSweep(), place = { selection, state: "blocked", reasons: ["unsettled"], settings: { mode: "transfer" } };
-  assert.deepEqual([place, { ...place, settings: { mode: "loop" } }].map(s => /다른 출력/.test(stopNotice(s, []).text)), [true, false]);
+  assert.deepEqual([place, { ...place, settings: { mode: "loop" } }].map(s => /다른 분자 신호/.test(stopNotice(s, []).text)), [true, false]);
   assert.deepEqual([null, selection.selected, { ...selection.selected, output: "other" }].map(pair => otherPair(place, pair)), [false, false, true]);
 });
 

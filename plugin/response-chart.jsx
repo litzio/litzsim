@@ -172,7 +172,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
       </g>
       {loop && !prediction && arrow(m, key, turn, y, [top, end])}
       {selected && <line x1={x(selected.frequency_Hz)} x2={x(selected.frequency_Hz)} y1={top} y2={end} stroke={muted} strokeDasharray="3 3" />}
-      {waitingLow && <text x={(LEFT + Math.min(right, x(points[0].frequency_Hz))) / 2} y={(top + end) / 2} textAnchor="middle">저역 재는 중</text>}
+      {waitingLow && <text x={(LEFT + Math.min(right, x(points[0].frequency_Hz))) / 2} y={(top + end) / 2} textAnchor="middle">저주파 측정 중</text>}
     </g>;
   }
 
@@ -200,7 +200,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
 
   const legend = [
     older.length && "┄ 이전" + (baseLabel ? " · " + baseLabel : ""), prediction ? "┄ 측정  ━ 예상" : points.length && "○ 측정점",
-    !prediction && points.some(p => p.source && p.source !== "grid") && "● 더 잰 점",
+    !prediction && points.some(p => p.source && p.source !== "grid") && "● 추가 측정점",
     loop && !prediction && crossings.some(c => c.status === "confirmed" || c.status === "range") && "◆ 교차",
     loop && !prediction && crossings.some(c => c.status === "estimated") && "◇ 교차 · 점 사이 계산",
   ].filter(Boolean).join("   ");
@@ -220,7 +220,7 @@ export function ResponseChart({ range, result, base, baseLabel, prediction, marg
       {selected.measured ? <>
         <div style={{ color: inks.gain }}>이득　{selected.gain.toFixed(2)} dB</div>
         <div style={{ color: inks.phase }}>위상　{selected.phase.toFixed(1)}°</div>
-      </> : <div>재지 못함</div>}
+      </> : <div>측정하지 못함</div>}
       {other?.measured && <div>{prediction ? "예상" : "이전"}　{other.gain.toFixed(2)} dB · {other.phase.toFixed(1)}°</div>}
       {!active && isFlagged(selected) && <div style={{ color: warning }}>△ 눌러서 이유 보기</div>}
     </div>}
