@@ -1714,7 +1714,7 @@ fn publish_result(
     if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
         if status.state == State::Completed {
-            end_state::discard(path);
+            end_state::discard(path, &status);
         }
     }
     published?;
@@ -2569,7 +2569,7 @@ fn recover_status(path: &Path, status: Status, wait: bool) -> Result<Status, Val
             "supervisorExited",
             "Run supervisor exited before completing the run",
         ));
-        end_state::discard(path);
+        end_state::discard(path, &status);
         write_status(path, &status).map_err(io_error)?;
         cleanup_staged(path);
     }

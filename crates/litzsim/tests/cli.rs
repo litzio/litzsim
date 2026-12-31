@@ -4810,6 +4810,11 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(last["t_s"], retained_time);
     assert!(!PathBuf::from(run).join("result.pending").exists());
     assert!(!PathBuf::from(run).join("result.pending.init").exists());
+    assert!(!Path::new(run).join("end-state.json").exists());
+    assert_eq!(
+        folder.run(&["apply-end-state", "source.litzsim", run], false)["error"]["reason"],
+        "canceled"
+    );
 
     let next = folder.run(&["start", "source.litzsim"], true);
     assert_ne!(next["runId"], started["runId"]);
@@ -5121,6 +5126,10 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let started = folder.run(&["start", "broken.litzsim"], true);
     let failed_dir = started["runDirectory"].as_str().unwrap();
     let failed = terminal(&folder, failed_dir, "failed");
+    assert_eq!(
+        folder.run(&["apply-end-state", "broken.litzsim", failed_dir], false)["error"]["reason"],
+        "failed"
+    );
     assert_eq!(failed["error"]["targetId"], "VC.p");
     assert_eq!(failed["build"]["version"], litzsim_core::VERSION);
     assert_eq!(
@@ -6111,6 +6120,145 @@ fn completed_run(folder: &TestDirectory, file: &str) -> String {
         "completed",
     );
     started["runId"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn end_state_keeps_an_unrecorded_pair_and_undo_restores_the_actual_working_file() {
+    use std::fs;
+    let dir = TestDirectory::new("end-state");
+    let file = "buck.litzsim";
+    let path = dir.0.join(file);
+    let mut doc: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    doc["parts"]["L1"].as_object_mut().unwrap().remove("record");
+    doc["simulation"]["outputStart_s"] = json!(0.001);
+    fs::write(&path, doc.to_string()).unwrap();
+    let id = completed_run(&dir, file);
+    let run = format!("runs/buck/{id}");
+    let preview = || dir.run(&["apply-end-state", file, &run], true);
+    let apply = |revision, ok| {
+        dir.run(
+            &[
+                "apply-end-state",
+                file,
+                &run,
+                "--expect",
+                revision,
+                "--undo-dir",
+                "backup",
+            ],
+            ok,
+        )
+    };
+    let before = preview();
+    assert_eq!(before["source"]["runId"], id);
+    assert_eq!(before["applied"], false);
+    doc["parts"]["C1"]["showName"] = json!(false);
+    let original = format!("{}\r\n", doc);
+    fs::write(&path, &original).unwrap();
+    assert_eq!(
+        apply(before["revision"].as_str().unwrap(), false)["error"]["code"],
+        "revisionConflict"
+    );
+    assert!(!dir.0.join("backup").exists());
+    let current = preview();
+    assert_eq!(current["changes"], before["changes"]);
+    assert_eq!(current["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    let applied = apply(current["revision"].as_str().unwrap(), true);
+    let receipt = &applied["receipt"];
+    assert_eq!(applied["changes"], current["changes"]);
+    assert_eq!(
+        fs::read(dir.0.join("backup/previous.litzsim")).unwrap(),
+        original.as_bytes()
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.0.join("backup/receipt.json")).unwrap())
+            .unwrap(),
+        *receipt
+    );
+    let reopened = dir.run(&["inspect", file, "--json"], true);
+    assert_eq!(reopened["revision"], receipt["afterRevision"]);
+    assert_eq!(reopened["document"]["parts"]["C1"]["showName"], false);
+    for change in applied["changes"].as_array().unwrap() {
+        let part = change["id"].as_str().unwrap();
+        let key = change["key"].as_str().unwrap();
+        assert_eq!(
+            reopened["document"]["parts"][part]["parameters"][key],
+            change["to"]
+        );
+    }
+    let edited = fs::read(&path).unwrap();
+    assert_eq!(
+        apply(reopened["revision"].as_str().unwrap(), false)["error"]["code"],
+        "simulationRevisionConflict"
+    );
+    assert_eq!(fs::read(&path).unwrap(), edited);
+    dir.run(
+        &[
+            "undo",
+            file,
+            "--expect",
+            receipt["afterRevision"].as_str().unwrap(),
+            "--before",
+            receipt["beforeRevision"].as_str().unwrap(),
+            "--previous",
+            "backup/previous.litzsim",
+        ],
+        true,
+    );
+    assert_eq!(fs::read(path).unwrap(), original.as_bytes());
+}
+
+#[test]
+fn end_state_requires_the_completed_runs_own_values_and_snapshot() {
+    use std::fs;
+    let dir = TestDirectory::new("end-state-source");
+    let file = "rc.litzsim";
+    let src = include_bytes!("../../../examples/rc.litzsim");
+    fs::write(dir.0.join(file), src).unwrap();
+    let run = |id: String| dir.0.join("runs/rc").join(id);
+    let first = run(completed_run(&dir, file));
+    let second = run(completed_run(&dir, file));
+    let side = first.join("end-state.json");
+    let bytes = fs::read(&side).unwrap();
+    let revision = dir.run(&["inspect", file, "--json"], true);
+    let reject = |reason: &str| {
+        let result = dir.run(
+            &[
+                "apply-end-state",
+                file,
+                first.to_str().unwrap(),
+                "--expect",
+                revision["revision"].as_str().unwrap(),
+                "--undo-dir",
+                "undo",
+            ],
+            false,
+        );
+        assert_eq!(result["error"]["reason"], reason);
+        assert!(!dir.0.join("undo").exists());
+        assert_eq!(fs::read(dir.0.join(file)).unwrap(), src);
+    };
+    fs::copy(second.join("end-state.json"), &side).unwrap();
+    reject("damaged");
+    let mut damaged: Value = serde_json::from_slice(&bytes).unwrap();
+    damaged["boundary"]["storage"][0]["value"] = json!(1234);
+    fs::write(&side, damaged.to_string()).unwrap();
+    reject("damaged");
+    fs::remove_file(&side).unwrap();
+    reject("rerunRequired");
+    assert_eq!(
+        dir.run(&["status", first.to_str().unwrap()], true)["state"],
+        "completed"
+    );
+    fs::write(&side, bytes).unwrap();
+    fs::write(
+        first.join("circuit.litzsim"),
+        include_bytes!("../../../examples/rlc.litzsim"),
+    )
+    .unwrap();
+    reject("snapshotMismatch");
 }
 
 fn write_run(root: &Path, id: &str, circuit: &str, state: &str, started: f64) {
@@ -8744,6 +8892,11 @@ fn batch_branch_keeps_the_sine_capacitor_current_with_or_without_a_meter() {
     std::fs::write(folder.0.join("series.litzsim"), series.to_string()).unwrap();
     let result = folder.run(&["batch", "series.litzsim", "--cases", "cases.json"], true);
     let dir = result["rows"][0]["runDirectory"].as_str().unwrap();
+    assert!(!Path::new(dir).join("end-state.json").exists());
+    assert_eq!(
+        folder.run(&["apply-end-state", "series.litzsim", dir], false)["error"]["reason"],
+        "runKind"
+    );
     let wave = litzsim_core::waves::read(&Path::new(dir).join("result.litzwave")).unwrap();
     let mut pair = wave.rows().filter(|r| r[0] == 2e-6);
     let left = pair.next().unwrap();

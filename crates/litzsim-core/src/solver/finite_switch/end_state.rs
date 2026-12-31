@@ -1,5 +1,7 @@
 //! Stored quantities at the last accepted right limit, independent of the recorder.
 use super::*;
+use crate::circuit::{self, EditResult, Operation};
+use serde_json::json;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -64,9 +66,6 @@ pub fn simulate_with_end_state(
     Ok((finish((state, wave)), end))
 }
 
-use crate::circuit::{self, EditResult, Operation};
-use serde_json::json;
-
 fn refuse(reason: &'static str, id: &str, message: impl Into<String>) -> Error {
     let mut error = Error::new("endStateUnavailable", message).with_reason(reason);
     error.target_id = Some(id.into());
@@ -117,13 +116,18 @@ fn check_parts(document: &Document, time: f64) -> Result<(), Error> {
         unsupported.push((priority, id, part.kind().as_str()));
     }
     if let Some(&(_, id, kind)) = unsupported.iter().min() {
-        let mut error = refuse(
-            "unsupportedPart",
-            id,
-            format!(
-                "{id} ({kind}) cannot be initialized from inductor currents and capacitor voltages alone"
-            ),
-        );
+        let detail = match parts[id].kind() {
+            Subcircuit => "instance values cannot be written to a shared definition",
+            DigitalPwm => "the PWM counter and pending updates cannot be restored",
+            PhaseShiftPwm => "the switching clock and scheduled edges cannot be restored",
+            Pi | Integrator => "the integral state cannot be restored",
+            TransferFunction => "the filter state cannot be restored",
+            Sampler => "the held sample and sample clock cannot be restored",
+            Sine => "the phase of this time-dependent source is not transferred",
+            IdealTransformer => "winding constraints are outside the supported connections",
+            _ => "this part is outside the supported DC and fixed PWM circuits",
+        };
+        let mut error = refuse("unsupportedPart", id, format!("{id} ({kind}): {detail}"));
         error.related_ids = unsupported.iter().map(|(_, id, _)| (*id).clone()).collect();
         error.actual = Some(json!(
             unsupported
@@ -249,7 +253,21 @@ impl EndState {
             ));
         }
         check_independent(&state.electrical)?;
-        check_first_solution(state)?;
+        check_first_solution(state).map_err(|mut error| {
+            // A singular matrix can have no single culprit. Report the
+            // proposed storage set without blaming an arbitrary component.
+            if error.target_id.is_none() && error.related_ids.is_empty() {
+                error.related_ids = self.storage.iter().map(|s| s.part_path.clone()).collect();
+            }
+            error
+        })?;
+        if edit.receipt.before_revision == edit.receipt.after_revision {
+            return Err(refuse(
+                "noChanges",
+                "parts",
+                "All initial values already match the end state",
+            ));
+        }
         Ok(edit)
     }
 }

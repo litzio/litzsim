@@ -48,7 +48,7 @@ impl Record {
 
 pub(super) fn stage(path: &Path, revision: String, boundary: solver::EndState) -> io::Result<()> {
     let bytes = serde_json::to_vec(&Pending { revision, boundary })?;
-    fs::write(path.join(PENDING), bytes)
+    File::create_new(path.join(PENDING))?.write_all(&bytes)
 }
 
 pub(super) fn publish(path: &Path, status: &Status) -> io::Result<()> {
@@ -75,7 +75,14 @@ pub(super) fn publish(path: &Path, status: &Status) -> io::Result<()> {
     replace_json(path, FILE, &record)
 }
 
-pub(super) fn discard(path: &Path) {
+pub(super) fn discard(path: &Path, status: &Status) {
+    // Recovery can also visit old runs that never produced this file.
+    let Ok(record) = read_json::<Record>(&path.join(FILE)) else {
+        return;
+    };
+    if record.run_id != status.run_id || record.started_at != status.started_at {
+        return;
+    }
     if let Err(error) = fs::remove_file(path.join(FILE))
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -192,9 +199,6 @@ pub fn apply_end_state(file: &Path, path: &Path, commit: Option<(&str, &Path)>) 
         .document
         .run_inputs()
         .changes_since(&document.run_inputs());
-    if changes.is_empty() {
-        return Err(unavailable("noChanges", "parts", "이미 같은 초기값입니다."));
-    }
     let mut reply = json!({
         "revision":revision, "simulationRevision":record.simulation_revision,
         "source":{"runId":record.run_id, "time_s":record.boundary.time_s,
