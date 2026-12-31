@@ -22,7 +22,19 @@ export function slotCoefficients(rows, source = {}) {
 }
 
 export function transferExpression({ numerator, denominator }) {
-  return "tf([" + numerator.join(", ") + "], [" + denominator.join(", ") + "])";
+  function polynomial(row) {
+    let text = "";
+    row.forEach((value, index) => {
+      if (value === 0) return;
+      const power = row.length - index - 1;
+      const magnitude = Math.abs(value);
+      text += value < 0 ? "-" : text ? "+" : "";
+      if (!power || magnitude !== 1) text += String(magnitude) + (power ? "*" : "");
+      if (power) text += power === 1 ? "s" : "s^" + power;
+    });
+    return text || "0";
+  }
+  return "(" + polynomial(numerator) + ")/(" + polynomial(denominator) + ")";
 }
 
 export function transferNames({ syntax }) {

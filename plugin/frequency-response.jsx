@@ -1,5 +1,5 @@
 import React from "react";
-import { frequencyCurve, responseAxis } from "./frequency-response.js";
+import { frequencyCurve, responseAxis, responsePath } from "./frequency-response.js";
 import { ticks } from "./plot.js";
 import { hertz } from "./response.js";
 import { inks } from "./response-chart.jsx";
@@ -10,14 +10,8 @@ function panel(points, key, top, height, x, right) {
   const axis = responseAxis(points, key);
   if (!axis) return null;
   const { min, max, labels } = axis;
-  const y = v => top + height * (max - Math.max(min, v)) / (max - min);
-  let move = true, path = "";
-  for (const point of points) {
-    const value = key === "gain" && point.gain_dB === -Infinity ? min : point[key];
-    if (value === null) { move = true; continue; }
-    path += (move ? "M" : "L") + x(point.frequency_Hz).toFixed(2) + " " + y(value).toFixed(2);
-    move = false;
-  }
+  const y = v => top + height * (max - v) / (max - min);
+  const path = responsePath(points, key, min, x, y);
   return <g>
     {labels.map(v => <g key={v}>
       <line x1={left} x2={right} y1={y(v)} y2={y(v)} stroke={grid} />

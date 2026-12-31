@@ -56,7 +56,9 @@ export async function run(page, work, log, expect, evidence) {
   await stableFields(dialog, expect, { selector, actions: [
     ["수식으로", () => expression.click()],
     ["계수 원문", async () => {
-      await expect(formula).toHaveValue(/0\.00001097620297185485/);
+      await expect(formula).toHaveValue("(0.00009362055475993844*s+1)/(0.00001097620297185485*s+1)");
+      await expect(ready).toBeVisible();
+      await shot("to-expression");
       await coefficients.click();
       await expect(apply).toBeDisabled();
     }],
