@@ -4434,19 +4434,20 @@ fn reserved_supervisor(
         include_bytes!("../../../examples/rc.litzsim"),
     )
     .unwrap();
+    let source = litzsim_core::circuit::open(&run.join("circuit.litzsim")).unwrap();
     File::create_new(run.join("status.lock")).unwrap();
     fs::write(
         run.join("status.json"),
         json!({
-            "runId": "1-2-0", "circuit": "rc.litzsim", "startedAt": 0, "revision": "fixture",
-            "state": "running", "simulatedTime": 0, "stopTime": 0.01, "solverPid": null,
+            "runId": "1-2-0", "circuit": "rc.litzsim", "startedAt": 0, "revision": source.revision,
+            "simulationRevision": source.document.simulation_revision(),
+            "state": "running", "simulatedTime": 0, "stopTime": source.document.stop_time_s(), "solverPid": null,
         })
         .to_string(),
     )
     .unwrap();
 
-    // Hold the admission gate so the actual supervisor cannot start the solver
-    // before the public stop command reaches the prepared run.
+    // Keep the actual supervisor from starting the solver until the test is ready.
     let gate = OpenOptions::new()
         .read(true)
         .write(true)
@@ -6120,6 +6121,46 @@ fn completed_run(folder: &TestDirectory, file: &str) -> String {
         "completed",
     );
     started["runId"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn end_state_never_publishes_a_preexisting_pending_file() {
+    use std::fs;
+    let folder = TestDirectory::new("end-state-pending");
+    let src = include_bytes!("../../../examples/rc.litzsim");
+    fs::write(folder.0.join("rc.litzsim"), src).unwrap();
+    fs::write(folder.0.join("reference.litzsim"), src).unwrap();
+    let id = completed_run(&folder, "reference.litzsim");
+    let reference = folder.0.join("runs/reference").join(id);
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(reference.join("end-state.json")).unwrap()).unwrap();
+    assert_ne!(saved["boundary"]["storage"][0]["value"], 2.25);
+    saved["boundary"]["storage"][0]["value"] = json!(2.25);
+
+    let (run, gate, mut supervisor) = reserved_supervisor(&folder, false);
+    fs::write(
+        run.join("end-state.pending"),
+        json!({"revision":saved["revision"],"boundary":saved["boundary"]}).to_string(),
+    )
+    .unwrap();
+    drop(gate);
+    assert!(supervisor.wait().unwrap().success());
+    let path = run.to_str().unwrap();
+    let status = folder.run(&["status", path], true);
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["revision"], saved["revision"]);
+    assert_eq!(status["simulationRevision"], saved["simulationRevision"]);
+    assert_eq!(status["build"], saved["build"]);
+    assert_eq!(status["writtenTime"], saved["boundary"]["time_s"]);
+    assert_eq!(
+        fs::read(run.join("result.litzwave")).unwrap(),
+        fs::read(reference.join("result.litzwave")).unwrap()
+    );
+    assert!(!run.join("end-state.json").exists());
+    assert!(!run.join("end-state.pending").exists());
+    let result = folder.run(&["apply-end-state", "rc.litzsim", path], false);
+    assert_eq!(result["error"]["reason"], "rerunRequired");
+    assert_eq!(fs::read(folder.0.join("rc.litzsim")).unwrap(), src);
 }
 
 #[test]

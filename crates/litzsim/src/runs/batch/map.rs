@@ -183,7 +183,7 @@ impl Experiment<'_> {
                         observe(self.progress, index, row);
                     }
                     let staged =
-                        runs::stage_simulation(&path, &Default::default(), |observe, limits| {
+                        runs::stage_simulation(&path, &Default::default(), |observe, limits, _| {
                             waves::record_only(&channels, || {
                                 solver::simulate_with_limits(doc, &[], None, limits, observe)
                             })

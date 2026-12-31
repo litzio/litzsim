@@ -46,17 +46,29 @@ impl Record {
     }
 }
 
-pub(super) fn stage(path: &Path, revision: String, boundary: solver::EndState) -> io::Result<()> {
+pub(super) fn stage(
+    path: &Path,
+    revision: String,
+    boundary: solver::EndState,
+) -> io::Result<String> {
     let bytes = serde_json::to_vec(&Pending { revision, boundary })?;
-    File::create_new(path.join(PENDING))?.write_all(&bytes)
+    File::create_new(path.join(PENDING))?.write_all(&bytes)?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
-pub(super) fn publish(path: &Path, status: &Status) -> io::Result<()> {
+pub(super) fn publish(path: &Path, status: &Status, digest: &str) -> io::Result<()> {
     let (Some(build), Some(simulation_revision)) = (&status.build, &status.simulation_revision)
     else {
         return Ok(());
     };
-    let pending: Pending = read_json(&path.join(PENDING))?;
+    // Parse the same bytes we checked, even if the file is replaced.
+    let bytes = fs::read(path.join(PENDING))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err(io::Error::other(
+            "End state differs from the worker's output",
+        ));
+    }
+    let pending: Pending = serde_json::from_slice(&bytes)?;
     if pending.revision != status.revision || pending.boundary.time_s != status.stop_time {
         return Err(io::Error::other("Mismatched end state"));
     }

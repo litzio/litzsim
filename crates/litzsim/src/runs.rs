@@ -202,6 +202,8 @@ struct StagedMetrics {
     warnings: Vec<solver::Warning>,
     integration_step: solver::IntegrationStep,
     thread_cycles: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_state_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -2026,7 +2028,9 @@ fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
             status.simulated_time = status.stop_time;
             status.written_time = Some(status.stop_time);
             // A missing auxiliary file must not discard a successful waveform.
-            if let Err(error) = end_state::publish(path, status) {
+            if let Some(digest) = metrics.end_state_sha256
+                && let Err(error) = end_state::publish(path, status, &digest)
+            {
                 eprintln!("Failed to publish end state: {error}");
             }
             Ok(())
@@ -2121,21 +2125,14 @@ fn solve_staged(path: &Path, ordinary: bool) -> Result<(), Value> {
     }
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
-    let mut end = None;
-    stage_simulation(path, &owner_closed, |observe, limits| {
+    stage_simulation(path, &owner_closed, |observe, limits, end| {
         if !ordinary {
             return solver::simulate_with_limits(&flat, &[], None, limits, observe);
         }
         let (result, state) = solver::simulate_with_end_state(&flat, limits, observe)?;
-        end = Some(state);
+        *end = Some((opened.revision, state));
         Ok(result)
-    })?;
-    if let Some(end) = end
-        && let Err(error) = end_state::stage(path, opened.revision, end)
-    {
-        eprintln!("Failed to stage end state: {error}");
-    }
-    Ok(())
+    })
 }
 
 /// The warnings a solver has sent through its waveform since the last call.
@@ -2152,6 +2149,7 @@ fn stage_simulation(
     solve: impl FnOnce(
         &mut dyn FnMut(f64) -> bool,
         &mut Option<solver::LimitReport>,
+        &mut Option<(String, solver::EndState)>,
     ) -> Result<
         (
             waves::Waveform,
@@ -2167,6 +2165,7 @@ fn stage_simulation(
     let mut next_progress = started + FIRST_PROGRESS;
     let mut progress_error = None;
     let mut limits = None;
+    let mut end = None;
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
     let ((result, write_cycles, kept_channels), stream_error) =
@@ -2217,7 +2216,7 @@ fn stage_simulation(
                     }
                 }
             };
-            let result = solve(&mut observe, &mut limits);
+            let result = solve(&mut observe, &mut limits, &mut end);
             (result, stream.write_cycles(), stream.kept_channels())
         });
     let thread_cycles = start_cycles
@@ -2238,10 +2237,17 @@ fn stage_simulation(
         fs::write(path.join(STAGED_LIMITS), bytes).map_err(io_error)?;
     }
     let (mut wave, warnings, integration_step) = result.map_err(|err| json!(err))?;
+    // Only a successful write by this worker can authorize publication.
+    let end_state_sha256 = end.and_then(|(revision, state)| {
+        end_state::stage(path, revision, state)
+            .inspect_err(|error| eprintln!("Failed to stage end state: {error}"))
+            .ok()
+    });
     let bytes = serde_json::to_vec(&StagedMetrics {
         warnings,
         integration_step,
         thread_cycles,
+        end_state_sha256,
     })
     .map_err(io_error)?;
     fs::write(path.join(STAGED_METRICS), bytes).map_err(io_error)?;
@@ -2996,6 +3002,7 @@ mod tests {
                 warnings: Vec::new(),
                 integration_step: solver::integration_step(flat.numeric()).unwrap(),
                 thread_cycles: None,
+                end_state_sha256: None,
             },
         )
         .unwrap();
