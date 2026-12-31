@@ -1277,6 +1277,7 @@ fn apply_batch(
                         | Operation::ExpandSubcircuit { .. }
                 );
             let edit = match op {
+                Operation::Add { .. } if !port_edit => routes::RouteEdit::Add,
                 Operation::Rename { id, new_id } => routes::RouteEdit::Rename(id, new_id),
                 _ => routes::RouteEdit::Other,
             };

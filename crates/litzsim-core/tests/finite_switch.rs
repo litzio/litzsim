@@ -360,6 +360,214 @@ fn rectifiers_reverse_through_a_brief_blocking_interval() {
     }
 }
 
+// Holding the three inductor currents leaves the common voltage of the
+// rectifier undetermined. Neither a spurious common voltage nor a change in
+// the stored currents may decide which junction crosses first.
+fn three_phase_rectifier(
+    [f, v, l, load, h, stop]: [f64; 6],
+    series: Option<[f64; 3]>,
+    drops: [f64; 6],
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut input = json!({
+        "version":37, "layout":{}, "simulation":{"stopTime_s":stop,"timeStep_s":h},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":load},"record":{"voltage":true}}
+        },
+        "nets":{"g":["G.ref","V0.n","V1.n","V2.n"],"out":["R.p","D0.k","D2.k","D4.k"],
+                "ret":["R.n","D1.a","D3.a","D5.a"]}
+    });
+    for (k, phase) in [0, 240, 120].into_iter().enumerate() {
+        input["parts"][format!("V{k}")] = json!({"type":"sine","parameters":{
+            "amplitude_V":v,"frequency_Hz":f,"phase_deg":phase,"internalResistance_ohm":0}});
+        input["parts"][format!("L{k}")] = json!({"type":"inductor","parameters":{
+            "inductance_H":l,"initialCurrent_A":0},"record":{"voltage":true}});
+        input["nets"][format!("s{k}")] = json!([format!("V{k}.p"), format!("L{k}.p")]);
+        let pin = if let Some(r) = series {
+            input["parts"][format!("X{k}")] =
+                json!({"type":"resistor","parameters":{"resistance_ohm":r[k]}});
+            input["nets"][format!("l{k}")] = json!([format!("L{k}.n"), format!("X{k}.p")]);
+            format!("X{k}.n")
+        } else {
+            format!("L{k}.n")
+        };
+        input["nets"][format!("a{k}")] =
+            json!([pin, format!("D{}.a", 2 * k), format!("D{}.k", 2 * k + 1)]);
+    }
+    for (i, vf) in drops.into_iter().enumerate() {
+        input["parts"][format!("D{i}")] = json!({"type":"diode",
+            "parameters":{"forwardVoltage_V":vf},"record":{"voltage":true,"current":true}});
+    }
+    input
+}
+
+fn check_three_phase_rectifier(
+    values: [f64; 6],
+    series: Option<[f64; 3]>,
+    drops: [f64; 6],
+) -> Vec<([bool; 6], [bool; 6])> {
+    use serde_json::json;
+    let [_, v, _, _, h, stop] = values;
+    let mut input = three_phase_rectifier(values, series, drops);
+    let [(order, rms), (fine_order, fine_rms)] = [h, h / 32.].map(|step| {
+        input["simulation"]["timeStep_s"] = json!(step);
+        let wave = run_value(&input);
+        assert_eq!(wave.last_time(), Some(stop));
+        let initial = wave.rows().next().unwrap();
+        // Equal L and zero initial currents imply sum(V_L) = L d(sum I)/dt = 0.
+        let sum: f64 = (0..3)
+            .map(|k| initial[column(&wave, &format!("L{k}_V"))])
+            .sum();
+        assert!(sum.abs() <= 1e-9, "initial inductor voltage sum {sum} V");
+        for k in 0..3 {
+            assert!(measures(&wave, &format!("L{k}_V"))[2] < 4. * v);
+        }
+        let diodes = [0, 1, 2, 3, 4, 5]
+            .map(|i| ["V", "A"].map(|unit| column(&wave, &format!("D{i}_{unit}"))));
+        let mode = |row: &[f64]| {
+            std::array::from_fn::<_, 6, _>(|i| {
+                let [u, a] = diodes[i];
+                (row[u] - drops[i] - 1e-5 * row[a]).abs() < (row[u] - 1e7 * row[a]).abs()
+            })
+        };
+        assert_eq!(mode(initial), [false; 6]);
+        let mut order = Vec::new();
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            if left[0] == right[0] && left[0] > 0. {
+                order.push((mode(left), mode(right)));
+            }
+        }
+        (order, measures(&wave, "R_V")[1])
+    });
+    assert!(order.len() >= 12);
+    assert_eq!(order, fine_order);
+    assert!((rms / fine_rms - 1.).abs() < 0.01, "{rms}, {fine_rms} V");
+    order
+}
+
+#[test]
+fn three_phase_rectifier_warns_about_the_unresolved_startup_peak() {
+    use litzsim_core::solver::warnings;
+    use serde_json::json;
+    let mut input = three_phase_rectifier(
+        [5000., 220., 2.2e-6, 22., 1e-6, 240e-6],
+        Some([0.013064, 0.010933, 0.001091]),
+        [0.7; 6],
+    );
+    for (id, part) in input["parts"].as_object_mut().unwrap() {
+        if id != "R" {
+            part.as_object_mut().unwrap().remove("record");
+        }
+    }
+    check_startup_peak(input.clone());
+
+    let cap = json!({"type":"capacitor","parameters":{
+        "capacitance_F":1e-8,"initialVoltage_V":0,"esr_ohm":0}});
+    let mut aux = input.clone();
+    aux["parts"]["U"] = json!({"type":"dc","parameters":{"voltage_V":12}});
+    aux["parts"]["Rf"] = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+    aux["parts"]["Cf"] = cap.clone();
+    aux["nets"]["aux"] = json!(["U.p", "Rf.p"]);
+    aux["nets"]["filter"] = json!(["Rf.n", "Cf.p"]);
+    aux["nets"]["g"] = json!(["G.ref", "V0.n", "V1.n", "V2.n", "U.n", "Cf.n"]);
+    check_startup_peak(aux.clone());
+
+    let mut moved = aux.clone();
+    moved["nets"]["g"].as_array_mut().unwrap().remove(0);
+    moved["nets"]["ret"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("G.ref"));
+    check_startup_peak(moved);
+
+    aux["parts"].as_object_mut().unwrap().remove("U");
+    aux["nets"].as_object_mut().unwrap().remove("aux");
+    aux["nets"]["g"] = json!(["G.ref", "V0.n", "V1.n", "V2.n", "Cf.n"]);
+    aux["nets"]["s0"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rf.p"));
+    check_startup_peak(aux);
+
+    // A capacitor across an ideal source cannot bypass the load.
+    let warned = |v: &serde_json::Value| {
+        let doc = Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap();
+        warnings(&doc).iter().any(|w| w.code == "inrushTimeStep")
+    };
+    for k in 0..3 {
+        input["parts"][format!("C{k}")] = cap.clone();
+        input["nets"][format!("s{k}")]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("C{k}.n")));
+        input["nets"]["g"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("C{k}.p")));
+    }
+    assert!(warned(&input));
+    input["parts"]["Co"] = cap;
+    input["nets"]["out"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Co.p"));
+    input["nets"]["ret"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Co.n"));
+    assert!(!warned(&input));
+}
+
+fn check_startup_peak(mut input: serde_json::Value) {
+    use litzsim_core::solver::{simulate_with_warnings, warnings};
+    use serde_json::json;
+    let [peak, fine] = [1e-6, 1e-6 / 32.].map(|h| {
+        input["simulation"]["timeStep_s"] = json!(h);
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (wave, actual) = simulate_with_warnings(&doc, |_| false).unwrap();
+        assert_eq!(warnings(&doc), actual);
+        if h == 1e-6 {
+            assert_eq!(actual.len(), 1);
+            let warning = &actual[0];
+            assert_eq!(warning.code, "inrushTimeStep");
+            assert!(warning.part_ids.iter().any(|id| id == "R"));
+            let tau = warning.time_constant_s.unwrap();
+            assert!((1.99e-7..2e-7).contains(&tau));
+            assert_eq!(warning.time_step_s, h);
+        } else {
+            assert!(actual.is_empty());
+        }
+        measures(&wave, "R_V")[2]
+    });
+    assert!(peak > 1.01 * fine);
+}
+
+#[test]
+fn three_phase_rectifier_starts_with_unequal_series_resistances() {
+    check_three_phase_rectifier(
+        [6450., 29.8, 0.85e-6, 22., 3.06e-6, 349e-6],
+        Some([4.32e-3, 2.43e-3, 42.7e-3]),
+        [1., 1.07, 0.899, 0.307, 1.06, 0.991],
+    );
+}
+
+#[test]
+fn three_phase_rectifier_keeps_the_forward_crossing_at_held_current() {
+    let order = check_three_phase_rectifier(
+        [21e3, 38., 6.2e-6, 2.1, 1e-6, 110e-6],
+        None,
+        [0.26, 0.29, 0.23, 1.2, 0.53, 0.26],
+    );
+    // Both grids can miss this entire pulse before their first stage.
+    assert!(
+        order
+            .iter()
+            .take_while(|(_, on)| !on[0])
+            .any(|(_, on)| on[1] && on[3] && on[4])
+    );
+}
+
 #[test]
 fn default_kernel_switches_all_sixteen_bridge_junctions() {
     use serde_json::{Value, json};

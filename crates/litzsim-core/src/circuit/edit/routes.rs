@@ -288,6 +288,7 @@ pub(super) fn check_instances(
 #[derive(Clone, Copy)]
 pub(super) enum RouteEdit<'a> {
     Other,
+    Add,
     Set(&'a str),
     Rename(&'a str, &'a str),
     Parts(&'a BTreeMap<String, String>),
@@ -456,7 +457,7 @@ fn check_edit(
     omit: Option<&mut BTreeSet<String>>,
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
-    let drawing = layout::layout(after).map_err(|e| {
+    let (drawing, grid) = layout::layout_and_grid(after, &after.0.routes).map_err(|e| {
         if e.path.is_some() {
             return failure(e, None);
         }
@@ -489,7 +490,7 @@ fn check_edit(
     if conflicts.peek().is_none() && split.peek().is_none() {
         return Ok(());
     }
-    let old = layout::layout(before)?;
+    let (old, old_grid) = layout::layout_and_grid(before, &before.0.routes)?;
     for issue in conflicts {
         let newly_fixed =
             changed.is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net));
@@ -572,6 +573,12 @@ fn check_edit(
         let Some((a, b)) = disconnected(pins, &previous, &current, &newly_isolated, root) else {
             continue;
         };
+        if matches!(edit, RouteEdit::Add)
+            && grid != old_grid
+            && drawing.same_failures_without_part(before, &old, grid)?
+        {
+            return Ok(());
+        }
         // A split names the victim. Only release a wire if omitting it
         // repairs this net under the same component and isolation rules.
         if let Some(skip) = omit {

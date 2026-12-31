@@ -36,8 +36,8 @@ type Cost = (usize, usize, i64);
 
 // Search a grid of representative rows and columns rather than stepping over
 // every empty cell between distant terminals. The steps still follow the grid.
-#[derive(Default)]
-struct Grid {
+#[derive(Default, PartialEq)]
+pub(crate) struct Grid {
     x: Vec<i64>,
     y: Vec<i64>,
 }
@@ -530,7 +530,8 @@ pub(super) fn route<'a>(
     obstacles: &[Obstacle<'a>],
     layout: &mut Layout<'a>,
     fixed: &BTreeMap<String, RouteTree>,
-) -> usize {
+    grid: Option<Grid>,
+) -> (usize, Grid) {
     let Layout {
         pins,
         symbols,
@@ -544,6 +545,9 @@ pub(super) fn route<'a>(
     let (mut board, leads) = prepare_board(
         document, obstacles, pins, symbols, segments, issues, fixed, None,
     );
+    if let Some(grid) = grid {
+        board.grid = grid;
+    }
     if !fixed.is_empty() {
         board.reserve_fixed(segments, jumps, issues);
     }
@@ -643,7 +647,7 @@ pub(super) fn route<'a>(
         );
         issues.extend(route.failures);
     }
-    bend_count
+    (bend_count, board.grid)
 }
 
 type Routes<'a> = BTreeMap<&'a str, (Vec<&'a String>, Routed<'a>)>;
