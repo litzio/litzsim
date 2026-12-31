@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { button, checkCurves, chooseFile, start } from "../ui-actions.mjs";
+import { button, checkCurves, chooseFile, start, stableFields } from "../ui-actions.mjs";
 
 export const feature = "루프와 전송비의 AC 스윕과 여러 회로";
 export const expected = "이미 놓인 AC 주입 블록에서 루프를 측정하고 여유를 확정한다. 이득을 낮출 때의 이득 여유는 그렇다고 적는다. 듀티에서 전류까지의 응답은 PWM이 읽은 값으로 나누고 여유 없이 보인다. 한 회로를 측정하는 동안 다른 회로를 열어도 측정이 이어지며 좁은 창에서도 같은 내용이 보인다";
@@ -89,6 +89,25 @@ export async function run(page, work, log, expect, evidence) {
   await expect(loop.metric("이득 여유")).toHaveText("이득 여유 · 확정4.6 dB");
   await expect(loop.metric("0 dB 교차")).toHaveText("0 dB 교차 · 확정105 Hz");
   await shot("3-loop");
+
+  await button(loop.panel, "직접 선택").click();
+  await loop.panel.getByRole("combobox", { name: "분자 신호" }).selectOption("VC_V");
+  await expect(loop.panel.locator("[data-metric]")).toHaveCount(0);
+  const denominator = loop.panel.getByRole("combobox", { name: "분모 신호" });
+  await stableFields(loop.panel, expect, {
+    selector: ".litzsim-response-pair select, input, .litzsim-response-trust button, .litzsim-response-chart",
+    actions: [
+      ["주입 전단", async () => {
+        await denominator.selectOption("INJ_in");
+        await expect(button(loop.panel, "주입 후단을 분모로")).toBeVisible();
+        await shot("rejected");
+      }],
+      ["주입 후단", () => button(loop.panel, "주입 후단을 분모로").click()],
+    ],
+  });
+  await expect(loop.panel.getByRole("alert")).toHaveCount(0);
+  await button(loop.panel, "루프 이득").click();
+  await expect(loop.metric("위상 여유")).toContainText("93.8°");
 
   // A sweep the command line measured opens too. Its gain margin counts downwards, so the arrow ends on the curve above 0 dB.
   const other = join(work, "nested.litzsim");

@@ -1,6 +1,6 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkResponseZoom, responseSizes, button, checkRunRefresh, checkCurves, chooseFile, openRuns, runPicker, start, submit } from "../ui-actions.mjs";
+import { checkResponseZoom, responseSizes, button, checkRunRefresh, checkCurves, chooseFile, openRuns, runPicker, start, submit, stableFields } from "../ui-actions.mjs";
 
 export const feature = "응답 탭의 계단 응답 실행과 중지";
 export const expected = "AC 스윕 없이도 실행되어 주기 평균과 편차가 그려지고 원본 파형이 열리며, 보기를 오가도 조건이 남고 긴 관찰을 중지하면 중지됨으로 끝난다. 서브회로 정의 안의 PI를 바꾼 비교는 실행 표에 정의 이름과 함께 한 번만 나오고, 루프가 없는 회로는 이유를 말한다";
@@ -22,6 +22,10 @@ export async function run(page, work, log, expect, evidence) {
   const execute = button(step, "실행");
   await expect(execute).toBeEnabled();
   await shot("ready");
+  const gains = step.locator(".litzsim-response-compensator");
+  await stableFields(gains, expect, { input: gains.getByRole("textbox", { name: "Kp" }) });
+  await button(gains, "원래대로").click();
+  await expect(execute).toBeEnabled();
   await execute.click();
   await expect(trust).toContainText(/^완료/, { timeout: 60_000 });
   await checkCurves(step.getByRole("img", { name: "출력의 주기 평균과 목표 대비 편차" }), expect, "계단 응답과 편차 곡선");
@@ -38,6 +42,9 @@ export async function run(page, work, log, expect, evidence) {
   // The other views start empty without a sweep, and coming back finds the result and the conditions.
   const conditions = step.getByRole("button", { name: /관찰 .* ms$/ });
   const popover = page.getByRole("dialog", { name: "계단 조건" });
+  await conditions.click();
+  await stableFields(popover, expect, { input: popover.getByRole("textbox", { name: "관찰" }) });
+  await page.keyboard.press("Escape");
   const observe = async (text, run) => {
     await conditions.click();
     await popover.getByRole("textbox", { name: "관찰" }).fill(text);

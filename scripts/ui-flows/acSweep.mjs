@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { checkResponseZoom, button, checkCurves, start } from "../ui-actions.mjs";
+import { checkResponseZoom, button, checkCurves, start, stableFields } from "../ui-actions.mjs";
 
 export const feature = "AC 스윕을 고르면 바로 측정하고 응답 탭에서 결과를 본다";
 export const expected = "주기 부하는 멈춰 고정할 값을 묻고, 고정하면 고주파, 전체 곡선, 교차점 확인을 거쳐 여유가 확정된다. 전체 곡선 뒤에는 측정하는 동안에도 응답과 보상기 값을 바꾸며, 중지한 측정과 지난 측정을 기록에서 다시 본다";
@@ -40,7 +40,10 @@ export async function run(page, work, log, expect, evidence) {
   await expect(circuit.getByText(/^AC 스윕 · 기동/)).toBeVisible();
   await shot("1-startup");
   const notice = response.getByRole("group", { name: "부하가 200 Hz로 변함" });
-  await expect(notice).toBeVisible(wait);
+  await stableFields(response, expect, {
+    selector: ".litzsim-response-chart, .litzsim-response-trust, .litzsim-response-compensator input",
+    actions: [["기동에서 부하 경고", () => expect(notice).toBeVisible(wait)]],
+  });
   await expect(notice).toContainText("LOAD 출력이 RLOAD 저항을 5 Ω과 2.5 Ω 사이에서 바꿔");
   await expect(notice, "멈춘 기동 파형").toContainText(/VC 전압 .*–.* V/);
   await expect(trust).toContainText("△ 멈춤 · 운전점이 주기적으로 변함");
@@ -115,6 +118,7 @@ export async function run(page, work, log, expect, evidence) {
   const form = page.getByRole("dialog", { name: "측정 조건" });
   const typed = (name, value) => form.getByRole("textbox", { name }).fill(value);
   await shot("9-conditions");
+  await stableFields(form, expect, { input: form.getByRole("textbox", { name: "끝 주파수" }) });
   await typed("끝 주파수", "60000");
   await expect(form.getByRole("status")).toHaveText(/^△ 권장 대역보다 높은 점 \d+개 · /);
   await shot("9-band");

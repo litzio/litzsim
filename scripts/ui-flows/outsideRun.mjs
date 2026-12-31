@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { button, checkTrace, chooseFile, chooseRun, runPicker, start, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, chooseFile, chooseRun, runPicker, start, waitForRun, stableFields } from "../ui-actions.mjs";
 
 export const feature = "화면 밖에서 시작한 실행 표시와 새 결과 단추";
 export const expected = "CLI로 시작한 실행이 회로 단추에 진행률과 중지로 나타나고, 최신 결과를 보던 파형 탭은 따라가며, 지난 실행을 고른 탭은 그대로 두고 끝난 뒤 새 결과 단추 하나로 알린다. 닫힌 파형 탭은 열지 않고 다시 열면 최신 결과가 나온다. 조건이 하나인 일괄 실행은 똑같이 다루고 조건이 여럿이면 알리지 않는다. 누르는 사이 뜻이 바뀐 단추와 지워진 결과는 아무것도 시작하거나 바꾸지 않는다";
@@ -134,7 +134,10 @@ export async function run(page, work, log, expect, evidence) {
   await shows(first, "진행 중에도 고른 실행");
   await expect(news, "진행 중에는 알리지 않음").toHaveCount(0);
   await shots("older-running");
-  await expect(news, "끝난 뒤의 단추").toBeVisible({ timeout: 60_000 });
+  await stableFields(wave.locator("[data-wave-toolbar]"), expect, {
+    selector: "button:not([data-new-result])",
+    actions: [["새 결과", () => expect(news, "끝난 뒤의 단추").toBeVisible({ timeout: 60_000 })]],
+  });
   expect(status(outside)).toBe("completed");
   await shows(first, "끝난 뒤에도 고른 실행");
   await shots("older-done");

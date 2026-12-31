@@ -1304,7 +1304,7 @@ export const CORE_STOPPED = "coreStopped";
 // (CORE_STOPPED), never repeated here.
 const statusReads = new Set(["status", "batchStatus", "readSweep", "readAcSweep", "readStep", "readMap"]);
 const STATUS_ATTEMPTS = 3;
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** A core operation through the plugin invoke channel; a refusal is thrown with the core's code and hint. */
 export function coreCall(invoke) {

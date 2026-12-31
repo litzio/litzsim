@@ -1,6 +1,6 @@
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, chooseFile, holdOperation, start } from "../ui-actions.mjs";
+import { button, chooseFile, holdOperation, start, stableFields } from "../ui-actions.mjs";
 
 export const feature = "AC 스윕 측정 전 조건과 경로";
 export const expected = "포인터·초점·우클릭으로 같은 도면을 미리 보고, 측정 조건을 묶음별로 유지한다. 식에서 이동하고 직접 선택은 길을 그리지 않는다";
@@ -78,6 +78,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(form).toBeVisible();
   await expect(preview.locator("polyline")).toHaveCount(9);
   await shot("3-conditions");
+  await stableFields(form, expect, { input: field("측정점 수") });
   await field("측정점 수").fill("0");
   await expect(button(form, "이 조건으로 측정")).toBeDisabled();
   await field("측정점 수").fill("20000");
