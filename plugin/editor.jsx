@@ -609,6 +609,7 @@ export function Editor({ ui, adapter, fileOpen, language }) {
   const [history, setHistory] = useState([]);
   const scopeHistory = useMemo(() => sheet && inScope(sheet, history), [sheet, history]);
   const [redoHistory, setRedoHistory] = useState([]);
+  const [undoPending, setUndoPending] = useState(false);
   const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelection] = useState(EMPTY_SELECTION);
   const [diagnosticParts, setDiagnosticParts] = useState(null);
@@ -1740,6 +1741,7 @@ export function Editor({ ui, adapter, fileOpen, language }) {
       const undoing = operation === "undo";
       const last = (undoing ? undoable : redoable).at(-1);
       if (!last) return;
+      if (undoing) setUndoPending(true);
       // A restored snapshot can shorten the open path. Ask for the sheet that will be visible.
       const trail = subcircuitTrail(undoing ? last.previous : last.next, current.trail.map(({ id }) => id));
       const response = await adapter.call(operation, {
@@ -1758,7 +1760,7 @@ export function Editor({ ui, adapter, fileOpen, language }) {
       clearWire();
       setHoverSegment(null);
       if (current.scope === next.scope && current.scope === last.scope) keepSelection(next, undefined, undoing ? undoRenamed(last.receipt) : last.receipt.renamed);
-    });
+    }).finally(() => setUndoPending(false));
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
@@ -3695,7 +3697,7 @@ export function Editor({ ui, adapter, fileOpen, language }) {
       info={helpInfo(helpOpen.type)} preview={previews[helpOpen.tile ?? helpOpen.type]}
       onClose={() => setHelpOpen(null)} />}
     {partEdit && <PartValuePopover session={partEdit} setTyping={setTyping} save={save}
-      fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter, catalog,
+      fields={{ ui, sheet, history: scopeHistory, restoreVersion, undoPending, busy: switchingCircuit, adapter, catalog,
         instances: currentInspection?.instances, onNewInput: startClockInput, stepGuidance: currentInspection?.stepGuidance, resolved,
         rename: (id, text) => rename(id, text, [], partEdit),
         edit: ops => trackAction(partEdit.commits, perform(() =>

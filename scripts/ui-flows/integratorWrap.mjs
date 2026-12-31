@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkTrace, start, waitForRun } from "../ui-actions.mjs";
+import { button, checkTrace, holdOperation, start, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "적분기 한계 동작과 단상 SOGI-PLL";
 export const expected = "상한 inf를 넣고 되돌리며, 새 PI는 제한 없이 시작하고, 무한대 한계에서 순환을 고르면 먼저 고칠 칸을 알리며 되돌리기나 Esc로 버린 뒤 저장되고, 한계 동작을 바꾸거나 되돌리면 도면의 톱니파가 바로 따라 바뀌며, 순환으로 실행한 위상과 추정 주파수를 두 그래프에 표시한다";
-export const files = ["plugin/properties.jsx", "plugin/parts.js", "plugin/rules.js", "plugin/schematic.jsx"];
+export const files = ["plugin/editor.jsx", "plugin/properties.jsx", "plugin/parts.js", "plugin/rules.js", "plugin/schematic.jsx"];
 
 export async function run(page, work, log, expect, evidence) {
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -78,12 +78,19 @@ export async function run(page, work, log, expect, evidence) {
   await expect(min, "새 PI의 하한").toHaveValue("-inf");
   await expect(max, "새 PI의 상한").toHaveValue("inf");
   await page.screenshot({ path: join(evidence, "new-pi.png") });
+  const undo = await holdOperation(page, "undo", expect);
   await button(circuit, "되돌리기").click();
-  await canvas.locator('[data-part="TH"]').dblclick();
+  await undo(async () => {
+    await canvas.locator('[data-part="TH"]').dblclick();
+    await expect(mode, "PI 추가를 되돌리는 동안 한계 동작 선택 대기").toBeDisabled();
+    await page.screenshot({ path: join(evidence, "undo-pending.png") });
+  });
+  await expect(mode).toBeEnabled();
   await mode.selectOption("wrap");
   await page.screenshot({ path: join(evidence, "properties.png") });
   await button(circuit, "실행").click();
   await waitForRun(circuit);
+  expect(await teeth(), "실행에 적용된 순환 기호의 톱니파").toBe(1);
   await button(circuit, "파형 보기").click();
   const wave = page.getByRole("tabpanel", { name: "파형 · sogi-pll.litzsim" });
   await expect(wave.getByText(/3개 신호 · 원본/)).toBeVisible();

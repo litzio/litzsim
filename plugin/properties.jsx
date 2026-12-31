@@ -271,7 +271,9 @@ function ValueSelect({ ui, name, label, value, scope, read, confirm = ([{ values
   const option = props.options?.find(item => item.value === value);
   usePartValueDraft(input, { ...submission, shown: option?.label ?? value });
   const { draft, problem, change, submit } = submission;
-  const control = <ui.Select label={label} value={problem ? value : draft} {...props} compact hideLabel onValueChange={next => {
+  // A choice submits immediately. Wait for undo to replace the history it would submit against.
+  const control = <ui.Select label={label} value={problem ? value : draft} {...props}
+    disabled={props.disabled || scope.undoPending} compact hideLabel onValueChange={next => {
       if (intercept?.(next)) return;
       change(next);
       submit();
@@ -426,7 +428,7 @@ function ArrayField({ ui, name, value, scope, disabled, context, id }) {
   </ValueField>;
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit, nextInputs }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, undoPending, busy, editValue, adapter, catalog, instances, onNewInput, rename, edit, nextInputs }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
@@ -435,7 +437,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
   const info = ownEntry(catalog, part.type);
-  const scope = { document: sheet.document, owner: fieldOwner, owners: [fieldOwner], restoreVersion, variableRename: sheet.variableRename,
+  const scope = { document: sheet.document, owner: fieldOwner, owners: [fieldOwner], restoreVersion, undoPending, variableRename: sheet.variableRename,
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField context={context} id={selectedId} key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
