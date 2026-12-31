@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Guidance, ellipsis } from "./guidance.jsx";
 import { acMessage, responseNames, directTarget, pairOf, pinOwner, pointWarnings, signalName } from "./ac-sweep.js";
 import { draftValues } from "./compensator.js";
 import { Conditions } from "./response-conditions.jsx";
@@ -7,7 +8,7 @@ import { postSignal, sameFile } from "./rules.js";
 import { responseRange, ViewButtons } from "./response-zoom.jsx";
 import { inks, ResponseChart, Trace } from "./response-chart.jsx";
 import { ResponseCompensator } from "./response-compensator.jsx";
-import { Chevron, Metric } from "./response-parts.jsx";
+import { Chevron, Metric, useInputFeedback } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
   between, comparable, conditionForm, conditionLabel, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
@@ -82,7 +83,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   return { locate: key => postSignal(adapter.channel, { type: "acLocate", file, sweepId, key }), pick: enabled ? pick : null, start, take };
 }
 
-export function ResponseBode({ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
+export function ResponseBode({ zoom, ui, adapter, file, session, revision, choice, setChoice: choose, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
   const { result: original, active, loads, asIs } = session;
   const { trace } = original.event ?? {};
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
@@ -106,6 +107,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   const custom = choice ? !!choice.custom : selected?.kind === "custom";
   const drawing = useDrawing(adapter, file, sweepId, custom && selection ? { ...selection, selected: { ...selected, kind: "custom" } } : selection, whole && !!revision.editor && !stale, pair => setChoice({ ...pair, custom: true }));
 
+  const feedback = useInputFeedback();
   const canTune = tunable(original);
   const tuning = useCompensator(adapter, file, revision, canTune ? sweepId : null, undefined, original.done, original.selection?.blockId);
   const prediction = canTune && loop && !tuning.applied && tuning.preview?.summary ? tuning.preview : null;
@@ -118,6 +120,13 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   }, [fill, candidate, version]);
   useEffect(() => { setReason(null); setCursor(null); }, [sweepId, selected?.output, selected?.reference]);
 
+  // A pending or refused pair must not bring the original loop metrics back into a non-loop view.
+  const accepted = useRef();
+  function setChoice(next) {
+    if (!pending && !pairError) accepted.current = { sweepId, loop };
+    choose(next);
+  }
+  const showMetrics = (pending || pairError) && accepted.current?.sweepId === sweepId ? accepted.current.loop : loop;
   const margins = loop ? { gain: margin(result, "gain"), phase: margin(result, "phase") } : null;
   const notice = stopNotice(original, loads);
   const fixed = original.settings.fixedLoad;
@@ -171,18 +180,18 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
         : <span>{drawing.pick.options ? "고를 수 없는 위치입니다. " : ""}도면에서 {roles[drawing.pick.role]} 신호를 누르세요.</span>}
       <ui.Button size="sm" variant="ghost" onClick={() => drawing.start(null)}>취소</ui.Button>
     </div>}
-    {pairError && <div className="litzsim-response-row" role="alert" style={{ color: danger }}>
-      <span>{acMessage(pairError)}</span>
-      {pairError.reason === "injectionBetween" && pairError.expected &&
+    {(custom || pairError) && <Guidance compactControl error={pairError && acMessage(pairError)}>
+      {pairError?.reason === "injectionBetween" && pairError.expected &&
         <ui.Button size="sm" onClick={() => setChoice({ ...choice, reference: pairError.expected })}>주입 후단을 분모로</ui.Button>}
-    </div>}
+    </Guidance>}
 
-    {original.settings.mode === "loop" && <ResponseCompensator {...{ ui, adapter, file, revision, tuning, measure }} blockId={selection?.blockId} waiting={!canTune} />}
-    {margins && <Metrics {...{ result, margins, prediction }} advice={prediction && rippleAdvice(result, prediction, tuning)} base={!prediction && base} />}
+    {original.settings.mode === "loop" && <ResponseCompensator {...{ ui, adapter, file, revision, tuning, measure, feedback }} blockId={selection?.blockId} waiting={!canTune}
+      advice={prediction && rippleAdvice(result, prediction, tuning)} />}
+    {showMetrics && (margins ? <Metrics {...{ result, margins, prediction }} base={!prediction && base} /> : <div className="litzsim-response-metrics" />)}
 
-    <div className="litzsim-response-row litzsim-response-trust" role="status">
+    <div className="litzsim-response-row litzsim-response-trust" role="status" data-bode="">
       {active ? <ol className="litzsim-response-steps">{stages(result).map(stage =>
-        <li key={stage.label.split(" ")[0]} data-state={stage.state}>{stage.label}</li>)}</ol>
+        <li key={stage.label.split(" ")[0]} data-state={stage.state}><span style={ellipsis} title={stage.label}>{stage.label}</span></li>)}</ol>
         : notice ? <span style={{ color: warning, fontWeight: 600 }}>△ 멈춤 · {periodic ? "운전점이 주기적으로 변함" : notice.title}</span>
         : original.state === "failed" && !points.length ? <span style={{ color: danger, fontWeight: 600 }}>측정 실패</span>
         : !points.length ? <span>{original.state === "canceled" ? "중지됨 · 곡선이 나오기 전" : "측정이 끝나지 않음"}</span>
@@ -299,7 +308,7 @@ function PointReason({ point }) {
   </>;
 }
 
-function Metrics({ result, margins, prediction, base, advice }) {
+function Metrics({ result, margins, prediction, base }) {
   const ahead = prediction && { gain: predictedMargin(prediction, "gain"), phase: predictedMargin(prediction, "phase") };
   const older = prediction ? margins : base && { gain: margin(base, "gain"), phase: margin(base, "phase") };
   const { gain, phase } = ahead ?? margins;
@@ -314,7 +323,6 @@ function Metrics({ result, margins, prediction, base, advice }) {
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
     tone={prediction ? m.status === "lost" ? "warning" : "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
     word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}
-    {advice && <p role="note">△ {advice}</p>}
   </div>;
 }
 

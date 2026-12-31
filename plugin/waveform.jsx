@@ -1,4 +1,5 @@
 import React from "react";
+import { Guidance, ellipsis } from "./guidance.jsx";
 import { fieldKeys, isComposing } from "./field-edits.js";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
@@ -36,8 +37,8 @@ const LEGEND_HEIGHT = 22;
 const MARGIN = { edge: 2, label: 6, cursor: 16, bottom: 20, noTimeAxis: 7 };
 const WIDE_HEADER = 900;
 const missingCircuit = "기록된 회로 파일을 찾을 수 없거나 읽을 수 없습니다.";
-// Leave room for the Host title when the toolbar fits beside it.
-const HEADER_TITLE_ROOM = 98;
+// The compact heading only says "파형". The rest of the old title allowance now holds 새 결과.
+const HEADER_TITLE_ROOM = 40;
 const WHEEL = 0.0015;
 // Grid lines are about this many CSS pixels apart when their step is automatic.
 const TIME_SPACING = 110;
@@ -67,7 +68,7 @@ const styles = {
     font: "inherit", color: "inherit", cursor: "pointer" },
   graphTools: { display: "flex", flex: "none", alignItems: "center" },
   graphTool: { width: LEGEND_HEIGHT + 2, height: LEGEND_HEIGHT },
-  ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
+  ellipsis,
   menu: { display: "grid", gap: "var(--space-1)", minWidth: 0 },
   toolbar: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0, whiteSpace: "nowrap" },
   swatch: { width: "var(--space-4)", height: "var(--space-1)", borderRadius: "var(--id-radius-sm)" },
@@ -87,7 +88,6 @@ const styles = {
   inline: { display: "inline-flex", alignItems: "center", gap: "var(--space-1)", whiteSpace: "nowrap" },
   pair: { display: "flex", alignItems: "center", gap: "var(--space-2)" },
   actions: { display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: "var(--space-2)" },
-  invalid: { color: "var(--id-color-danger)", fontSize: "var(--font-size-sm)", margin: 0 },
   tools: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" },
 };
 
@@ -317,6 +317,8 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
   const [query, setQuery] = React.useState("");
   const [folded, setFolded] = React.useState(() => new Set());
   const { grouped, groups, matches, selected } = plotChannelSelection(channels, signals, query, folded);
+  // Start with the unfiltered rows. Filtering or folding only changes the scroll contents.
+  const [rows] = React.useState(() => channels.length + (grouped ? groups.length : 0));
   const all = matches.length > 0 && selected.size === matches.length;
 
   function toggle(path) {
@@ -374,7 +376,7 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
       </span>
     </div>
     {/* Fit above or below + even at mid-height. */}
-    <div key={query} style={{ overflowY: "auto", maxHeight: "clamp(64px, round(down, 50vh - 108px, 32px), 384px)", minWidth: 0 }}>
+    <div key={query} style={{ overflowY: "auto", height: rows * 32, maxHeight: "clamp(64px, round(down, 50vh - 108px, 32px), 384px)", minWidth: 0 }}>
       {groups.map(({ path, items, open }) => <React.Fragment key={path}>
         {grouped && <button type="button" className="litzsim-signal-group" aria-expanded={open}
           disabled={!!query.trim()} onClick={() => toggle(path)}>
@@ -623,7 +625,10 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
   const [moved, setMoved] = React.useState(() => new Set());
   const placed = graph.signals.map(signal => moved.has(signal.name) ? toggleSignalAxis(signal) : signal);
   const set = patch => setDraft(current => ({ ...current, ...patch }));
-  const setAxis = (axis, patch) => setDraft(current => ({ ...current, [axis]: { ...current[axis], ...patch } }));
+  const setAxis = (axis, patch) => {
+    setProblem("");
+    setDraft(current => ({ ...current, [axis]: { ...current[axis], ...patch } }));
+  };
 
   function settings() {
     const step = (auto, value, name) => {
@@ -705,7 +710,7 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
     </div>
     <p style={styles.note}>시간축은 모든 그래프가 함께 쓰며 위 도구의 X축 범위에서 정합니다. 자동 범위는 실행 전체의 최솟값·최댓값에 맞춥니다.
       [모든 그래프에 적용]은 격자·자동 선택을 모든 그래프에, 직접 입력한 축 범위와 간격은 같은 신호를 보이는 축에만 적용합니다.</p>
-    {problem && <p role="alert" style={styles.invalid}>{problem}</p>}
+    <Guidance error={problem} />
   </ui.Dialog>;
 }
 
@@ -763,7 +768,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
       <ui.Button size="sm" onClick={apply}>적용</ui.Button>
       <ui.Button size="sm" title="실행 전체 시간과 자동 눈금 간격으로 되돌립니다." onClick={() => { clear(); onAuto(); }}>자동</ui.Button>
     </div>
-    {problem && <p id="litzsim-time-axis-problem" role="alert" style={styles.invalid}>{problem}</p>}
+    <Guidance id="litzsim-time-axis-problem" error={problem} />
   </div>;
 }
 
@@ -1886,7 +1891,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const more = bar?.querySelector("[data-wave-more]");
     const status = bar?.querySelector("[data-result-status]");
     const picker = status?.previousElementSibling;
-    const unseenButton = bar?.querySelector("[data-new-result]");
+    const unseenButton = bar?.querySelector("[data-new-slot]");
     const circuit = status?.nextElementSibling;
     const resizeHeader = () => {
       if (root.clientWidth) setHeaderWidth(root.clientWidth);
@@ -1896,7 +1901,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const gap = parseFloat(getComputedStyle(bar).columnGap);
       const minimum = parseFloat(getComputedStyle(picker).minWidth) || picker.offsetWidth;
       const available = root.clientWidth - HEADER_TITLE_ROOM - minimum - status.offsetWidth - circuit.offsetWidth - 3 * gap - more.offsetWidth
-        - (unseenButton ? unseenButton.offsetWidth + gap : 0);
+        - (unseenButton?.offsetWidth ? unseenButton.offsetWidth + gap : 0);
       setCapacity(Math.max(0, Math.min(3, Math.floor(available / (more.offsetWidth + gap)))));
     };
     const observer = new ResizeObserver(resizeHeader);
@@ -1904,7 +1909,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     if (more) for (const item of [bar, picker, status, circuit, more]) observer.observe(item);
     resizeHeader();
     return () => observer.disconnect();
-  }, [runKey, Boolean(unseen)]);
+  }, [runKey, Boolean(selected)]);
 
   function addGraph(signals = []) {
     const id = nextId.current++;
@@ -2123,10 +2128,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     <span {...movingTool}><IconButton ui={ui} {...props} /></span>;
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
-  const toolbar = <div style={compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
+  const toolbar = <div style={compactHeader || (selected && !selected.waveFile) ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
     <div ref={toolbarRef} style={{ ...styles.toolbar, flex: "none", width: compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
-      <span role="status" style={{ display: "contents" }}>
+      <span role="status" data-new-slot="" style={selected && !selected.waveFile ? { flex: "0 0 58px" } : { display: "contents" }}>
         {unseen && <ui.Button size="sm" style={{ paddingInline: "var(--space-2)", color: "var(--id-color-text-selected)", backgroundColor: "var(--id-color-surface-selected)" }}
           title="방금 끝난 실행의 결과로 바꿉니다." data-new-result="" onClick={showNewResult}>새 결과</ui.Button>}
       </span>
@@ -2139,13 +2144,15 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             circuit={{ file: revisionFile, value: circuitRevision, editor: Boolean(revision?.editor) }}
             onName={nameRun} onClear={askClear} onChoose={chooseRun} style={{ width: wideHeader ? "15rem" : "100%" }} />
         }</HeaderDetail>)}
-      <div style={{ ...styles.toolbar, flex: "none" }} data-result-status="">
+      <div style={{ ...styles.toolbar, flex: "none", height: "var(--size-control)",
+        width: !selected || selected.waveFile ? undefined : wideHeader ? 190 : headerWidth < 580 ? 102 : 148,
+        fontVariantNumeric: "tabular-nums" }} data-result-status="">
         <RunStatus ui={ui} run={progress} display={completion ? { ...display, finish: null } : display} waveform />
-        {completion && (compactCompletion ? <HeaderDetail text={completeLabel}>{hintId =>
-          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone="ok" variant="plain" label="완료" /></span>
-        }</HeaderDetail> : <ui.Status tone="ok" variant="plain" label={completeLabel} />)}
+        {completion && <HeaderDetail text={completeLabel}>{hintId =>
+          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone="ok" variant="plain" label={<span style={ellipsis}>{compactCompletion ? "완료" : completeLabel}</span>} /></span>
+        }</HeaderDetail>}
         {status.map(item => <HeaderDetail key={item.label} text={item.detail ?? item.label}>{hintId =>
-          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={stateLabel(item)} /></span>
+          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={<span style={ellipsis}>{stateLabel(item)}</span>} /></span>
         }</HeaderDetail>)}
       </div>
       {waveFile && !circuitTarget
@@ -2157,7 +2164,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         </HeaderDetail>
         : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
           title={circuitTarget ? `‘${fileName(circuitTarget)}’ 회로를 엽니다.` : "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
-      {run && <>
+      {hasSelection && <span style={{ display: "contents", visibility: run ? undefined : "hidden" }}>
         {wideHeader && <span {...movingTool}><IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
           hint={showEachTimeAxis ? "각 그래프의 X축 숨기기" : "각 그래프에 X축 표시"}
           variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} /></span>}
@@ -2165,8 +2172,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         {headerTool(tools[1])}
         {wideHeader && <span {...movingTool}><IconButton ui={ui} {...copyAll} label={copyAllLabel} /></span>}
         {headerTool(tools[2])}
-      </>}
-      {(run || selected?.resultError) &&
+      </span>}
+      {hasSelection && <span style={{ display: "contents", visibility: run || selected.resultError ? undefined : "hidden" }}>
         <WavePopover key={runKey ?? runId} ui={ui} data-wave-more="" icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
           {run && !wideHeader && <span {...movingTool}><MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton></span>}
           {run && tools.filter(tool => tool.priority > slots).map(({ label, icon, hint, disabled, onClick, "aria-pressed": pressed }) =>
@@ -2190,7 +2197,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             <MenuButton ui={ui} icon={WAVE_ICONS.Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
             <TimeAxis ui={ui} live={live} full={full} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
           </>}
-        </>}</WavePopover>}
+        </>}</WavePopover>
+      </span>}
     </div>
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
@@ -2214,11 +2222,14 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         margin-inline-start: var(--space-1); color: var(--id-color-text-muted); cursor: help; }
       .litzsim-recording .litzsim-wave-hint { inset-block: auto 100%; font-weight: normal; }
       .litzsim-recording > :is(:hover, :focus) + .litzsim-wave-hint { visibility: visible; }
+      [data-result-status] .litzsim-wave-detail > [tabindex], [data-result-status] > [aria-hidden=true] {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      [data-result-status] .litzsim-wave-detail > [tabindex] > * { max-width: 100%; }
+      [data-result-status] > [aria-hidden=true] > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
-      /* A hint past the right edge would widen a narrow tab: those of the state end with it, and beside "새 결과",
-         which moves the rest to the right, the hint of the run still starts at the left end of the toolbar. */
-      [data-wave-toolbar]:has([data-new-result]) { position: relative; }
-      :has(> [data-new-result]) + .litzsim-wave-detail { position: static; }
+      /* Keep a long run hint within the pane, including the space reserved for 새 결과. */
+      [data-wave-toolbar] { position: relative; }
+      [data-new-slot] + .litzsim-wave-detail { position: static; }
       [data-wave-toolbar] [data-result-status] .litzsim-wave-hint { inset-inline: auto 0; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;

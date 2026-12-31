@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { editorRequest, useCompensator } from "./compensator.jsx";
 import { ResponseCompensator } from "./response-compensator.jsx";
+import { conditionStyles } from "./response-conditions.jsx";
 import { tunable } from "./response.js";
-import { Chevron, Choices, Metric } from "./response-parts.jsx";
+import { Guidance, ellipsis } from "./guidance.jsx";
+import { Chevron, Choices, Metric, useInputFeedback } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import { responseRange, ViewButtons } from "./response-zoom.jsx";
 import { StepCharts } from "./response-step-chart.jsx";
@@ -124,6 +126,8 @@ export function ResponseStep({ zoom, ui, adapter, file, request, revision, sweep
   const { preview } = tuning;
   const stimulus = loop?.stimuli.find(s => s.kind === form.kind && s.id === form.id);
   const change = patch => setForm({ ...form, ...patch });
+  const feedback = useInputFeedback();
+  const summary = loop && `${form.id} ${form.before ?? stimulus?.before} → ${form.after} · 관찰 ${form.duration} ms`;
   const button = compare ? "비교 실행" : "실행";
 
   return frame(<RunButton ui={ui} disabled={disabled} onClick={execute} title={problem || undefined}
@@ -141,13 +145,13 @@ export function ResponseStep({ zoom, ui, adapter, file, request, revision, sweep
       <span className="litzsim-response-end">
         <ui.Button size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={!!conditions}
           onClick={event => setConditions(conditions ? null : event.currentTarget)}>
-          {form.id} {form.before ?? stimulus?.before} → {form.after} · 관찰 {form.duration} ms <Chevron open /></ui.Button>
+          <span style={{ ...ellipsis, width: "min(222px, 65cqw)" }} title={summary}>{summary}</span> <Chevron open /></ui.Button>
       </span>
     </div>}
     <ui.Popover label="계단 조건" anchor={conditions} open={!!conditions && !!loop} align="end" onOpenChange={open => { if (!open) setConditions(null); }}>
-      {conditions && loop && <Conditions {...{ ui, form, change, loop, stimulus, problem, disabled, execute, button }} />}
+      {conditions && loop && <Conditions {...{ ui, form, change, loop, stimulus, feedback, problem, disabled, execute, button }} />}
     </ui.Popover>
-    {loop && (loop.compensators.length > 0 || draft) && <ResponseCompensator {...{ ui, adapter, file, revision, tuning }} />}
+    {loop && (loop.compensators.length > 0 || draft) && <ResponseCompensator {...{ ui, adapter, file, revision, tuning, feedback }} />}
     <StepMetrics {...{ ui, range, step, form, stimulus }} />
     <div className="litzsim-response-row litzsim-response-trust" role="status">
       {running ? <ol className="litzsim-response-steps">{step.rows.map(r => <li key={r.caseId} data-state={{ completed: "done", running: "now" }[r.status] ?? "wait"}>
@@ -156,7 +160,7 @@ export function ResponseStep({ zoom, ui, adapter, file, request, revision, sweep
         : problem ? null : <span>{loop ? "아직 실행하지 않음" : current || error ? "" : "회로 확인 중"}</span>}
       {display.late && <span>{lateText}</span>}
       {stale && <b style={{ color: warning }}>이전 결과</b>}
-      {problem && <b style={{ color: warning }}>{problem}</b>}
+      {problem && !feedback.typing && <b style={{ ...ellipsis, color: warning }} title={problem}>{problem}</b>}
       {preview?.summary && <span className="litzsim-response-end">예상 교차 {number(preview.summary.gainCrossover_Hz)} Hz · 위상 여유 {number(preview.summary.phaseMargin_deg)}° · 이득 여유 {number(preview.summary.gainMargin_dB)} dB{preview.summary.gainMarginForDecrease && " · 이득을 낮출 때"}</span>}
       {running && <span className="litzsim-response-end"><Elapsed result={session} active /></span>}
     </div>
@@ -165,10 +169,11 @@ export function ResponseStep({ zoom, ui, adapter, file, request, revision, sweep
   </>);
 }
 
-function Conditions({ ui, form, change, loop, stimulus, problem, disabled, execute, button }) {
+function Conditions({ ui, form, change, loop, stimulus, feedback, problem, disabled, execute, button }) {
   const field = (key, label) => <span style={{ width: 84 }}><ui.Input compact aria-label={label} value={form[key]}
     onChange={e => change({ [key]: e.target.value })} /></span>;
-  return <div className="litzsim-response-conditions" onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input") && !disabled) execute(); }}>
+  return <div className="litzsim-response-conditions" {...feedback.events} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.target.matches("input") && !disabled) execute(); }}>
+    <style>{conditionStyles}</style>
     <h3>계단 조건</h3>
     <span>계단 대상</span><span><ui.Select compact hideLabel label="계단 대상" value={form.id ?? ""} placeholder="선택…"
       options={loop.stimuli.filter(s => s.kind === form.kind).map(s => ({ value: s.id, label: s.id }))}
@@ -177,7 +182,7 @@ function Conditions({ ui, form, change, loop, stimulus, problem, disabled, execu
     <span>시작 (ms)</span><span>{field("start", "시작")}</span>
     <span>관찰 (ms)</span><span>{field("duration", "관찰")}</span>
     <span>허용대 (±%)</span><span>{field("percent", "허용대")}</span>
-    {problem && <span role="alert" style={{ gridColumn: "1/-1", color: danger }}>{problem}</span>}
+    <Guidance error={!feedback.typing && problem} />
     <span style={{ gridColumn: "1/-1", textAlign: "end" }}><ui.Button size="sm" variant="default" disabled={disabled} onClick={execute}>이 조건으로 {button}</ui.Button></span>
   </div>;
 }

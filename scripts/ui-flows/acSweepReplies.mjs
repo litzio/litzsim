@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { button, start } from "../ui-actions.mjs";
+import { button, stableFields, start } from "../ui-actions.mjs";
 import { fakeAcCore } from "../ui-fixtures/ac-core.mjs";
 import { digitalSteps } from "../ui-fixtures/ac-response.mjs";
 
@@ -27,8 +27,14 @@ export async function run(page, work, log, expect, evidence) {
   await expect.poll(() => core.starts.length).toBe(1);
 
   // An old reply is dropped, and the events in between may never arrive.
-  core.show(confirmed);
-  await expect(metric("위상 여유")).toHaveText("위상 여유 · 지금까지 최소9.0°");
+  await expect(trust).toContainText("기동");
+  await stableFields(response, expect, {
+    selector: ".litzsim-response-chart, .litzsim-response-trust, .litzsim-response-hold button",
+    actions: [["첫 곡선", async () => {
+      core.show(confirmed);
+      await expect(metric("위상 여유")).toHaveText("위상 여유 · 지금까지 최소9.0°");
+    }]],
+  });
   await expect(chart.locator('[data-status="confirmed"]')).toHaveCount(1);
   const gainArrow = chart.locator('[data-margin="gain"] path').first();
   expect(await gainArrow.evaluate(path => path.getTotalLength()), "확인 전 이득 여유 화살표 길이").toBeGreaterThan(0);

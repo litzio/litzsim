@@ -132,7 +132,7 @@ function Response({ ui, adapter, file, request }) {
     {selection.heldCommand && <span style={{ color: "var(--id-color-warning)" }}>지령 고정 {siteName(selection.heldCommand)}
       {result.operatingPoint && " · " + heldValue(selection, result.operatingPoint)}</span>}
   </span>, <>
-    {(problem || session.error || result?.interrupted) && <div role="alert" style={{ color: "var(--id-color-danger)" }}>
+    {(!conditions && problem || session.error || result?.interrupted) && <div role="alert" style={{ color: "var(--id-color-danger)" }}>
       {problem ?? (session.error ? acMessage(session.error, "측정 결과를 읽지 못했습니다.") : typeof result.interrupted === "string" ? result.interrupted : "실행 연결이 끊겨 여기까지만 측정했습니다.")}</div>}
     {result ? <ResponseBode {...{ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
       : session.ready && !session.error && <ui.EmptyState title="아직 측정한 응답이 없습니다" description="회로에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요."
@@ -151,24 +151,34 @@ const styles = `
   .litzsim-response-segments { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--id-radius-md); background: var(--id-color-surface-muted); }
   .litzsim-response-segments button[aria-pressed=true] { background: var(--id-color-surface); color: var(--id-color-text); box-shadow: 0 0 0 1px var(--id-color-border-subtle); }
   .litzsim-response-pair { margin-top: 6px; }
-  .litzsim-response-compensator { margin-top: 8px; padding: 6px 0; min-height: 39px; border-top: 1px solid var(--id-color-border); }
+  .litzsim-response-compensator { margin-top: 8px; padding: 6px 0; min-height: 41px; border-top: 1px solid var(--id-color-border); }
+  .litzsim-response-compensator:has([data-value-guidance], details) { min-height: 63px; }
   .litzsim-response-compensator label { display: inline-flex; align-items: center; gap: 4px; }
-  .litzsim-response-compensator summary { cursor: pointer; }
-  .litzsim-response-input { display: inline-block; min-width: 74px; max-width: 100%; font-size: var(--font-size-md); }
+  .litzsim-response-compensator > details { flex-basis: 100%; min-width: 0; }
+  .litzsim-response-compensator summary { display: flex; cursor: pointer; }
+  .litzsim-response-compensator summary::before { content: "▸"; margin-right: 4px; }
+  .litzsim-response-compensator details[open] summary::before { content: "▾"; }
+  .litzsim-response-compensator summary > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .litzsim-response-input { display: inline-block; width: 104px; max-width: 100%; font-size: var(--font-size-md); }
   .litzsim-response-site { color: var(--id-color-accent-plum, var(--id-color-accent)); }
   .litzsim-response-line { flex: none; padding: 4px 0; }
   .litzsim-response-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; flex: none; min-height: 66px; padding: 7px 10px;
     background: var(--id-color-surface-muted); border-block: 1px solid var(--id-color-border); }
   .litzsim-response-metrics span { display: block; color: var(--id-color-text); font-size: 20px; line-height: 26px; font-weight: 650; white-space: nowrap; }
+  .litzsim-response-metrics [data-metric] > span { overflow: hidden; text-overflow: ellipsis; }
   .litzsim-response-metrics span[data-tone=ahead] { color: var(--id-color-accent-blue); }
   .litzsim-response-metrics span[data-tone=warning] { color: var(--id-color-warning); }
   .litzsim-response-metrics span[data-tone=wait] { color: var(--id-color-text-muted); font-weight: 500; }
   .litzsim-response-metrics span[data-word] { font-size: 15px; }
   .litzsim-response-metrics small { font-size: 13px; font-weight: 400; color: var(--id-color-text-muted); }
-  .litzsim-response-metrics p { grid-row: 2; grid-column: 1/-1; justify-content: start; color: var(--id-color-warning); }
-  .litzsim-response-trust, .litzsim-response-hold { min-height: 34px; padding: 4px 0; border-bottom: 1px solid var(--id-color-border-subtle); }
+  .litzsim-response-trust, .litzsim-response-hold { min-height: 35px; padding: 4px 0; border-bottom: 1px solid var(--id-color-border-subtle); }
+  .litzsim-response-trust[data-bode] { flex-wrap: nowrap; }
+  .litzsim-response-trust[data-bode] > .litzsim-response-end { flex: none; flex-wrap: nowrap; }
+  .litzsim-response-trust[data-bode] > :not(.litzsim-response-end) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .litzsim-response-hold > span:first-child { color: var(--id-color-text); }
   .litzsim-response-steps { display: flex; flex-wrap: wrap; gap: 2px 14px; list-style: none; margin: 0; padding: 0; }
+  .litzsim-response-trust[data-bode] > ol { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+    width: min(540px, 100% - 132px); gap: 6px; }
   .litzsim-response-steps li { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
   .litzsim-response-steps li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--id-color-border-strong, var(--id-color-border)); }
   .litzsim-response-steps li:not([data-state=wait])::before { border-color: var(--id-color-accent); background: var(--id-color-accent); }
@@ -212,6 +222,5 @@ const styles = `
   @container (min-width: 970px) { .litzsim-response-map { grid-template: auto / minmax(450px, 39%) minmax(0, 1fr); gap: 12px; } }
   @container (max-width: 560px) {
     .litzsim-response-metrics span { font-size: 17px; }
-    .litzsim-response-metrics span[data-word] small { display: block; line-height: 18px; }
   }
 `;
