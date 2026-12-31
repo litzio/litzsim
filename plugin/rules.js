@@ -1087,6 +1087,12 @@ export function chatteringParts(run) {
   return (run?.warnings ?? []).filter(warning => warning.code === "comparatorChatter").flatMap(warning => warning.partIds);
 }
 
+/** Keep the comparator shortcuts in place when the finished run adds current jumps. */
+export function warningPartIds(run, errorPart) {
+  const jumps = (run?.warnings ?? []).filter(w => w.code === "currentJump").flatMap(w => w.partIds);
+  return [...new Set([...chatteringParts(run), ...jumps])].filter(id => id !== errorPart).slice(0, 3);
+}
+
 function warningTargets(parts) {
   return parts.length ? `: ${parts.join(", ")}` : "";
 }
@@ -1117,9 +1123,24 @@ export function startupWarningText(warning) {
   }
 }
 
+export function runWarningText(warning) {
+  if (warning.code !== "currentJump") return startupWarningText(warning);
+  const { currentJump, partIds, message } = warning;
+  if (!currentJump) return message;
+  const { count, first, peak } = currentJump;
+  const time = t => formatSI(t, { unit: "s" });
+  const current = i => formatSI(i, { unit: "A", digits: 5 });
+  const pair = row => `${time(row.time_s)}에 ${current(row.left_A)} → ${current(row.right_A)}`;
+  const values = count === 1 ? pair(first) : first.time_s === peak.time_s
+    ? `${count}회 중 첫 기록이 최대입니다. ${pair(first)}`
+    : `${count}회 중 처음 ${pair(first)} · 최대 ${pair(peak)}`;
+  const next = peak.nextInterval_s == null ? "" : ` (다음 행까지 ${time(peak.nextInterval_s)})`;
+  return `${partIds[0]} 전류 크기가 같은 시각에 1,000배 넘게 뛰었습니다. ${values}${next}. 이 행이 평균과 RMS를 크게 바꿀 수 있습니다.`;
+}
+
 export function sweepWarningText(warning) {
-  const startup = startupWarningText(warning);
-  if (startup) return startup;
+  const text = runWarningText(warning);
+  if (text) return text;
   const { code, partIds = [], basis, recommendedStep_s, message } = warning;
   if (code === "comparatorChatter") return chatterText(partIds);
   if (code === "coarseTimeStep") {
@@ -1130,16 +1151,18 @@ export function sweepWarningText(warning) {
   return [...partIds, message].join(" · ");
 }
 
-/** Cards of the editor: its error, then the shown run's start warning, chatter and failure (one each per run). */
+/** Each current warning has a stable card per run and device, even when several jump together. */
 export function editorNotices(error, run, start) {
   const failed = run?.interrupted ? { id: `lost:${run.runId}`, message: run.interrupted, severity: "error" }
     : run?.state === "failed" && run.error
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
-  const startup = (run?.warnings ?? []).flatMap(w => {
-    const message = startupWarningText(w);
-    return message ? [{ id: `startup:${run.runId}:${w.code}`, severity: "warning", message }] : [];
+  const warnings = (run?.warnings ?? []).flatMap(w => {
+    const message = runWarningText(w);
+    if (!message) return [];
+    const id = w.code === "currentJump" ? `currentJump:${run.runId}:${w.partIds[0]}` : `startup:${run.runId}:${w.code}`;
+    return [{ id, severity: "warning", message }];
   });
-  return [error, ...startup, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
+  return [error, ...warnings, run && start?.id === `start:${run.runId}` ? start : null, chatterNotice(run), failed].filter(Boolean);
 }
 
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's

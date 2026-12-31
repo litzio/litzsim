@@ -20,7 +20,7 @@ import {
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runFailureText, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
-  coreCall, exampleGroups, expressionProblem, settingProblem, sweepInterval, waveViewSession, waveViewSettings,
+  coreCall, exampleGroups, expressionProblem, settingProblem, sweepInterval, warningPartIds, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, stateCall } from "./fixtures.mjs";
 import { canUseImportedValues, definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
@@ -3129,6 +3129,26 @@ test("첫 포착 경고는 스위치와 비교기 경로를 실행과 스윕에 
   assert.equal(card.message, sweepWarningText(warning));
   assert.match(card.message, /X1\/FastL, X1\/FastHcmd/);
   assert.equal(card.severity, "warning");
+});
+
+test("전류 경고는 소자마다 첫 값과 최대 크기를 남기고 기존 비교기 이동을 유지한다", () => {
+  const first = { time_s: 10e-6, left_A: 0, right_A: 1200, nextInterval_s: 1e-6 };
+  const peak = { time_s: 20e-6, left_A: -2, right_A: -3500 };
+  const jump = (id, last) => ({ code: "currentJump", partIds: [id], message: "English detail",
+    currentJump: { count: 2, first, peak: last } });
+  const run = { runId: "r", state: "completed", warnings: [
+    { code: "comparatorChatter", partIds: ["CMP"] }, jump("X2/Dah", peak), jump("Q1", first), jump("Q2", peak),
+  ] };
+  const cards = editorNotices(null, run);
+  assert.equal(new Set(cards.map(card => card.id)).size, 4);
+  assert.deepEqual(editorNotices(null, structuredClone(run)), cards);
+  assert.equal(cards[0].severity, "warning");
+  assert.equal(cards[0].message, sweepWarningText(run.warnings[1]));
+  assert.match(cards[0].message, /X2\/Dah.*2회.*처음 10 µs에 0 A → 1.2 kA.*최대 20 µs에 -2 A → -3.5 kA.*평균과 RMS/);
+  assert.doesNotMatch(cards[0].message, /다음 행까지|undefined|English/);
+  assert.match(cards[1].message, /Q1.*첫 기록이 최대.*다음 행까지 1 µs/);
+  assert.deepEqual(warningPartIds(run), ["CMP", "X2/Dah", "Q1"]);
+  assert.deepEqual(warningPartIds(run, "CMP"), ["X2/Dah", "Q1", "Q2"]);
 });
 
 test("첫 표본과 저장 상태 변화가 한 경고에 담겨도 실행과 스윕에 두 원인을 모두 표시한다", () => {
