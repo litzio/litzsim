@@ -102,8 +102,9 @@ pub(super) fn assemble<'a>(
             | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe | Label
             | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
             | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain
-            | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not
-            | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
+            | Limiter | Integrator | Pi | MathFunction | TransferFunction | LowPassFilter
+            | NotchFilter | PrController | Type2 | LeadLag | AcInjection | Not | And | Or | Xor
+            | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {}
         }
     }
     for (id, part) in &circuit.parts {

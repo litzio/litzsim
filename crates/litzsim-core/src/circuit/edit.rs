@@ -2035,7 +2035,12 @@ impl Circuit {
                     return Ok(());
                 }
                 if !part.parameters.contains_key(key) {
-                    return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+                    let error = Error::invalid(id, format!("unknown parameter: {key}"));
+                    return Err(if part.kind().is_filter() {
+                        error.at("domain", parameter_path(id, key))
+                    } else {
+                        error
+                    });
                 }
                 let is_label = part.kind.known() == Some(PartKind::Label);
                 let value = if is_label {

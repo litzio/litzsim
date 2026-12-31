@@ -194,3 +194,105 @@ pub(super) fn edited_numbers(id: &str, key: &str, value: &Value) -> Result<Optio
     };
     Ok(Some(numbers.into()))
 }
+
+impl PartKind {
+    pub(crate) fn is_filter(self) -> bool {
+        use PartKind::*;
+        matches!(
+            self,
+            LowPassFilter | NotchFilter | PrController | Type2 | LeadLag
+        )
+    }
+}
+
+/// Descending powers of s, derived only after resolving scalar expressions.
+/// Type II exposes its continuous, unsaturated response.
+pub(super) struct Filter {
+    pub numerator: Value,
+    pub denominator: Value,
+    pub function: TransferFunction,
+}
+
+impl Filter {
+    pub fn read(id: &str, part: &super::Part) -> Result<Self, Error> {
+        use PartKind::{LeadLag, LowPassFilter, NotchFilter, PrController, Type2};
+        use std::f64::consts::TAU;
+        let n = |key: &str| {
+            super::library::slot_number(&part.parameters[key]).expect("numeric filter parameter")
+        };
+        let invalid =
+            |key| Error::parameter_domain(id, key, "Filter coefficients outside numeric range");
+        let checked = |key, value: f64| {
+            value
+                .is_finite()
+                .then_some(value)
+                .ok_or_else(|| invalid(key))
+        };
+        let angular = |key| checked(key, TAU * n(key));
+        let squared = || {
+            let w = angular("frequency_Hz")?;
+            let square = checked("frequency_Hz", w * w)?;
+            if square == 0. {
+                return Err(invalid("frequency_Hz"));
+            }
+            Ok((w, square))
+        };
+        let (num, den, key) = match part.kind() {
+            LowPassFilter if n("order") == 1. => {
+                let w = angular("frequency_Hz")?;
+                (vec![n("gain") * w], vec![1., w], "gain")
+            }
+            LowPassFilter => {
+                let (w, q) = squared()?;
+                let damping = checked("dampingRatio", 2. * n("dampingRatio") * w)?;
+                (vec![n("gain") * q], vec![1., damping, q], "gain")
+            }
+            NotchFilter => {
+                let (_, q) = squared()?;
+                (
+                    vec![n("gain"), 0., n("gain") * q],
+                    vec![1., angular("bandwidth_Hz")?, q],
+                    "gain",
+                )
+            }
+            PrController => {
+                let (_, q) = squared()?;
+                let width = checked("bandwidth_rad_s", 2. * n("bandwidth_rad_s"))?;
+                let peak = checked("kr", width * (n("kp") + n("kr")))?;
+                (vec![n("kp"), peak, n("kp") * q], vec![1., width, q], "kp")
+            }
+            Type2 | LeadLag => {
+                let z = angular("zeroFrequency_Hz")?;
+                let p = angular("poleFrequency_Hz")?;
+                let k = n("gain");
+                if part.kind() == Type2 {
+                    checked("poleFrequency_Hz", 0.0_f64.clamp(n("min"), n("max")) / p)?;
+                    (vec![k * p, k * z * p], vec![1., p, 0.], "gain")
+                } else {
+                    (vec![k * p / z, k * p], vec![1., p], "gain")
+                }
+            }
+            _ => unreachable!("filter kind"),
+        };
+        let mut arrays = BTreeMap::from([
+            ("numerator".into(), Value::from(num)),
+            ("denominator".into(), Value::from(den)),
+        ]);
+        let function = TransferFunction::read(id, &arrays).map_err(|_| invalid(key))?;
+        Ok(Self {
+            numerator: arrays.remove("numerator").unwrap(),
+            denominator: arrays.remove("denominator").unwrap(),
+            function,
+        })
+    }
+}
+
+impl TransferFunction {
+    pub(crate) fn for_part(id: &str, part: &super::Part) -> Result<Self, Error> {
+        if part.kind().is_filter() {
+            Ok(Filter::read(id, part)?.function)
+        } else {
+            Self::read(id, &part.parameters)
+        }
+    }
+}

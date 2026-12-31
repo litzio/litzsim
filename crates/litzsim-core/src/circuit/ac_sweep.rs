@@ -56,6 +56,7 @@ pub fn recording_for(
     let path = super::signal_path(start, &inputs, Vec::as_slice);
 
     let mut limits = Vec::new();
+    let mut internal = Vec::new();
     let mut record = BTreeSet::from([id]);
     let mut additional = BTreeSet::from([Channel::part_name(id, "in")]);
     let mut limit = |(name, pin), min, max| {
@@ -81,6 +82,15 @@ pub fn recording_for(
         use PartKind::*;
         match part.kind() {
             Integrator if part.parameters["limitMode"] == "wrap" => {}
+            Type2 => {
+                // A pole can hide PI clipping. The downstream output limiter
+                // can also make contact independently at a coarse step.
+                let (min, max) = (value("min"), value("max"));
+                if min.is_finite() || max.is_finite() {
+                    internal.push((name, min, max));
+                }
+                limit((name, "out"), min, max);
+            }
             Pi | Limiter | Integrator => limit((name, "out"), value("min"), value("max")),
             DutyPwm | DigitalPwm => {
                 if let Some(driver) = driver("duty") {
@@ -109,8 +119,9 @@ pub fn recording_for(
             | Pwm | Carrier | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | MathFunction
-            | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
-            | InputPort | OutputPort | Subcircuit => {}
+            | TransferFunction | LowPassFilter | NotchFilter | PrController | LeadLag
+            | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+            | Subcircuit => {}
         }
     }
     if !parts[id].record.output {
@@ -175,6 +186,15 @@ pub fn recording_for(
                 enable(signal.pin.rsplit_once('.').unwrap().0, quantity);
             }
         }
+    }
+    for (name, min, max) in internal {
+        view.origins.part_mut(circuit, name).record.type2_pi = true;
+        limits.push(Limit {
+            block_id: name.into(),
+            channel: Channel::type2_pi(name),
+            min,
+            max,
+        });
     }
     doc.refresh_projection()?;
     if selection.is_some() {

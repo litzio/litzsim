@@ -336,3 +336,396 @@ fn example_saves_and_reopens_identically() {
     let stored: Value = serde_json::from_slice(&saved).unwrap();
     assert!(stored["parts"]["TF1"]["parameters"]["numerator"].is_array());
 }
+
+fn filters() -> [(Value, Value); 5] {
+    let w = TAU * 100.;
+    let q = w * w;
+    [
+        (
+            json!({"type":"lowPassFilter","parameters":{"order":1,"gain":1,"frequency_Hz":100,"dampingRatio":0.5}}),
+            transfer(&[w], &[1., w]),
+        ),
+        (
+            json!({"type":"lowPassFilter","parameters":{"order":2,"gain":1,"frequency_Hz":100,"dampingRatio":0.5}}),
+            transfer(&[q], &[1., w, q]),
+        ),
+        (
+            json!({"type":"notchFilter","parameters":{"frequency_Hz":100,"gain":1,"bandwidth_Hz":50}}),
+            transfer(&[1., 0., q], &[1., w / 2., q]),
+        ),
+        (
+            json!({"type":"prController","parameters":{"frequency_Hz":100,"kp":1,"kr":2,"bandwidth_rad_s":100}}),
+            transfer(&[1., 600., q], &[1., 200., q]),
+        ),
+        (
+            json!({"type":"leadLag","parameters":{"zeroFrequency_Hz":100,"poleFrequency_Hz":200,"gain":1}}),
+            transfer(&[2., 2. * w], &[1., 2. * w]),
+        ),
+    ]
+}
+
+fn sine_input(mut block: Value, n: usize, cycles: usize, f: f64) -> Value {
+    block["record"] = json!({"output":true});
+    let mut v = step_response(block, 1. / (f * n as f64), cycles as f64 / f);
+    v["version"] = json!(37);
+    v["parts"]["S"] = json!({"type":"mathFunction","parameters":{"inputCount":1,"expression":format!("x*sin(2*pi*{f}*t)")}});
+    v["nets"] = json!({"a":["U.out","S.in1"],"b":["S.out","TF.in"]});
+    v
+}
+
+fn run(v: &Value) -> Waveform {
+    simulate(&document(v), || false).unwrap()
+}
+
+#[test]
+fn filters_match_transfer_function_bits_for_step_sine_and_switching_buck() {
+    let buck: Value = serde_json::from_slice(include_bytes!(
+        "../../../examples/buck-transfer-function.litzsim"
+    ))
+    .unwrap();
+    for (mut block, reference) in filters() {
+        block["record"] = json!({"output":true});
+        let mut step = step_response(block.clone(), 1e-5, 0.02);
+        step["version"] = json!(37);
+        for (mut v, id) in [
+            (step, "TF"),
+            (sine_input(block.clone(), 1000, 2, 100.), "TF"),
+            (buck.clone(), "TF1"),
+        ] {
+            v["parts"][id] = block.clone();
+            let a = run(&v);
+            v["parts"][id] = reference.clone();
+            let b = run(&v);
+            assert_eq!(a.channels(), b.channels());
+            assert!(
+                a.rows()
+                    .flatten()
+                    .map(|x| x.to_bits())
+                    .eq(b.rows().flatten().map(|x| x.to_bits())),
+                "{block} {id}"
+            );
+        }
+    }
+}
+
+// Project the last period onto sin and cos to get the real and imaginary parts of H(jw).
+fn phasor(wave: &Waveform, f: f64, n: usize) -> (f64, f64) {
+    let out = column(wave, "TF_out");
+    let (mut re, mut im) = (0., 0.);
+    for row in wave.rows().rev().take(n) {
+        let (s, c) = (TAU * f * row[0]).sin_cos();
+        re += row[out] * s;
+        im += row[out] * c;
+    }
+    (2. * re / n as f64, 2. * im / n as f64)
+}
+
+#[test]
+fn sine_response_at_cutoff_resonance_notch_and_half_power_edges() {
+    // At the two half-power points f0² - f² = ± B f.
+    let center = (100_f64.powi(2) + 25_f64.powi(2)).sqrt();
+    for (i, f, x, y) in [
+        (0, 100., 0.5, -0.5),
+        (1, 100., 0., -1.),
+        (2, 100., 0., 0.),
+        (2, center - 25., 0.5, -0.5),
+        (2, center + 25., 0.5, 0.5),
+        (3, 100., 3., 0.),
+        (4, 100., 1.2, 0.4),
+    ] {
+        let wave = run(&sine_input(filters()[i].0.clone(), 1024, 24, f));
+        let (re, im) = phasor(&wave, f, 1024);
+        assert!(
+            (re - x).hypot(im - y) <= 1e-4 * f64::hypot(x, y).max(1.),
+            "{i} {f}: {re} {im}"
+        );
+    }
+}
+
+fn type2(fp: f64, min: Value, max: Value) -> Value {
+    json!({"type":"type2","parameters":{"gain":1,"zeroFrequency_Hz":100,"poleFrequency_Hz":fp,"min":min,"max":max},"record":{"output":true}})
+}
+
+fn series(v: &Value) -> Value {
+    let mut v = v.clone();
+    let p = &v["parts"]["TF"]["parameters"];
+    let kp = p["gain"].as_f64().unwrap();
+    let ki = kp * (TAU * p["zeroFrequency_Hz"].as_f64().unwrap());
+    let w = TAU * p["poleFrequency_Hz"].as_f64().unwrap();
+    let (min, max) = (p["min"].clone(), p["max"].clone());
+    let start = 0_f64.clamp(
+        min.as_f64().unwrap_or(f64::NEG_INFINITY),
+        max.as_f64().unwrap_or(f64::INFINITY),
+    );
+    for pins in v["nets"].as_object_mut().unwrap().values_mut() {
+        for pin in pins.as_array_mut().unwrap() {
+            if pin == "TF.in" {
+                *pin = json!("PI.in");
+            }
+        }
+    }
+    v["parts"]["PI"] =
+        json!({"type":"pi","parameters":{"kp":kp,"ki":ki,"initialIntegral":0,"min":min,"max":max}});
+    v["parts"]["P"] = transfer(&[w], &[1., w]);
+    v["parts"]["P"]["parameters"]["initialState"] = json!([start / w]);
+    v["parts"]["TF"] =
+        json!({"type":"limiter","parameters":{"min":min,"max":max},"record":{"output":true}});
+    v["nets"]["mid"] = json!(["PI.out", "P.in"]);
+    v["nets"]["pole"] = json!(["P.out", "TF.in"]);
+    v
+}
+
+#[test]
+fn type2_sweep_observes_pi_clipping_behind_the_pole() {
+    use litzsim_core::circuit::{ac_sweep::adaptive, step::ac_target};
+    let sweep = |v: &Value, hz: f64, peak| {
+        let p = ac_target::explicit(&document(v), "INJ", "INJ_in", "INJ_out", true).unwrap();
+        let settings = adaptive::Settings {
+            from: hz,
+            to: hz,
+            points: 1,
+            peak,
+            jobs: 1,
+            measure_periodic: false,
+        };
+        let result = adaptive::measure(&p, &settings, &|| false, |_| {}).unwrap();
+        assert!(!serde_json::to_string(&result).unwrap().contains(".pi\""));
+        result
+    };
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-analog-pi.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    for id in ["LOAD", "R2", "PI"] {
+        v["parts"].as_object_mut().unwrap().remove(id);
+        v["layout"].as_object_mut().unwrap().remove(id);
+    }
+    v["nets"].as_object_mut().unwrap().remove("load");
+    v["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "LOAD.n");
+    v["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "R2.p");
+    v["parts"]["CMD"]["parameters"]["value"] = json!(9);
+    v["parts"]["L1"]["parameters"] = json!({"inductance_H":1e-5,"initialCurrent_A":3.6});
+    v["parts"]["C1"]["parameters"] =
+        json!({"capacitance_F":0.00022,"esr_ohm":0.05,"initialVoltage_V":9});
+    v["parts"]["INJ"] = json!({"type":"acInjection","parameters":{}});
+    v["nets"]["feedback_2"] = json!(["INJ.in", "Tag_vout_2.p"]);
+    v["nets"]["injected"] = json!(["INJ.out", "ERR.in2"]);
+    v["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+    v["nets"]["duty"] = json!(["TF.out", "CMP1.plus"]);
+    v["parts"]["TF"] = json!({"type":"type2","parameters":{
+        "gain":3,"zeroFrequency_Hz":500,"poleFrequency_Hz":20000,"min":0.05,"max":0.9},"record":{"output":true}});
+    v["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":0.004});
+    let wave = run(&v);
+    let y = column(&wave, "TF_out");
+    assert!(wave.channels().iter().all(|c| !c.name.ends_with(".pi")));
+    assert!(
+        wave.rows()
+            .filter(|r| r[0] >= 0.0036)
+            .all(|r| r[y] > 0.05 && r[y] < 0.9)
+    );
+    let reference = sweep(&series(&v), 1000., None);
+    assert_eq!(reference.reasons, ["limit"]);
+    assert_eq!(reference.limits[0]["blockId"], "PI");
+
+    // The expanded path must identify the owner, even without output recording.
+    let nested: Value = serde_json::from_str(include_str!("subcircuits/nested.litzsim")).unwrap();
+    let mut stage = nested["subcircuits"]["Stage"].clone();
+    stage.as_object_mut().unwrap().remove("variables");
+    stage["parts"]["G1"] = v["parts"]["TF"].take();
+    stage["parts"]["G1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
+    v["subcircuits"] = json!({"Stage":stage});
+    v["parts"]["TF"] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+    let blocked = sweep(&v, 1000., None);
+    assert_eq!(blocked.reasons, reference.reasons);
+    assert!(blocked.rows.is_empty());
+    assert_eq!(blocked.limits.len(), 1);
+    assert_eq!(blocked.limits[0]["blockId"], "TF/G1");
+
+    // Only the excitation clips the PI, so both circuits must reduce the tone.
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    for id in ["ZOH_V", "PI"] {
+        v["parts"].as_object_mut().unwrap().remove(id);
+        v["layout"].as_object_mut().unwrap().remove(id);
+    }
+    v["nets"].as_object_mut().unwrap().remove("feedback");
+    v["nets"]["injected"] = json!(["INJ.out", "ERR.in2"]);
+    v["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+    v["nets"]["duty"] = json!(["TF.out", "PWM.duty"]);
+    v["parts"]["TF"] = json!({"type":"type2","parameters":{
+        "gain":0.1,"zeroFrequency_Hz":50,"poleFrequency_Hz":200,"min":0,"max":0.5024}});
+    let reference = sweep(&series(&v), 500., Some(0.15));
+    let measured = sweep(&v, 500., Some(0.15));
+    assert!(measured.reasons.is_empty() && measured.limits.is_empty());
+    let (a, b) = (&measured.rows[0], &reference.rows[0]);
+    assert!(b.peak < 0.15 && b.reading.values().is_some());
+    assert_eq!(a.peak, b.peak);
+    assert_eq!(a.reading.reasons, b.reading.reasons);
+    assert_eq!(a.reading.values(), b.reading.values());
+}
+
+fn limited(v: &Value) -> (Waveform, litzsim_core::solver::LimitReport) {
+    let mut report = None;
+    let (wave, ..) =
+        litzsim_core::solver::simulate_with_limits(&document(v), &[], None, &mut report, |_| false)
+            .unwrap();
+    (wave, report.unwrap())
+}
+
+fn compare_series(v: &Value, lo: f64, hi: f64) -> f64 {
+    let (a, limits) = limited(v);
+    let (b, reference) = limited(&series(v));
+    assert_eq!(a.channels().len(), 2);
+    let out = column(&a, "TF_out");
+    let (pole, y) = (column(&b, "P_out"), column(&b, "TF_out"));
+    let mut excess = 0_f64;
+    assert_eq!(a.rows().len(), b.rows().len());
+    for (actual, expected) in a.rows().zip(b.rows()) {
+        assert_eq!(actual[0], expected[0]);
+        assert_eq!(
+            actual[out].to_bits(),
+            expected[y].to_bits(),
+            "at {}",
+            actual[0]
+        );
+        assert!((lo..=hi).contains(&actual[out]));
+        excess = excess.max((expected[pole] - expected[y]).abs());
+    }
+    assert_eq!(limits.blocks.len(), reference.blocks.len());
+    for (block, other) in limits.blocks.iter().zip(reference.blocks.iter()) {
+        assert_eq!(block.part_id, "TF");
+        assert_eq!(other.part_id, "PI");
+        assert_eq!(
+            (
+                block.count,
+                block.first_s,
+                block.last_s,
+                block.above_s,
+                block.below_s
+            ),
+            (
+                other.count,
+                other.first_s,
+                other.last_s,
+                other.above_s,
+                other.below_s
+            )
+        );
+    }
+    excess
+}
+
+#[test]
+fn type2_limits_only_the_output_even_at_a_coarse_step_and_in_feedback() {
+    // At 21 Hz the initial state times the pole falls one ulp below -0.9.
+    for (fp, scale, lo, hi) in [
+        (10000., 0.1, 0., 1.),
+        (10000., 1., 0.1, 0.9),
+        (10000., 2., 0., 1.),
+        (10000., 5., 0., 1.),
+        (10000., TAU, 0., 1.),
+        (21., 1., -0.9, -0.9),
+    ] {
+        let h = if scale == TAU {
+            1e-4
+        } else {
+            scale / (TAU * fp)
+        };
+        let mut v = step_response(type2(fp, json!(lo), json!(hi)), h, 64. * h);
+        v["version"] = json!(37);
+        let excess = compare_series(&v, lo, hi);
+        if scale <= 2. {
+            assert!(excess <= 32. * f64::EPSILON);
+        }
+        if scale > 2. || fp == 21. {
+            assert!(excess > 0.);
+        }
+        v["parts"]["E"] =
+            json!({"type":"sum","parameters":{"inputs":"+-","iconShape":"rectangular"}});
+        v["nets"] = json!({"u":["U.out","E.in1"],"e":["E.out","TF.in"],"y":["TF.out","E.in2"]});
+        let excess = compare_series(&v, lo, hi);
+        if scale <= 2. {
+            assert!(excess <= 32. * f64::EPSILON);
+        }
+    }
+    let v = sine_input(type2(500., json!(-0.3), json!(0.3)), 1000, 4, 100.);
+    let (_, report) = limited(&v);
+    let b = &report.blocks[0];
+    assert!(b.count >= 8 && b.above_s > 0. && b.below_s > 0.);
+    assert!(compare_series(&v, -0.3, 0.3) <= 32. * f64::EPSILON);
+}
+
+#[test]
+fn type2_inherits_pi_first_order_error_with_or_without_large_limits() {
+    let (z, p) = (100. * TAU, 500. * TAU);
+    // (1 - j)/(1 + 0.2j)
+    let exact = (0.8_f64 / 1.04, -1.2_f64 / 1.04);
+    let mut last: Option<[f64; 3]> = None;
+    for n in [1000, 2000, 4000] {
+        let mut v = sine_input(type2(500., json!("-inf"), json!("inf")), n, 6, 100.);
+        compare_series(&v, f64::NEG_INFINITY, f64::INFINITY);
+        let wave = run(&v);
+        let (re, im) = phasor(&wave, 100., n);
+        v["parts"]["TF"] = type2(500., json!(-1e6), json!(1e6));
+        assert!(run(&v).rows().eq(wave.rows()));
+        v["parts"]["TF"] = transfer(&[p, z * p], &[1., p, 0.]);
+        let diff = run(&v)
+            .rows()
+            .zip(wave.rows())
+            .map(|(a, b)| (a[1] - b[1]).abs())
+            .fold(0., f64::max);
+        let errors = [
+            diff,
+            (re.hypot(im) - exact.0.hypot(exact.1)).abs(),
+            (im.atan2(re) - exact.1.atan2(exact.0)).abs(),
+        ];
+        if let Some(previous) = last {
+            for (old, new) in previous.into_iter().zip(errors) {
+                assert!((0.4..=0.6).contains(&(new / old)), "{old} {new}");
+            }
+        }
+        last = Some(errors);
+    }
+}
+
+#[test]
+fn filter_equations_use_each_subcircuit_instances_values_after_reopening() {
+    let mut v = step_response(filters()[0].0.clone(), 1e-5, 1e-4);
+    v["version"] = json!(37);
+    v["parts"]["TF"]["parameters"]["frequency_Hz"] = json!("fsw / 2");
+    v["parts"]["TF"]["record"] = json!({"output":true});
+    v["parts"]["out"] = json!({"type":"outputPort","parameters":{"side":"right"}});
+    v["nets"]["output"] = json!(["TF.out", "out.p"]);
+    let mut source = json!({"version":37,"simulation":v["simulation"],"layout":{},"nets":{},"parts":{},
+        "subcircuits":{"Stage":{"variables":{"fsw":"2k"},"parts":v["parts"],"nets":v["nets"],"layout":{}}}});
+    for (id, f) in [("X1", "2k"), ("X2", "4k")] {
+        source["parts"][id] =
+            json!({"type":"subcircuit","definition":"Stage","parameters":{"fsw":f}});
+        source["parts"][format!("V{id}")] = json!({"type":"voltageProbe","parameters":{}});
+        source["nets"][id] = json!([format!("{id}.out"), format!("V{id}.p")]);
+    }
+    let saved = document(&source).to_bytes();
+    let reopened = Document::from_bytes(&saved).unwrap();
+    assert_eq!(saved, reopened.to_bytes());
+    let wave = simulate(&reopened, || false).unwrap();
+    for (id, f) in [("X1", 1000.), ("X2", 2000.)] {
+        let w = TAU * f;
+        let expected = run(&step_response(transfer(&[w], &[1., w]), 1e-5, 1e-4));
+        assert_eq!(evaluated(&wave, &format!("{id}/TF_out")), output(&expected));
+    }
+    source["version"] = json!(36);
+    let error = Document::from_bytes(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/subcircuits/Stage/parts/TF/type")
+    );
+}

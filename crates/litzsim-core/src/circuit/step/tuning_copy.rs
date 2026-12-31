@@ -653,23 +653,24 @@ fn disturbance(part: &Part) -> Disturbance {
         | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
-        | OutputPort | Subcircuit => Disturbance::None,
+        | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag
+        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => Disturbance::None,
     }
 }
 
 fn checks_saturation(part: &Part) -> bool {
     use PartKind::*;
     match part.kind() {
-        Pi | Limiter => true,
+        Pi | Type2 | Limiter => true,
         DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
         | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm
         | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Integrator | MathFunction | TransferFunction
-        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
-        | Subcircuit => false,
+        | LowPassFilter | NotchFilter | PrController | LeadLag | AcInjection | Not | And | Or
+        | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => false,
     }
 }
 
@@ -814,12 +815,19 @@ fn measure(
             ids.push(id.as_str());
         }
     }
-    let names: Vec<_> = ids
+    let mut names: Vec<_> = ids
         .iter()
         .map(|&id| Channel::part_name(id, "out"))
         .collect();
+    let mut internal = Vec::new();
     for &id in &ids {
-        doc.0.parts.get_mut(id).unwrap().record.output = true;
+        let part = doc.0.parts.get_mut(id).unwrap();
+        part.record.output = true;
+        if part.kind() == PartKind::Type2 {
+            part.record.type2_pi = true;
+            names.push(Channel::type2_pi(id));
+            internal.push(id);
+        }
     }
     solver::validate_sweep_channels(&doc, &doc.circuit().connections(), Default::default())?;
     let wave = waves::record_only(&names, || solver::simulate(&doc, stop))?;
@@ -844,13 +852,14 @@ fn measure(
         }
     }
     let mut saturated = Vec::new();
-    for (id, stats) in ids.into_iter().zip(&whole.channels) {
+    for (id, stats) in ids.into_iter().chain(internal).zip(&whole.channels) {
         let part = &numeric.0.parts[id];
         if !checks_saturation(part) {
             continue;
         }
-        if stats.minimum.unwrap() <= number(part, "min")
-            || stats.maximum.unwrap() >= number(part, "max")
+        if (stats.minimum.unwrap() <= number(part, "min")
+            || stats.maximum.unwrap() >= number(part, "max"))
+            && !saturated.iter().any(|seen| seen == id)
         {
             saturated.push(id.into());
         }

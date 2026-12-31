@@ -27,7 +27,10 @@ fn clock_role(part: &Part) -> ClockRole {
         Some(Sampler) => ClockRole::Sampler,
         Some(DigitalPwm) => ClockRole::DigitalPwm,
         Some(DutyPwm | PhaseShiftPwm) => ClockRole::CommandLatch,
-        Some(Pwm | Comparator | TransferFunction) => ClockRole::Stop,
+        Some(
+            Pwm | Comparator | TransferFunction | LowPassFilter | NotchFilter | PrController
+            | Type2 | LeadLag,
+        ) => ClockRole::Stop,
         Some(
             DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
             | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
@@ -533,8 +536,8 @@ fn spread_downstream<T: Clone + Default + PartialEq>(marked: &mut [T], inputs: &
 fn holds_feedback_state(id: &str, part: &Part) -> bool {
     match part.kind.known() {
         Some(PartKind::Integrator) => true,
-        Some(PartKind::TransferFunction) => {
-            TransferFunction::read(id, &part.parameters).is_ok_and(|function| function.d == 0.0)
+        Some(kind) if kind == PartKind::TransferFunction || kind.is_filter() => {
+            TransferFunction::for_part(id, part).is_ok_and(|function| function.d == 0.0)
         }
         _ => false,
     }
@@ -544,7 +547,10 @@ fn holds_feedback_state(id: &str, part: &Part) -> bool {
 fn joins_feedback(part: &Part) -> bool {
     let continuous = match clock_role(part) {
         ClockRole::Pass | ClockRole::Inherit => true,
-        _ => part.kind.known() == Some(PartKind::TransferFunction),
+        _ => part
+            .kind
+            .known()
+            .is_some_and(|kind| kind == PartKind::TransferFunction || kind.is_filter()),
     };
     continuous
 }
@@ -740,8 +746,9 @@ pub(crate) fn switching_rate(id: &str, part: &Part) -> Result<Option<Rate>, Erro
         | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
         | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
         | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
-        | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | And | Or
-        | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => None,
+        | Integrator | Pi | MathFunction | TransferFunction | LowPassFilter | NotchFilter
+        | PrController | Type2 | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos
+        | Port | InputPort | OutputPort | Subcircuit => None,
     })
 }
 

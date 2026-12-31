@@ -116,6 +116,11 @@ const PALETTE: &[PartKind] = &[
     PartKind::Integrator,
     PartKind::Pi,
     PartKind::TransferFunction,
+    PartKind::LowPassFilter,
+    PartKind::NotchFilter,
+    PartKind::PrController,
+    PartKind::Type2,
+    PartKind::LeadLag,
     PartKind::Carrier,
     PartKind::Comparator,
     PartKind::Not,
@@ -622,9 +627,8 @@ fn strokes(kind: PartKind, zero: bool) -> Vec<Stroke> {
         ),
         Carrier | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Multiply | Atan2 | Sum
         | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Integrator | Pi
-        | MathFunction | TransferFunction | AcInjection | Sin | Cos => {
-            control_block(kind, zero, [])
-        }
+        | MathFunction | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+        | LeadLag | AcInjection | Sin | Cos => control_block(kind, zero, []),
         Ammeter => vec![
             Stroke::Circle {
                 center: [0, 0],
@@ -954,6 +958,21 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
                 "pwmSoc" => Some(format!("{} SOC", pwm?)),
                 _ => None,
             };
+        }
+        LowPassFilter | NotchFilter | PrController => {
+            let hz = quantity("frequency_Hz", "Hz")?;
+            return Some(if part.kind == LowPassFilter && number("order")? == 2. {
+                format!("2nd · {hz}")
+            } else {
+                hz
+            });
+        }
+        Type2 | LeadLag => {
+            return Some(format!(
+                "{} / {}",
+                quantity("zeroFrequency_Hz", "Hz")?,
+                quantity("poleFrequency_Hz", "Hz")?
+            ));
         }
         TransferFunction => {
             let coefficients = |key: &str| -> Option<Vec<f64>> {
@@ -1289,6 +1308,28 @@ pub(super) fn geometry<'a>(
             add(at([x + 10, y]), beside),
         ));
     }
+    if kind.is_filter() {
+        let curve: &[LocalPoint] = match kind {
+            LowPassFilter => &[[-14, -6], [0, -6], [13, 8]],
+            NotchFilter => &[[-14, -7], [-5, -7], [0, 9], [5, -7], [14, -7]],
+            PrController => &[[-14, 7], [-5, 7], [0, -9], [5, 7], [14, 7]],
+            Type2 => &[[-14, -10], [-6, -1], [5, -1], [14, 9]],
+            LeadLag
+                if part
+                    .parameters
+                    .get("zeroFrequency_Hz")
+                    .and_then(|v| v.as_f64())
+                    > part
+                        .parameters
+                        .get("poleFrequency_Hz")
+                        .and_then(|v| v.as_f64()) =>
+            {
+                &[[-14, -7], [-5, -7], [5, 7], [14, 7]]
+            }
+            _ => &[[-14, 7], [-5, 7], [5, -7], [14, -7]],
+        };
+        strokes.push(line(curve));
+    }
     if kind == Carrier {
         strokes.push(if part.parameters["waveform"].as_f64() == Some(1.0) {
             line(&[[-14, 7], [0, -7], [0, 7], [14, -7], [14, 7]])
@@ -1511,6 +1552,7 @@ pub(super) fn geometry<'a>(
         Pi => Some("PI"),
         Gain => Some("K"),
         TransferFunction => Some("TF"),
+        LowPassFilter | NotchFilter | PrController | Type2 | LeadLag => None,
         AcInjection => Some("+∿"),
         MathFunction => Some("f(x)"),
         Sin => Some("sin"),

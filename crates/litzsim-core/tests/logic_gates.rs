@@ -917,7 +917,7 @@ fn v29_files_only_change_their_number_and_logic_blocks_reopen() {
     let (opened, version) = Document::from_bytes_with_version(V29.as_bytes()).unwrap();
     assert_eq!(version, Some(29));
     let mut expected: Value = serde_json::from_str(V29).unwrap();
-    expected["version"] = json!(36);
+    expected["version"] = json!(37);
     crate::remove_integration_method(&mut expected);
     assert_eq!(stored(&opened), expected);
 

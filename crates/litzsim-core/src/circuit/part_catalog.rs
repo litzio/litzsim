@@ -83,9 +83,8 @@ impl Bypass {
 pub(super) fn bypass(kind: PartKind) -> Option<Bypass> {
     match kind {
         Resistor | Inductor => Some(Bypass::Short),
-        TransferFunction | Gain | Sampler | Limiter | Integrator | Pi | Not | Sin | Cos => {
-            Some(Bypass::SignalThrough)
-        }
+        TransferFunction | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag | Gain
+        | Sampler | Limiter | Integrator | Pi | Not | Sin | Cos => Some(Bypass::SignalThrough),
         DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | VariableResistor | Capacitor
         | IdealTransformer | Ground | Diode | Nmos | TimedSwitch | Pwm | DutyPwm
         | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter | Ammeter
@@ -103,7 +102,8 @@ pub(crate) fn has_value_label(kind: PartKind) -> bool {
         Resistor | Inductor | Capacitor | DcCurrent | Dc | Sine | Pwm | DutyPwm | DigitalPwm
         | TimedSwitch | IdealTransformer | Constant | Gain | VoltageSensor | CurrentSensor
         | SignalVoltage | SignalCurrent | Limiter | Pi | Step | Ramp | Carrier | PhaseShiftPwm
-        | Sampler | TransferFunction | MathFunction | Diode | Nmos => true,
+        | Sampler | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+        | LeadLag | MathFunction | Diode | Nmos => true,
         // An integrator has no gain and its output limits rarely tell one
         // integrator from another. A variable resistor takes its value from a
         // signal and a block holds per-use overrides of its definition.
@@ -129,8 +129,9 @@ pub(super) fn validate_state(
             | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor | CurrentSensor
             | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
             | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-            | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
-            | Port | InputPort | OutputPort | Subcircuit => "",
+            | MathFunction | TransferFunction | LowPassFilter | NotchFilter | PrController
+            | Type2 | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => "",
         };
         let kind = kind.as_str();
         return Err(
@@ -577,8 +578,9 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
         | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
-        | OutputPort | Subcircuit => None,
+        | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag
+        | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Subcircuit => None,
     };
     let convention = match kind {
         Sine => Some(
@@ -600,6 +602,21 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             "inputCount (2 to 8) determines the numbered signal inputs (in1, in2, ...). An input is true when it is not zero, and out is exactly 0 or 1; xor is 1 when an odd number of inputs is true. To drive an NMOS gate, every signal behind the logic must be a pwm, dutyPwm or comparator output, a digitalPwm or phaseShiftPwm gate, or a constant. The block adds no dead time.",
         ),
         MathFunction => Some("inputCount determines the numbered signal inputs (in1, in2, ...)."),
+        LowPassFilter => Some(
+            "order 1 or 2. frequency_Hz is the cutoff for order 1 or natural frequency for order 2. dampingRatio is used only for order 2.",
+        ),
+        NotchFilter => {
+            Some("frequency_Hz is the center frequency. bandwidth_Hz is the -3 dB width.")
+        }
+        PrController => Some(
+            "frequency_Hz is the resonant frequency. bandwidth_rad_s is the resonant width in rad/s.",
+        ),
+        Type2 => Some(
+            "PI with kp=gain and ki=gain*2*pi*zeroFrequency_Hz, followed by a pole at poleFrequency_Hz. min and max limit both PI and final output.",
+        ),
+        LeadLag => {
+            Some("gain is the DC gain. zeroFrequency_Hz below poleFrequency_Hz gives phase lead.")
+        }
         TransferFunction => Some(
             "Use expression or the numerator/denominator pair in descending powers of s. An omitted initialState gives zero states.",
         ),
@@ -698,6 +715,7 @@ pub(crate) fn parameter_unit(kind: PartKind, key: &str) -> Option<&'static str> 
         _ => {}
     }
     Some(match key {
+        "bandwidth_rad_s" => "rad/s",
         "slope_per_s" => "signal/s",
         key if key.ends_with("_s") => "s",
         "gain" if kind == SignalVoltage => "V/signal",
@@ -710,6 +728,9 @@ pub(crate) fn parameter_unit(kind: PartKind, key: &str) -> Option<&'static str> 
         | "inputCount"
         | "waveform"
         | "kp"
+        | "kr"
+        | "order"
+        | "dampingRatio"
         | phase_shift::LEGS => "1",
         "ki" => "1/s",
         "value" | "before" | "after" | "finalValue" | "amplitude_pp" | "offset"

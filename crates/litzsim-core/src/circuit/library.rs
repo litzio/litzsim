@@ -161,8 +161,8 @@ impl PartDefinition {
             | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Voltmeter
             | Ammeter | VoltageProbe | VoltageSensor | CurrentSensor | Constant | Step | Ramp
             | Atan2 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Gain
-            | Limiter | Integrator | Pi | AcInjection | Not | Sin | Cos | Port | InputPort
-            | Subcircuit => self
+            | Limiter | Integrator | Pi | LowPassFilter | NotchFilter | PrController | Type2
+            | LeadLag | AcInjection | Not | Sin | Cos | Port | InputPort | Subcircuit => self
                 .defaults
                 .iter()
                 .map(|&(key, value)| (key.to_owned(), slot_value(value)))
@@ -194,8 +194,10 @@ impl PartDefinition {
             Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | VoltageSensor
             | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta
             | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter
-            | Integrator | Pi | MathFunction | TransferFunction | AcInjection | Not | And | Or
-            | Xor | Sin | Cos => true,
+            | Integrator | Pi | MathFunction | TransferFunction | LowPassFilter | NotchFilter
+            | PrController | Type2 | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos => {
+                true
+            }
             DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor | VariableResistor
             | Inductor | Capacitor | IdealTransformer | Ground | Diode | Nmos | TimedSwitch
             | Voltmeter | Ammeter | VoltageProbe | Label | Port | InputPort | OutputPort
@@ -436,6 +438,11 @@ define_part_terminals! {
             ],
         ),
         MathFunction("mathFunction", "MATH") => (&["in1", "out"], &[]),
+        LowPassFilter("lowPassFilter", "LPF") => (&["in", "out"], &[("order", 1.), ("frequency_Hz", 1000.), ("dampingRatio", 0.707), ("gain", 1.)]),
+        NotchFilter("notchFilter", "NOTCH") => (&["in", "out"], &[("frequency_Hz", 100.), ("bandwidth_Hz", 50.), ("gain", 1.)]),
+        PrController("prController", "PR") => (&["in", "out"], &[("kp", 1.), ("kr", 10.), ("frequency_Hz", 50.), ("bandwidth_rad_s", 5.)]),
+        Type2("type2", "TYPE2") => (&["in", "out"], &[("gain", 1.), ("zeroFrequency_Hz", 1000.), ("poleFrequency_Hz", 10000.), ("min", f64::NEG_INFINITY), ("max", f64::INFINITY)]),
+        LeadLag("leadLag", "LEAD") => (&["in", "out"], &[("gain", 1.), ("zeroFrequency_Hz", 1000.), ("poleFrequency_Hz", 10000.)]),
         TransferFunction("transferFunction", "TF") => (&["in", "out"], &[]),
         AcInjection("acInjection", "AC") | Not("not", "NOT") | Sin("sin", "SIN") | Cos("cos", "COS") => (&["in", "out"], &[]),
         // The terminals of a new block. inputCount adds or removes numbered inputs.
@@ -539,8 +546,9 @@ impl PartKind {
             | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label
             | Constant | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
             | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-            | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
-            | Port | InputPort | OutputPort | Subcircuit => None,
+            | MathFunction | TransferFunction | LowPassFilter | NotchFilter | PrController
+            | Type2 | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+            | InputPort | OutputPort | Subcircuit => None,
         };
         let pin_offsets: &[_] = match kind {
             IdealTransformer => &[[-1, -1], [-1, 1], [1, -1], [1, 1]],
@@ -560,7 +568,8 @@ impl PartKind {
             AlphaBetaToAbc => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
             AlphaBetaToDq | DqToAlphaBeta => &[[-1, -1], [-1, 1], [0, 2], [1, -1], [1, 1]],
             Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-            | AcInjection | Not | Sin | Cos => &[[-1, 0], [1, 0]],
+            | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag | AcInjection | Not
+            | Sin | Cos => &[[-1, 0], [1, 0]],
             Pwm => &[[1, 0]],
             DutyPwm => &[[1, 0], [-1, 0]],
             PhaseShiftPwm => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
@@ -591,10 +600,9 @@ impl PartKind {
                 | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
                 | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
                 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Gain
-                | Limiter | Integrator | Pi | MathFunction | TransferFunction | AcInjection
-                | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
-                    &[]
-                }
+                | Limiter | Integrator | Pi | MathFunction | TransferFunction | LowPassFilter
+                | NotchFilter | PrController | Type2 | LeadLag | AcInjection | Not | And | Or
+                | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => &[],
             },
             measurement,
             recording_pins: match kind {
@@ -606,8 +614,10 @@ impl PartKind {
                 | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
                 | Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-                | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
-                | OutputPort | Subcircuit => None,
+                | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag | AcInjection
+                | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
+                    None
+                }
             },
             id_prefix: kind.id_prefix(),
             voltage_source: match kind {
@@ -618,8 +628,9 @@ impl PartKind {
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
                 | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
-                | InputPort | OutputPort | Subcircuit => false,
+                | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+                | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => false,
             },
             duty_update_timing: (kind == DutyPwm).then_some("cycleStart"),
             choices: match kind {
@@ -637,8 +648,8 @@ impl PartKind {
                 | Pwm | DutyPwm | PhaseShiftPwm | Carrier | Comparator | Voltmeter | Ammeter
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | Sampler | Gain | Limiter | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
-                | Subcircuit => &[],
+                | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+                | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Subcircuit => &[],
             },
             arrays: if kind == TransferFunction {
                 &[
@@ -671,7 +682,8 @@ impl PartKind {
                     SignalOutput,
                 ],
                 Sampler | Gain | Limiter | Integrator | Pi | MathFunction | TransferFunction
-                | AcInjection | Not | Sin | Cos => &[SignalInput, SignalOutput],
+                | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag | AcInjection
+                | Not | Sin | Cos => &[SignalInput, SignalOutput],
                 Pwm | Carrier => &[SignalOutput],
                 DutyPwm => &[SignalOutput, SignalInput],
                 PhaseShiftPwm => &[
@@ -702,7 +714,7 @@ impl PartKind {
 /// The canonical text of an unlimited limit. It stays text in the numeric
 /// circuit too, because JSON has no infinity.
 pub(super) fn unlimited(kind: PartKind, key: &str, value: &Value) -> Option<&'static str> {
-    if !matches!(kind, Limiter | Integrator | Pi) {
+    if !matches!(kind, Limiter | Integrator | Pi | Type2) {
         return None;
     }
     [("min", "-inf"), ("max", "inf")]
@@ -787,6 +799,12 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         |key: &'static str| (number(key) <= 0.0).then(|| (key, format!("{key} must be positive")));
     let nonnegative = |key: &'static str| (key, format!("{key} must be nonnegative"));
     let violation = match kind {
+        LowPassFilter if !matches!(number("order"), 1.0 | 2.0) => Some(("order", "order must be 1 or 2".into())),
+        LowPassFilter => positive("frequency_Hz").or_else(|| positive("dampingRatio")),
+        NotchFilter => positive("frequency_Hz").or_else(|| positive("bandwidth_Hz")),
+        PrController => positive("frequency_Hz").or_else(|| positive("bandwidth_rad_s")),
+        Type2 | LeadLag if number("zeroFrequency_Hz") <= 0. => positive("zeroFrequency_Hz"),
+        Type2 | LeadLag if number("poleFrequency_Hz") <= 0. => positive("poleFrequency_Hz"),
         Resistor => positive("resistance_ohm"),
         Capacitor => positive("capacitance_F"),
         Inductor => positive("inductance_H"),
@@ -813,9 +831,11 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         }
         Integrator if part.parameters.get("limitMode").is_some_and(|mode| mode == "wrap")
             && number("min") >= number("max") => Some(("min", "Wrapping integrator requires min < max".into())),
-        Limiter | Integrator | Pi if number("min") > number("max") => {
+        Limiter | Integrator | Pi | Type2 if number("min") > number("max") => {
             let name = if kind == Limiter {
                 "Limiter"
+            } else if kind == Type2 {
+                "Type II"
             } else if kind == Integrator {
                 "Integrator"
             } else {
@@ -899,7 +919,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
          | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
         | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-        | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
+        | Type2 | LeadLag | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort | OutputPort
         | Subcircuit => None,
     };
     match violation {
@@ -910,7 +930,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 "min" if kind == Integrator && number("min") == number("max") => error
                     .related_parameter(id, "max")
                     .related_parameter(id, "limitMode"),
-                "min" if matches!(kind, Limiter | Integrator | Pi) => {
+                "min" if matches!(kind, Limiter | Integrator | Pi | Type2) => {
                     error.related_parameter(id, "max")
                 }
                 "isrDelay_s" | "deadTime_s" if kind == DigitalPwm => {
@@ -933,6 +953,7 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                 _ => error,
             })
         }
+        None if kind.is_filter() => super::transfer::Filter::read(id, part).map(|_| ()),
         None => Ok(()),
     }
 }

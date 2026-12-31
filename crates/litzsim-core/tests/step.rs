@@ -792,6 +792,27 @@ fn tuning_copy_uses_the_settled_post_limit_command_and_preserves_the_outer_loop(
 }
 
 #[test]
+fn tuning_copy_checks_type2_pi_only_in_the_operating_window() {
+    let mut v: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    v.as_object_mut().unwrap().remove("routes");
+    // Add switching ripple before the PI. At 0.46 the pole hides every
+    // contact. At 0.50 the PI clips only before the final 40 periods.
+    v["parts"]["AC"] = json!({"type":"mathFunction","parameters":{
+        "expression":"x+0.06*sin(2*pi*100000*t)","inputCount":1}});
+    v["parts"]["T"] = json!({"type":"type2","parameters":{
+        "gain":1,"zeroFrequency_Hz":0.01,"poleFrequency_Hz":40000,"min":0,"max":0.46}});
+    v["nets"]["duty"] = json!(["PI_I.out", "AC.in1"]);
+    v["nets"]["ripple"] = json!(["AC.out", "T.in"]);
+    v["nets"]["post"] = json!(["T.out", "PWM.duty"]);
+    for (max, expected) in [(0.46, vec!["T"]), (0.50, vec![])] {
+        v["parts"]["T"]["parameters"]["max"] = json!(max);
+        let plan = tuning_copy::prepare(&read(&v), "PI_I", || false).unwrap();
+        assert_eq!(plan.operating_point.unwrap().saturated, expected);
+    }
+}
+
+#[test]
 fn tuning_copy_never_falls_back_to_another_pi() {
     for (name, id, reason) in [
         ("clllc-current-loop", "PI", "variablePwm"),
