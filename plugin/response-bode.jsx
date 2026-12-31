@@ -11,7 +11,7 @@ import { ResponseCompensator } from "./response-compensator.jsx";
 import { Chevron, Metric, useInputFeedback } from "./response-parts.jsx";
 import { Elapsed } from "./response-session.jsx";
 import {
-  between, comparable, conditionForm, conditionLabel, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
+  absoluteGain, gainFactor, gainUnit, between, comparable, conditionForm, conditionLabel, crossingText, curvePoints, decreaseText, gainText, hertz, limitText, loadText, margin, marginNote, marginText,
   milliseconds, needsProjection, periodText, pointReasons, canRepick, predictedMargin, quantity, reasonNames, reasonTexts, responseKinds, rippleAdvice, stages, stopNotice, troubles, tunable, uncheckedText, wholeCurve,
 } from "./response.js";
 
@@ -83,7 +83,7 @@ function useDrawing(adapter, file, sweepId, selection, enabled, choose) {
   return { locate: key => postSignal(adapter.channel, { type: "acLocate", file, sweepId, key }), pick: enabled ? pick : null, start, take };
 }
 
-export function ResponseBode({ zoom, ui, adapter, file, session, revision, choice, setChoice: choose, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
+export function ResponseBode({ gainDisplay, showGain, zoom, ui, adapter, file, session, revision, choice, setChoice: choose, measure, conditions, setConditions, conditionsError, stale, fill, setFill }) {
   const { result: original, active, loads, asIs } = session;
   const { trace } = original.event ?? {};
   const { result, base: earlier, error: pairError, pending } = useProjection(adapter, file, session, choice);
@@ -93,6 +93,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
   const [reason, setReason] = useState(null);
   const conditionsButton = useRef();
   const { selection, sweepId } = result;
+  const unit = gainUnit(selection);
   const selected = selection?.selected;
   const loop = !!selected?.loopGain;
   const points = curvePoints(result);
@@ -225,7 +226,7 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
       <span className="litzsim-response-end">회로 원본은 그대로</span>
     </div>}
 
-    <ResponseChart {...{ range, result, base, prediction, margins, active, cursor, setCursor }} baseLabel={label}
+    <ResponseChart abs={gainDisplay === "abs"} {...{ ui, unit, showGain, range, result, base, prediction, margins, active, cursor, setCursor }} baseLabel={label}
       openPoint={(point, anchor) => setReason({ point, anchor })}>
       {active && !points.length && <div className="litzsim-response-card" data-chart-card="">
         <p><b>기동{trace && " · " + signalName(selection, trace.channel).replace(/ \(.*\)$/, "")}</b>
@@ -257,9 +258,10 @@ export function ResponseBode({ zoom, ui, adapter, file, session, revision, choic
     </div>
     {!folded && points.length > 0 && <div className="litzsim-response-fold">
       <table className="litzsim-response-points">
-        <thead><tr><th>주파수 (Hz)</th><th>이득 (dB)</th><th>위상 (°)</th><th>상태</th></tr></thead>
+        <thead><tr><th>주파수 (Hz)</th><th>이득 (dB)</th><th>이득 ({unit || "abs"})</th><th>위상 (°)</th><th>상태</th></tr></thead>
         <tbody>{points.map(p => <tr key={p.id} data-selected={p.id === cursor || undefined} onPointerEnter={() => setCursor(p.id)}>
-          <td>{p.frequency_Hz.toFixed(1)}</td><td>{p.measured ? p.gain.toFixed(2) : "—"}</td><td>{p.measured ? p.phase.toFixed(1) : "—"}</td>
+          <td>{p.frequency_Hz.toFixed(1)}</td><td>{p.measured ? p.gain.toFixed(2) : "—"}</td>
+          <td>{p.measured ? absoluteGain(p.gain) : "—"}</td><td>{p.measured ? p.phase.toFixed(1) : "—"}</td>
           <td><PointState point={p} /></td>
         </tr>)}</tbody>
       </table>
@@ -320,6 +322,7 @@ function Metrics({ result, margins, prediction, base }) {
     ["이득 여유", gain, m => marginText(m, " dB"), prediction ? expected(gain) : marginNote(gain, result), older?.gain, decreaseText(gain, older?.gain)],
   ];
   return <div className="litzsim-response-metrics">{cells.map(([name, m, text, note, before, detail]) => <Metric key={name} name={name} note={note} detail={detail}
+    factor={m === gain && Number.isFinite(m.value) ? gainFactor(m.value) : null}
     before={before && Number.isFinite(before.value) ? text(before) : null} value={(m.crossing?.reasons?.length ? "△ " : "") + text(m)}
     tone={prediction ? m.status === "lost" ? "warning" : "ahead" : m.crossing?.reasons?.length ? "warning" : m.status === "estimated" || !m.settled && !Number.isFinite(m.value) ? "wait" : undefined}
     word={!Number.isFinite(m.value) && m.status !== "waiting"} />)}

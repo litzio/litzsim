@@ -7,16 +7,16 @@ import { Records, useRecords } from "./response-records.jsx";
 import { useResponseSession } from "./response-session.jsx";
 import { ResponseStep } from "./response-step.jsx";
 import { conditionForm, measureSettings, otherPair, siteKey, tunable } from "./response.js";
-import { coreCall, fileName, postSignal, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
+import { coreCall, fileName, postSignal, sameFile, viewStore, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 
 const views = { bode: "보드선도", step: "계단 응답", map: "PI 응답 지도" };
 
-export default function ResponseScreen({ ui, invoke, channel, openScreen, fileOpen }) {
+export default function ResponseScreen({ ui, invoke, storage, channel, openScreen, fileOpen }) {
   const file = fileOpen?.path;
   const adapter = useMemo(() => ({
-    call: coreCall(invoke), channel, openCircuit: () => openScreen("main", { file }),
+    call: coreCall(invoke), storage, channel, openCircuit: () => openScreen("main", { file }),
     openScreen: file => openScreen(WAVEFORM_SCREEN, { beside: true, file }),
-  }), [invoke, channel, openScreen, file]);
+  }), [invoke, storage, channel, openScreen, file]);
   return file ? <Response key={file} {...{ ui, adapter, file }} request={fileOpen.request} />
     : <ui.ScreenLayout>회로에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요.</ui.ScreenLayout>;
 }
@@ -24,10 +24,13 @@ export default function ResponseScreen({ ui, invoke, channel, openScreen, fileOp
 /** The view the circuit screen opened the tab for. Without that screen the tab starts at the Bode plot. */
 function useView({ channel }, file, request) {
   const [view, setView] = useState("bode");
-  useEffect(() => channel?.subscribe(message => {
-    if (message?.type === "responseView" && sameFile(message.file, file) && Object.hasOwn(views, message.view)) setView(message.view);
-  }), [channel, file]);
-  useEffect(() => { postSignal(channel, { type: "responseQuery", file }); }, [channel, file, request]);
+  useEffect(() => {
+    const unsubscribe = channel?.subscribe(message => {
+      if (message?.type === "responseView" && sameFile(message.file, file) && Object.hasOwn(views, message.view)) setView(message.view);
+    });
+    postSignal(channel, { type: "responseQuery", file });
+    return unsubscribe;
+  }, [channel, file, request]);
   // The circuit screen keeps the last view, for a tab that moves to another window.
   return [view, next => { setView(next); postSignal(channel, { type: "responseShown", file, view: next }); }];
 }
@@ -46,6 +49,15 @@ function Response({ ui, adapter, file, request }) {
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState(null);
   // These outlive a change of view.
+  const gainStore = useMemo(() => viewStore(adapter.storage, "bodeGain", value => value === "abs" ? "abs" : "dB"), [adapter.storage]);
+  const [gainDisplay, setGainDisplay] = useState(null);
+  useEffect(() => {
+    void gainStore.read().then(({ view }) => setGainDisplay(current => current ?? view));
+  }, [gainStore]);
+  function showGain(value) {
+    setGainDisplay(value);
+    void gainStore.save(value);
+  }
   const [stepForm, setStepForm] = useState();
   const [ranges, setRanges] = useState({});
   const zoom = [ranges[view], next => setRanges(old => ({ ...old, [view]: next }))];
@@ -134,7 +146,7 @@ function Response({ ui, adapter, file, request }) {
   </span>, <>
     {(!conditions && problem || session.error || result?.interrupted) && <div role="alert" style={{ color: "var(--id-color-danger)" }}>
       {problem ?? (session.error ? acMessage(session.error, "측정 결과를 읽지 못했습니다.") : typeof result.interrupted === "string" ? result.interrupted : "실행 연결이 끊겨 여기까지만 측정했습니다.")}</div>}
-    {result ? <ResponseBode {...{ zoom, ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
+    {result ? <ResponseBode {...{ gainDisplay, showGain, zoom, ui, adapter, file, session, revision, choice, setChoice, measure, stale, conditions, setConditions, fill, setFill }} conditionsError={problem} />
       : session.ready && !session.error && <ui.EmptyState title="아직 측정한 응답이 없습니다" description="회로에서 PI나 신호선을 우클릭해 AC 스윕을 고르세요."
         action={<ui.Button variant="default" onClick={adapter.openCircuit}>회로 열기</ui.Button>} />}
   </>);
@@ -166,6 +178,11 @@ const styles = `
     background: var(--id-color-surface-muted); border-block: 1px solid var(--id-color-border); }
   .litzsim-response-metrics span { display: block; color: var(--id-color-text); font-size: 20px; line-height: 26px; font-weight: 650; white-space: nowrap; }
   .litzsim-response-metrics [data-metric] > span { overflow: hidden; text-overflow: ellipsis; }
+  .litzsim-response-metrics [data-metric="이득 여유"] > span { white-space: normal; overflow-wrap: normal; }
+  .litzsim-response-factor { display: inline-block; white-space: pre; }
+  @container (max-width: 760px) {
+    .litzsim-response-metrics small ~ .litzsim-response-factor { display: none; }
+  }
   .litzsim-response-metrics span[data-tone=ahead] { color: var(--id-color-accent-blue); }
   .litzsim-response-metrics span[data-tone=warning] { color: var(--id-color-warning); }
   .litzsim-response-metrics span[data-tone=wait] { color: var(--id-color-text-muted); font-weight: 500; }
@@ -189,12 +206,14 @@ const styles = `
   .litzsim-response-plot { user-select: none; touch-action: none; cursor: grab; }
   .litzsim-response-plot[data-dragging] { cursor: grabbing; }
   .litzsim-response-chart { position: relative; flex: 1; min-height: 300px; }
+  .litzsim-response-chart .litzsim-response-segments { position: absolute; top: 0; padding: 1px; cursor: default; }
+  .litzsim-response-chart .litzsim-response-segments button { min-height: 0; height: 19px; width: 40px; padding: 0; font-size: var(--font-size-xs); }
   .litzsim-response-chart > svg { position: absolute; inset: 0; overflow: hidden; }
   .litzsim-response-card { position: absolute; left: calc(50% + 17px); top: 25%; transform: translate(-50%, max(-50%, -62px)); width: min(300px, calc(100% - 80px));
     padding: 8px 10px; color: var(--id-color-text); background: var(--id-color-surface); border: 1px solid var(--id-color-border); border-radius: var(--id-radius-md); }
   .litzsim-response-card[role=group] { padding: 12px; line-height: 19px; }
   .litzsim-response-muted { color: var(--id-color-text-muted); font-size: var(--font-size-xs); }
-  .litzsim-response-tip { position: absolute; z-index: 5; width: 164px; padding: 7px 9px; pointer-events: none; color: var(--id-color-text);
+  .litzsim-response-tip { position: absolute; z-index: 5; width: max-content; max-width: 100%; box-sizing: border-box; padding: 7px 9px; pointer-events: none; color: var(--id-color-text);
     background: var(--id-color-surface); border: 1px solid var(--id-color-border); border-radius: var(--id-radius-md); box-shadow: var(--shadow-overlay); }
   .litzsim-response-fold { flex: none; max-height: 170px; overflow: auto; }
   .litzsim-response-points { width: 100%; border-spacing: 0; text-align: right; color: var(--id-color-text); }

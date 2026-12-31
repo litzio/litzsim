@@ -146,6 +146,26 @@ export async function run(page, work, log, expect, evidence) {
   await expect(field("시작 주파수")).toHaveValue("");
   await page.keyboard.press("Escape");
 
+  // The outer loop plant measures voltage per ampere of current command.
+  await button(outer, "측정").click();
+  await expect(button(response, "■ 중지")).toBeVisible();
+  await done();
+  await button(response, "전력단").click();
+  await expect(flow).toHaveAttribute("data-ac-flow", "plant");
+  const chart = response.locator(".litzsim-response-chart");
+  await chart.hover();
+  await expect(response.getByRole("tooltip")).toContainText(/dB · .* V\/A/);
+  await shot("plant-db");
+  await button(response, "abs").click();
+  await expect(chart.getByText("V/A", { exact: true })).toBeVisible();
+  await chart.hover();
+  await shot("plant-abs");
+  await response.screenshot({ path: join(evidence, "plant-panel.png") });
+  await theme("dark");
+  await shot("plant-dark");
+  await theme("light");
+  await page.getByRole("tab", { name: /^buck-dual-loop/ }).first().click();
+
   // A different revision must not inherit an old preview while acTarget is pending.
   await button(circuit, "전체 보기").click();
   await canvas.locator('[data-part="PI_I"]').click();
