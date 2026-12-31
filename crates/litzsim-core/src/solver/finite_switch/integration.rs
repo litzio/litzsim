@@ -397,7 +397,19 @@ impl<'a> Integration<'a> {
         let mut cursor = time;
         let mut solved_at;
         let crossing = loop {
-            let end = self.extrema.next(cursor, target);
+            let mut end = self.extrema.next(cursor, target);
+            // After a cutset changes mode a junction can conduct and
+            // recover before the first stage. Probe the root-search width
+            // from the same history, without creating a step boundary.
+            if cursor == time
+                && !rows.cutsets.is_empty()
+                && (time == 0. || restart_until.iter().any(|&t| t > time))
+            {
+                let early = time + step * ROOT_STEP_FRACTION;
+                if early > time {
+                    end = end.min(early);
+                }
+            }
             rows.solve(devices, Sample::step(end, time), controls.graph.as_ref())?;
             solved_at = Some(end.to_bits());
             let found = crossing(

@@ -5,6 +5,7 @@ mod chatter;
 mod control_update;
 mod events;
 mod forward_root;
+mod inductor_cutsets;
 mod initial_loops;
 mod integration;
 #[cfg(any(test, litzsim_probe))]
@@ -317,6 +318,7 @@ struct Rows {
     factors: FactorCache,
     instant_factors: FactorCache,
     loops: Vec<initial_loops::Loop>,
+    cutsets: Vec<inductor_cutsets::Cutset>,
     trial_factor: factor::Factors,
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
@@ -444,6 +446,7 @@ impl Rows {
             factors: FactorCache::default(),
             instant_factors: FactorCache::default(),
             loops: initial_loops::find(devices, size),
+            cutsets: inductor_cutsets::find(devices, size),
             trial_factor: factor::Factors::default(),
             trial_key: None,
             trial_width: None,
@@ -901,6 +904,23 @@ impl Rows {
                 }
             }
             cached = self.instant_factors.find(&self.key);
+        }
+        if instant && sample.h == 0. {
+            for cut in &self.cutsets {
+                let row = cut.row;
+                if self.gauges.contains(&row) || (pinned && self.pinned[row]) {
+                    continue;
+                }
+                // Only initial currents are user-supplied. Later states
+                // already satisfy KCL from the advancing solve.
+                if sample.time == 0. && !cut.consistent(devices) {
+                    return Err(StageError::Singular(row, sample));
+                }
+                self.b[row] = 0.;
+                if self.stamp_matrix {
+                    cut.stamp(devices, &mut self.a);
+                }
+            }
         }
         if pinned {
             for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {

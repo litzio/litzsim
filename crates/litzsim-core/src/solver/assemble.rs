@@ -303,7 +303,10 @@ pub(super) fn assemble<'a>(
 
 // An ideal transformer couples differential voltages without joining the
 // common-mode references of its windings. Voltage measurements add no path.
-fn node_components(devices: &[Device], nodes: usize) -> Vec<usize> {
+pub(super) fn node_components<'a, 'd: 'a>(
+    devices: impl IntoIterator<Item = &'a Device<'d>>,
+    nodes: usize,
+) -> Vec<usize> {
     let mut parent = (0..=nodes).collect::<Vec<_>>();
     let mut join = |p: Node, n: Node| {
         let i = component_root(&mut parent, p.unwrap_or(nodes));
@@ -311,7 +314,7 @@ fn node_components(devices: &[Device], nodes: usize) -> Vec<usize> {
         parent[i.max(j)] = i.min(j);
     };
     for device in devices
-        .iter()
+        .into_iter()
         .filter(|d| !matches!(d.kind, Kind::Voltmeter))
     {
         join(device.p, device.n);
