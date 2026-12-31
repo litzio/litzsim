@@ -363,14 +363,14 @@ fn rectifiers_reverse_through_a_brief_blocking_interval() {
 // Holding the three inductor currents leaves the common voltage of the
 // rectifier undetermined. Neither a spurious common voltage nor a change in
 // the stored currents may decide which junction crosses first.
-fn check_three_phase_rectifier(
+fn three_phase_rectifier(
     [f, v, l, load, h, stop]: [f64; 6],
     series: Option<[f64; 3]>,
     drops: [f64; 6],
-) -> Vec<([bool; 6], [bool; 6])> {
+) -> serde_json::Value {
     use serde_json::json;
     let mut input = json!({
-        "version":37, "layout":{}, "simulation":{"stopTime_s":stop},
+        "version":37, "layout":{}, "simulation":{"stopTime_s":stop,"timeStep_s":h},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "R":{"type":"resistor","parameters":{"resistance_ohm":load},"record":{"voltage":true}}
@@ -399,6 +399,17 @@ fn check_three_phase_rectifier(
         input["parts"][format!("D{i}")] = json!({"type":"diode",
             "parameters":{"forwardVoltage_V":vf},"record":{"voltage":true,"current":true}});
     }
+    input
+}
+
+fn check_three_phase_rectifier(
+    values: [f64; 6],
+    series: Option<[f64; 3]>,
+    drops: [f64; 6],
+) -> Vec<([bool; 6], [bool; 6])> {
+    use serde_json::json;
+    let [_, v, _, _, h, stop] = values;
+    let mut input = three_phase_rectifier(values, series, drops);
     let [(order, rms), (fine_order, fine_rms)] = [h, h / 32.].map(|step| {
         input["simulation"]["timeStep_s"] = json!(step);
         let wave = run_value(&input);
@@ -433,6 +444,41 @@ fn check_three_phase_rectifier(
     assert_eq!(order, fine_order);
     assert!((rms / fine_rms - 1.).abs() < 0.01, "{rms}, {fine_rms} V");
     order
+}
+
+#[test]
+fn three_phase_rectifier_warns_about_the_unresolved_startup_peak() {
+    use litzsim_core::solver::{simulate_with_warnings, warnings};
+    use serde_json::json;
+    let mut input = three_phase_rectifier(
+        [5000., 220., 2.2e-6, 22., 1e-6, 240e-6],
+        Some([0.013064, 0.010933, 0.001091]),
+        [0.7; 6],
+    );
+    for (id, part) in input["parts"].as_object_mut().unwrap() {
+        if id != "R" {
+            part.as_object_mut().unwrap().remove("record");
+        }
+    }
+    let [peak, fine] = [1e-6, 1e-6 / 32.].map(|h| {
+        input["simulation"]["timeStep_s"] = json!(h);
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (wave, actual) = simulate_with_warnings(&doc, |_| false).unwrap();
+        assert_eq!(warnings(&doc), actual);
+        if h == 1e-6 {
+            assert_eq!(actual.len(), 1);
+            let warning = &actual[0];
+            assert_eq!(warning.code, "inrushTimeStep");
+            assert!(warning.part_ids.iter().any(|id| id == "R"));
+            let tau = warning.time_constant_s.unwrap();
+            assert!((1.99e-7..2e-7).contains(&tau));
+            assert_eq!(warning.time_step_s, h);
+        } else {
+            assert!(actual.is_empty());
+        }
+        measures(&wave, "R_V")[2]
+    });
+    assert!(peak > 1.01 * fine);
 }
 
 #[test]
