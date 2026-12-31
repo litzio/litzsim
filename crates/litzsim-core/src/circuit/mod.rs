@@ -1811,6 +1811,9 @@ impl Circuit {
         if let Some((id, pin)) = terminal.split_once('.')
             && let Some(part) = self.parts.get(id)
         {
+            if part.kind.known() == Some(PartKind::Subcircuit) && part.definition.is_none() {
+                return Err(Error::missing_block_definition(id));
+            }
             if matches!(
                 part.kind.known(),
                 Some(

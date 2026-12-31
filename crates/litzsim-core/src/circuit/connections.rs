@@ -157,6 +157,11 @@ impl Circuit {
     /// Representatives use the first file net ID to preserve solver ordering
     /// for circuits without labels.
     pub(crate) fn connections(&self) -> Connections<'_> {
+        self.try_connections().expect("validated terminals")
+    }
+
+    /// An edit can read a wired block from an expanded import before validation.
+    pub(crate) fn try_connections(&self) -> Result<Connections<'_>, Error> {
         let drawn: Vec<_> = self.nets.keys().map(String::as_str).collect();
         let mut parents: Vec<_> = (0..drawn.len()).collect();
         let by_pin: BTreeMap<_, _> = drawn
@@ -213,7 +218,7 @@ impl Circuit {
             let net = nets.entry(representative).or_default();
             for terminal in &self.nets[drawn_net] {
                 pin_nets.insert(terminal.as_str(), representative);
-                let kind = self.require_pin(terminal).expect("validated terminal");
+                let kind = self.require_pin(terminal)?;
                 net.flow.add(terminal, kind);
                 if kind != PinKind::NetLabel {
                     net.terminals.push(terminal);
@@ -229,14 +234,14 @@ impl Circuit {
                     .push((id, text));
             }
         }
-        Connections {
+        Ok(Connections {
             nets,
             pin_nets,
             drawn_to_resolved,
             warnings,
             label_counts,
             label_groups,
-        }
+        })
     }
 }
 

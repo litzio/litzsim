@@ -1610,6 +1610,85 @@ fn expanding_an_import_checks_the_references_it_must_rewrite() {
 }
 
 #[test]
+fn editing_an_expanded_draft_needs_the_block_definition_only_when_used() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    source["parts"]["X1"] = json!({"type":"subcircuit","definition":"Stage","parameters":{}});
+    source["layout"]["X1"] = json!({"x":30,"y":30});
+    source["subcircuits"] = json!({"Stage":{
+        "parts":{"K":{"type":"constant","parameters":{"value":1}}}, "nets":{}, "layout":{}
+    }});
+    let doc = document(&source);
+    let import = json!({
+        "op":"importSubcircuit","replace":true,
+        "source":{"file":"stage.litzsim","definition":"Stage"},
+        "bundle":{"Stage":{
+            "parts":{"Y":{"type":"subcircuit","parameters":{}}}, "nets":{}, "layout":{}
+        }}
+    });
+    let expand = json!({"op":"expandSubcircuit","id":"X1"});
+    let cut = json!({"op":"removeBranch","terminals":["V1.p","R1.p"],"from":[0,32],"to":[96,32]});
+    let connect = json!({"op":"connect","a":"R1.p","b":"R1.n"});
+    let mut wired = import.clone();
+    wired["bundle"]["Stage"]["parts"]["Z"] =
+        json!({"type":"subcircuit","definition":"Leaf","parameters":{}});
+    wired["bundle"]["Stage"]["nets"] = json!({"n":["Y.P","Z.P"]});
+    wired["bundle"]["Stage"]["layout"] = json!({"Y":{"x":0,"y":0},"Z":{"x":8,"y":0}});
+    wired["bundle"]["Leaf"] = json!({
+        "parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+        "nets":{}, "layout":{"P":{"x":0,"y":0}}
+    });
+
+    // Dropping the draft before drawing the wire still permits the cut.
+    let updated = edit(&doc, None, json!([
+        import, expand, {"op":"delete","id":"X1_Y"}, {"op":"removeSubcircuit","name":"Stage"}, cut
+    ])).unwrap();
+    let reopened = Document::from_bytes(&updated.to_bytes()).unwrap();
+    assert_eq!(reopened.inspect().pin_nets["V1.p"], None);
+
+    let check_missing = |document: &Document, draft: &Value, op: &Value| {
+        let error = edit(document, None, json!([draft, expand, op])).unwrap_err();
+        assert_eq!(error.code, "operationFailed", "{error:?}");
+        assert_eq!(error.operation, Some(3), "{error:?}");
+        assert_eq!(error.target_id.as_deref(), Some("X1_Y"), "{error:?}");
+        assert_eq!(error.reason, Some("undefined"), "{error:?}");
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/parts/X1_Y/definition"),
+            "{error:?}"
+        );
+    };
+    for op in [
+        json!({"op":"setParameter","id":"X1_Y","key":"k","value":1}),
+        cut.clone(),
+        json!({"op":"setNetRoute","netId":"output","junctionGrid":[7,1]}),
+        json!({"op":"setNetRoute","netId":"input","route":{
+            "points":[[0,1],[3,1]],"edges":[[0,1]],"pins":{"V1.p":0,"R1.p":1}
+        }}),
+    ] {
+        check_missing(&doc, &import, &op);
+    }
+    check_missing(&doc, &wired, &cut);
+    check_missing(&doc, &wired, &connect);
+
+    let mut repaired = wired.clone();
+    repaired["bundle"]["Stage"]["parts"]["Y"]["definition"] = json!("Leaf");
+    edit(&doc, None, json!([wired, repaired, expand, cut])).unwrap();
+
+    // Inferring the PI's clock expands even an unwired block before drawing.
+    let buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    source["parts"]["PI"] = buck["parts"]["PI"].clone();
+    source["layout"]["PI"] = json!({"x":20,"y":20});
+    let with_pi = document(&source);
+    check_missing(&with_pi, &import, &cut);
+    let mut fixed = import.clone();
+    fixed["bundle"]["Stage"]["parts"]["Y"]["definition"] = json!("Leaf");
+    fixed["bundle"]["Leaf"] = source["subcircuits"]["Stage"].clone();
+    edit(&with_pi, None, json!([import, fixed, expand, cut])).unwrap();
+}
+
+#[test]
 fn expanding_keeps_inner_states_and_freezes_math_and_nested_overrides() {
     let mut source = fixture("nested.litzsim");
     source["subcircuits"]["Drive"]["parts"]["V1"]["state"] = json!("disabled");

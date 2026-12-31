@@ -340,7 +340,14 @@ fn prepare<'a>(
     document: &'a Document,
     routes: &BTreeMap<String, RouteTree>,
 ) -> Result<(Layout<'a>, Vec<Obstacle<'a>>, usize), Error> {
-    let mut connections = document.circuit().connections();
+    // Clock inference can expand even unwired blocks in a pending edit.
+    let circuit = document.numeric().circuit();
+    for (id, part) in &circuit.parts {
+        if part.kind() == PartKind::Subcircuit && part.block.is_none() {
+            return Err(Error::missing_block_definition(id));
+        }
+    }
+    let mut connections = document.circuit().try_connections()?;
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks =
         inherited_clocks(document.numeric(), &connections, true).unwrap_or_default();
@@ -371,7 +378,6 @@ fn prepare<'a>(
         label_warnings: inspection.label_warnings,
     };
 
-    let circuit = document.numeric().circuit();
     let clock_targets = circuit.clock_targets();
     let mut captions = Vec::new();
     let mut split_sums = BTreeSet::new();

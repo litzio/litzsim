@@ -1981,16 +1981,19 @@ impl Circuit {
                         *label = value.clone();
                     }
                 }
-                self.connections().validate(self)?;
+                self.try_connections()?.validate(self)?;
             }
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
                 if part.kind.known() == Some(PartKind::Subcircuit) {
-                    let name = part.definition.clone().expect("validated block");
-                    let definition = self.require_definition(&name)?;
+                    let name = part
+                        .definition
+                        .as_deref()
+                        .ok_or_else(|| Error::missing_block_definition(id))?;
+                    let definition = self.require_definition(name)?;
                     if !definition.variables.contains_key(key) {
                         return Err(super::subcircuit::unknown_parameter(
-                            id, &name, definition, key,
+                            id, name, definition, key,
                         ));
                     }
                     let part = self.parts.get_mut(id).unwrap();
@@ -2113,7 +2116,7 @@ impl Circuit {
                 }
                 part.parameters.insert(key.clone(), value);
                 if is_label {
-                    self.connections().validate(self)?;
+                    self.try_connections()?.validate(self)?;
                 }
             }
             Operation::SetVariable { name, value } => {
@@ -2564,7 +2567,7 @@ impl Circuit {
                 pins.push(pin.into());
             }
         }
-        self.connections().validate(self)
+        self.try_connections()?.validate(self)
     }
 
     fn disconnect(&mut self, pin: &str) {
@@ -2721,7 +2724,7 @@ fn insert_in_branch(
     };
     let first_terminal = &terminals[0];
     let kind_at_terminal = circuit.require_pin(first_terminal)?;
-    let connections = circuit.connections();
+    let connections = circuit.try_connections()?;
     if kind_at_terminal.is_signal()
         || connections
             .flow(first_terminal)
