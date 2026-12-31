@@ -1151,6 +1151,7 @@ fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
         assert_eq!(failed.len(), 1);
         let pair = &failed[0].targets;
         assert_eq!(stored["nets"]["net7"], json!([pair[1].id, pair[0].id]));
+        check_add_with_undrawn_wire(&pasted);
         let notices = json!(done.receipt.notices);
         assert_eq!(
             notices
@@ -1210,6 +1211,48 @@ fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
         json!(&again.document)["subcircuits"],
         json!(&pasted)["subcircuits"]
     );
+}
+
+fn check_add_with_undrawn_wire(pasted: &Document) {
+    let before = json!(pasted);
+    let revision = pasted.revision();
+    let add = |kind: &str, grid: [i32; 2]| {
+        let batch = ops(json!([{"op":"add","type":kind,"grid":grid}]));
+        apply(pasted, &revision, &batch)
+    };
+    // Covering the wire can trade one failed branch for another, too.
+    for (grid, reason, net) in [
+        ([35, 33], "routeFailed", "net6"),
+        ([5, 35], "routeFailed", "net51"),
+        ([52, 11], "routeConflict", "net23"),
+    ] {
+        let error = add("resistor", grid).unwrap_err();
+        assert_eq!(error.reason, Some(reason));
+        assert_eq!(error.target_id.as_deref(), Some(net));
+    }
+    for (kind, grid) in [
+        ("resistor", [200, 200]),
+        ("resistor", [-100, -100]),
+        ("resistor", [0, 300]),
+        ("ground", [200, 200]),
+        ("constant", [300, 0]),
+    ] {
+        let added = add(kind, grid).unwrap();
+        assert_eq!(added.receipt.created.len(), 1);
+        let id = &added.receipt.created[0];
+        let reopened = reopen_and_undo(pasted, &added.document);
+        let mut stored = json!(&reopened);
+        let mut take = |field: &str| stored[field].as_object_mut().unwrap().remove(id).unwrap();
+        assert_eq!(take("parts")["type"], kind);
+        assert_eq!(take("layout"), json!({"x":grid[0],"y":grid[1]}));
+        assert_eq!(stored, before);
+        let drawing = litzsim_core::layout::layout(&reopened).unwrap();
+        let mut failures = drawing.issues.iter().filter(|i| i.code == "routeFailed");
+        let [a, b] = &failures.next().unwrap().targets;
+        let net = drawing.pins[&a.id].net_id.unwrap();
+        assert_eq!(drawing.pins[&b.id].net_id, Some(net));
+        assert!(failures.next().is_none());
+    }
 }
 
 #[test]
