@@ -7,17 +7,17 @@ const refusals = {
   "invalidGrid/settings/to_Hz": "끝 주파수는 시작 주파수 이상이고 기준 주파수의 절반보다 낮아야 합니다.",
   "invalidGrid/settings/points": "이 범위를 그 측정점 수로 나눌 수 없습니다. 2–10,000점을 입력하고, 한 점은 시작과 끝을 같게 하세요.",
   "invalidFixedLoad/settings/fixedLoad": "부하를 그 값으로 고정할 수 없습니다. 회로의 부하 값을 확인하세요.",
-  sweepNotReady: "전체 곡선을 잰 뒤에 볼 수 있습니다.",
-  responseUnavailable: "이 신호를 잰 자료가 없습니다. 다시 재세요.",
+  sweepNotReady: "전체 곡선을 측정한 뒤에 볼 수 있습니다.",
+  responseUnavailable: "이 신호의 측정 자료가 없습니다. 다시 측정하세요.",
 };
 export function acMessage(error, fallback = "AC 스윕 위치와 설정을 확인하세요.") {
   if (!error) return fallback;
   if (error.reason === "ambiguousLoop") return "제어 루프를 하나로 정할 수 없습니다. 신호선을 선택하세요.";
   if (error.code === "operatingPointChange") {
-    return `${error.targetId}의 값이 ${formatSI(error.actual, { unit: "s", digits: 3 })}부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 재세요.`;
+    return `${error.targetId}의 값이 ${formatSI(error.actual, { unit: "s", digits: 3 })}부터 바뀌어 측정과 겹칩니다. 바뀐 뒤 정착할 때까지 회로의 종료 시각을 늘리고 다시 측정하세요.`;
   }
   if (error.code === "comparatorChatter") {
-    return `비교기 ${error.targetId}가 해석 간격 하나에서 5,000번 넘게 바뀌어 측정을 멈췄습니다. 교란 크기를 크게 넣었다면 줄이세요. 그래도 멈추면 비교기의 히스테리시스와 입력 신호의 샘플링을 확인하세요.`;
+    return `비교기 ${error.targetId}가 해석 간격 하나에서 5,000번 넘게 바뀌어 측정을 멈췄습니다. 주입 크기를 크게 설정했다면 줄이세요. 그래도 멈추면 비교기의 히스테리시스와 입력 신호의 샘플링을 확인하세요.`;
   }
   // Keep AC-specific guidance when the core already supplies it in Korean.
   if (/^[가-힣]/.test(error.message)) return error.message;
@@ -35,7 +35,7 @@ export const pinOwner = pin => pin.slice(0, pin.lastIndexOf("."));
 export function signalName(selection, channel) {
   const signal = selection.signals[channel];
   if (!signal) return "신호 선택";
-  const side = { before: "교란 직전", after: "교란 직후" }[signal.kind];
+  const side = { before: "주입 전단", after: "주입 후단" }[signal.kind];
   const duty = signal.kind === "duty" || side && Object.values(selection.signals)
     .some(s => s.pin === selection.site.from && s.kind === "duty");
   const label = side ? side + (duty ? " 듀티" : "") : pinOwner(signal.pin) + " " + (quantities[signal.kind] ?? signal.pin.split(".").at(-1));
@@ -86,7 +86,7 @@ export function drawingChannels(sheet, selection, { pin, part, net }) {
   });
 }
 
-const warnings = { weakReference: "기준 신호 약함", weakCommand: "조작량 신호 약함",
+const warnings = { weakReference: "분모 신호 약함", weakCommand: "조작량 신호 약함",
   continuousCommand: "연속 지령 사용 · PWM이 읽은 값과 위상이 다를 수 있음",
   unsettled: "정착 부족", sparseSamples: "표본 간격이 큼", aboveRecommendedBand: "대역 초과", clipped: "한계 닿음", weakResponse: "응답 약함",
   comparatorChatter: "비교기 전환이 너무 잦음" };

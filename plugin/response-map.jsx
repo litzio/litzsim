@@ -92,7 +92,7 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
     const blockId = tunable(sweep) ? sweep.selection?.blockId : null;
     return frame(null, null, <>{alert}
       {map === null && <ui.EmptyState title="아직 만든 응답 지도가 없습니다"
-        description={blockId ? "목표 교차와 위상 여유마다 이득을 구해 계단 응답을 견줍니다. 회로 사본에서 계산합니다." : "회로에서 PI를 우클릭해 튜닝을 고르세요."}
+        description={blockId ? "목표 교차와 위상 여유마다 이득을 구해 계단 응답을 견줍니다. 회로에 적용하기 전까지 원래 값은 바뀌지 않습니다." : "회로에서 PI를 우클릭해 튜닝을 고르세요."}
         action={blockId ? <ui.Button variant="default" disabled={busy || !revision.editor || !revision.value} onClick={() => start({ blockId })}>{blockId} 지도 만들기</ui.Button>
           : <ui.Button variant="default" onClick={adapter.openCircuit}>회로 열기</ui.Button>} />}</>);
   }
@@ -146,10 +146,10 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
     expected("phase", "위상", "°"), expected("gain", "이득", " dB"),
   ];
 
-  return frame(done ? <ui.Button style={{ minWidth: 92 }} disabled={locked} title={revision.editor ? undefined : "다시 재려면 회로 탭을 여세요."} onClick={() => again()}>다시 재기</ui.Button>
+  return frame(done ? <ui.Button style={{ minWidth: 92 }} disabled={locked} title={revision.editor ? undefined : "다시 측정하려면 회로 탭을 여세요."} onClick={() => again()}>다시 측정</ui.Button>
     : <RunButton ui={ui} display={display} disabled={busy || !display.visible || display.stopping}
       onClick={() => command(() => adapter.call("tuningMapStop", { mapId }))} />,
-  site && <span className="litzsim-response-end litzsim-response-site"><b>+∿ 교란</b> {siteName(site)}</span>,
+  site && <span className="litzsim-response-end litzsim-response-site"><b>+∿ AC 주입</b> {siteName(site)}</span>,
   <>
     {alert}
     <div className="litzsim-response-row litzsim-response-compensator">
@@ -159,7 +159,7 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
       <span>{role[selection.role]}</span>
       {selected && <span className="litzsim-response-end">
         <ui.Button size="sm" variant="ghost" disabled={locked || old || !applicable(selected)} onClick={() => apply(false)}>회로에 적용</ui.Button>
-        <ui.Button size="sm" variant="default" disabled={locked || old || !applicable(selected)} onClick={() => apply(true)}>적용하고 다시 재기</ui.Button>
+        <ui.Button size="sm" variant="default" disabled={locked || old || !applicable(selected)} onClick={() => apply(true)}>적용하고 다시 측정</ui.Button>
       </span>}
     </div>
     {shown && <div className="litzsim-response-metrics">{metrics.map(([name, text, of, from, detail]) =>
@@ -169,9 +169,9 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
         : <ol className="litzsim-response-steps"><li data-state="now">{stageLabel(result)}</li></ol>}
       {display.late && <span>{lateText}</span>}
       {measured && <span>실측 교차 {measured.gainCrossover_Hz == null ? "없음" : hz(measured.gainCrossover_Hz)}</span>}
-      {old && <b style={{ color: warning }}>{picked.applied && !stale ? "적용 전 지도입니다. 다시 재세요." :
+      {old && <b style={{ color: warning }}>{picked.applied && !stale ? "적용 전 지도입니다. 다시 측정하세요." :
         (picked.applied ? "적용됨 · " : "") + "회로가 바뀌어 지난 지도입니다."}</b>}
-      {done && !revision.editor && <span>적용하거나 다시 재려면 회로 탭을 여세요.</span>}
+      {done && !revision.editor && <span>적용하거나 다시 측정하려면 회로 탭을 여세요.</span>}
       {selected && !applicable(selected) && <span style={{ color: warning }}>정착과 비교 조건을 확인하세요.</span>}
       <span className="litzsim-response-end">
         {map.back && <ui.Button size="sm" variant="ghost" disabled={!done || busy} onClick={() => command(() => adapter.call("leaveMap", { file, mapId }))}>이전 지도</ui.Button>}
@@ -194,7 +194,7 @@ export function ResponseMap({ zoom, ui, adapter, file, request, revision, sweep,
         </div>
       </div>}
       <div className="litzsim-response-compare">
-        {!traces.length ? <div className="litzsim-response-line">{done ? "표시할 응답이 없습니다." : "회로 사본에서 계산합니다. 원본은 바뀌지 않습니다."}</div> : <>
+        {!traces.length ? <div className="litzsim-response-line">{done ? "표시할 응답이 없습니다." : "여러 PI 설정을 계산합니다. 회로에 적용하기 전까지 원래 값은 바뀌지 않습니다."}</div> : <>
           <div className="litzsim-response-row litzsim-response-line">
             {shown && <b style={{ color: blue }}>{shown !== selected ? "미리보기" : "선택"} · 목표 {goalLabel(shown)}</b>}
             {shown && (shown.peak_s * 1000 > range.view[1] || shown.peak_s * 1000 < range.view[0]) && <span>피크 {concise(shown.peak)} {physical && unit} · {concise(shown.peak_s * 1000)} ms</span>}

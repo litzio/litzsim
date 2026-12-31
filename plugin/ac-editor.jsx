@@ -74,7 +74,7 @@ export function useAcEditor(adapter, file, sheet, start) {
   return { result, active, actions, menuTarget, hit, open, stop: session.stop,
     progress: run.current, refresh: session.refresh,
     hint: active ? stageName(result) : null,
-    picking: shown && display.role ? `도면에서 ${{ output: "출력", reference: "기준" }[display.role]} 신호를 누르세요.` : null,
+    picking: shown && display.role ? `도면에서 ${{ output: "분자", reference: "분모" }[display.role]} 신호를 누르세요.` : null,
     markers: shown && { trail: sheet.trail, selection: shown, targetPin: result.target?.injectAt ?? result.target?.pin,
       pick: display.enabled ? role => send({ type: "acPick", role }) : null } };
 }
@@ -144,11 +144,11 @@ export function AcLoops({ ui, adapter, sheet, ac, disabled, start, open }) {
       border: "var(--border-width) solid var(--id-color-border)", borderRadius: "var(--id-radius-md)" }}>
       <div style={{ overflowWrap: "anywhere" }}><b>{id}</b><div style={muted}>{problem ?? site}</div></div>
       <ui.Button size="sm" variant="default" disabled={disabled || ac.active || !!problem || loops.document !== document}
-        onClick={() => start({ target })}>재기</ui.Button>
+        onClick={() => start({ target })}>측정</ui.Button>
       {result?.selection?.blockId === id && <div style={{ gridColumn: "1/-1" }}>{last}</div>}
     </div>)}
     {result && !known && <div>{last}</div>}
-    <span style={muted}>다른 자리는 도면에서 우클릭</span>
+    <span style={muted}>다른 위치는 도면에서 우클릭</span>
   </>;
 }
 

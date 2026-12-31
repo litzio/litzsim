@@ -4,7 +4,7 @@ import { fakeAcCore } from "../ui-fixtures/ac-core.mjs";
 import { digitalSteps } from "../ui-fixtures/ac-response.mjs";
 
 export const feature = "AC 스윕에서 드문 결과 보기";
-export const expected = "늦게 온 옛 응답은 버리고, 재지 못한 점, 정착하지 않은 점, 구간으로 확인한 교차, 확인하지 못한 교차는 이유와 함께 보인다. 교차가 없는 루프는 여유 대신 교차 없음을 보인다";
+export const expected = "늦게 온 옛 응답은 버리고, 측정하지 못한 점, 정착하지 않은 점, 구간으로 확인한 교차, 확인하지 못한 교차는 이유와 함께 보인다. 교차가 없는 루프는 여유 대신 교차 없음을 보인다";
 export const files = [
   "plugin/response.js", "plugin/response-session.jsx", "plugin/response-bode.jsx", "plugin/response-chart.jsx", "plugin/response-compensator.jsx",
 ];
@@ -56,7 +56,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(response, "이유").click();
   const reasons = page.getByRole("dialog", { name: "믿기 어려운 이유" });
   await expect(reasons).toContainText("−180° 교차 확인 못함");
-  await expect(reasons).toContainText("재지 못한 점 1개");
+  await expect(reasons).toContainText("측정하지 못한 점 1개");
   const fits = dialog => expect.poll(() => dialog.evaluate(e => e.scrollWidth <= e.clientWidth)).toBe(true);
   await fits(reasons);
   await shot("1-reasons");
@@ -80,14 +80,14 @@ export async function run(page, work, log, expect, evidence) {
   const least = ranged.crossings.find(c => c.id === ranged.summary.phaseMarginId);
   Object.assign(least, { status: "range", frequency_Hz: null, range_Hz: [9800, 10900] });
   Object.assign(ranged.summary, { phaseMarginStatus: "range", gainCrossover_Hz: null, gainCrossoverRange_Hz: least.range_Hz });
-  await button(response, "다시 재기").click();
+  await button(response, "다시 측정").click();
   await expect.poll(() => core.starts.length).toBe(2);
   core.show(ranged);
   await expect(metric("0 dB 교차")).toHaveText("0 dB 교차 · 3곳 중 여유 최소10.3 kHz → 9.8–10.9 kHz");
   await shot("2-range");
 
   // A loop that never crosses says so.
-  await button(response, "다시 재기").click();
+  await button(response, "다시 측정").click();
   await expect.poll(() => core.starts.length).toBe(3);
   const low = structuredClone(done);
   for (const row of [...low.rows, ...low.extra]) row.gain_dB -= 60;

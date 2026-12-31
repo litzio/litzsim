@@ -30,10 +30,10 @@ export async function run(page, work, log, expect) {
   await page.getByRole("menuitem", { name: "AC 스윕", exact: true }).click();
   await expect(page.getByText(/배선 실패/)).toHaveCount(0);
   const response = page.getByRole("tabpanel", { name: /^응답/ });
-  await expect(button(response, "다시 재기")).toBeEnabled({ timeout: 60_000 });
+  await expect(button(response, "다시 측정")).toBeEnabled({ timeout: 60_000 });
   const kp = response.getByRole("textbox", { name: "Kp" });
   await kp.fill("0.78");
-  await expect(button(response, "적용하고 다시 재기")).toBeEnabled();
+  await expect(button(response, "적용하고 다시 측정")).toBeEnabled();
   await expect(response.locator('[data-metric="위상 여유"]')).toContainText("예상");
   const note = response.getByRole("note");
   await expect(note, "보정한 직접 입력").toHaveCount(0);

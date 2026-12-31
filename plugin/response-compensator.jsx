@@ -91,7 +91,7 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
       const old = matchingTarget(candidate.measuredTargets, f) ?? f;
       const value = draft.values[f.identity] ?? String(f.source);
       const calculated = solved(f) ?? (!Object.hasOwn(draft.values, f.identity) ? f : null);
-      return <label key={f.identity} title={[f.definition, f.path, ...(f.uses ?? []), (stepLoop ? "지금 값 " : "잰 값 ") + plain(old.value)].filter(Boolean).join(" · ")}>{f.name}
+      return <label key={f.identity} title={[f.definition, f.path, ...(f.uses ?? []), (stepLoop ? "지금 값 " : "측정한 값 ") + plain(old.value)].filter(Boolean).join(" · ")}>{f.name}
         <ValueInput ui={ui} aria-label={f.name} value={value} disabled={locked || !!scope && scope.definition !== f.definition}
           onChange={e => change({ values: { ...draft.values, [f.identity]: e.target.value } })} />
         {calculated && Number(value) !== calculated.value && <span>= {plain(calculated.value)}</span>}
@@ -104,7 +104,7 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
         : <ui.Button size="sm" variant="ghost" disabled={locked || !Object.keys(draft.values).length}
           onClick={() => change({ values: {} })}>원래대로</ui.Button>}
       <ui.Button size="sm" variant="default" disabled={locked || !editor || !ready && !(applied && measure)} onClick={apply}
-        title={editor ? undefined : "적용하려면 회로 탭을 여세요."}>{!measure ? applied ? "적용됨" : "회로에 적용" : applied ? "적용됨 · 다시 재기" : "적용하고 다시 재기"}</ui.Button>
+        title={editor ? undefined : "적용하려면 회로 탭을 여세요."}>{!measure ? applied ? "적용됨" : "회로에 적용" : applied ? "적용됨 · 다시 측정" : "적용하고 다시 측정"}</ui.Button>
     </span>
     {messages.length > 0 && <details style={{ flexBasis: "100%", color: error || problem ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>
       <summary>{messages[0]}{messages.length > 1 && ` 외 ${messages.length - 1}개`}</summary>

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { button, holdOperation, start } from "../ui-actions.mjs";
 
 export const feature = "위상천이 PWM의 셋째 이후 위상에서 AC 스윕";
-export const expected = "phase3 단자에서 시작하면 그 입력만 교란 위치로 보내고, 두 위상을 함께 움직이는 PI는 이유와 함께 거절되며 PI의 출력 단자에서는 시작할 수 있다";
+export const expected = "phase3 단자에서 시작하면 그 입력만 주입 위치로 보내고, 두 위상을 함께 움직이는 PI는 이유와 함께 거절되며 PI의 출력 단자에서는 시작할 수 있다";
 export const files = ["plugin/ac-editor.jsx", "plugin/ac-sweep.js", "plugin/editor.jsx"];
 
 export async function run(page, work, log, expect, evidence) {

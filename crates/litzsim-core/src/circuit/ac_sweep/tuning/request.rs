@@ -119,7 +119,7 @@ fn circuit_changed(changes: &[String]) -> Value {
 fn unavailable() -> Value {
     failure(
         "responseUnavailable",
-        "측정 당시의 교란 조건을 확인할 수 없습니다. 다시 측정하세요.",
+        "측정 당시의 주입 조건을 확인할 수 없습니다. 다시 측정하세요.",
     )
 }
 
@@ -492,7 +492,7 @@ fn reply(
     let incomplete = correction.is_some() && prediction.points.iter().any(Result::is_err);
     if incomplete {
         warnings.push("incompleteFeedback");
-        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 범위와 교란 크기를 확인하고 다시 측정하세요.");
+        messages.push("보류한 점이 있어 값이 없는 교차와 전체 최소 여유는 확정 불가입니다. 표시값은 계산된 구간의 최솟값입니다. 측정 범위와 주입 크기를 확인하고 다시 측정하세요.");
     }
     let negative = if let Some(reference) = table.and_then(measurement::gain_reference) {
         response.compare_gain(reference)
