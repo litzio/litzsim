@@ -526,8 +526,32 @@ impl Waveform {
 }
 
 #[cfg(test)]
+fn test_directory(name: &str) -> PathBuf {
+    let root = std::env::temp_dir();
+    let pid = std::process::id();
+    let mut suffix = 0;
+    loop {
+        let dir = root.join(format!("litzsim-{name}-{pid}-{suffix}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
+            Err(e) => panic!("cannot create {}: {e}", dir.display()),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_tests_leave_existing_directories_alone() {
+        let first = test_directory("ownership");
+        let second = test_directory("ownership");
+        assert_ne!(first, second);
+        fs::remove_dir(second).unwrap();
+        fs::remove_dir(first).unwrap();
+    }
 
     #[test]
     fn preserves_a_single_boundary_peak_and_its_immediate_neighbors() {
@@ -824,9 +848,8 @@ mod tests {
         assert_eq!(rows, [0, 2, 3, 5]);
 
         // Files keep the pair; a third row at one time is refused.
-        let path =
-            std::env::temp_dir().join(format!("litzsim-edge-{}.litzwave", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let dir = test_directory("edge");
+        let path = dir.join("edge.litzwave");
         stage(&path, &step).unwrap();
         assert_eq!(read(&path).unwrap().rows().len(), 6);
         fs::remove_file(&path).unwrap();
@@ -841,12 +864,12 @@ mod tests {
         stage(&path, &triple).unwrap();
         assert!(read(&path).is_err());
         fs::remove_file(&path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
     fn summarized_views_match_the_row_sweep_as_published_rows_grow() {
-        let dir = std::env::temp_dir().join(format!("litzsim-blocks-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = test_directory("blocks");
         let path = dir.join("result.pending");
         let channels = ["spike", "ripple"].map(String::from);
         let mut original = Waveform::new(channels.iter().map(|name| Channel {
@@ -988,19 +1011,20 @@ mod tests {
         );
         drop(live);
         drop(file);
-        fs::remove_dir_all(dir).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
     fn summary_reads_rows_time_range_and_signals_without_the_samples() {
-        let path =
-            std::env::temp_dir().join(format!("litzsim-summary-{}.litzwave", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let dir = test_directory("summary");
+        let path = dir.join("summary.litzwave");
         let mut ramp = wave(|row| row as f64, 11);
         ramp.push(12.5, [1.0].into_iter());
         stage(&path, &ramp).unwrap();
         let summary = summary(&path).unwrap();
         fs::remove_file(&path).unwrap();
+        fs::remove_dir(dir).unwrap();
         assert_eq!(summary.rows, 12);
         assert_eq!(summary.time_range, [0.0, 12.5]);
         assert_eq!(
@@ -1063,7 +1087,8 @@ mod tests {
 
     #[test]
     fn streaming_queries_require_reopening_only_after_the_first_flush() {
-        let path = std::env::temp_dir().join(format!("litzsim-query-{}", std::process::id()));
+        let dir = test_directory("query");
+        let path = dir.join("result.pending");
         let channels = ["probe".to_string()];
         let limit = FILE_BATCH_BYTES / size_of::<[f64; 2]>();
         let end = (limit - 1) as f64;
@@ -1097,6 +1122,7 @@ mod tests {
         }
         let full = read(&path).unwrap();
         fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
         assert_eq!(
             full.view(&channels, 0., end, 128).unwrap().channels[0].points[0].t_s,
             0.
@@ -1144,7 +1170,8 @@ mod tests {
 
     #[test]
     fn streaming_write_error_keeps_the_published_prefix_and_rejects_finish() {
-        let path = std::env::temp_dir().join(format!("litzsim-failed-{}", std::process::id()));
+        let dir = test_directory("failed");
+        let path = dir.join("result.pending");
         let (mut w, error) = stream_staged(&path, |handle| {
             handle.request_flush();
             let mut w = wave(|i| i as f64, 2);
@@ -1163,6 +1190,7 @@ mod tests {
         finish_staged_until(&path, 0.).unwrap();
         assert_eq!(read(&path).unwrap().rows().len(), 1);
         fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     fn published<'a>(
@@ -1191,9 +1219,7 @@ mod tests {
 
     #[test]
     fn streaming_writer_and_partial_reader_skip_incomplete_rows_and_match_staged_bytes() {
-        let dir = std::env::temp_dir().join(format!("litzsim-stream-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = test_directory("stream");
         let streamed_path = dir.join("result.pending");
         let staged_path = dir.join("result.staged");
 
@@ -1276,7 +1302,10 @@ mod tests {
         );
         let final_wave = read(&streamed_path).unwrap();
         assert_eq!(final_wave.rows().len(), 5);
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_file(streamed_path).unwrap();
+        fs::remove_file(staged_path).unwrap();
+        fs::remove_file(dir.join("partial-row.pending")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -1337,9 +1366,7 @@ mod tests {
 
         // 2. Reader bound: a file whose tail stops between the left and right limits of a
         // discontinuity (plus partial trailing bytes) must expose only up to `writtenTime`.
-        let dir = std::env::temp_dir().join(format!("litzsim-pair-bound-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = test_directory("pair-bound");
         let path = dir.join("result.pending");
         let channels = vec![
             Channel {
@@ -1416,7 +1443,9 @@ mod tests {
         complete_file.set_len(prefix_len).unwrap();
         assert_eq!(published_points(&mut index, &path, 2.).unwrap(), bounded);
         drop(complete_file);
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_file(stopped).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
 
