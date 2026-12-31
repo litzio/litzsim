@@ -367,7 +367,7 @@ fn check_three_phase_rectifier(
     [f, v, l, load, h, stop]: [f64; 6],
     series: Option<[f64; 3]>,
     drops: [f64; 6],
-) {
+) -> Vec<([bool; 6], [bool; 6])> {
     use serde_json::json;
     let mut input = json!({
         "version":37, "layout":{}, "simulation":{"stopTime_s":stop},
@@ -403,6 +403,12 @@ fn check_three_phase_rectifier(
         input["simulation"]["timeStep_s"] = json!(step);
         let wave = run_value(&input);
         assert_eq!(wave.last_time(), Some(stop));
+        let initial = wave.rows().next().unwrap();
+        // Equal L and zero initial currents imply sum(V_L) = L d(sum I)/dt = 0.
+        let sum: f64 = (0..3)
+            .map(|k| initial[column(&wave, &format!("L{k}_V"))])
+            .sum();
+        assert!(sum.abs() <= 1e-9, "initial inductor voltage sum {sum} V");
         for k in 0..3 {
             assert!(measures(&wave, &format!("L{k}_V"))[2] < 4. * v);
         }
@@ -414,6 +420,7 @@ fn check_three_phase_rectifier(
                 (row[u] - drops[i] - 1e-5 * row[a]).abs() < (row[u] - 1e7 * row[a]).abs()
             })
         };
+        assert_eq!(mode(initial), [false; 6]);
         let mut order = Vec::new();
         for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
             if left[0] == right[0] && left[0] > 0. {
@@ -425,6 +432,7 @@ fn check_three_phase_rectifier(
     assert!(order.len() >= 12);
     assert_eq!(order, fine_order);
     assert!((rms / fine_rms - 1.).abs() < 0.01, "{rms}, {fine_rms} V");
+    order
 }
 
 #[test]
@@ -438,10 +446,17 @@ fn three_phase_rectifier_starts_with_unequal_series_resistances() {
 
 #[test]
 fn three_phase_rectifier_keeps_the_forward_crossing_at_held_current() {
-    check_three_phase_rectifier(
+    let order = check_three_phase_rectifier(
         [21e3, 38., 6.2e-6, 2.1, 1e-6, 110e-6],
         None,
         [0.26, 0.29, 0.23, 1.2, 0.53, 0.26],
+    );
+    // Both grids can miss this entire pulse before their first stage.
+    assert!(
+        order
+            .iter()
+            .take_while(|(_, on)| !on[0])
+            .any(|(_, on)| on[1] && on[3] && on[4])
     );
 }
 
