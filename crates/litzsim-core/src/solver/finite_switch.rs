@@ -1496,8 +1496,15 @@ fn comparator_edges<'a>(
         let mut limit = end;
         let mut margin = sign * after;
         for at in probes.times(end) {
-            differences_at(trial, at, left, differences, None)?;
-            let value = sign * differences[index];
+            // A direct sensor reads the source at the extremum, not the
+            // accepted left solution. Leave the endpoint MNA trial intact.
+            let difference = if let Some(value) = control.sine_sensor_difference(index, at) {
+                value
+            } else {
+                differences_at(trial, at, left, differences, None)?;
+                differences[index]
+            };
+            let value = sign * difference;
             if value < 0. {
                 limit = at;
                 margin = value;
@@ -1526,6 +1533,13 @@ fn comparator_edges<'a>(
                 (probes.interior(end) && initial > 0.).then_some(index),
             )?;
             Ok(sign * differences[index])
+        };
+        // Refine both sides of a sensor pulse, including the return
+        // crossing after the last extremum. Use the actual electrical solve.
+        let width = if control.has_sine_sensor(index) {
+            width.min(ROOT_TIME_TOLERANCE)
+        } else {
+            width
         };
         let (hi, after) = bracket_root(lower, limit, initial, margin, width, false, search)?;
         save_comparator_edge(

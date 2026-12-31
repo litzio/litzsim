@@ -1,6 +1,7 @@
 //! Inside a ramp segment, use normalized time u in [0,1]. Only compile
 //! paths whose operands can be reduced to lines and one final operation.
-use super::{Block, Control, Equation};
+use super::{Block, Control, Equation, RecordQuantity};
+use crate::solver::{Device, Kind, sine_voltage};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub(super) fn path(blocks: &[Block], order: &[usize], path: &[usize]) -> Vec<usize> {
@@ -74,8 +75,93 @@ impl Probes {
     }
 }
 
+// Only an ideal voltage source fixes the sensor reading independently
+// of the rest of the circuit. Bind it once, after node assembly.
+#[derive(Clone, Copy)]
+pub(super) struct SineSensor {
+    a: f64,
+    frequency: f64,
+    b: f64,
+    offset: f64,
+    gain: f64,
+    threshold: f64,
+}
+
+impl SineSensor {
+    pub(super) fn bind(blocks: &[Block], output: usize, devices: &[Device]) -> Option<Self> {
+        let cmp = &blocks[output];
+        let plus = &blocks[cmp.inputs[0]];
+        let minus = &blocks[cmp.inputs[1]];
+        if cmp.clock.is_some() || plus.clock.is_some() || minus.clock.is_some() {
+            return None;
+        }
+        // Negate both terms when the sensor drives the minus input.
+        use Equation::{Constant, Sensor};
+        use RecordQuantity::Voltage;
+        let (index, gain, threshold) = match (&plus.equation, &minus.equation) {
+            (Sensor(Voltage, g, i), Constant(c)) => (*i, *g, *c),
+            (Constant(c), Sensor(Voltage, g, i)) => (*i, -*g, -*c),
+            _ => return None,
+        };
+        let sensor = &devices[index];
+        devices.iter().find_map(|source| {
+            let Kind::Sine(a, frequency, b) = source.kind else {
+                return None;
+            };
+            if source.series_resistance != 0. {
+                return None;
+            }
+            let gain = if source.p == sensor.p && source.n == sensor.n {
+                gain
+            } else if source.p == sensor.n && source.n == sensor.p {
+                -gain
+            } else {
+                return None;
+            };
+            let offset = 0.5 - b.atan2(a * frequency.signum()) / PI;
+            Some(Self {
+                a,
+                frequency,
+                b,
+                offset,
+                gain,
+                threshold,
+            })
+        })
+    }
+
+    fn probes(self, start: f64, end: f64) -> Probes {
+        // The same maximum and minimum repeat every period.
+        let rate = 2. * self.frequency.abs();
+        let index = (start * rate - self.offset).floor() + 1.;
+        let at = |i| (i + self.offset) / rate;
+        let mut first = at(index);
+        if first <= start {
+            first = at(index + 1.);
+        }
+        if first > start && first < end {
+            Probes::once([first, first + rate.recip()])
+        } else {
+            Probes::once([end; 2])
+        }
+    }
+}
+
 impl Control<'_> {
+    pub(in crate::solver) fn sine_sensor_difference(&self, index: usize, at: f64) -> Option<f64> {
+        let sensor = self.sine_sensors[index]?;
+        let value = sine_voltage(sensor.a, sensor.frequency, sensor.b, at) * sensor.gain;
+        Some(Self::level_difference(value, sensor.threshold))
+    }
+
+    pub(in crate::solver) fn has_sine_sensor(&self, index: usize) -> bool {
+        self.sine_sensors[index].is_some()
+    }
+
     pub(in crate::solver) fn extrema(&mut self, index: usize, start: f64, end: f64) -> Probes {
+        if let Some(sensor) = self.sine_sensors[index] {
+            return sensor.probes(start, end);
+        }
         let path = &self.extrema_paths[index];
         if path.is_empty() {
             return Probes::once([end; 2]);
