@@ -93,6 +93,7 @@ Invoke-LitzSim undo $buck.FullName --expect $edit.receipt.afterRevision --before
 
 - 현재 형식으로 저장한 회로에서 최상위의 독립적인 L·C와 직류 전원, 저항, 고정 PWM, NMOS, 다이오드, 접지, 라벨, 전압계·전류계·노드 전압계를 지원합니다. 비활성·통과 소자는 제외합니다. 초기값이 수식이거나 제어기·샘플러·디지털 PWM·사인 전원·변압기·활성 서브회로 등이 있으면 전체 적용을 거절합니다.
 - 종료 시각이 적용 해석 격자와 모든 고정 PWM의 주기 시작에 맞아야 합니다. 스위치에 병렬인 커패시터처럼 전압이 제약되는 연결이나 독립적으로 정할 수 없는 인덕터 전류, 원 실행과 새 0초 풀이의 저장량 충돌·첫 표본 충돌·임시 구동 영향도 확인합니다.
+- 예를 들어 `boost-dcm.litzsim`의 C1 초기 전압을 숫자 68 V로 바꾸고 ESR을 0.07 Ω으로 설정해도 다이오드와 NMOS를 거친 경로가 C1 전압을 제약할 수 있어 `capacitorLoop`로 거절합니다.
 - `simulationRevisionConflict`이면 실행 뒤 해석 입력이 달라졌습니다. 배치만 바꾼 경우에는 다시 실행할 필요가 없습니다. 미리보기 뒤 배치를 바꿔 `revisionConflict`가 나면 다시 미리보세요. `endStateUnavailable`이면 `reason`과 `targetId`에서 이유와 대상을 확인하세요. `rerunRequired`이면 끝 상태 파일이 없으므로 `start`로 다시 실행합니다. `run FILE OUT`은 파형 파일만 만듭니다.
 
 ### 수식 오류 위치

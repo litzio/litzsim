@@ -173,6 +173,42 @@ fn load(path: &Path, status: &Status) -> Result<Record, Value> {
     Ok(record)
 }
 
+fn create_undo_directory(undo: &Path) -> Result<PathBuf, Value> {
+    // The last component must be new. Resolve its existing parent before
+    // checking all enclosing runs, including runs of another circuit.
+    let directory = match undo.canonicalize() {
+        Ok(existing) => existing,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let Some(name) = undo.file_name() else {
+                return Err(file_error(undo, err));
+            };
+            let parent = undo
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            parent
+                .canonicalize()
+                .map_err(|e| file_error(parent, e))?
+                .join(name)
+        }
+        Err(err) => return Err(file_error(undo, err)),
+    };
+    if directory.ancestors().any(|dir| {
+        dir.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(valid_run_id)
+            && has_status(dir)
+    }) {
+        return Err(unavailable(
+            "undoInRun",
+            "--undo-dir",
+            "자동 정리로 되돌리기 사본이 삭제될 수 있습니다. 실행 폴더 밖에 새 폴더를 지정하세요.",
+        ));
+    }
+    fs::create_dir(&directory).map_err(|e| file_error(undo, e))?;
+    Ok(directory)
+}
+
 pub fn apply_end_state(file: &Path, path: &Path, commit: Option<(&str, &Path)>) -> Response {
     let (root, circuit) = circuit_file(file)?;
     let path = path.canonicalize().map_err(|err| file_error(path, err))?;
@@ -219,9 +255,9 @@ pub fn apply_end_state(file: &Path, path: &Path, commit: Option<(&str, &Path)>) 
         "notice":"새 0초부터 실행합니다. 수치 적분 이력과 스위치 상태는 이어지지 않습니다.",
     });
     if let Some((_, undo)) = commit {
-        let previous = undo.join("previous.litzsim");
-        let receipt = undo.join("receipt.json");
-        fs::create_dir(undo).map_err(|e| file_error(undo, e))?;
+        let directory = create_undo_directory(undo)?;
+        let previous = directory.join("previous.litzsim");
+        let receipt = directory.join("receipt.json");
         let store = |dest: &Path, data: &[u8]| {
             File::create_new(dest)
                 .and_then(|mut f| {
@@ -243,7 +279,7 @@ pub fn apply_end_state(file: &Path, path: &Path, commit: Option<(&str, &Path)>) 
             },
         )
         .map_err(|e| json!(e))?;
-        reply["previous"] = json!(previous);
+        reply["previous"] = json!(undo.join("previous.litzsim"));
         reply["receipt"] = json!(edited.receipt);
         reply["revision"] = json!(edited.receipt.after_revision);
         reply["diskRevision"] = disk_revision.into();

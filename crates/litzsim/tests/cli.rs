@@ -6252,6 +6252,55 @@ fn end_state_keeps_an_unrecorded_pair_and_undo_restores_the_actual_working_file(
 }
 
 #[test]
+fn end_state_keeps_undo_outside_runs_even_through_directory_aliases() {
+    use std::fs;
+    let folder = TestDirectory::new("end-state-undo");
+    let src = include_bytes!("../../../examples/rc.litzsim");
+    let file = folder.0.join("rc.litzsim");
+    fs::write(&file, src).unwrap();
+    fs::write(folder.0.join("other.litzsim"), src).unwrap();
+    let run = format!("runs/rc/{}", completed_run(&folder, "rc.litzsim"));
+    let other = folder
+        .0
+        .join("runs/other")
+        .join(completed_run(&folder, "other.litzsim"));
+    let nested = folder.0.join(&run).join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut working: Value = serde_json::from_slice(src).unwrap();
+    working["parts"]["C1"]["showName"] = json!(false);
+    let original = working.to_string();
+    fs::write(&file, &original).unwrap();
+    let preview = folder.run(&["apply-end-state", "rc.litzsim", &run], true);
+    let reject = |undo: &Path| {
+        let reply = folder.run(
+            &[
+                "apply-end-state",
+                "rc.litzsim",
+                &run,
+                "--expect",
+                preview["revision"].as_str().unwrap(),
+                "--undo-dir",
+                undo.to_str().unwrap(),
+            ],
+            false,
+        );
+        assert_eq!(reply["error"]["reason"], "undoInRun", "{undo:?}");
+        assert_eq!(reply["error"]["targetId"], "--undo-dir");
+        assert!(!folder.0.join(undo).exists());
+        assert_eq!(fs::read(&file).unwrap(), original.as_bytes());
+    };
+    reject(&Path::new(&run).join("undo"));
+    reject(&nested.join("undo"));
+    reject(&nested.join("../undo"));
+    #[cfg(windows)]
+    reject(&Path::new(&run.to_uppercase()).join("undo"));
+    let alias = folder.0.join("alias");
+    link_folder(&other, &alias);
+    reject(Path::new("alias/undo"));
+    unlink_folder(&alias);
+}
+
+#[test]
 fn end_state_requires_the_completed_runs_own_values_and_snapshot() {
     use std::fs;
     let dir = TestDirectory::new("end-state-source");
