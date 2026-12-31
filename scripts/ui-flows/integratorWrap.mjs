@@ -78,13 +78,25 @@ export async function run(page, work, log, expect, evidence) {
   await expect(min, "새 PI의 하한").toHaveValue("-inf");
   await expect(max, "새 PI의 상한").toHaveValue("inf");
   await page.screenshot({ path: join(evidence, "new-pi.png") });
+  await button(page.getByRole("dialog"), "닫기").click();
+  await expect(page.locator("[data-edit-fields]")).toBeHidden();
+  const pi = canvas.locator('[data-part="PI1"]');
+  await pi.click();
+  const mirror = await holdOperation(page, "apply", expect);
+  await canvas.press("Shift+f");
   const undo = await holdOperation(page, "undo", expect);
-  await button(circuit, "되돌리기").click();
-  await undo(async () => {
+  await mirror(async input => {
+    // Refuse the mirror so the queued undo will remove the PI instead.
+    input.expectedRevision = "stale";
+    await canvas.press("Control+z");
     await canvas.locator('[data-part="TH"]').dblclick();
+    await expect(mode, "앞선 편집을 기다리는 되돌리기").toBeDisabled();
+  });
+  await undo(async () => {
     await expect(mode, "PI 추가를 되돌리는 동안 한계 동작 선택 대기").toBeDisabled();
     await page.screenshot({ path: join(evidence, "undo-pending.png") });
   });
+  await expect(pi).toHaveCount(0);
   await expect(mode).toBeEnabled();
   await mode.selectOption("wrap");
   await page.screenshot({ path: join(evidence, "properties.png") });
