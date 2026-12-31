@@ -18,6 +18,7 @@ use super::*;
 use chatter::Chatter;
 use control_update::{ControlRun, ControlState};
 use events::{Events, Interval};
+pub(super) use inductor_cutsets::inrush_warning;
 use integration::Integration;
 use limits::Limits;
 use recording::{Changes, Channels, Reading, Recorder};
@@ -1615,7 +1616,11 @@ impl<'a> BranchPoint<'a> {
             #[cfg(test)]
             None,
         )?;
-        let before = source_paths(&state.electrical.devices, state.integration.applied_s);
+        let before = source_paths(
+            &state.electrical.devices,
+            state.electrical.x.len(),
+            state.integration.applied_s,
+        );
         Ok(Self {
             state: std::sync::Mutex::new(state),
             before,
@@ -1657,7 +1662,11 @@ fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
         controls,
         ..
     } = state;
-    let mut warnings = source_paths(&electrical.devices, integration.applied_s);
+    let mut warnings = source_paths(
+        &electrical.devices,
+        electrical.x.len(),
+        integration.applied_s,
+    );
     warnings.extend(electrical.startup_warnings);
     warnings.extend(electrical.source_warning);
     warnings.extend(coarse_step);

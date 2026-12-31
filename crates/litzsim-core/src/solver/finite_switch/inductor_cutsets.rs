@@ -1,7 +1,11 @@
 //! Holding the currents across an inductor cutset leaves the common voltage
 //! of the island free. Replace one redundant KCL row by its time derivative
 //! while retaining every held current and all differential voltages.
-use super::{BTreeMap, Device, Kind, Sample, assemble, component_root, factor::MatrixBuffer};
+use super::{
+    BTreeMap, BTreeSet, Device, Entry, GAMMA, Kind, Node, SWITCH_ON_OHMS, Sample, Variable,
+    Warning, assemble, component_root, factor::MatrixBuffer,
+};
+use std::collections::VecDeque;
 
 pub(super) struct Cutset {
     pub(super) row: usize,
@@ -88,4 +92,134 @@ impl Cutset {
             }
         }
     }
+}
+
+// The scalar decay of an RL step starts with two BE half steps. A negative
+// TR-BDF2 amplification factor can then carry the residual past the final
+// value. Warn on a predicted overshoot above 1% of the step, not on the
+// measured waveform. Very stiff modes have already decayed during restart.
+fn peak_risk(step: f64, tau: f64) -> f64 {
+    let x = step / tau;
+    let residual = (1. + x / 2.).powi(-2);
+    residual * ((1. - GAMMA) * x - 1.) / (1. + GAMMA * x / 2.).powi(2)
+}
+
+type Attached = BTreeMap<Node, Vec<usize>>;
+type Paths = BTreeMap<Node, (Node, usize)>;
+
+// Trace a possible conduction path on each side of a cut, once per entering
+// winding. Walk the return side backwards. Do not model a path touching a
+// capacitor as a single RL decay.
+fn paths(devices: &[Device], attached: &Attached, start: Node, reverse: bool) -> Paths {
+    let mut queue = VecDeque::from([start]);
+    let mut paths = Paths::new();
+    while let Some(node) = queue.pop_front() {
+        for &i in &attached[&node] {
+            let d = &devices[i];
+            let from_p = node == d.p;
+            match d.kind {
+                Kind::Resistance { input: None, .. }
+                | Kind::Ammeter
+                | Kind::Sine(..)
+                | Kind::Dc(_) => {}
+                Kind::Diode(_) if from_p != reverse => {}
+                _ => continue,
+            }
+            let next = if from_p { d.n } else { d.p };
+            if next != start
+                && let Entry::Vacant(entry) = paths.entry(next)
+            {
+                entry.insert((node, i));
+                queue.push_back(next);
+            }
+        }
+    }
+    paths
+}
+
+fn append_path(path: &mut Vec<usize>, paths: &Paths, start: Node, mut end: Node) -> bool {
+    while end != start {
+        let Some(&(previous, i)) = paths.get(&end) else {
+            return false;
+        };
+        path.push(i);
+        end = previous;
+    }
+    true
+}
+
+pub(in crate::solver) fn inrush_warning(
+    devices: &[Device],
+    size: usize,
+    attached: &Attached,
+    step: f64,
+) -> Option<Warning> {
+    let cuts = find(devices, size);
+    if cuts.is_empty() {
+        return None;
+    }
+    let capacitive = devices
+        .iter()
+        .filter(|d| d.storage().is_some_and(|s| s.variable == Variable::Voltage))
+        .flat_map(|d| [d.p, d.n])
+        .collect::<BTreeSet<_>>();
+    let terminals = |(i, sign): (usize, f64)| {
+        let d = &devices[i];
+        if sign > 0. { (d.p, d.n) } else { (d.n, d.p) }
+    };
+    let mut worst = 0.01;
+    let mut warning = None;
+    let mut path = Vec::new();
+    for cut in cuts {
+        for &a in &cut.edges {
+            let (inside, outside) = terminals(a);
+            let forward = paths(devices, attached, inside, false);
+            let back = paths(devices, attached, outside, true);
+            for &b in &cut.edges {
+                if a.0 == b.0 {
+                    continue;
+                }
+                let (to, from) = terminals(b);
+                path.clear();
+                path.extend([a.0, b.0]);
+                if !append_path(&mut path, &forward, inside, to)
+                    || !append_path(&mut path, &back, outside, from)
+                {
+                    continue;
+                }
+                let parts = || path.iter().map(|&i| &devices[i]);
+                if !parts().any(|d| matches!(d.kind, Kind::Diode(_)))
+                    || !parts().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)))
+                    || !parts().any(|d| matches!(d.kind, Kind::Resistance { .. }))
+                    || parts().any(|d| capacitive.contains(&d.p) || capacitive.contains(&d.n))
+                {
+                    continue;
+                }
+                let l = devices[a.0].storage()?.scale + devices[b.0].storage()?.scale;
+                let r = parts()
+                    .map(|d| match d.kind {
+                        Kind::Resistance { ohms, .. } => ohms,
+                        Kind::Diode(_) if d.series_resistance == 0. => SWITCH_ON_OHMS,
+                        _ => d.series_resistance,
+                    })
+                    .sum::<f64>();
+                let tau = l / r;
+                let risk = peak_risk(step, tau);
+                if risk > worst {
+                    worst = risk;
+                    warning = Some(Warning {
+                        code: "inrushTimeStep".into(),
+                        basis: None,
+                        message: "An inductive startup peak may depend on the time step. Check convergence with a smaller step.".into(),
+                        part_ids: parts().map(|d| d.id.to_owned()).collect(),
+                        time_constant_s: Some(tau),
+                        frequency_hz: None,
+                        recommended_step_s: None,
+                        time_step_s: step,
+                    });
+                }
+            }
+        }
+    }
+    warning
 }
