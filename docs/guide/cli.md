@@ -58,6 +58,43 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 `litzsim layout FILE --json --only labelGroups`는 같은 시트에서 이름이 같은 네트 라벨이 둘 이상이면 묶음별로 소자 ID 배열을 반환합니다. 예를 들어 `control-signals-labels.litzsim`의 `labelGroups`는 `[["STEP_FROM","STEP_TO"]]`입니다. 해당 묶음이 없으면 이 필드는 생략됩니다.
 
+### 실행 끝 상태를 초기값으로 적용하기
+
+`litzsim apply-end-state FILE RUN_DIR`로 완료한 [일반 과도 실행](runs.md#실행-기록)의 `source`와 바뀔 값 `changes`를 확인합니다. 인덕터에는 p→n 전류(`initialCurrent_A`), 커패시터에는 ESR 안쪽의 p−n 전압(`initialVoltage_V`)을 넣습니다. 파형을 기록하지 않은 소자에도 적용됩니다. 적용 뒤 실행하면 **새 0초**에서 시작합니다. 스위치 도통 상태와 수치 적분 이력은 이어지지 않습니다.
+
+예를 들어 다음과 같이 개루프 벅을 별도 폴더에서 실행합니다. 첫 블록은 회로를 편집하지 않습니다.
+
+```powershell
+. {
+    $buck = New-LitzSimCopy examples/buck.litzsim initial-work buck.litzsim
+    $run = Invoke-LitzSim start $buck.FullName
+    do {
+        Start-Sleep -Milliseconds 100
+        $state = Invoke-LitzSim status $run.runDirectory
+    } while ($state.state -in 'running', 'stopping')
+    if ($state.state -ne 'completed') { throw $state.state }
+    $plan = Invoke-LitzSim apply-end-state $buck.FullName $run.runDirectory
+    $plan.source
+    $plan.changes | ConvertTo-Json
+}
+```
+
+확인한 회로의 전체 `revision`과 새 폴더를 지정하면 한 번에 적용합니다. 회로를 덮어쓰기 전에 그 폴더에 직전 파일 `previous.litzsim`과 편집 영수증 `receipt.json`을 보관합니다. 이미 있는 폴더는 쓰지 않습니다.
+
+```powershell
+$edit = Invoke-LitzSim apply-end-state $buck.FullName $run.runDirectory --expect $plan.revision --undo-dir initial-work/undo
+```
+
+부하나 종료 시각은 적용 뒤에 바꾸세요. 다른 편집을 하기 전에 바로 되돌리려면 다음 명령을 실행합니다.
+
+```powershell
+Invoke-LitzSim undo $buck.FullName --expect $edit.receipt.afterRevision --before $edit.receipt.beforeRevision --previous $edit.previous
+```
+
+- 현재 형식으로 저장한 회로에서 최상위의 독립적인 L·C와 직류 전원, 저항, 고정 PWM, NMOS, 다이오드, 접지, 라벨, 전압계·전류계·노드 전압계를 지원합니다. 비활성·통과 소자는 제외합니다. 초기값이 수식이거나 제어기·샘플러·디지털 PWM·사인 전원·변압기·활성 서브회로 등이 있으면 전체 적용을 거절합니다.
+- 종료 시각이 적용 해석 격자와 모든 고정 PWM의 주기 시작에 맞아야 합니다. 스위치에 병렬인 커패시터처럼 전압이 제약되는 연결이나 독립적으로 정할 수 없는 인덕터 전류, 원 실행과 새 0초 풀이의 저장량 충돌·첫 표본 충돌·임시 구동 영향도 확인합니다.
+- `simulationRevisionConflict`이면 실행 뒤 해석 입력이 달라졌습니다. 배치만 바꾼 경우에는 다시 실행할 필요가 없습니다. 미리보기 뒤 배치를 바꿔 `revisionConflict`가 나면 다시 미리보세요. `endStateUnavailable`이면 `reason`과 `targetId`에서 이유와 대상을 확인하세요. `rerunRequired`이면 끝 상태 파일이 없으므로 `start`로 다시 실행합니다. `run FILE OUT`은 파형 파일만 만듭니다.
+
 ### 수식 오류 위치
 
 변수·숫자 파라미터·전달함수·수식 블록의 수식 오류에 위치를 알 수 있으면 `error.expression`이 `{"reason":"unknownFunction","start":0,"end":5}`처럼 옵니다. `start`와 `end`는 `path`가 가리키는 수식 문자열 안의 위치이며 UTF-16 코드 단위로 셉니다. JavaScript 문자열의 인덱스와 같으므로 `text.slice(start, end)`나 입력 칸의 `setSelectionRange(start, end)`에 그대로 넣습니다. `end`는 포함하지 않습니다. 한글은 한 글자가 1, 이모지는 2이고 줄바꿈도 한 글자로 셉니다. 수식이 끝나서 생긴 오류는 `start`와 `end`가 모두 문자열 길이입니다. 기존 `reason`(`syntax`, `undefined`, `domain`, `cycle` 등)과 영문 `message`는 그대로 옵니다. `message`의 `at byte N`은 예전처럼 UTF-8 바이트 위치입니다.
