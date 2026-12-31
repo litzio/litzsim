@@ -1252,6 +1252,24 @@ fn check_add_with_undrawn_wire(pasted: &Document) {
         let net = drawing.pins[&a.id].net_id.unwrap();
         assert_eq!(drawing.pins[&b.id].net_id, Some(net));
         assert!(failures.next().is_none());
+        if kind == "resistor" && grid == [200, 200] {
+            let delete = ops(json!([{"op":"delete","id":id}]));
+            let deleted = apply(&reopened, &reopened.revision(), &delete).unwrap();
+            let restored = reopen_and_undo(&reopened, &deleted.document);
+            assert_eq!(restored.to_bytes(), pasted.to_bytes());
+
+            // With the resistor on the wire, removing it trades one
+            // failed branch for another even on the same search grid.
+            let moved = edit(
+                &reopened,
+                None,
+                json!([{"op":"move","id":id,"grid":[35,33]}]),
+            )
+            .unwrap();
+            let error = apply(&moved, &moved.revision(), &delete).unwrap_err();
+            assert_eq!(error.reason, Some("routeFailed"));
+            assert_eq!(error.target_id.as_deref(), Some("net7"));
+        }
     }
 }
 
