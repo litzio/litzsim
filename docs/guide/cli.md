@@ -270,6 +270,8 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 `inspect`의 `document.parts`에서 현재 상태를 확인합니다. 상태 필드가 없으면 정상입니다. `inspect --only flat`은 상태를 반영한 실행 회로를 보여 줍니다. `apply --in NAME`이나 상주 모드 `apply`의 `in`으로 공유 정의 안 소자의 상태를 바꿉니다.
 
+한 번의 `apply`에서 서브회로를 가져와 펼친 뒤 배선을 편집할 때, 통과를 지원하지 않는 소자가 `bypassed`이면 도면을 계산하는 연산에서 편집이 중단됩니다. 오류의 `reason`은 `unsupportedBypass`이고 `targetId`와 `path`는 펼친 소자와 상태 필드를 가리킵니다. 예를 들어 `X1_Y`와 `/parts/X1_Y/state`가 표시되면 가져올 정의에서 해당 소자의 `state`를 지우거나 `disabled`로 바꾸세요.
+
 다음 실행 거절 진단의 `error.code`는 `invalidCircuit`입니다. `reason`으로 원인을 구분하고, `targetId`에서 찾아갈 소자 또는 단자 ID를 읽습니다. 서브회로 안의 ID는 `X1/LPF` 같은 경로입니다. 관련 ID가 있으면 `relatedIds`에 담고 영문 상세는 `message`에 둡니다.
 
 | `reason` | `targetId` | `relatedIds` |

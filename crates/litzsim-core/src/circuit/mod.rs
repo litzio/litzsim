@@ -466,6 +466,14 @@ impl Part {
         self.kind.known().expect("validated part")
     }
 
+    pub(crate) fn validate_for_layout(&self, id: &str) -> Result<(), Error> {
+        let kind = self.kind();
+        if kind == PartKind::Subcircuit && self.block.is_none() {
+            return Err(Error::missing_block_definition(id));
+        }
+        part_catalog::validate_state(id, kind, self.state)
+    }
+
     fn caption_mut(&mut self, caption: Caption) -> &mut Option<bool> {
         match caption {
             Caption::Name => &mut self.show_name,

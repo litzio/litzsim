@@ -1682,6 +1682,20 @@ fn editing_an_expanded_draft_needs_the_block_definition_only_when_used() {
     source["layout"]["PI"] = json!({"x":20,"y":20});
     let with_pi = document(&source);
     check_missing(&with_pi, &import, &cut);
+
+    // Both symbol placement and PI clock inference read the expanded part's state.
+    let mut unsupported = import.clone();
+    unsupported["bundle"]["Stage"]["parts"]["Y"] =
+        json!({"type":"constant","parameters":{"value":1},"state":"bypassed"});
+    for sheet in [&doc, &with_pi] {
+        let error = edit(sheet, None, json!([unsupported, expand, cut])).unwrap_err();
+        assert_eq!(error.code, "operationFailed");
+        assert_eq!(error.operation, Some(3));
+        assert_eq!(error.target_id.as_deref(), Some("X1_Y"));
+        assert_eq!(error.reason, Some("unsupportedBypass"));
+        assert_eq!(error.path.as_deref(), Some("/parts/X1_Y/state"));
+    }
+
     let mut fixed = import.clone();
     fixed["bundle"]["Stage"]["parts"]["Y"]["definition"] = json!("Leaf");
     fixed["bundle"]["Leaf"] = source["subcircuits"]["Stage"].clone();
