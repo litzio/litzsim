@@ -1,3 +1,4 @@
+import { Guidance } from "./guidance.jsx";
 import React from "react";
 import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
@@ -37,7 +38,7 @@ function TransferResult({ ui, variable, variables, names, updatePanels }) {
       : transferLatex(variable, { compact: true, prefix: "" });
     return latex && katex.renderToString("\\displaystyle " + latex);
   }, [names, variable, variables]);
-  return <div style={stack}>
+  return <div style={{ ...stack, width: "100%" }}>
     <div style={spread}>
       <span style={muted}>분모 {variable.order}차</span>
       <div role="group" aria-label="s-수식 보기" style={{ ...line, gap: 0 }}>
@@ -90,7 +91,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   const [opened, setOpened] = React.useState(false);
   const changed = draft !== source;
   const intent = variableEdit(variables, name, newName, draft);
-  const preview = useEditPreview(context, intent.op ? [intent.op] : null);
+  const preview = useEditPreview(context, intent.op ? [intent.op] : null, { delay: 500 });
   const previewError = preview?.error;
   React.useEffect(() => {
     if (previewError) changeDraft(name, variable, previous => (
@@ -104,12 +105,12 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   const nameRefused = adding && refusedName(problem);
   const nameError = !adding ? renameError
     : nameRefused ? variableNameProblem(problem) : (newName.trim() || attempted) && intent.nameError;
-  const refusedValue = problem && !nameRefused ? formulaProblem(problem, draft, name ?? newName.trim())
+  const valueProblem = problem && !nameRefused ? formulaProblem(problem, draft, name ?? newName.trim())
     : attempted && intent.valueError ? { message: intent.valueError } : null;
-  // A half-typed formula is no error yet, so it does not move the field.
-  const needsRoom = !(adding || isPlainNumber(variable)) || draft.includes("\n") || (attempted && !!refusedValue);
+  // A refused edit must not move the name/delete buttons between pointerdown and click.
+  // The add form still expands on a refused submission.
+  const needsRoom = !(adding || isPlainNumber(variable)) || draft.includes("\n") || (adding && attempted && !!valueProblem);
   const inline = !needsRoom && !opened;
-  const valueProblem = inline ? null : refusedValue;
   const blocks = new Set();
   for (const path of valueProblem?.instances ?? []) {
     const trail = locatedPart(context.document, path)?.trail;
@@ -181,7 +182,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     const { value, selectionStart, selectionEnd } = input;
     const outcome = applyValue();
     editedSinceFocus.current = false;
-    if (refusedValue) return;
+    if (valueProblem) return;
     input.select();
     // A refused text is there to be corrected. Unless the user went on, give the caret back.
     if ((await outcome)?.problem && input.value === value && input.selectionEnd - input.selectionStart === value.length) {
@@ -212,9 +213,32 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
   const nameField = { compact: true, spellCheck: false, autoComplete: "off", "data-variable-field": "name",
     "aria-invalid": !!nameError, "aria-describedby": nameError ? nameErrorId : undefined };
   const below = { gridColumn: "1 / -1", minWidth: 0 };
-  const alert = { ...errorStyle, ...below };
-  const value = <FormulaEditor ui={ui} value={draft} candidates={candidates} problem={valueProblem} maxLines={wide ? 12 : 8}
-    height={!inline ? undefined : adding || wide ? 28 : 23} pending={preview?.pending}
+  const deleteFailed = failure?.action === "delete" && failure.problem;
+  const rowError = nameError || notice || (deleteFailed && (deleteFailed.reason === "inUse"
+    ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)));
+  const uses = deleteFailed?.uses ?? variable?.uses ?? [];
+  const listed = !wide && uses.length > 1 && (usesOpen || !!deleteFailed);
+  const usesList = <VariableUses ui={ui} paths={uses} jumpToPart={jumpToPart} select={select} />;
+  const controls = report => (
+    <div style={{ ...spread, ...below, gap: "var(--space-1)" }}>
+      {!wide && (uses.length > 1 ? <ui.Button type="button" size="sm" variant="ghost" aria-expanded={listed} style={small}
+        onClick={() => setUsesOpen(open => !open)}><Icon name={listed ? "unfolded" : "folded"} size={12} />사용처 {uses.length}</ui.Button>
+        : <div style={{ ...line, ...muted, maxWidth: "46%", gap: "var(--space-1)" }}><span style={{ flex: "none" }}>사용처{uses.length ? "" : " 0"}</span>
+          {uses.length > 0 && usesList}</div>)}
+      {report}
+      <div style={{ ...line, gap: 0, flex: "none" }}>
+        <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 이름 바꾸기"} disabled={disabled} style={small}
+          onClick={() => { setRenaming(true); focusField("name"); }}>이름 바꾸기</ui.Button>
+        <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 삭제"} disabled={disabled}
+          style={{ ...small, color: "var(--id-color-danger)" }} onClick={() => remove(name)}>삭제</ui.Button>
+      </div>
+    </div>
+  );
+  const typeset = shown?.kind === "transfer" && !(adding && inline);
+  const showResult = changed && !rowError && !valueProblem && (!inline || (!adding && isFormula({ kind: "number", source: draft })));
+  const value = <FormulaEditor ui={ui} value={draft} candidates={candidates} problem={valueProblem} typeset={typeset}
+    controls={inline && !adding ? controls : undefined} maxLines={wide ? 12 : 8}
+    height={!inline ? undefined : adding || wide ? 28 : 23}
     boxStyle={!inline ? { ...below, marginBlock: adding ? 0 : "var(--space-1)" } : adding ? undefined : { gridColumn: 2, gridRow: 1 }}
     textAlign={inline && !adding && !wide ? "end" : undefined}
     aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"} placeholder={adding ? "수식/값" : undefined}
@@ -226,12 +250,14 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
       if (editedSinceFocus.current && !keepDraft(event.relatedTarget)) leave(commitValue);
     }}
     onKeyDown={valueKeys}>
+    {rowError && <span role="alert" id={nameErrorId} title={rowError} style={{ ...errorStyle, ...oneLine }}>{rowError}</span>}
     {blocks.size ? Array.from(blocks, id => <ui.Button key={id} type="button" size="sm" variant="ghost"
       style={{ ...small, justifySelf: "start", paddingInline: 0 }} onClick={() => jumpToPart(id)}>{id} 보기</ui.Button>)
-      : adding && inline ? null : shown?.kind === "transfer" ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
+      : typeset ? <TransferResult ui={ui} variable={shown} variables={preview?.response?.variables ?? variables}
       names={panels.showVariableNames} updatePanels={updatePanels} />
-      : changed && !valueProblem && (!inline || isFormula({ kind: "number", source: draft })) && <div style={line}>
-        <span style={muted}>미리보기</span>
+      : showResult && <div
+        title={`미리보기 ${variableResult(shown)}`} style={{ ...line, ...oneLine, gap: "var(--space-1)" }}>
+        <span style={{ ...muted, ...oneLine }}>미리보기</span>
         <span style={{ fontVariantNumeric: "tabular-nums" }}>{variableResult(shown)}</span>
       </div>}
   </FormulaEditor>;
@@ -247,15 +273,9 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
     </div>
     {inline && <span aria-hidden="true" style={{ ...muted, ...mono }}>=</span>}
     {value}
-    {nameError && <span role="alert" id={nameErrorId} style={alert}>{nameError}</span>}
-    {notice && <span role="alert" style={alert}>{notice}</span>}
   </section>;
 
   const nameShown = renaming || namePending || rename !== name || !!renameError;
-  const deleteFailed = failure?.action === "delete" && failure.problem;
-  const uses = deleteFailed?.uses ?? variable.uses;
-  const listed = !wide && uses.length > 1 && (usesOpen || !!deleteFailed);
-  const usesList = <VariableUses ui={ui} paths={uses} jumpToPart={jumpToPart} select={select} />;
   return <>
     <div role="gridcell" style={{ minWidth: 0 }}>{nameShown
       ? <ui.Input {...nameField} ref={nameInput} aria-label={name + " 이름"} title="Enter로 이름 바꾸기, Esc로 취소" value={rename}
@@ -273,21 +293,7 @@ function VariableEditor({ ui, wide, panels, updatePanels, context, catalog, vari
       {wide && !inline && <SourceText source={source} />}
       {value}
       {!wide && !inline && <Result variable={variable} />}
-      {nameError && <span role="alert" id={nameErrorId} style={alert}>{nameError}</span>}
-      {deleteFailed && <span role="alert" style={alert}>{deleteFailed.reason === "inUse"
-        ? "사용 중이라 삭제할 수 없습니다. 사용처의 값을 먼저 바꾸세요." : expressionProblem(deleteFailed)}</span>}
-      <div style={{ ...spread, ...below }}>
-        {wide ? <span /> : uses.length > 1 ? <ui.Button type="button" size="sm" variant="ghost" aria-expanded={listed} style={small}
-          onClick={() => setUsesOpen(open => !open)}><Icon name={listed ? "unfolded" : "folded"} size={12} />사용처 {uses.length}</ui.Button>
-          : <div style={{ ...line, ...muted, gap: "var(--space-1)" }}><span style={{ flex: "none" }}>사용처{uses.length ? "" : " 0"}</span>
-            {uses.length > 0 && usesList}</div>}
-        <div style={{ ...line, gap: 0, flex: "none" }}>
-          <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 이름 바꾸기"} disabled={disabled} style={small}
-            onClick={() => { setRenaming(true); focusField("name"); }}>이름 바꾸기</ui.Button>
-          <ui.Button type="button" size="sm" variant="ghost" aria-label={name + " 삭제"} disabled={disabled}
-            style={{ ...small, color: "var(--id-color-danger)" }} onClick={() => remove(name)}>삭제</ui.Button>
-        </div>
-      </div>
+      {!inline && controls()}
       {listed && <div style={{ ...below, maxHeight: "6rem", overflow: "auto" }}>{usesList}</div>}
     </div>
     {wide && <Result variable={variable} wide role="gridcell" />}
@@ -312,6 +318,7 @@ function PasteReview({ ui, context, variables, rows, disabled, apply, close }) {
   const summary = [["added", "추가"], ["changed", "값 변경"], ["same", "그대로"]]
     .filter(([change]) => count(change)).map(([change, label]) => `${label} ${count(change)}`).join(" · ");
 
+  const status = refused ? "틀린 줄이 있어 적용하지 않습니다. 고쳐서 다시 붙여넣으세요." : result ? summary : "확인하는 중…";
   return <section tabIndex={-1} data-variable-review="" aria-label="붙여넣은 변수 확인" style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)", outline: "none", flex: "0 1 auto", minHeight: "10rem" }}
     onKeyDown={event => {
       if (isComposing(event)) return;
@@ -322,12 +329,16 @@ function PasteReview({ ui, context, variables, rows, disabled, apply, close }) {
       }
     }}>
     <strong style={{ fontSize: "var(--font-size-sm)" }}>붙여넣은 변수 {rows.length}줄</strong>
-    <span role="status" style={refused ? errorStyle : muted}>{refused ? "틀린 줄이 있어 적용하지 않습니다. 고쳐서 다시 붙여넣으세요." : result ? summary : "확인하는 중…"}</span>
-    {result?.other && <span role="alert" style={errorStyle}>{expressionProblem(result.other)}</span>}
+    <div style={line}>
+      <span role="status" title={status} style={{ ...(refused ? errorStyle : muted), ...oneLine }}>{status}</span>
+      {result?.other && <span role="alert" title={expressionProblem(result.other)} style={{ ...errorStyle, ...oneLine }}>{expressionProblem(result.other)}</span>}
+    </div>
     <ul aria-label="붙여넣은 줄" style={{ margin: 0, padding: 0, listStyle: "none", overflow: "auto", minHeight: 0, maxHeight: "20rem",
       border, borderRadius: "var(--id-radius-sm)" }}>
       {edits.rows.map(({ line: at, name, op, change, previous }) => {
         const problem = result?.problems.get(at);
+        const reason = problem && `${at}번째 줄${name ? ` (${name})` : ""}: ${problem.start === undefined ? problem.message
+          : "수식 " + problemText(problem, String(op.value)).replace(/^1줄 /, "")}`;
         return <li key={at} data-paste-change={problem ? "refused" : change} style={{ ...cell, ...stack, gap: 0, fontSize: "var(--font-size-sm)",
           ...(problem && { background: "var(--id-color-surface-danger)" }) }}>
           <div style={spread}>
@@ -335,10 +346,9 @@ function PasteReview({ ui, context, variables, rows, disabled, apply, close }) {
             {!problem && <span style={{ ...muted, flex: "none", ...(change === "changed" && { color: "var(--id-color-warning)" }) }}>
               {{ added: "추가", changed: "값 변경", same: "그대로" }[change]}</span>}
           </div>
-          {change === "changed" && !problem && <span style={{ ...muted, ...mono, ...oneLine }} title={previous}>{previous} →</span>}
-          {String(op.value) && <span style={{ ...muted, ...mono, ...oneLine }} title={String(op.value)}>{String(op.value)}</span>}
-          {problem && <span role="alert" style={errorStyle}>{at}번째 줄{name ? ` (${name})` : ""}: {problem.start === undefined ? problem.message
-            : `수식 ${problemText(problem, String(op.value)).replace(/^1줄 /, "")}`}</span>}
+          {change === "changed" && <span style={{ ...muted, ...mono, ...oneLine }} title={previous}>{previous} →</span>}
+          {reason ? <span role="alert" style={{ ...errorStyle, ...oneLine }} title={reason + " · " + op.value}>{reason}</span>
+            : <span style={{ ...muted, ...mono, ...oneLine, height: "1lh" }} title={String(op.value)}>{String(op.value)}</span>}
         </li>;
       })}
     </ul>
@@ -489,10 +499,11 @@ function BlockEditor({ ui, sheet, context, group, variable, name, wide, disabled
             } else fieldKeys(() => { submit(); input.current.select(); }, () => { change(null); exit(); })(event);
           }} />
     </div>
-    {error && <span role="alert" style={{ ...below, ...errorStyle }}>{error}</span>}
-    {reset?.error && <span role="alert" style={{ ...below, ...errorStyle }}>기본값 확인 실패 · {expressionProblem(reset.error)}</span>}
-    <div style={{ ...below, ...spread, gap: 0, flexWrap: "wrap" }}>
-      <span style={{ ...muted, overflowWrap: "anywhere" }}>{id}만 바뀜 · 기본값 {defaultValue}</span>
+    <div style={{ ...below, ...spread, gap: 0, minHeight: 22 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Guidance error={[error, reset?.error && "기본값 확인 실패 · " + expressionProblem(reset.error)].filter(Boolean).join(" · ")}
+          hint={`${id}만 바뀜 · 기본값 ${defaultValue}`} />
+      </div>
       {assigned && <ui.Button type="button" size="sm" variant="ghost" style={small} onPointerDown={event => event.preventDefault()}
         disabled={disabled || !!partEdit} onClick={() => { change(""); submit(); input.current.focus(); }}>기본값으로</ui.Button>}
     </div>

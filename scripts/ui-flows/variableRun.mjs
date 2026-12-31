@@ -1,4 +1,4 @@
-import { button, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
+import { button, stableFields, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "변수를 찾아 고치고 다시 실행하기";
 export const expected = "찾은 Kp에 값을 세 번 이어 넣어 실행하고, 새 s-수식을 전달함수 블록에 쓰며, 틀린 값이 남으면 실행하지 않고 그 변수를 다시 고른다";
@@ -16,6 +16,15 @@ export async function run(page, work, log, expect) {
   const find = panel.getByRole("textbox", { name: "변수 찾기" });
   await button(circuit, "전체 보기").click();
   await button(circuit, "변수").click();
+
+  await row("Gc").click();
+  await expect(panel.getByRole("img", { name: "조판된 s-수식" })).toBeVisible();
+  const gc = source("Gc");
+  const original = await gc.inputValue();
+  // Line wrapping and moving to the full-width editor are covered separately by variableInline.
+  await stableFields(row("Gc"), expect, { selector: "textarea, button[aria-label]", actions:
+    [original, "", "?", "1+2", original].map(value => [value, () => gc.fill(value)]) });
+  await gc.press("Escape");
 
   // Find once. After each run the value is still selected, so only the next value is typed.
   await find.click();

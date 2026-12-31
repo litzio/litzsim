@@ -5,7 +5,7 @@ export const feature = "지운 값과 기본값";
 export const expected = "블록 값·저장 간격은 기본값으로 돌아가고 DCR은 기본값으로 채워지며, 빈 저항은 실행을 막지만 ×나 도면으로 닫으면 이전 값을 유지한다";
 export const files = [
   "plugin/editor.jsx", "plugin/editor-commands.js", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx",
-  "plugin/source-preview.jsx", "plugin/value-fields.js", "plugin/extract-variable.js",
+  "plugin/guidance.jsx", "plugin/source-preview.jsx", "plugin/value-fields.js", "plugin/extract-variable.js",
 ];
 
 export async function checkValueDialog(panel, expect) {
@@ -60,7 +60,10 @@ export async function run(page, work, log, expect, evidence) {
   const stopTime = field("stopTime_s");
   const originalStop = await stopTime.inputValue();
   await stopTime.fill("");
-  await button(circuit, "실행").click();
+  await stableFields(circuit, expect, {
+    selector: 'button[title="Ctrl+Z"], button[aria-label="실행 설정"], [data-open-waveform], footer',
+    actions: [["실행 거절", () => button(circuit, "실행").click()]],
+  });
   await expect(blocked).toHaveText("실행 안 함 · 종료 시각: 비어 있음");
   await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
   await stopTime.press("Escape");
@@ -98,8 +101,12 @@ export async function run(page, work, log, expect, evidence) {
   await expect(stopTime).toHaveValue(originalStop);
   await close.click();
   for (const id of ["R1", "D1", "V1"]) {
+    const preview = id === "V1" && await holdOperation(page, "sourcePreview", expect);
     await part(id).dblclick();
-    if (id === "V1") await expect(panel.locator("svg").first()).toBeVisible();
+    if (preview) await stableFields(panel, expect, { actions: [["출력 미리보기", async () => {
+      await preview(async () => {});
+      await expect(panel.locator("[data-source-preview]")).toBeVisible();
+    }]] });
     await checkValueDialog(panel, expect);
   }
 

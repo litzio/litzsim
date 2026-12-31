@@ -173,6 +173,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "limit-report.js",
         "limit-report.jsx",
         "properties.jsx",
+        "guidance.jsx",
         "field-commit.jsx",
         "field-edits.js",
         "value-fields.js",

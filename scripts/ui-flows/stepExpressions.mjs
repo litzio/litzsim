@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, checkTrace, holdOperation, start, submit } from "../ui-actions.mjs";
+import { button, checkTrace, holdOperation, stableFields, start, submit } from "../ui-actions.mjs";
 
 export const feature = "변수로 해석 간격과 저장 간격 정하기";
 export const expected = "입력과 변수 변경에 따라 계산값이 바뀌고 저장·재열기와 되돌리기로 원문이 복원되며 오류는 실행을 막고 스윕은 점별 간격을 표시한다";
@@ -29,6 +29,7 @@ export async function run(page, work, log, expect, evidence) {
   await button(circuit, "실행 설정").click();
   await expect(time).toHaveValue("50n");
   await expect(properties.getByText(/계산 결과/)).toHaveCount(0);
+  await stableFields(page.getByRole("dialog", { name: "실행 설정" }), expect, { input: time, expression: "1u/2" });
   await time.fill(source);
   await expect(result("100n s")).toBeVisible();
   await time.press("Tab");

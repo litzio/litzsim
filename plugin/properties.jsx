@@ -1,3 +1,4 @@
+import { Guidance, ellipsis } from "./guidance.jsx";
 import React from "react";
 import {
   DUTY_UPDATE_LABELS, INTERVAL_LABELS, PARAMETER_LABELS, formatSI, parseSI, scalarInput,
@@ -23,7 +24,6 @@ export const propertyStyles = {
 const styles = {
   ...propertyStyles,
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
-  fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
 };
 
 const ICONS = {
@@ -121,7 +121,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const localError = empty ? "값이 비어 있습니다." : editingPart && draft.trim() && typeof parameter !== "string"
     && !Number.isFinite(parameter) ? invalidMessage : null;
   const preview = useEditPreview(context, !problem && draft !== shown && draft.trim() && canPreview && !localError ? ops() : null,
-    editingPart ? { delay: 500, localError } : undefined);
+    { delay: 500, localError });
   const error = problem ?? (preview?.error && valueProblem(preview.error, clearing.optional, simulation));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
@@ -135,13 +135,10 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
   const suffix = result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
   const fill = <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />;
-  usePartValueDraft(input, submission, { error, fill });
+  usePartValueDraft(input, submission, { error, fill, name, result: simulation && resultText,
+    recommendation: !error && draft === shown && guidance });
   if (inline) return inline({ input, draft, shown, change, submit, error, resultText, hasDraft: submission.hasDraft() });
-  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={simulation && (error || resultText) && <>
-    {simulation && resultText && <span style={formulaMuted}>{resultText}</span>}
-    {error && <FormulaProblem message={error} />}
-    {fill}
-  </>}>
+  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix}>
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       compact size={1} title={resultText || undefined}
       style={suffix ? { paddingInlineEnd: "42%" } : undefined}
@@ -149,7 +146,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
       placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
       onKeyDown={submission.onKeyDown} />
   </ValueField>;
-  return guidance ? <>{field}{!error && draft === shown && guidance}</> : field;
+  return field;
 }
 
 const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
@@ -159,8 +156,8 @@ const rowStyles = {
     columnGap: "var(--space-2)", rowGap: "var(--space-1)", alignItems: "center", fontSize: "var(--font-size-sm)" },
   row: { display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", alignItems: "center", rowGap: "var(--space-1)" },
   name: { overflowWrap: "anywhere" },
-  control: { position: "relative", display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
   below: { gridColumn: 2, display: "grid", width: 0, minWidth: "100%", overflowWrap: "anywhere" },
+  control: { position: "relative", display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
 };
 
 function CompactValueGrid({ children }) {
@@ -185,7 +182,7 @@ function CompactValueGrid({ children }) {
 
 // The fields already publish their latest submission in the popover registry.
 // Subscribe only this line so typing in one field does not rerender its siblings.
-function ValueGuidance({ hint }) {
+function ValueGuidance({ hint, simulation }) {
   const session = React.useContext(PartValueDrafts);
   const subscribe = React.useCallback(refresh => {
     session.refreshGuidance = refresh;
@@ -193,21 +190,27 @@ function ValueGuidance({ hint }) {
   }, [session]);
   const current = React.useSyncExternalStore(subscribe, () => {
     const fields = [...session.drafts.values()];
-    return fields.find(field => field.problem || field.guidance?.error) ?? fields.find(field => field.notice);
+    return fields.find(field => field.problem || field.guidance?.error) ?? fields.find(field => field.notice)
+      ?? (simulation ? fields.at(-1) : undefined);
   });
   const error = current?.problem ?? current?.guidance?.error;
-  const text = error ?? current?.notice ?? hint;
-  const full = current ? `${current.label}: ${text}` : text;
-  return <div data-value-guidance="" style={{ ...formulaMuted, display: "flex", alignItems: "center", gap: "var(--space-1)",
-    height: "var(--size-control-compact)", gridColumn: "1 / -1", width: 0, minWidth: "100%", whiteSpace: "nowrap" }}>
-    {text && <span title={full} style={{ overflow: "hidden", textOverflow: "ellipsis", color: error ? "var(--id-color-danger)" : undefined }}>
-      {current && current.label + ": "}<span role={error ? "alert" : "status"}>{text}</span>
-    </span>}
+  if (simulation && !error) {
+    const fields = [...session.drafts.values()];
+    const recommendation = fields.find(field => field.guidance?.recommendation)?.guidance.recommendation;
+    const results = SIMULATION.map(([name]) => fields.find(field => field.guidance?.name === name))
+      .filter(field => field?.guidance.result);
+    return <Guidance compactControl>
+      {results.map(({ label, guidance }) => <span key={label} style={ellipsis}
+        title={label + ": " + guidance.result}>{guidance.result}</span>)}
+      {recommendation}
+    </Guidance>;
+  }
+  return <Guidance compactControl label={current?.label} error={error} hint={current?.notice ?? hint}>
     {error && current.guidance?.fill}
-  </div>;
+  </Guidance>;
 }
 
-function ValueField({ text, children, suffix, below }) {
+function ValueField({ text, children, suffix }) {
   return <label style={rowStyles.row}>
     <span style={rowStyles.name}>{text}</span>
     <span style={rowStyles.control}>
@@ -215,7 +218,6 @@ function ValueField({ text, children, suffix, below }) {
       {suffix && <span style={{ ...formulaMuted, position: "absolute", right: "var(--space-2)", maxWidth: "36%",
         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", pointerEvents: "none" }} aria-hidden="true">{suffix}</span>}
     </span>
-    {below && <span style={rowStyles.below}>{below}</span>}
   </label>;
 }
 
@@ -250,10 +252,6 @@ function ValueSelect({ ui, name, label, value, scope, read, confirm = ([{ values
     <span style={rowStyles.name} aria-hidden="true">{label}</span>
     <span ref={input} data-parameter-choice={name} data-value-invalid={problem ? "" : undefined}>{control}</span>
   </div>;
-}
-
-function FormulaProblem({ message }) {
-  return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
 }
 
 function NameField({ ui, id, scope, disabled, onRename, context }) {
@@ -455,7 +453,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
       {dutyUpdate && <div style={rowStyles.row}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
       <ValueGuidance />
       {preview && <div style={{ gridColumn: "1 / -1" }}>
-        <SourcePreview key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
+        <SourcePreview type={part.type} key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
           adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />
       </div>}
       {Boolean(hasValues) && <div style={{ gridColumn: "1 / -1", marginBlock: "var(--space-1)", borderTop: "1px solid var(--id-color-border)" }} />}
@@ -486,16 +484,15 @@ function StepGuidance({ ui, guidance, edit, busy, value }) {
   const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
     : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"
     : `저장 간격을 유지하도록 ${formatSI(applyStep_s, { unit: "s" })} 적용`;
-  return <div style={{ gridColumn: "1 / -1" }}>
-    {typeof value === "string" && <span style={formulaMuted}>적용하면 수식이 숫자로 바뀝니다.</span>}
-    <div style={{ ...styles.fact, gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
-      <span title={`${basis} ${frequency} · ${limit} 이하`} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
+  const replacement = typeof value === "string" ? "적용하면 수식이 숫자로 바뀝니다." : "";
+  return <>
+      <span title={`${basis} ${frequency} · ${limit} 이하 ${replacement}`.trim()}
+        style={{ ...ellipsis, color: "var(--id-color-warning)" }}>{hint}</span>
       <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
         style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
         onMouseDown={event => event.preventDefault()}
         onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>{stepAction(value, applyStep_s)}</ui.Button>
-    </div>
-  </div>;
+  </>;
 }
 
 export function SimulationFields({ ui, sheet, resolved, restoreVersion, busy, adapter, editValue, edit, stepGuidance }) {
@@ -512,5 +509,6 @@ export function SimulationFields({ ui, sheet, resolved, restoreVersion, busy, ad
         operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]}
         guidance={name === "timeStep_s" && stepGuidance?.coarse &&
           <StepGuidance ui={ui} guidance={stepGuidance} edit={edit} busy={busy} value={simulation[name]} />} />)}
+    <ValueGuidance simulation />
   </CompactValueGrid>;
 }

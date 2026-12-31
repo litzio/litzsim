@@ -1,4 +1,4 @@
-import { button, holdOperation, start, submit } from "../ui-actions.mjs";
+import { button, stableFields, holdOperation, start, submit } from "../ui-actions.mjs";
 import { checkValueDialog } from "./emptyValues.mjs";
 
 export const feature = "제어 회로에서 응답 대기 중 값 편집";
@@ -41,7 +41,9 @@ export async function run(page, work, log, expect) {
   const position = page.getByRole("combobox", { name: "샘플링 위치" });
   const reference = page.getByRole("combobox", { name: "기준 PWM" });
   const moving = await holdOperation(page, "apply", expect);
-  await position.selectOption("onCenter");
+  await stableFields(page.locator("[data-edit-title]"), expect, {
+    selector: "button", actions: [["샘플링 위치", () => position.selectOption("onCenter")]],
+  });
   await moving(() => reference.selectOption("PWM1"));
   await expect(button(page, "되돌리기")).toBeEnabled();
   expect(changes.slice(-2).map(ops => ops[0].value)).toEqual([

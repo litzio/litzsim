@@ -115,7 +115,7 @@ export async function run(page, work, log, expect) {
   await check("거절될 값을 두고 다른 줄·단추를 바로 누름", async () => {
     await title("Kp").click();
     await value("Kp").fill("");
-    // The error below the first row moves the second one only after the click has landed.
+    // Refusing the first row on blur must not move the next click target.
     await title("wc").click();
     await expect(value("wc"), "누른 줄").toBeFocused();
     await expect(row("Kp")).toContainText("입력 중");

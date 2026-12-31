@@ -1,3 +1,4 @@
+import { Guidance } from "./guidance.jsx";
 import React from "react";
 import { clockTargetOptions } from "./clock-inputs.js";
 
@@ -48,7 +49,7 @@ export function SubcircuitNamePopover({ ui, session, onClose, onApply }) {
       <label htmlFor={id}>{detach ? "새 정의 이름" : "정의 이름"}</label>
       <ui.Input compact id={id} data-circuit-draft="" value={name} disabled={pending}
         onChange={event => { setName(event.target.value); setError(""); }} aria-invalid={Boolean(error)} />
-      {error && <div role="alert" style={{ ...muted, color: "var(--id-color-warning)" }}>{error}</div>}
+      <Guidance error={error} />
       <div style={{ ...row, justifyContent: "end" }}>
         <ui.Button size="sm" type="button" variant="ghost" disabled={pending} onClick={() => onClose()}>취소</ui.Button>
         <ui.Button size="sm" type="submit" disabled={pending || !name.trim()}>{detach ? "링크 끊기" : "만들기"}</ui.Button>
