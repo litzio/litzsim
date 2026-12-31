@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { acMessage } from "./ac-sweep.js";
 import { blockGains, goalProblem, matchingTarget, tuningFields } from "./compensator.js";
 import { editorRequest } from "./compensator.jsx";
+import { Guidance, ellipsis } from "./guidance.jsx";
 import { ValueInput } from "./response-parts.jsx";
 import { stepMessage } from "./step-response.js";
 
@@ -28,7 +29,7 @@ function useWrittenGains(adapter, file, { value, editor }, blockId) {
  * One row: the block, its values, and the button that applies them. With `measure` the same press
  * measures again. The step response and the Bode plot share one draft of these values.
  */
-export function ResponseCompensator({ ui, adapter, file, revision, tuning, blockId, waiting, measure }) {
+export function ResponseCompensator({ ui, adapter, file, revision, tuning, blockId, waiting, measure, advice, feedback }) {
   const { candidates, candidate, draft, preview, applied, change, editor, error, stepLoop } = tuning;
   const [measuring, setMeasuring] = useState(false);
   const written = useWrittenGains(adapter, file, revision, candidate && !waiting ? null : blockId);
@@ -49,6 +50,19 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
     ...excluded].filter(Boolean);
   if (!waiting && !stepLoop && tuning.active && !candidates.length && !messages.length) messages.push("이 루프에는 조정할 수 있는 보상기가 없습니다.");
 
+  const results = goal ? [
+    preview?.ops && fields.map(f => f.name + " " + plain(solved(f)?.value)).join(" · "),
+    range && `가능 ${range.min.toFixed(1)}–${range.max.toFixed(1)}°`,
+    preview?.goalCrossing && preview.gainCrossings.length > 1 && `${preview.goalCrossing}번째 교차`,
+  ] : fields.map(f => {
+    const value = draft.values[f.identity] ?? String(f.source);
+    const calculated = solved(f) ?? (!Object.hasOwn(draft.values, f.identity) ? f : null);
+    return calculated && Number(value) !== calculated.value && f.name + " = " + plain(calculated.value);
+  });
+  const hint = results.filter(Boolean).join(" · ");
+  const issue = !feedback.typing && (error || problem) && messages[0];
+  const info = [...messages, hint].filter(Boolean);
+  const note = advice && <span role="note" title={advice} style={{ ...ellipsis, color: "var(--id-color-warning)" }}>△ {advice}</span>;
   async function apply() {
     setMeasuring(true);
     try {
@@ -70,7 +84,7 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
   const period = candidate?.block.values.period_s;
   const nearby = candidate && [[...candidate.before, candidate.blockId, ...candidate.after].join(" → "), kinds[candidate.block.type],
     period && plain(period * 1e6) + " µs"].filter(Boolean).join(" · ");
-  return <div className="litzsim-response-row litzsim-response-compensator" onKeyDown={onKeyDown}>
+  return <div className="litzsim-response-row litzsim-response-compensator" {...feedback.events} onKeyDown={onKeyDown}>
     {candidates.length > 1 && !waiting
       ? <span style={{ width: 150 }}><ui.Select compact hideLabel label="보상기 선택" placeholder="보상기 선택" disabled={locked}
         value={candidate?.blockId ?? ""} options={candidates.map(c => ({ value: c.blockId, label: c.blockId + " · " + kinds[c.block.type] }))}
@@ -84,17 +98,12 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
     {goal ? <>
       {goalInput("frequency", "교차", "Hz")}
       {candidate?.block.type === "pi" && goalInput("margin", "위상 여유", "°")}
-      {preview?.ops && <span>{fields.map(f => f.name + " " + plain(solved(f)?.value)).join(" · ")}</span>}
-      {range && <span>가능 {range.min.toFixed(1)}–{range.max.toFixed(1)}°</span>}
-      {preview?.goalCrossing && preview.gainCrossings.length > 1 && <b>{preview.goalCrossing}번째 교차</b>}
     </> : fields.map(f => {
       const old = matchingTarget(candidate.measuredTargets, f) ?? f;
       const value = draft.values[f.identity] ?? String(f.source);
-      const calculated = solved(f) ?? (!Object.hasOwn(draft.values, f.identity) ? f : null);
       return <label key={f.identity} title={[f.definition, f.path, ...(f.uses ?? []), (stepLoop ? "지금 값 " : "측정한 값 ") + plain(old.value)].filter(Boolean).join(" · ")}>{f.name}
         <ValueInput ui={ui} aria-label={f.name} value={value} disabled={locked || !!scope && scope.definition !== f.definition}
           onChange={e => change({ values: { ...draft.values, [f.identity]: e.target.value } })} />
-        {calculated && Number(value) !== calculated.value && <span>= {plain(calculated.value)}</span>}
       </label>;
     })}
     {!goal && fields.length > 0 && tuning.measurement && <ui.Button size="sm" variant="ghost" disabled={locked}
@@ -103,12 +112,14 @@ export function ResponseCompensator({ ui, adapter, file, revision, tuning, block
       {goal ? <ui.Button size="sm" variant="ghost" disabled={locked} onClick={direct}>직접 입력</ui.Button>
         : <ui.Button size="sm" variant="ghost" disabled={locked || !Object.keys(draft.values).length}
           onClick={() => change({ values: {} })}>원래대로</ui.Button>}
-      <ui.Button size="sm" variant="default" disabled={locked || !editor || !ready && !(applied && measure)} onClick={apply}
+      <ui.Button size="sm" variant="default" style={{ minWidth: measure ? 116 : 82 }} disabled={locked || !editor || !ready && !(applied && measure)} onClick={apply}
         title={editor ? undefined : "적용하려면 회로 탭을 여세요."}>{!measure ? applied ? "적용됨" : "회로에 적용" : applied ? "적용됨 · 다시 측정" : "적용하고 다시 측정"}</ui.Button>
     </span>
-    {messages.length > 0 && <details style={{ flexBasis: "100%", color: error || problem ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>
-      <summary>{messages[0]}{messages.length > 1 && ` 외 ${messages.length - 1}개`}</summary>
-      {messages.slice(1).map(message => <div key={message}>{message}</div>)}
-    </details>}
+    {info.length > 1 && !feedback.typing ? <details style={{ color: issue ? "var(--id-color-danger)" : "var(--id-color-warning)" }}>
+      <summary><span title={info.join(" · ")}>{info[0]} 외 {info.length - 1}개</span>{note}</summary>
+      {info.slice(1).map(message => <div key={message}>{message}</div>)}
+    </details> : <Guidance error={issue} hint={error || problem ? hint : info[0]}>
+      {note}
+    </Guidance>}
   </div>;
 }

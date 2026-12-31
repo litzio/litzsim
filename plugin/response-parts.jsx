@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { delay } from "./rules.js";
 import { shortNumber } from "./response.js";
 
 export const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -8,7 +9,7 @@ export const Chevron = ({ open }) => <svg aria-hidden="true" width="14" height="
 export function Metric({ name, note, before, value, tone, word, detail }) {
   return <div data-metric={name}>
     {name}{note && " · " + note}
-    <span data-tone={tone} data-word={word || undefined}>{before != null && <small>{before} → </small>}{value}</span>
+    <span title={typeof value === "string" ? (before != null ? before + " → " : "") + value : undefined} data-tone={tone} data-word={word || undefined}>{before != null && <small>{before} → </small>}{value}</span>
     {detail && <div className="litzsim-response-muted">{detail}</div>}
   </div>;
 }
@@ -21,10 +22,26 @@ export function Choices({ ui, label, options, value, disabled, choose }) {
   </span>;
 }
 
-/**
- * An input as wide as its value. A number with more digits than one reads is shortened until the
- * input is entered. The width ignores the focus, so leaving it never moves the button being pressed.
- */
+// Only defer the message. The current draft still determines whether an action is allowed.
+export function useInputFeedback() {
+  const [typing, setTyping] = useState(null);
+  const finish = () => setTyping(null);
+  return { typing, events: {
+    async onChange(event) {
+      if (!event.target.matches("input")) return;
+      const edit = {};
+      setTyping(edit);
+      await delay(500);
+      setTyping(current => current === edit ? null : current);
+    },
+    onBlurCapture: finish,
+    onKeyDownCapture(event) {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing) finish();
+    },
+  } };
+}
+
+/** Show the exact value while editing, without resizing the field. */
 export function ValueInput({ ui, value, title, ...input }) {
   const [focused, setFocused] = useState(false);
   const pressed = useRef(false);
@@ -34,8 +51,8 @@ export function ValueInput({ ui, value, title, ...input }) {
     if (!pressed.current) queueMicrotask(() => target.select());
   }
   const short = shortNumber(value);
-  return <span className="litzsim-response-input" style={{ width: `calc(${short.length} * 1.05ch + 28px)` }}
+  return <span className="litzsim-response-input"
     onPointerDown={() => { pressed.current = true; }} onFocus={focus}
     onBlur={() => { pressed.current = false; setFocused(false); }}>
-    <ui.Input compact value={focused ? value : short} title={title ?? (short === value ? undefined : value)} {...input} /></span>;
+    <ui.Input compact value={focused ? value : short} title={title ?? value} {...input} /></span>;
 }

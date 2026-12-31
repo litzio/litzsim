@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { button, start } from "../ui-actions.mjs";
+import { button, start, stableFields } from "../ui-actions.mjs";
 
 export const feature = "고정 시점의 전류 표본과 보상기 조정";
 export const expected = "표본 리플을 보정한 직접 입력에는 안내가 없고, 보정하지 못하는 목표 계산에만 예상 값 옆에 이유가 나온다";
@@ -32,12 +32,17 @@ export async function run(page, work, log, expect) {
   const response = page.getByRole("tabpanel", { name: /^응답/ });
   await expect(button(response, "다시 측정")).toBeEnabled({ timeout: 60_000 });
   const kp = response.getByRole("textbox", { name: "Kp" });
+  const selector = ".litzsim-response-compensator :is(input, button), .litzsim-response-chart";
+  await expect(kp).toBeEnabled();
+  await stableFields(response, expect, { input: kp, selector });
   await kp.fill("0.78");
+  await expect(kp).toHaveValue("0.78");
   await expect(button(response, "적용하고 다시 측정")).toBeEnabled();
   await expect(response.locator('[data-metric="위상 여유"]')).toContainText("예상");
   const note = response.getByRole("note");
   await expect(note, "보정한 직접 입력").toHaveCount(0);
   await button(response, "목표로 구하기").click();
+  await stableFields(response, expect, { input: response.getByRole("textbox", { name: "목표 교차" }), selector });
   await response.getByRole("textbox", { name: "목표 교차" }).fill("600");
   await response.getByRole("textbox", { name: "목표 위상 여유" }).fill("45");
   await expect(note).toContainText("목표로 구하기는 보정하지 않습니다");

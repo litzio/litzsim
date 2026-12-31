@@ -1,6 +1,6 @@
 import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { button, start, waitForRun, runPicker } from "../ui-actions.mjs";
+import { button, start, waitForRun, runPicker, stableFields } from "../ui-actions.mjs";
 
 export const feature = "파형 머리 폭";
 export const expected = "실행 기록과 파형 도구가 좁은 창에서도 보인다";
@@ -48,6 +48,24 @@ export async function run(page, work, log, expect, evidence) {
       top ??= (await more.boundingBox()).y;
       await expect.poll(async () => (await more.boundingBox()).y).toBe(top);
       await shot("");
+      if (kind === "run" && (width === 1440 || width === 640)) {
+        await button(popup, "그래프 1에 신호 추가").click();
+        const search = popup.getByLabel("신호 검색");
+        await stableFields(popup.getByRole("dialog").filter({ has: search }), expect, {
+          input: search, selector: "input[type=search]",
+        });
+        await popup.keyboard.press("Escape");
+        await button(popup, "그래프 1 축·격자").click();
+        const dialog = popup.getByRole("dialog", { name: "그래프 1 축·격자" });
+        await dialog.getByRole("checkbox", { name: "자동" }).first().uncheck();
+        const min = dialog.getByLabel("최소").first();
+        await stableFields(dialog, expect, { input: min });
+        await min.fill("?");
+        await stableFields(dialog, expect, { actions: [["잘못된 최소", () => button(dialog, "적용").click()]] });
+        await expect(dialog.getByRole("alert")).toBeVisible();
+        await shot("-invalid-axis");
+        await popup.keyboard.press("Escape");
+      }
       const bounds = await bar.evaluate(el => [...el.querySelectorAll("button")].map(b => {
         const { left, right, top, width, height } = b.getBoundingClientRect();
         return [b.ariaLabel || b.textContent, Math.round(left), Math.round(right), top,
@@ -59,6 +77,13 @@ export async function run(page, work, log, expect, evidence) {
       await expect(from).toBeInViewport({ ratio: 1 });
       await expect(button(popup, "전체 그래프 그림 복사")).toBeInViewport({ ratio: 1 });
       await shot("-menu");
+      if (kind === "run" && (width === 1440 || width === 640)) {
+        await stableFields(menu, expect, { input: from });
+        await from.fill("?");
+        await stableFields(menu, expect, { actions: [["잘못된 시작", () => from.press("Enter")]] });
+        await expect(menu.getByRole("alert")).toBeVisible();
+        await shot("-invalid-time");
+      }
       if (width === 640 || width === 480) {
         const pressed = await axis.getAttribute("aria-pressed");
         await axis.press("Space");

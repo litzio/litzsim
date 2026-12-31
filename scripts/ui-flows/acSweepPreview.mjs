@@ -82,6 +82,7 @@ export async function run(page, work, log, expect, evidence) {
   await expect(form).toBeVisible();
   await expect(preview.locator("polyline")).toHaveCount(9);
   await shot("3-conditions");
+  await stableFields(form, expect, { input: field("측정점 수") });
   await field("측정점 수").fill("0");
   await expect(button(form, "이 조건으로 측정")).toBeDisabled();
   await field("측정점 수").fill("20000");
