@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { button, stableFields, runAgain, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "변수를 찾아 고치고 다시 실행하기";
@@ -6,7 +7,7 @@ export const files = [
   "plugin/editor.jsx", "plugin/variable-panel.jsx", "plugin/formula-editor.jsx", "plugin/formula.js", "plugin/field-commit.jsx",
 ];
 
-export async function run(page, work, log, expect) {
+export async function run(page, work, log, expect, evidence) {
   const canvas = await start(page, work, "s-수식으로 보상하는 벅 컨버터 사본 만들기");
   const circuit = page.getByRole("tabpanel", { name: /^buck-s-variables\.litzsim/ });
   const wave = page.getByRole("tabpanel", { name: /^파형 · buck-s-variables/ });
@@ -14,6 +15,19 @@ export async function run(page, work, log, expect) {
   const row = name => panel.locator(`[data-variable-row="${name}"]`);
   const source = name => panel.getByRole("textbox", { name: name + " 수식 또는 값", exact: true });
   const find = panel.getByRole("textbox", { name: "변수 찾기" });
+  const viewport = page.viewportSize();
+  const title = circuit.getByRole("heading", { name: "LitzSim", exact: true });
+  await expect(title).toBeVisible();
+  expect(await title.evaluate(node => node.scrollWidth - node.clientWidth), "제목 전체 표시").toBe(0);
+  await page.screenshot({ path: join(evidence, "idle-1440.png") });
+  await page.setViewportSize({ width: 640, height: viewport.height });
+  await expect.poll(async () => {
+    const run = await button(circuit, "실행").boundingBox();
+    const wave = await circuit.locator("[data-open-waveform]").boundingBox();
+    return run && wave && Math.abs(run.y - wave.y) <= 0.5;
+  }, { message: "긴 실행 설정 옆 파형 단추도 둘째 줄에 표시" }).toBe(true);
+  await page.screenshot({ path: join(evidence, "idle-640.png") });
+  await page.setViewportSize(viewport);
   await button(circuit, "전체 보기").click();
   await button(circuit, "변수").click();
 

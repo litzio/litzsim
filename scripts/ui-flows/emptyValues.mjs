@@ -65,6 +65,8 @@ export async function run(page, work, log, expect, evidence) {
     actions: [["실행 거절", () => button(circuit, "실행").click()]],
   });
   await expect(blocked).toHaveText("실행 안 함 · 종료 시각: 비어 있음");
+  await expect(circuit.locator("footer").getByRole("status").filter({ hasText: "실행 안 함" })).toHaveCount(1);
+  await expect(circuit.getByText("실행 안 함", { exact: true })).toBeVisible();
   await expect(panel.locator("[data-fill-default]")).toHaveCount(0);
   await stopTime.press("Escape");
   await button(circuit, "실행 설정").click();
@@ -188,6 +190,11 @@ export async function run(page, work, log, expect, evidence) {
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");
   await expect(resistance, "막은 값의 칸").toBeFocused();
   await expect(resistance).toHaveValue("");
+  for (const width of [1440, 640]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await blocked.evaluate(node => node.scrollWidth - node.clientWidth), "거절 이유 전체 표시").toBe(0);
+    await page.screenshot({ path: join(evidence, "blocked-" + width + ".png") });
+  }
   await shot("blocked");
   await button(page, "색상 모드: 라이트").click();
   await expect(blocked).toHaveText("실행 안 함 · R1 저항: 비어 있음");

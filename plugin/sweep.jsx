@@ -153,7 +153,10 @@ export function useSweep(adapter, file, setError) {
     const { from, to, from_s, to_s } = sweepInterval(form, sheet.rootDocument.simulation);
     const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
     const { batch, ...settings } = plan;
-    const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision };
+    // Batch rows report resolved intervals only for formulas in the admitted circuit.
+    const { timeStep_s, outputStep_s } = sheet.rootDocument.simulation;
+    const showIntervals = typeof timeStep_s === "string" || typeof outputStep_s === "string";
+    const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision, showIntervals };
     setRefusal(null);
     try {
       const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
@@ -358,6 +361,7 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const current = selected === null ? null : byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");
+  const showIntervals = result.showIntervals ?? rows.some(row => row.resolvedSimulation);
   const cell = { ...ellipsis, borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
   const errors = rows.filter(r => r.status === "failed");
   const summary = active || folded
@@ -375,11 +379,14 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
     </div>
     <Guidance hint={warned > 0 && `조건 ${values.length}개 가운데 ${warned}개에서 해석 경고가 났습니다.`} />
     <div style={{ overflowX: "auto", flex: "none" }}>
-      <table aria-label="스윕 결과" style={{ tableLayout: "fixed", minWidth: (21 + stats.length * 6) + "rem", width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+      <table aria-label="스윕 결과" style={{ tableLayout: "fixed", minWidth: (13 + stats.length * 4.875) + "rem", width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
         <thead style={{ background: "var(--id-color-surface-subtle)" }}><tr>
-          <th title={target.name + unitLabel(unit)} style={{ ...cell, width: "8rem" }}>{target.name}{unitLabel(unit)}</th>
-          {stats.map(id => <th key={id} style={cell}>{labels[id]}{unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""))}</th>)}
-          <th style={{ ...cell, width: "9rem" }}>상태</th><th style={{ ...cell, width: "4rem" }}>파형</th>
+          <th title={target.name + unitLabel(unit)} style={{ ...cell, width: "clamp(3.25rem, 14%, 8rem)" }}>{target.name}{unitLabel(unit)}</th>
+          {stats.map(id => {
+            const label = labels[id] + unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""));
+            return <th key={id} title={label} style={cell}>{label}</th>;
+          })}
+          <th style={{ ...cell, width: "6rem" }}>상태</th><th style={{ ...cell, width: "3.75rem" }}>파형</th>
         </tr></thead>
         <tbody>{values.map((v, i) => {
           const r = byId.get(caseId(i));
@@ -393,9 +400,9 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           return <React.Fragment key={i}><tr aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
             style={{ cursor: "pointer", ...(picked && selectedStyle) }}>
             <td style={cell}><ui.Button title={String(v)} style={{ maxWidth: "100%" }} variant="ghost" size="sm" onClick={() => select(i)}><span style={ellipsis}>{v}</span></ui.Button>
-              <div style={{ ...muted, ...ellipsis, height: "1lh" }} title={r?.resolvedSimulation && sweepIntervals(r.resolvedSimulation)}>
+              {showIntervals && <div style={{ ...muted, ...ellipsis, height: "1lh" }} title={r?.resolvedSimulation && sweepIntervals(r.resolvedSimulation)}>
                 {r?.resolvedSimulation && sweepIntervals(r.resolvedSimulation)}
-              </div>
+              </div>}
             </td>
             {stats.map(stat => {
               const n = r?.measures[stat];

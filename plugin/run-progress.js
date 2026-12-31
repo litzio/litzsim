@@ -98,7 +98,7 @@ export function runDisplay(run, now, stopPending = false) {
     ? `${terminal} · ${elapsedLabel(duration)}`
     : terminal;
   return {
-    active, visible, stopping, finish,
+    active, visible, stopping, terminal, finish,
     fill: visible ? progress : undefined,
     button: !visible ? "실행" : stopping ? "중지하는 중" : `■ 중지${percent}`,
     wave: stopping ? "중지하는 중" : `실행 중${percent}`,

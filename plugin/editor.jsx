@@ -2098,7 +2098,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function noteStop(action, { info, live }) {
-    setBlocked({ text: refusedText(action, ownersOf(info), info), live });
+    setBlocked({ action, text: refusedText(action, ownersOf(info), info), live });
   }
 
   function returnToVariable(name, field) {
@@ -3408,7 +3408,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
-  const statusLabel = text => <span title={text} style={{ ...ellipsis, maxWidth: "6.5rem" }}>{text}</span>;
+  const sweepStatus = !ac.active && sweep.result && (sweep.active || !run) ? sweep.status : null;
   const footerHint = extractNotice?.sheet === sheet ? extractNotice.message
     : ac.picking ?? ac.previewHint ?? (ac.active ? "AC 스윕 · " + ac.hint
     : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
@@ -3450,11 +3450,12 @@ export function Editor({ ui, adapter, fileOpen }) {
           onKeyDown={beginPress}
           onClick={runFromValue} />
       </div>
-      <span style={{ ...ellipsis, flex: "0 0 9rem", fontVariantNumeric: "tabular-nums" }}
-        title={blocked?.text ?? display.finish ?? sweep.status?.label}>
-        {blocked && <span role="status" data-run-blocked=""><ui.Status tone="warning" label={statusLabel(blocked.text)} /></span>}
-        <RunStatus ui={ui} run={shownRun} display={{ ...display, finish: !blocked && display.finish && statusLabel(display.finish) }} />
-        {!blocked && !ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} label={statusLabel(sweep.status.label)} />}
+      <span style={{ ...ellipsis, flex: "0 0 6.25rem", fontVariantNumeric: "tabular-nums" }}
+        title={blocked?.text ?? sweepStatus?.label ?? display.finish}>
+        {blocked ? <span aria-hidden="true"><ui.Status tone="warning" label={blocked.action + " 안 함"} /></span>
+          : sweepStatus && <ui.Status {...sweepStatus} label={sweep.active
+            ? sweep.result.completed + " / " + sweep.result.values.length : sweepStatus.label} />}
+        <RunStatus ui={ui} run={shownRun} display={{ ...display, finish: !blocked && !sweepStatus && display.terminal }} />
       </span>
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" style={{ width: "5.25rem" }} onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
@@ -3638,9 +3639,10 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
         </div>
-        <footer style={styles.status} aria-live="polite">
+        <footer style={styles.status} aria-live={blocked ? undefined : "polite"}>
           {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
-          {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
+          {blocked ? <span role="status" data-run-blocked="" style={styles.shortHint} title={blocked.text}>{blocked.text}</span>
+          : notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
           </span> : <span data-hint="" style={styles.shortHint} title={footerHint}>{footerHint}</span>}
           {appliedStep && <span style={ellipsis} title={appliedStep}>{appliedStep}</span>}
