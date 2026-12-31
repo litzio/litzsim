@@ -15,6 +15,7 @@ pub(super) struct Integration<'a> {
     probe_devices: Vec<Device<'a>>,
     junction_search: JunctionSearch,
     extrema: sine::Extrema,
+    margins: Option<Box<sine::Margins>>,
     trial_control: Option<Control<'a>>,
     reuse_trial: bool,
     differences: Vec<f64>,
@@ -122,7 +123,14 @@ impl<'a> Integration<'a> {
             .cloned();
         let differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
 
+        let margins = sine::Margins::new(
+            &electrical.devices,
+            &blocks,
+            &junction_search.junctions,
+            step,
+        );
         Ok(Self {
+            margins,
             startup,
             blocks,
             dirty,
@@ -245,6 +253,9 @@ impl<'a> Integration<'a> {
         }
         let switching = dirty.contains(&true);
         if switching {
+            if let Some(margins) = &mut self.margins {
+                margins.dirty = true;
+            }
             // A control boundary has committed its right-side values. A
             // natural edge inside that interval still uses the endpoint
             // inputs from the advancing solve.
@@ -411,6 +422,13 @@ impl<'a> Integration<'a> {
                 }
             }
             rows.solve(devices, Sample::step(end, time), controls.graph.as_ref())?;
+            if let Some(margins) = &mut self.margins {
+                let earlier = margins.next(devices, rows, cursor, end);
+                if earlier < end {
+                    end = earlier;
+                    rows.solve(devices, Sample::step(end, time), controls.graph.as_ref())?;
+                }
+            }
             solved_at = Some(end.to_bits());
             let found = crossing(
                 junction_search,
