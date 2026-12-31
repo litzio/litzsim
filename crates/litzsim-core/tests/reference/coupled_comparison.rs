@@ -102,9 +102,22 @@ fn settles<const N: usize>(errors: [[f64; N]; 3], floors: [f64; N], limits: [f64
     }
 }
 
+// Squared modulus of the amplification factor at z = i x. Startup uses
+// two backward Euler half steps. Then TR-BDF2 has R(z) = (1+(1-2a)z)/(1-az)².
+fn modal_energy_ratio(x: f64, startup: bool) -> f64 {
+    if startup {
+        return (1. + x * x / 4.).powi(-2);
+    }
+    let a = 1. - std::f64::consts::FRAC_1_SQRT_2;
+    let ax2 = (a * x).powi(2);
+    1. - (ax2 / (1. + ax2)).powi(2)
+}
+
 #[test]
 fn coupled_lc_modes_phase_amplitude_and_energy() {
-    let h = 40e-6;
+    // Per mode the loss is bounded by (ωh)²/2 at startup plus a⁴ω⁴Th³
+    // thereafter. At 1 µs the two-mode mean is below 6.68e-7 for all pairs.
+    let h = 4e-6;
     for mutual in [PAIR.mutual, -PAIR.mutual, 0.] {
         let pair = Windings { mutual, ..PAIR };
         let matrix = lc_matrix(mutual);
@@ -114,12 +127,14 @@ fn coupled_lc_modes_phase_amplitude_and_energy() {
             let rows = observe(Fixture::Lc(mutual), step, LC_END, CHANNELS);
             let mut prev_t = 0.;
             let mut truth = [0., 0., 1., 0., 1.];
+            let mut modal_energy = [1.; 2];
             let mut errors = [0_f64; 5]; // two (amplitude,phase) pairs; energy balance
             for (t, actual) in rows {
                 truth = advance(&matrix, truth, t - prev_t);
                 let [i1, i2, v1, v2] = actual;
                 for (k, sign) in [1., -1.].into_iter().enumerate() {
                     let w = (CAP * (pair.l1 + sign * mutual)).sqrt().recip();
+                    modal_energy[k] *= modal_energy_ratio(w * (t - prev_t), prev_t == 0.);
                     let up = v1 + sign * v2;
                     let uq = (i1 + sign * i2) / (CAP * w);
                     let rp = truth[2] + sign * truth[3];
@@ -129,7 +144,15 @@ fn coupled_lc_modes_phase_amplitude_and_energy() {
                     errors[2 * k + 1] = errors[2 * k + 1].max(phase.abs());
                 }
                 let energy = pair.energy([i1, i2]) + CAP * (v1 * v1 + v2 * v2) / 2.;
-                errors[4] = errors[4].max((energy / (CAP / 2.) - 1.).abs());
+                let relative = energy / (CAP / 2.);
+                errors[4] = errors[4].max((relative - 1.).abs());
+                // Both modes start with half the energy. Even at M=0 the
+                // integrator dissipates energy, so check the balance separately.
+                let expected = (modal_energy[0] + modal_energy[1]) / 2.;
+                assert!(
+                    (relative - expected).abs() <= 1e-10,
+                    "M={mutual}, h={step}, t={t}: E/E0={relative}, expected {expected}"
+                );
                 if mutual == 0. {
                     assert_eq!([i2, v2], [0., 0.]);
                 }
@@ -137,13 +160,11 @@ fn coupled_lc_modes_phase_amplitude_and_energy() {
             }
             errors
         });
-        // #522: the trapezoidal coupled pair's energy deviation falls as
-        // h² and is held to the 1e-6 lossless-circuit limit.
-        let energy = if mutual == 0. { 1e-10 } else { 1e-6 };
+        // #522: also require convergence to the continuous lossless solution.
         check(
             errors,
             [roundoff(2 * intervals); 5],
-            [0.01, 0.01, 0.01, 0.01, energy],
+            [0.01, 0.01, 0.01, 0.01, 1e-6],
         );
     }
 }
