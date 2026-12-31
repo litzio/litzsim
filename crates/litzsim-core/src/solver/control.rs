@@ -364,9 +364,39 @@ impl Equation {
                 },
                 scheduled: false,
             },
-            TransferFunction => Self::TransferFunction(TransferState::new(
-                &crate::circuit::TransferFunction::read(id, &part.parameters)?,
-            )),
+            Type2 => {
+                let (min, max) = (param("min"), param("max"));
+                match pin {
+                    // Internal slots have the owner's ID but are never terminals or channels.
+                    "pi" => Self::Pi {
+                        state: 0.,
+                        candidate: 0.,
+                        rejected: false,
+                        limited: 0,
+                        kp: param("gain"),
+                        ki: param("gain") * (std::f64::consts::TAU * param("zeroFrequency_Hz")),
+                        min,
+                        max,
+                    },
+                    "pole" => {
+                        let w = std::f64::consts::TAU * param("poleFrequency_Hz");
+                        Self::TransferFunction(TransferState::new(
+                            &crate::circuit::TransferFunction {
+                                a: vec![w],
+                                c: vec![w],
+                                d: 0.,
+                                initial_state: vec![0.0_f64.clamp(min, max) / w],
+                            },
+                        ))
+                    }
+                    _ => Self::Limiter { min, max },
+                }
+            }
+            TransferFunction | LowPassFilter | NotchFilter | PrController | LeadLag => {
+                Self::TransferFunction(TransferState::new(
+                    &crate::circuit::TransferFunction::for_part(id, part)?,
+                ))
+            }
             MathFunction => {
                 let program = document.circuit().math_programs.get(id).ok_or_else(|| {
                     Error::invalid(id, "Math function requires a compiled expression")
@@ -1287,6 +1317,7 @@ impl<'a> Control<'a> {
                         extras.push((owner, name));
                     }
                 }
+                Type2 => extras.extend([(owner, "pi"), (owner, "pole")]),
                 Sine => primary_pins[owner] = "theta",
                 AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta => {
                     let definition = kind.definition();
@@ -1305,8 +1336,9 @@ impl<'a> Control<'a> {
                 | Pwm | DutyPwm | Carrier | Comparator | Voltmeter | Ammeter | VoltageProbe
                 | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply
                 | Atan2 | Sum | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
-                | InputPort | OutputPort | Subcircuit => {}
+                | TransferFunction | LowPassFilter | NotchFilter | PrController | LeadLag
+                | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {}
             }
         }
         // Scoped input ports are sources on the drawing but have no compiled slot.
@@ -1421,7 +1453,8 @@ impl<'a> Control<'a> {
                     | VoltageSensor | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2
                     | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta
                     | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                    | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
+                    | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+                    | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
                     | InputPort | OutputPort | Subcircuit => continue,
                 }
             };
@@ -1581,20 +1614,33 @@ impl<'a> Control<'a> {
                 interval_switching: false,
             });
         }
+        let mut probes = Vec::new();
         for &(owner, name) in &extras {
             let (id, part) = parts[owner];
-            if part.record.output {
+            if name == "pi" && part.record.type2_pi {
+                probes.push((Channel::type2_pi(id), blocks.len()));
+            }
+            if part.record.output && part.kind() != PartKind::Type2 {
                 recorded.push(blocks.len());
             }
-            let (equation, inputs) =
-                if matches!(part.kind(), PartKind::DigitalPwm | PartKind::PhaseShiftPwm) {
-                    (Equation::ScheduledOutput, Vec::new())
+            let (equation, inputs) = if part.kind() == PartKind::Type2 {
+                // Keep the public slot as the last limiter. Every evaluation path
+                // sees the same PI -> pole -> limiter graph, even in feedback.
+                let inputs = if name == "pi" {
+                    let pole = blocks.len() + 1;
+                    std::mem::replace(&mut blocks[owner].inputs, vec![pole])
                 } else {
-                    (
-                        Equation::Transform(TransformOutput::new(part, name)),
-                        blocks[owner].inputs.clone(),
-                    )
+                    vec![blocks.len() - 1]
                 };
+                (Equation::from_part(document, id, part, name)?, inputs)
+            } else if matches!(part.kind(), PartKind::DigitalPwm | PartKind::PhaseShiftPwm) {
+                (Equation::ScheduledOutput, Vec::new())
+            } else {
+                (
+                    Equation::Transform(TransformOutput::new(part, name)),
+                    blocks[owner].inputs.clone(),
+                )
+            };
             blocks.push(Block {
                 id,
                 name,
@@ -1610,7 +1656,6 @@ impl<'a> Control<'a> {
                 interval_switching: false,
             });
         }
-        let mut probes = Vec::new();
         if let Some(request) = request {
             let index = indices[request.block_id];
             request.validate(injection::reference(document, &blocks, index)?)?;
@@ -1695,6 +1740,11 @@ impl<'a> Control<'a> {
                 block.equation,
                 Equation::Not { .. } | Equation::Logic { .. }
             ) {
+                continue;
+            }
+            if part.kind() == PartKind::Type2 {
+                // The public slot now reads the pole. Check the actual external pin.
+                check_consumer(id, "in", signal_input(id, "in", "a signal output")?)?;
                 continue;
             }
             let pins = part

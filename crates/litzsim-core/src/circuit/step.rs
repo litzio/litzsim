@@ -142,8 +142,9 @@ impl<'a> Network<'a> {
                 | VoltageProbe | Label | VoltageSensor | CurrentSensor | Constant | Step | Ramp
                 | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq
                 | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi | MathFunction
-                | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos | Port
-                | InputPort | OutputPort | Subcircuit => {}
+                | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+                | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+                | OutputPort | Subcircuit => {}
             }
         }
         if let Some(id) = sine {
@@ -224,15 +225,20 @@ impl<'a> Network<'a> {
                     sampler.get_or_insert(id);
                 }
                 AcInjection => (),
-                TransferFunction if filters => (),
+                TransferFunction | LowPassFilter | NotchFilter | PrController | Type2 | LeadLag
+                    if filters =>
+                {
+                    ()
+                }
                 DcCurrent | Dc | Sine | SignalVoltage | SignalCurrent | Resistor
                 | VariableResistor | Inductor | Capacitor | IdealTransformer | Ground | Diode
                 | Nmos | TimedSwitch | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier
                 | Comparator | Voltmeter | Ammeter | VoltageProbe | Label | VoltageSensor
                 | CurrentSensor | Constant | Step | Ramp | Multiply | Atan2 | Sum
                 | AbcToAlphaBeta | AlphaBetaToAbc | AlphaBetaToDq | DqToAlphaBeta | Limiter
-                | Integrator | Pi | MathFunction | TransferFunction | Not | And | Or | Xor
-                | Sin | Cos | Port | InputPort | OutputPort | Subcircuit => {
+                | Integrator | Pi | MathFunction | TransferFunction | LowPassFilter
+                | NotchFilter | PrController | Type2 | LeadLag | Not | And | Or | Xor | Sin
+                | Cos | Port | InputPort | OutputPort | Subcircuit => {
                     return Ok(Input {
                         source: id,
                         scale,

@@ -850,8 +850,8 @@ pub struct Variable<'a> {
 pub struct TransferDisplay<'a> {
     pub source: BTreeMap<&'static str, &'a Value>,
     pub syntax: BTreeMap<&'static str, Value>,
-    pub numerator: &'a Value,
-    pub denominator: &'a Value,
+    pub numerator: std::borrow::Cow<'a, Value>,
+    pub denominator: std::borrow::Cow<'a, Value>,
     pub order: usize,
     pub direct_feedthrough: bool,
 }
@@ -901,6 +901,30 @@ impl Document {
                 .map(|(key, value)| (key.as_str(), value))
                 .collect::<BTreeMap<_, _>>();
             resolved_parameters.insert(id.as_str(), numbers);
+            if part.kind().is_filter() {
+                let ratio = super::transfer::Filter::read(id, part).expect("validated filter");
+                let transfer = ratio.function;
+                let original = &self.0.parts.get(id).expect("projected part").parameters;
+                transfer_functions.insert(
+                    id.as_str(),
+                    TransferDisplay {
+                        order: transfer.order(),
+                        direct_feedthrough: transfer.d != 0.,
+                        source: part
+                            .kind()
+                            .definition()
+                            .defaults
+                            .iter()
+                            .map(|&(key, _)| {
+                                (key, original.get(key).expect("required filter field"))
+                            })
+                            .collect(),
+                        syntax: BTreeMap::new(),
+                        numerator: std::borrow::Cow::Owned(ratio.numerator),
+                        denominator: std::borrow::Cow::Owned(ratio.denominator),
+                    },
+                );
+            }
 
             if part.kind.known() == Some(PartKind::TransferFunction) {
                 let original = &self.0.parts[id].parameters;
@@ -936,8 +960,8 @@ impl Document {
                         direct_feedthrough: transfer.d != 0.0,
                         source,
                         syntax,
-                        numerator: &part.parameters["numerator"],
-                        denominator: &part.parameters["denominator"],
+                        numerator: std::borrow::Cow::Borrowed(&part.parameters["numerator"]),
+                        denominator: std::borrow::Cow::Borrowed(&part.parameters["denominator"]),
                     },
                 );
             }
