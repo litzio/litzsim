@@ -335,7 +335,7 @@ impl<'a> Branches<'a> {
             return Ok(());
         }
         let point = point?;
-        super::stage_simulation(&run.path, &Default::default(), |observe, limits| {
+        super::stage_simulation(&run.path, &Default::default(), |observe, limits, _| {
             point.resume(&run.resistances, limits, observe)
         })
     }

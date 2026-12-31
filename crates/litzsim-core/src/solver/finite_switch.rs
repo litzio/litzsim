@@ -3,6 +3,7 @@ pub(crate) mod ac;
 mod bridge;
 mod chatter;
 mod control_update;
+pub(super) mod end_state;
 mod events;
 mod forward_root;
 mod inductor_cutsets;
@@ -1698,6 +1699,16 @@ pub(super) fn simulate<'a>(
     limits: &mut Option<LimitReport>,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<ResultWave, Error> {
+    transient(document, injection, command, limits, should_stop).map(finish)
+}
+
+fn transient<'a>(
+    document: &'a Document,
+    injection: Option<AcInjection<'_>>,
+    command: Option<&mut CommandTrace<'_>>,
+    limits: &mut Option<LimitReport>,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(State<'a>, Waveform), Error> {
     let mut state = initial(document, injection)?;
     if let Some(reader) = command.as_ref().and_then(|t| t.inner_pi)
         && let (Some(c), Some(tone)) = (&mut state.controls.graph, injection)
@@ -1714,7 +1725,6 @@ pub(super) fn simulate<'a>(
         #[cfg(test)]
         None,
     )
-    .map(finish)
 }
 
 // Events uses a u64 tick, but converts it to f64 before multiplying.

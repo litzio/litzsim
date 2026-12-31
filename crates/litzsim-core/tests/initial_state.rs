@@ -455,6 +455,116 @@ fn initial_wave(input: &Value) -> Waveform {
     simulate(&document, || false).unwrap()
 }
 
+#[test]
+fn end_state_restarts_an_aligned_buck_with_winding_and_series_resistance() {
+    use litzsim_core::solver::simulate_with_end_state;
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    input["simulation"]["outputStep_s"] = json!(50e-9);
+    input["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0.2);
+    input["parts"]["L1"]["parameters"]["dcr_ohm"] = json!(0.1);
+    input["parts"]["C1"]["record"] = json!({"voltage":true, "current":true});
+    let continuous = initial_wave(&input);
+    input["simulation"]["stopTime_s"] = json!(800e-6);
+    let doc = crate::document(&input);
+    let ((_, warnings, _), end) = simulate_with_end_state(&doc, &mut None, |_| false).unwrap();
+    let edit = end
+        .apply(&doc, &doc.revision(), &doc.simulation_revision(), &warnings)
+        .unwrap();
+    let restarted = simulate(&edit.document, || false).unwrap();
+    // Last row at each time is the right limit. Include the very first and
+    // last times of the overlap, and do not hide a missing grid point.
+    let grid = |wave: &Waveform| {
+        let current = channel(wave, "L1_A");
+        let voltage = channel(wave, "C1_V");
+        let mut points = Vec::new();
+        for row in wave.rows() {
+            let tick = row[0] / 50e-9;
+            assert!((tick - tick.round()).abs() <= 1e-6);
+            let i = tick.round() as usize;
+            if i == points.len() {
+                points.push([0.; 2]);
+            }
+            assert_eq!(points.len(), i + 1);
+            points[i] = [row[current], row[voltage]];
+        }
+        points
+    };
+    let (a, b) = (grid(&continuous), grid(&restarted));
+    assert_eq!((a.len(), b.len()), (24001, 16001));
+    for i in 0..=8000 {
+        for j in 0..2 {
+            let delta = (a[16000 + i][j] - b[i][j]).abs();
+            assert!(delta <= 1e-10, "grid {i}, channel {j}: {delta:e}");
+        }
+    }
+}
+
+#[test]
+fn end_state_rejects_a_partial_or_misidentified_set_and_an_unaligned_clock() {
+    use litzsim_core::solver::{EndState, simulate_with_end_state};
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    input["simulation"]["stopTime_s"] = json!(20e-6);
+    let check = |input: &Value, change: fn(&mut Value), reason, target| {
+        let doc = crate::document(input);
+        let ((_, warnings, _), end) = simulate_with_end_state(&doc, &mut None, |_| false).unwrap();
+        let mut stored = serde_json::to_value(end).unwrap();
+        change(&mut stored);
+        let candidate: EndState = serde_json::from_value(stored).unwrap();
+        let error = candidate
+            .apply(&doc, &doc.revision(), &doc.simulation_revision(), &warnings)
+            .err()
+            .unwrap();
+        assert_eq!(error.reason, Some(reason));
+        assert_eq!(error.target_id.as_deref(), Some(target));
+    };
+    check(
+        &input,
+        |s| {
+            let missing = s["storage"].as_array_mut().unwrap().pop().unwrap();
+            assert_eq!(missing["partPath"], "L1");
+        },
+        "missingStorage",
+        "L1",
+    );
+    check(
+        &input,
+        |s| s["storage"][1] = s["storage"][0].clone(),
+        "invalidStorage",
+        "C1",
+    );
+    check(
+        &input,
+        |s| s["storage"][0]["unit"] = json!("A"),
+        "invalidStorage",
+        "C1",
+    );
+    check(
+        &input,
+        |s| s["storage"][1]["direction"] = json!("n->p"),
+        "invalidStorage",
+        "L1",
+    );
+    input["simulation"]["stopTime_s"] = json!(22.5e-6);
+    check(&input, |_| {}, "pwmPhase", "PWM");
+    input["simulation"]["stopTime_s"] = json!(20e-6);
+    input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!("0*Vin");
+    check(&input, |_| {}, "initialExpression", "L1");
+    input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(0);
+    input.as_object_mut().unwrap().remove("routes");
+    input.as_object_mut().unwrap().remove("bends");
+    input["parts"]["Cq"] = json!({"type":"capacitor",
+        "parameters":{"capacitance_F":1e-9,"initialVoltage_V":0}});
+    for (net, pin) in [("input", "Cq.p"), ("sw", "Cq.n")] {
+        input["nets"][net].as_array_mut().unwrap().push(json!(pin));
+    }
+    check(&input, |_| {}, "capacitorLoop", "Cq");
+    let closed: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-voltage-loop.litzsim")).unwrap();
+    check(&closed, |_| {}, "unsupportedPart", "PI");
+}
+
 fn phase_capacitor(phase: f64, voltage: f64, meter: bool) -> Value {
     let mut input = json!({"version":36,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},
         "parts":{"G":{"type":"ground","parameters":{}},

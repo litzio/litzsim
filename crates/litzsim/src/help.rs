@@ -95,6 +95,15 @@ A complete SVG atomically replaces any previous OUT. Use --in NAME for a subcirc
 The response includes file, width and height in pixels, bytes, revision and warnings.",
     ),
     (
+        "apply-end-state",
+        "FILE RUN_DIR [--expect REV --undo-dir NEW_DIR]",
+        "Preview the initial currents and internal capacitor voltages from a completed start run.
+Use the returned revision as REV to apply all changes and save previous.litzsim and receipt.json
+in a new folder. Use undo with receipt.afterRevision, receipt.beforeRevision and previous.litzsim.
+This starts a new simulation at zero. It does not resume the solver. Only simple top-level
+circuits with numeric initial values and aligned integration and fixed PWM clocks are supported.",
+    ),
+    (
         "apply",
         "FILE --expect REV --ops OPS.json [--in NAME] [--only FIELD[,FIELD...]]",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.

@@ -21,6 +21,7 @@ mod resonance;
 mod side_tests;
 
 pub use finite_switch::BranchPoint;
+pub use finite_switch::end_state::{EndState, simulate_with_end_state};
 pub(crate) use finite_switch::{ac, branch_tick};
 pub use limits::{BlockLimits, LimitReport, LimitedQuantity};
 pub use preview::{SourcePreview, source_preview};
