@@ -157,6 +157,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 `layout.fixedNetIds`에서 고정된 네트를 확인합니다. `receipt.routeChanges`의 각 항목은 범위 `scope`(최상위는 null), `netId`, 전후 상태 `before`와 `after`(`absent`, `auto`, `bends`, `fixed`), 가지를 다시 찾은 단자 `reroutedPins`를 담습니다. 경로만 바꾸면 `receipt.nets`는 비어 있고 단자 연결과 측정 방향은 유지됩니다.
 
+고정선이 있는 도면에 일반 소자를 `add`할 때는 고정선을 풀지 않습니다. 이미 `routeFailed`가 있으면 빈자리에 놓아도 배선 탐색에 쓰는 행과 열이 늘어 그리지 못한 선이 달라질 수 있습니다. 이때 그리지 못한 가지 수가 늘지 않고, 같은 행과 열에서 새 소자를 빼고 다시 그려도 똑같은 단자들이 이어지지 않으면 추가를 허용합니다. 전기적 연결은 그대로이고 `layout.issues`에 `routeFailed`가 남습니다. 새 소자가 선을 막아 생긴 단선이나 새 고정선 충돌은 여전히 거절합니다.
+
 소자 이동·회전·반전(묶음 포함), 직렬 삽입, 서브회로 접기·펼치기와 포트 편집에서는 고정선을 먼저 지킵니다. 복구할 수 없거나 새 충돌·단선이 생기면 원인이 된 고정 네트만 자동 배선으로 돌리고 다시 검사합니다. 같은 위치에서 고정선을 모두 빼도 이어지지 않는 단자 쌍은 편집을 허용하고 `layout.issues`에 `routeFailed`를 남깁니다. 그 쌍 때문에 고정선을 풀지는 않습니다. 자동 전환 자체는 단자 연결을 바꾸지 않습니다. `undo` 한 번으로 편집과 고정선을 함께 복원합니다.
 
 자동 전환된 항목에만 `yielded: true`가 붙습니다. 벅에서 C1을 [18,6]으로 내리면 `receipt.routeChanges`에 `{"scope":null,"netId":"ground","before":"fixed","after":"auto","reroutedPins":[],"yielded":true}`가 오고 `layout.fixedNetIds`에는 `input`만 남습니다. 삽입이나 접기로 새 ID가 생기면 결과 도면의 범위와 ID로 기록하므로 `before`가 `absent`일 수도 있습니다. 펼칠 때 내부 고정선이 기존 자동 네트에 합쳐지면서 풀리면 결과 네트의 전후 상태는 모두 `auto`입니다. 수동 해제와 자동 전환이 한 배치에 있어도 `yielded`로 구별합니다.
