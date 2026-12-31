@@ -1151,6 +1151,7 @@ fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
         assert_eq!(failed.len(), 1);
         let pair = &failed[0].targets;
         assert_eq!(stored["nets"]["net7"], json!([pair[1].id, pair[0].id]));
+        check_add_with_undrawn_wire(&pasted);
         let notices = json!(done.receipt.notices);
         assert_eq!(
             notices
@@ -1210,6 +1211,41 @@ fn paste_wider_obc_blocks_keep_fixed_routes_connections_and_waveforms() {
         json!(&again.document)["subcircuits"],
         json!(&pasted)["subcircuits"]
     );
+}
+
+fn check_add_with_undrawn_wire(pasted: &Document) {
+    let before = json!(pasted);
+    let add = |kind: &str, grid: [i32; 2]| {
+        edit(pasted, None, json!([{"op":"add","type":kind,"grid":grid}]))
+    };
+    // Covering the wire can trade one failed branch for another, too.
+    for (grid, reason, net) in [
+        ([35, 33], "routeFailed", "net6"),
+        ([5, 35], "routeFailed", "net51"),
+        ([52, 11], "routeConflict", "net23"),
+    ] {
+        let error = add("resistor", grid).unwrap_err();
+        assert_eq!(error.reason, Some(reason));
+        assert_eq!(error.target_id.as_deref(), Some(net));
+    }
+    for (kind, grid) in [
+        ("resistor", [200, 200]),
+        ("resistor", [-100, -100]),
+        ("resistor", [0, 300]),
+        ("ground", [200, 200]),
+        ("constant", [300, 0]),
+    ] {
+        let added = add(kind, grid).unwrap();
+        let reopened = reopen_and_undo(pasted, &added);
+        let stored = json!(&reopened);
+        assert_eq!(stored["nets"], before["nets"]);
+        assert_eq!(stored["routes"], before["routes"]);
+        let drawing = litzsim_core::layout::layout(&reopened).unwrap();
+        let mut failures = drawing.issues.iter().filter(|i| i.code == "routeFailed");
+        let [a, b] = &failures.next().unwrap().targets;
+        assert_eq!(drawing.pins[&a.id].net_id, drawing.pins[&b.id].net_id);
+        assert!(failures.next().is_none());
+    }
 }
 
 #[test]
