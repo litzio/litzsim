@@ -1,4 +1,5 @@
 import { button, holdOperation, start, submit } from "../ui-actions.mjs";
+import { stableFields } from "./emptyValues.mjs";
 
 export const feature = "제어 회로에서 응답 대기 중 값 편집";
 export const expected = "합산기 원래 값 재제출과 샘플러 설정이 순서대로 적용되고 변수 추출이 초점을 뺏지 않는다";
@@ -18,6 +19,8 @@ export async function run(page, work, log, expect) {
   });
 
   await button(page, "전체 보기").click();
+  await part("PI_V").dblclick();
+  await stableFields(page.locator("[data-edit-fields]"), expect);
   await part("ERR_I").dblclick();
   const dialog = page.getByRole("dialog", { name: "ERR_I 값 편집" });
   const signs = dialog.locator('[data-parameter="inputs"]');

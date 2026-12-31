@@ -20,6 +20,8 @@ export async function run(page, work, log, expect) {
     if (request.url().includes("/api/plugins") && request.postDataJSON()?.input?.ops?.some(op => op.op === "rename")) renames++;
   });
   await composeHangul(name, expect);
+  await composeHangul(name, expect, "Escape");
+  await expect(name).toBeFocused();
   await name.press("Escape");
   await expect(name).toBeHidden();
   await expect(drawing).toBeFocused();
@@ -97,6 +99,42 @@ export async function run(page, work, log, expect) {
   await expect(popup).toBeHidden();
   await part.dblclick();
   await expect(resistance).toHaveValue("4.4k");
+
+  const dismiss = button(popup, "닫기");
+  const saving = await holdOperation(page, "apply", expect);
+  await field.fill("unknownVariable");
+  await dismiss.click();
+  await saving(() => button(page, "저장").click());
+  await expect(popup).toBeHidden();
+  await expect(tab).toBeVisible();
+  await expect.poll(() => JSON.parse(readFileSync(file, "utf8")).parts.R1.parameters.resistance_ohm).toBe(4400);
+
+  await part.dblclick();
+  const changing = await holdOperation(page, "apply", expect);
+  await field.fill("3300");
+  await dismiss.click();
+  await changing(async () => {
+    await drawing.click({ position: { x: 20, y: 20 } });
+    await expect(button(page, "되돌리기")).toBeDisabled();
+  });
+  await button(page, "되돌리기").click();
+  await expect(drawing.getByText("4.4 kΩ", { exact: true })).toBeVisible();
+  await part.dblclick();
+  const closing = await holdOperation(page, "apply", expect);
+  await field.fill("2200");
+  await dismiss.click();
+  await closing(async () => {
+    await close.click();
+    await button(page.getByRole("dialog").filter({ hasNot: field }), "저장").click();
+  });
+  await expect(drawing).toBeHidden();
+  await expect.poll(() => JSON.parse(readFileSync(file, "utf8")).parts.R1.parameters.resistance_ohm).toBe(2200);
+  await button(page, "최근").click();
+  await button(page.getByRole("table", { name: "최근 회로" }), "도면").click();
+  await part.dblclick();
+  await submit(field, "4400");
+  await expect(popup).toBeHidden();
+  await part.dblclick();
 
   // Closing an unsaved Host tab must invoke the editor's save callback.
   await close.click();

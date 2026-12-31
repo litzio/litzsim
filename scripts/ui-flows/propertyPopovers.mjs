@@ -128,9 +128,11 @@ export async function run(page, work, log, expect, evidence) {
   await expect.poll(() => JSON.parse(readFileSync(file)).simulation.timeStep_s).toBe(2e-8);
   await expect(part("PI")).toBeVisible();
   await shots("pi", async () => {
+    await part("PI").click();
+    await expect(circuit.locator("[data-hint]")).toContainText("PI 선택 · 더블클릭 또는 Enter 속성");
     await part("PI").dblclick();
     await expect(form.locator("[data-name]")).toHaveValue("PI");
-    await expect(circuit.locator("[data-hint]")).toContainText("PI 선택 · 더블클릭 또는 Enter 속성");
+    await expect(circuit.locator("[data-hint]")).toHaveText("PI 편집 중 · Enter나 닫기로 적용, Esc로 취소");
   });
   await close();
   await top();

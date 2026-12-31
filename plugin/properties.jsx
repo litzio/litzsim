@@ -4,7 +4,7 @@ import {
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  arrayText, clockProperty, expressionProblem, inheritedClockText, intervalResult, settingInput, stepAction, settingProblem, sourcePreviewRequest, stepBasisLabel, stepLimitText,
+  arrayText, clockProperty, expressionProblem, inheritedClockText, intervalResult, renameOps, renameProblem, settingInput, stepAction, settingProblem, sourcePreviewRequest, stepBasisLabel, stepLimitText,
 } from "./rules.js";
 import { blockClockFields, clockFollowers } from "./clock-inputs.js";
 import { clockFields, setParameter, shownFields } from "./value-fields.js";
@@ -12,7 +12,7 @@ import { clearedValue, fieldKeys, valueDraft, partFieldOwner } from "./field-edi
 import { instanceProblem } from "./formula.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
-import { RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
+import { PartValueDrafts, RefusedDrafts, useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -78,9 +78,10 @@ function useValueDraft({ shown, document, owner, owners, name, label, confirm, r
   const failure = feedback?.problem;
   const problem = failure ? valueProblem(failure, block, !owners) : null;
   return {
+    label, shown, isName: name === "id" && !block,
     onKeyDown: fieldKeys(submit),
     draft: draft?.text ?? shown, change: inline ? text => change(text, undefined, submit) : change,
-    submit, hasDraft, refused: field.refused, blank: Boolean(failure?.blank),
+    submit, hasDraft, refused: field.refused,
     problem,
     notice: feedback?.notices?.join(" "),
   };
@@ -109,14 +110,18 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     } });
   const { draft, problem, change, submit } = submission;
   const input = React.useRef(null);
-  usePartValueDraft(input, submission);
   const next = parse(draft);
   const parameter = convert(next);
   const ops = () => previewOperations ? previewOperations(parameter) : [{ op: "setParameter", id: owner, key: name, value: parameter }];
   const canPreview = simulation
     ? typeof parameter === "string" || (name === "outputStep_s" && Number.isFinite(parameter))
     : parameter !== undefined;
-  const preview = useEditPreview(context, draft !== shown && draft.trim() && canPreview ? ops() : null);
+  const editingPart = !simulation && !inline;
+  const empty = editingPart && !draft.trim() && shown && !clearing.optional && !(clearing.auxiliary && clearing.default !== undefined);
+  const localError = empty ? "값이 비어 있습니다." : editingPart && draft.trim() && typeof parameter !== "string"
+    && !Number.isFinite(parameter) ? invalidMessage : null;
+  const preview = useEditPreview(context, !problem && draft !== shown && draft.trim() && canPreview && !localError ? ops() : null,
+    editingPart ? { delay: 500, localError } : undefined);
   const error = problem ?? (preview?.error && valueProblem(preview.error, clearing.optional, simulation));
   const evaluated = (preview?.response && read(ownEntry(preview.response.resolvedParameters, owner) ?? {}))
     ?? (draft === shown ? resolved : undefined);
@@ -129,14 +134,17 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, variableRe
     : result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
   const suffix = result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
+  const fill = <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />;
+  usePartValueDraft(input, submission, { error, fill });
   if (inline) return inline({ input, draft, shown, change, submit, error, resultText, hasDraft: submission.hasDraft() });
-  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (simulation && resultText)) && <>
+  const field = <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={simulation && (error || resultText) && <>
     {simulation && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
-    <DefaultButton ui={ui} submission={submission} input={input} value={clearing.default} text={defaultText ?? display(clearing.default)} />
+    {fill}
   </>}>
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       compact size={1} title={resultText || undefined}
+      style={suffix ? { paddingInlineEnd: "42%" } : undefined}
       data-circuit-draft={draft !== shown || undefined}
       placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
       onKeyDown={submission.onKeyDown} />
@@ -151,7 +159,7 @@ const rowStyles = {
     columnGap: "var(--space-2)", rowGap: "var(--space-1)", alignItems: "center", fontSize: "var(--font-size-sm)" },
   row: { display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", alignItems: "center", rowGap: "var(--space-1)" },
   name: { overflowWrap: "anywhere" },
-  control: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
+  control: { position: "relative", display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
   below: { gridColumn: 2, display: "grid", width: 0, minWidth: "100%", overflowWrap: "anywhere" },
 };
 
@@ -175,22 +183,47 @@ function CompactValueGrid({ children }) {
     ? rowStyles.grid.gridTemplateColumns : `${labelWidth}px minmax(9rem, 1fr)` }}>{children}</div>;
 }
 
+// The fields already publish their latest submission in the popover registry.
+// Subscribe only this line so typing in one field does not rerender its siblings.
+function ValueGuidance({ hint }) {
+  const session = React.useContext(PartValueDrafts);
+  const subscribe = React.useCallback(refresh => {
+    session.refreshGuidance = refresh;
+    return () => { delete session.refreshGuidance; };
+  }, [session]);
+  const current = React.useSyncExternalStore(subscribe, () => {
+    const fields = [...session.drafts.values()];
+    return fields.find(field => field.problem || field.guidance?.error) ?? fields.find(field => field.notice);
+  });
+  const error = current?.problem ?? current?.guidance?.error;
+  const text = error ?? current?.notice ?? hint;
+  const full = current ? `${current.label}: ${text}` : text;
+  return <div data-value-guidance="" style={{ ...formulaMuted, display: "flex", alignItems: "center", gap: "var(--space-1)",
+    height: "var(--size-control-compact)", gridColumn: "1 / -1", width: 0, minWidth: "100%", whiteSpace: "nowrap" }}>
+    {text && <span title={full} style={{ overflow: "hidden", textOverflow: "ellipsis", color: error ? "var(--id-color-danger)" : undefined }}>
+      {current && current.label + ": "}<span role={error ? "alert" : "status"}>{text}</span>
+    </span>}
+    {error && current.guidance?.fill}
+  </div>;
+}
+
 function ValueField({ text, children, suffix, below }) {
   return <label style={rowStyles.row}>
     <span style={rowStyles.name}>{text}</span>
     <span style={rowStyles.control}>
       {children}
-      {suffix && <span style={{ ...formulaMuted, flex: "none", whiteSpace: "nowrap" }} aria-hidden="true">{suffix}</span>}
+      {suffix && <span style={{ ...formulaMuted, position: "absolute", right: "var(--space-2)", maxWidth: "36%",
+        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", pointerEvents: "none" }} aria-hidden="true">{suffix}</span>}
     </span>
     {below && <span style={rowStyles.below}>{below}</span>}
   </label>;
 }
 
 /** Offers the part's default after clearing a value that is not filled in by itself. */
-function DefaultButton({ ui, submission: { blank, draft, change, submit }, input, value, text }) {
-  if (!blank || draft.trim() || value === undefined) return null;
+function DefaultButton({ ui, submission: { draft, change, submit }, input, value, text }) {
+  if (draft.trim() || value === undefined) return null;
   return <ui.Button type="button" size="sm" data-fill-default=""
-    style={{ justifySelf: "start", alignSelf: "start", height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "var(--font-size-xs)" }}
+    style={{ flex: "none", justifySelf: "start", alignSelf: "start", height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "var(--font-size-xs)" }}
     // Keep the caret in the field, and Enter on the button from closing the value popover.
     onMouseDown={event => event.preventDefault()} onKeyDown={event => { if (event.key === "Enter") event.stopPropagation(); }}
     onClick={() => {
@@ -205,18 +238,17 @@ function ValueSelect({ ui, name, label, value, scope, read, confirm = ([{ values
   const input = React.useRef(null);
   const submission = useValueDraft({ ...scope, shown: value, name, label, confirm,
     operations: (next, current, id) => next === read(current) ? [] : operations(next, current, id) });
-  usePartValueDraft(input, submission);
+  const option = props.options?.find(item => item.value === value);
+  usePartValueDraft(input, { ...submission, shown: option?.label ?? value });
   const { draft, problem, change, submit } = submission;
   const control = <ui.Select label={label} value={problem ? value : draft} {...props} compact hideLabel onValueChange={next => {
       if (intercept?.(next)) return;
       change(next);
       submit();
     }} />;
-  const error = problem && <FormulaProblem message={problem} />;
   return <div style={rowStyles.row}>
     <span style={rowStyles.name} aria-hidden="true">{label}</span>
     <span ref={input} data-parameter-choice={name} data-value-invalid={problem ? "" : undefined}>{control}</span>
-    {error && <span style={rowStyles.below}>{error}</span>}
   </div>;
 }
 
@@ -224,7 +256,7 @@ function FormulaProblem({ message }) {
   return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
 }
 
-function NameField({ ui, id, scope, disabled, onRename }) {
+function NameField({ ui, id, scope, disabled, onRename, context }) {
   const submission = useValueDraft({ ...scope, shown: id, name: "id", label: "이름",
     confirm: ([part]) => part.id, operations: text => text,
     editValue: async operations => {
@@ -234,9 +266,11 @@ function NameField({ ui, id, scope, disabled, onRename }) {
     } });
   const { draft, problem, change, submit } = submission;
   const input = React.useRef(null);
-  usePartValueDraft(input, submission);
-  return <ValueField text="이름" below={problem && <FormulaProblem message={problem} />}>
-    <ui.Input compact size={1} ref={input} value={draft} disabled={disabled} aria-invalid={!!problem}
+  const preview = useEditPreview(context, renameOps(id, draft), { delay: 500 });
+  const error = problem ?? (preview?.error && renameProblem(preview.error));
+  usePartValueDraft(input, submission, { error });
+  return <ValueField text="이름">
+    <ui.Input compact size={1} ref={input} value={draft} disabled={disabled} aria-invalid={!!error}
       data-circuit-draft={draft !== id || undefined} data-name={id}
       spellCheck={false} autoComplete="off" onChange={event => change(event.target.value)}
       onBlur={submit} onKeyDown={submission.onKeyDown} />
@@ -323,7 +357,7 @@ function BlockClocks({ ui, fields, scope, disabled }) {
 }
 
 /** A block with one input for each symbol typed: the signs of a sum or the operators of a product. */
-function InputListProperties({ ui, fields, scope, disabled }) {
+function InputListProperties({ ui, fields, scope, disabled, context, id }) {
   const inputField = fields.find(field => field.name === "inputs");
   const shape = fields.find(field => field.name === "iconShape");
   const inputs = inputField.value;
@@ -332,13 +366,14 @@ function InputListProperties({ ui, fields, scope, disabled }) {
     confirm: ([{ values }]) => values.inputs,
     operations: (text, values, id, given) => inputField.operations(given ?? (text.trim() ? text : clearedValue(inputField)), values, id) });
   const { draft, change, submit, problem } = submission;
-  usePartValueDraft(input, submission);
+  const fill = <DefaultButton ui={ui} submission={submission} input={input} value={inputField.default} text={inputField.default} />;
+  const preview = useEditPreview(context, draft === inputs ? null : [{ op: "setParameter", id, key: "inputs", value: draft }],
+    { delay: 500, localError: !draft.trim() && !inputField.auxiliary ? "값이 비어 있습니다." : null });
+  const error = problem ?? (preview?.error && expressionProblem(preview.error));
+  usePartValueDraft(input, submission, { error, fill });
   return <>
-    <ValueField text={inputField.label} below={problem && <>
-      <FormulaProblem message={problem} />
-      <DefaultButton ui={ui} submission={submission} input={input} value={inputField.default} text={inputField.default} />
-    </>}>
-      <ui.Input ref={input} compact size={1} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!problem}
+    <ValueField text={inputField.label}>
+      <ui.Input ref={input} compact size={1} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!error}
         data-circuit-draft={draft !== inputs || undefined}
         onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={submission.onKeyDown} />
     </ValueField>
@@ -347,20 +382,19 @@ function InputListProperties({ ui, fields, scope, disabled }) {
 }
 
 /** The core parses coefficient text and reports any accompanying changes. */
-function ArrayField({ ui, name, value, scope, disabled }) {
+function ArrayField({ ui, name, value, scope, disabled, context, id }) {
   const shown = arrayText(value);
   const input = React.useRef(null);
   const submission = useValueDraft({ ...scope, shown, name, label: PARAMETER_LABELS[name] ?? name,
     confirm: ([{ values }]) => arrayText(values[name]), operations: (text, values, id) =>
     text === arrayText(values[name]) ? [] : setParameter(id, name, text, values) });
-  const { draft, change, submit, problem, notice } = submission;
-  usePartValueDraft(input, submission);
+  const { draft, change, submit, problem } = submission;
+  const preview = useEditPreview(context, draft === shown ? null : [{ op: "setParameter", id, key: name, value: draft }], { delay: 500 });
+  const error = problem ?? (preview?.error && expressionProblem(preview.error));
+  usePartValueDraft(input, submission, { error });
   const text = PARAMETER_LABELS[name] ?? name;
-  return <ValueField text={text} below={(problem || notice) && <>
-    {problem && <FormulaProblem message={problem} />}
-    {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
-  </>}>
-    <ui.Input ref={input} compact size={1} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
+  return <ValueField text={text}>
+    <ui.Input ref={input} compact size={1} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!error}
       data-circuit-draft={draft !== shown || undefined}
       onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={submission.onKeyDown} />
   </ValueField>;
@@ -377,7 +411,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   const info = ownEntry(catalog, part.type);
   const scope = { document: sheet.document, owner: fieldOwner, owners: [fieldOwner], restoreVersion, variableRename: sheet.variableRename,
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
-  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
+  const arrayField = name => <ArrayField context={context} id={selectedId} key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
   const parameters = shownFields(sheet, selectedId, info);
@@ -394,7 +428,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   const values = <>
     {parameters.length + arrays.length > 0 && <>
       {arrays.map(arrayField)}
-      {part.type === "sum" || part.type === "multiply" ? <InputListProperties key={fieldOwner} ui={ui} fields={parameters} scope={scope} disabled={busy} />
+      {part.type === "sum" || part.type === "multiply" ? <InputListProperties context={context} id={selectedId} key={fieldOwner} ui={ui} fields={parameters} scope={scope} disabled={busy} />
         : parameters.map(field => part.type === "sine" && field.name === "amplitude_V"
           ? <React.Fragment key={field.name}>
             {sineAmplitudeField(false, field)}
@@ -419,12 +453,13 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     <CompactValueGrid>
       {values}
       {dutyUpdate && <div style={rowStyles.row}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
+      <ValueGuidance />
       {preview && <div style={{ gridColumn: "1 / -1" }}>
         <SourcePreview key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
           adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />
       </div>}
       {Boolean(hasValues) && <div style={{ gridColumn: "1 / -1", marginBlock: "var(--space-1)", borderTop: "1px solid var(--id-color-border)" }} />}
-      <NameField ui={ui} id={selectedId} scope={scope} disabled={busy} onRename={rename} />
+      <NameField ui={ui} id={selectedId} context={context} scope={scope} disabled={busy} onRename={rename} />
     </CompactValueGrid>
     <DisplayOptions part={part} valueLabel={symbol?.valueLabel} disabled={busy}
       change={(key, show) => edit([{ op: key === "showName" ? "setShowName" : "setShowValue", id: selectedId, show }])} />

@@ -361,6 +361,29 @@ export function partDismissals() {
   };
 }
 
+// Only explicit close and drawing clicks abandon refusals. Never drop newer, unsubmitted text.
+export function finishPartValues(session, reason, accepted) {
+  const drafts = [...session.drafts.values()];
+  if (reason === "escape") {
+    if (accepted) for (const draft of drafts) draft.change(null);
+    return { close: accepted, accepted };
+  }
+  const remaining = drafts.filter(draft => draft.hasDraft());
+  if (!remaining.length) return { close: accepted, accepted };
+  if (!remaining.every(draft => draft.refused())) return { close: false, accepted: false };
+  if (!session.keepPrevious) return { close: !!session.leave, accepted: false };
+
+  const [{ label, shown, draft, isName }] = remaining;
+  const subject = [session.id, label].filter(Boolean).join(" ");
+  const count = remaining.length > 1 ? ` 외 ${remaining.length - 1}개` : "";
+  const what = isName ? "이름" : "값";
+  const why = String(draft).trim() ? `쓸 수 없는 ${what}이라` : "비어 있어";
+  const previous = shown === "" ? "기본값" : shown;
+  const message = `${subject}${count}: ${why} 이전 ${what}(${previous})을 유지했습니다`;
+  for (const field of remaining) field.change(null);
+  return { close: true, accepted: true, message };
+}
+
 export async function dismissPartValues(reason, apply, restore) {
   // A close with no specific reason still needs to preserve the user's draft.
   return reason === "escape" ? restore() : apply();

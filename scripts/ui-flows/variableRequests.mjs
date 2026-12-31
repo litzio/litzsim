@@ -232,7 +232,8 @@ export async function run(page, work, log, expect) {
     await resistance.fill("47abcXYZ");
     await resistance.press("Enter");
     await expect(page.locator('[data-edit-fields]').getByRole("alert")).toBeVisible();
-    await canvas.locator('[data-part="C1"]').click();
+    await show("변수");
+    await newName.click();
     await expect(resistance).toHaveCount(0);
     await expect(unsaved, "거절된 값의 미저장 표시").toBeVisible();
     await actions.닫기();

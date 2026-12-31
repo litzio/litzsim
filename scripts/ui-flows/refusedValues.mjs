@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { button, start, submit, waitForRun } from "../ui-actions.mjs";
 
 export const feature = "거절된 값을 버린 뒤의 저장과 실행";
-export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장·실행·스윕·탭 닫기가 바로 되고, 거절된 값과 목록 선택이 남아 있으면 소자를 바꿔도 막힌다";
+export const expected = "되돌리기·Esc·기본값 단추·값 창·외부 수정으로 거절된 값이 사라지면 같은 소자를 고른 채로도 저장·실행·스윕·탭 닫기가 바로 되고, 변수 목록으로 옮겨 남긴 거절 값과 목록 선택은 저장과 실행을 막는다";
 export const files = [
   "plugin/editor.jsx", "plugin/properties.jsx", "plugin/field-edits.js", "plugin/field-commit.jsx", "plugin/rules.js",
 ];
@@ -326,17 +326,17 @@ export async function run(page, work, log, expect, evidence) {
     await savePll();
     expect(pllFile().parts.TH.parameters.max, "적용된 상한").toBe("inf");
   });
-  await check("목록만 거절 → 다른 소자 선택 → 저장", async () => {
+  await check("목록만 거절 → 변수 목록 이동 → 저장", async () => {
     await refuseMode();
-    await symbol("W0").click();
+    await button(pll, "변수").click();
     await expect(mode).toHaveCount(0);
     await stopped("저장", refusedMode);
     await expect(mode, "막은 목록").toBeFocused();
     await expect(alert).toHaveText(/상한을 먼저 숫자로 바꾸세요/);
     await page.screenshot({ path: join(evidence, "blocked-list.png") });
-    await symbol("W0").click();
+    await button(pll, "변수").click();
     await stopped("실행", refusedMode);
-    await symbol("W0").click();
+    await button(pll, "변수").click();
     await button(page, "sogi-pll.litzsim 닫기").click();
     const question = page.getByRole("dialog", { name: /변경 사항을 저장할까요/ });
     await button(question, "취소").click();
