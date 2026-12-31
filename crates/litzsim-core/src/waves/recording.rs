@@ -648,8 +648,7 @@ mod tests {
             let v = if twin { 1234. } else { (i % 151) as f64 };
             wave.push(time, [v, (time * 1e4).sin()].into_iter());
         }
-        let dir = std::env::temp_dir().join(format!("litzsim-file-query-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = test_directory("file-query");
         let path = dir.join("wave");
         stage(&path, &wave).unwrap();
         let end = wave.last_time().unwrap();
