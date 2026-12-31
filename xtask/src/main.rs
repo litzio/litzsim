@@ -151,6 +151,10 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     for file in [
         manifest,
         "litzio-intro.json",
+        "OVERVIEW.md",
+        "intro/circuit.webp",
+        "intro/voltage.webp",
+        "intro/sweep.webp",
         "intro/editor.webp",
         "intro/waveform.webp",
         "host.mjs",
