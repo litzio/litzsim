@@ -31,11 +31,20 @@ const MARGIN_FLOOR: f64 = -1e-10;
 const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
 const INSTANT_CACHE_SIZE: usize = 128;
-// Short TR trials keep the active factor for BDF2. Bound the storage
-// for older factors and the number of u64 words compared per key.
-const OLDER_TRIAL_SLOTS: usize = 3;
-const SHORT_TR_MAX_DIMENSION: usize = 32;
-const SHORT_TR_MAX_KEY_WORDS: usize = 32;
+// Keep the active factor for the second stage. Only grow the ring when
+// short steps actually revisit earlier widths and mode coefficients.
+const INITIAL_TRIAL_SLOTS: usize = 3;
+const EXPAND_AFTER_HITS: usize = 16;
+const REPEATED_TRIAL_SLOTS: usize = 384;
+const SHORT_TRIAL_MAX_DIMENSION: usize = 48;
+const SHORT_TRIAL_MAX_KEY_WORDS: usize = 32;
+const WIDTH_INDEX_BITS: u32 = 13;
+
+// Multiplicative hashing spreads widths even when their low bits are zero.
+// This only predicts a slot. Both width and full key must still match.
+fn width_index(width: u64) -> usize {
+    (width.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - WIDTH_INDEX_BITS)) as usize
+}
 const INSTANT_PROBE_FRACTION: f64 = 1e-4;
 const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
 /// TR-BDF2 splits a step at `GAMMA`. Its BDF2 stage then has the same
@@ -325,10 +334,14 @@ struct Rows {
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
     trial_key: Option<Vec<u64>>,
-    // Only short, uniform TR stages may enter the older slots.
+    // Only non-instantaneous steps shorter than the grid enter the ring.
     trial_width: Option<u64>,
     older_trials: Vec<(u64, Vec<u64>, factor::Factors)>,
     next_trial: usize,
+    trial_hits: usize,
+    next_repeated: usize,
+    // Last width and predicted slot at each hash, populated only after hits.
+    width_slots: Vec<(u64, usize)>,
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
@@ -454,6 +467,9 @@ impl Rows {
             trial_width: None,
             older_trials: Vec::new(),
             next_trial: 0,
+            trial_hits: 0,
+            next_repeated: INITIAL_TRIAL_SLOTS,
+            width_slots: Vec::new(),
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
@@ -706,21 +722,45 @@ impl Rows {
     }
 
     // Root searches can revisit an earlier width in the same mode. Keep the
-    // active factor in place for BDF2. Rotate only consecutive short TR builds
-    // on small matrices, reusing the displaced buffers even on misses.
+    // active factor in place for the second stage and reuse displaced buffers.
     fn rotate_trial(&mut self, hit: Option<usize>, width: u64) {
         let Some(previous) = self.trial_width else {
             return;
         };
+        if hit.is_some() && self.width_slots.is_empty() {
+            self.trial_hits += 1;
+            if self.trial_hits == EXPAND_AFTER_HITS {
+                self.width_slots.resize(1 << WIDTH_INDEX_BITS, (0, 0));
+            }
+        }
+        let slot = self.width_slots.get_mut(width_index(previous));
         let index = hit.unwrap_or_else(|| {
-            let index = self.next_trial;
+            // Most root probes use a width only once. Let those cycle through
+            // the small ring without evicting repeatedly used factors.
+            let repeated = self.older_trials.len() >= INITIAL_TRIAL_SLOTS
+                && slot.as_ref().is_some_and(|entry| entry.0 == previous);
+            let index = if repeated {
+                let index = self.next_repeated;
+                self.next_repeated = if index + 1 == INITIAL_TRIAL_SLOTS + REPEATED_TRIAL_SLOTS {
+                    INITIAL_TRIAL_SLOTS
+                } else {
+                    index + 1
+                };
+                index
+            } else {
+                let index = self.next_trial;
+                self.next_trial = (index + 1) % INITIAL_TRIAL_SLOTS;
+                index
+            };
             if index == self.older_trials.len() {
                 self.older_trials
                     .push((0, Vec::new(), factor::Factors::default()));
             }
-            self.next_trial = (index + 1) % OLDER_TRIAL_SLOTS;
             index
         });
+        if let Some(slot) = slot {
+            *slot = (previous, index);
+        }
         let (h, key, factor) = &mut self.older_trials[index];
         *h = previous;
         std::mem::swap(key, self.trial_key.as_mut().unwrap());
@@ -779,18 +819,23 @@ impl Rows {
         let mut cached = (cacheable && !check_loops)
             .then(|| cache.find(&self.key))
             .flatten();
-        let short_tr = UNIFORM_TR
-            && !cacheable
-            && self.x.len() <= SHORT_TR_MAX_DIMENSION
-            && self.key.len() <= SHORT_TR_MAX_KEY_WORDS;
+        let short_trial = !cacheable
+            && self.x.len() <= SHORT_TRIAL_MAX_DIMENSION
+            && self.key.len() <= SHORT_TRIAL_MAX_KEY_WORDS;
         let previous = !cacheable && self.trial_key.as_ref() == Some(&self.key);
-        let rotate = short_tr && !previous && self.trial_width.is_some();
-        // Older trials must match the original TR width as well as the
-        // effective widths and all mode coefficients.
+        let rotate = short_trial && !previous && self.trial_width.is_some();
+        // A stale slot or a collision is just a miss. As for the previous
+        // factor, the key includes every effective companion width and mode.
         let earlier = if rotate {
-            self.older_trials
-                .iter()
-                .position(|(h, key, _)| *h == sample.h.to_bits() && *key == self.key)
+            let width = sample.h.to_bits();
+            let matches =
+                |(h, key, _): &(u64, Vec<u64>, factor::Factors)| *h == width && *key == self.key;
+            if self.width_slots.is_empty() {
+                self.older_trials.iter().position(matches)
+            } else {
+                let (seen, index) = self.width_slots[width_index(width)];
+                (seen == width && matches(&self.older_trials[index])).then_some(index)
+            }
         } else {
             None
         };
@@ -977,7 +1022,7 @@ impl Rows {
                 built.map_err(|column| StageError::Singular(column, sample))?;
                 key.clone_from(&self.key);
                 self.trial_key = Some(key);
-                self.trial_width = short_tr.then(|| sample.h.to_bits());
+                self.trial_width = short_trial.then(|| sample.h.to_bits());
                 Ok(&self.trial_factor)
             }
         }
@@ -2653,22 +2698,43 @@ mod tests {
         };
         devices[0].kind = resistance(2.);
         let mut rows = Rows::new(2, 1., &devices);
-        for (width, ohms, hit) in [
+        let mut trials = vec![
             (0.25, 2., false),
             (0.125, 2., false),
             (0.25, 4., false),
             (0.25_f64.next_up(), 2., false),
             (0.25, 2., true),
             (0.125, 2., true),
-        ] {
+        ];
+        // Alternate until the width index takes over. Then force a collision
+        // and check the full key again after the resistance changes.
+        for _ in 0..EXPAND_AFTER_HITS {
+            trials.extend([(0.25, 2., true), (0.125, 2., true)]);
+        }
+        let width = 0.25_f64;
+        // The first stage, not the full interval, supplies the lookup width.
+        let slot = |h: f64| width_index((GAMMA * h).to_bits());
+        let collision = (1..100_000)
+            .map(|offset| f64::from_bits(width.to_bits() + offset))
+            .find(|other| slot(*other) == slot(width))
+            .unwrap();
+        trials.extend([
+            (collision, 2., false),
+            (0.125, 2., true),
+            (collision, 4., false),
+            (0.125, 2., true),
+            (width, 2., false),
+        ]);
+        for (width, ohms, hit) in trials {
             devices[0].kind = resistance(ohms);
             let mut fresh = Rows::new(2, 1., &devices);
             for run in [&mut fresh, &mut rows] {
                 run.solve(&devices, Sample::step(width, 0.), None).unwrap();
             }
-            assert_eq!(!rows.stamp_matrix, hit);
+            assert_eq!(!rows.stamp_matrix, hit, "width={width}, ohms={ohms}");
             assert_eq!(bits(&rows), bits(&fresh));
             rows.commit(&mut devices);
         }
+        assert!(rows.older_trials.len() > INITIAL_TRIAL_SLOTS);
     }
 }
