@@ -1488,6 +1488,59 @@ fn available_name(base: &str, used: &mut BTreeSet<String>, key: impl Fn(&str) ->
         .expect("available name")
 }
 
+// An earlier import in this batch can supply a body that has not been
+// validated yet. Only require the names expansion will index: later edits
+// may still replace the definition or finish a parameter or clock path.
+fn check_expansion_references(
+    body: &Circuit,
+    parts: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    for pin in body.nets.values().flatten() {
+        if pin
+            .split_once('.')
+            .is_none_or(|(id, _)| !body.parts.contains_key(id))
+        {
+            body.require_pin(pin)?;
+        }
+    }
+    for pin in body.bends.iter().flat_map(BTreeMap::keys) {
+        if !pin.contains('.') {
+            body.require_pin(pin)?;
+        }
+    }
+    for (id, part) in &body.parts {
+        if part.kind.known() == Some(PartKind::Label)
+            && part
+                .parameters
+                .get("text")
+                .and_then(|v| v.as_str())
+                .is_none()
+        {
+            body.label_text(id)?;
+        }
+        if is_port(&part.kind) {
+            continue;
+        }
+        for reference in part.clock_references() {
+            if let Some(head) = clock_ref::head(reference)
+                && !parts.contains_key(head)
+            {
+                body.validate_part_clock(id, part)?;
+                if !part.clock_inputs.is_empty() {
+                    body.validate_clock_inputs()?;
+                }
+                // Raw clock fields can also occur on a part without a clock.
+                return Err(
+                    Error::invalid(id, format!("Cannot expand clock source {reference}"))
+                        .with_reason("clockTargetMissing")
+                        .related([reference]),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn prefix_labels(body: &mut Circuit, id: &str, outer: &BTreeMap<String, Part>) {
     let mut used = outer
         .values()
@@ -1900,6 +1953,8 @@ impl Circuit {
                 .filter(|(_, part)| !is_port(&part.kind))
                 .map(|(id, _)| id),
         );
+        check_expansion_references(&body, &part_names)
+            .map_err(|error| in_definition(error, name))?;
         let net_names = expanded_ids(id, self.nets.keys(), body.nets.keys());
         // A replacement earlier in this batch may have removed a clock source.
         // Resolve only paths this expansion must rewrite, before moving any parts.
