@@ -379,12 +379,12 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
     </div>
     <Guidance hint={warned > 0 && `조건 ${values.length}개 가운데 ${warned}개에서 해석 경고가 났습니다.`} />
     <div style={{ overflowX: "auto", flex: "none" }}>
-      <table aria-label="스윕 결과" style={{ tableLayout: "fixed", minWidth: (13 + stats.length * 4.875) + "rem", width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+      <table aria-label="스윕 결과" style={{ tableLayout: "fixed", minWidth: (12.75 + stats.length * 5) + "rem", width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
         <thead style={{ background: "var(--id-color-surface-subtle)" }}><tr>
-          <th title={target.name + unitLabel(unit)} style={{ ...cell, width: "clamp(3.25rem, 14%, 8rem)" }}>{target.name}{unitLabel(unit)}</th>
+          <th title={target.name + unitLabel(unit)} style={{ ...cell, width: "15%" }}>{target.name}{unitLabel(unit)}</th>
           {stats.map(id => {
             const label = labels[id] + unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""));
-            return <th key={id} title={label} style={cell}>{label}</th>;
+            return <th key={id} title={label} style={{ ...cell, paddingInlineStart: 0 }}>{label}</th>;
           })}
           <th style={{ ...cell, width: "6rem" }}>상태</th><th style={{ ...cell, width: "3.75rem" }}>파형</th>
         </tr></thead>
