@@ -21,6 +21,7 @@ pub mod batch;
 mod compute;
 mod deletion_identity;
 mod end_state;
+pub use end_state::apply_end_state;
 mod history;
 pub mod storage;
 pub mod sweeps;

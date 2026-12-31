@@ -474,6 +474,16 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file] if cmd == "start" => {
             return runs::start_file(file);
         }
+        [cmd, file, run, options @ ..] if cmd == "apply-end-state" => {
+            let commit = match options {
+                [] => None,
+                [expect, rev, flag, undo] if expect == "--expect" && flag == "--undo-dir" => {
+                    Some((text_arg(rev)?, Path::new(undo)))
+                }
+                _ => return Err(usage()),
+            };
+            return runs::apply_end_state(Path::new(file), Path::new(run), commit);
+        }
         [cmd, path] if cmd == "status" => return runs::status(Path::new(path)),
         [cmd, path] if cmd == "stop" => return runs::stop(Path::new(path)),
         [cmd, path, name] if cmd == "name" => {
