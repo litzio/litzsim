@@ -364,7 +364,7 @@ fn a_v29_file_changes_only_its_version_number() {
     let (opened, version) = Document::from_bytes_with_version(old.as_bytes()).unwrap();
     assert_eq!(version, Some(29));
     let mut expected: Value = serde_json::from_str(old).unwrap();
-    expected["version"] = json!(36);
+    expected["version"] = json!(37);
     crate::remove_integration_method(&mut expected);
     assert_eq!(stored(&opened), expected);
     let (reopened, version) = Document::from_bytes_with_version(&opened.to_bytes()).unwrap();
@@ -386,7 +386,7 @@ fn a_v30_file_with_logic_blocks_changes_only_its_version_number() {
             .get("legs")
             .is_none()
     );
-    expected["version"] = json!(36);
+    expected["version"] = json!(37);
     crate::remove_integration_method(&mut expected);
     assert_eq!(stored(&opened), expected);
     // The two legs still switch the bridge through the ANDs: the load current

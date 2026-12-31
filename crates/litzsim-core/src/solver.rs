@@ -1300,8 +1300,9 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
         | Pwm | DutyPwm | PhaseShiftPwm | DigitalPwm | Carrier | Comparator | Label | Constant
         | Step | Ramp | Multiply | Atan2 | Sum | AbcToAlphaBeta | AlphaBetaToAbc
         | AlphaBetaToDq | DqToAlphaBeta | Sampler | Gain | Limiter | Integrator | Pi
-        | MathFunction | TransferFunction | AcInjection | Not | And | Or | Xor | Sin | Cos
-        | Port | InputPort | OutputPort | Subcircuit => {
+        | MathFunction | TransferFunction | LowPassFilter | NotchFilter | PrController | Type2
+        | LeadLag | AcInjection | Not | And | Or | Xor | Sin | Cos | Port | InputPort
+        | OutputPort | Subcircuit => {
             return Err(Error::invalid(
                 id,
                 format!("Unsupported solver device: {}", part.kind().as_str()),

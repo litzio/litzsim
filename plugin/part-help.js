@@ -410,6 +410,26 @@ export const PART_HELP = {
     ],
     guide: `${CONTROL_GUIDE}#샘플링과-갱신-시점`,
   },
+  lowPassFilter: {
+    summary: "높은 주파수의 성분을 줄입니다.",
+    pins: { in: "입력 신호", out: "필터 출력" },
+  },
+  notchFilter: {
+    summary: "중심 주파수 부근의 성분을 줄입니다.",
+    pins: { in: "입력 신호", out: "필터 출력" },
+  },
+  prController: {
+    summary: "비례 제어에 공진 주파수 부근의 제어 이득을 더합니다.",
+    pins: { in: "오차", out: "제어 출력" },
+  },
+  type2: {
+    summary: "출력 한계가 있는 PI 제어기 뒤에 1차 저역 통과 필터를 둡니다.",
+    pins: { in: "오차", out: "한계 안으로 제한한 출력" },
+  },
+  leadLag: {
+    summary: "영점과 극점 사이에서 위상을 앞당기거나 늦춥니다.",
+    pins: { in: "입력 신호", out: "보상한 신호" },
+  },
   transferFunction: {
     summary: "s의 분수식으로 쓴 연속 전달함수를 입력에 적용합니다.",
     formula: [["초기 상태가 0일 때 (1 ≤ n ≤ 8, m ≤ n)", String.raw`\dfrac{\mathrm{out}(s)}{\mathrm{in}(s)}=\dfrac{b_m s^m+\cdots+b_0}{a_n s^n+\cdots+a_0}`]],
