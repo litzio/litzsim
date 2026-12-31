@@ -2,8 +2,8 @@
 //! of the island free. Replace one redundant KCL row by its time derivative
 //! while retaining every held current and all differential voltages.
 use super::{
-    BTreeMap, BTreeSet, Device, Entry, GAMMA, Kind, Node, SWITCH_ON_OHMS, Sample, Variable,
-    Warning, assemble, component_root, factor::MatrixBuffer,
+    BTreeMap, Device, Entry, GAMMA, Kind, Node, SWITCH_ON_OHMS, Sample, Variable, Warning,
+    assemble, component_root, factor::MatrixBuffer,
 };
 use std::collections::VecDeque;
 
@@ -108,8 +108,7 @@ type Attached = BTreeMap<Node, Vec<usize>>;
 type Paths = BTreeMap<Node, (Node, usize)>;
 
 // Trace a possible conduction path on each side of a cut, once per entering
-// winding. Walk the return side backwards. Do not model a path touching a
-// capacitor as a single RL decay.
+// winding. Walk the return side backwards.
 fn paths(devices: &[Device], attached: &Attached, start: Node, reverse: bool) -> Paths {
     let mut queue = VecDeque::from([start]);
     let mut paths = Paths::new();
@@ -152,17 +151,27 @@ pub(in crate::solver) fn inrush_warning(
     devices: &[Device],
     size: usize,
     attached: &Attached,
+    sources: &BTreeMap<(Node, Node), Vec<usize>>,
     step: f64,
 ) -> Option<Warning> {
     let cuts = find(devices, size);
     if cuts.is_empty() {
         return None;
     }
-    let capacitive = devices
+    // Only a direct bypass between two distinct path nodes breaks the RL
+    // estimate. An ideal voltage source already fixes the voltage across a
+    // parallel capacitor. Ground is just another node in both checks.
+    let bypasses = devices
         .iter()
         .filter(|d| d.storage().is_some_and(|s| s.variable == Variable::Voltage))
-        .flat_map(|d| [d.p, d.n])
-        .collect::<BTreeSet<_>>();
+        .map(|d| (d.p.min(d.n), d.p.max(d.n)))
+        .filter(|pair| {
+            pair.0 != pair.1
+                && !sources
+                    .get(pair)
+                    .is_some_and(|ids| ids.iter().any(|&i| devices[i].series_resistance == 0.))
+        })
+        .collect::<Vec<_>>();
     let terminals = |(i, sign): (usize, f64)| {
         let d = &devices[i];
         if sign > 0. { (d.p, d.n) } else { (d.n, d.p) }
@@ -188,10 +197,11 @@ pub(in crate::solver) fn inrush_warning(
                     continue;
                 }
                 let parts = || path.iter().map(|&i| &devices[i]);
+                let on_path = |node| parts().any(|d| d.p == node || d.n == node);
                 if !parts().any(|d| matches!(d.kind, Kind::Diode(_)))
                     || !parts().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)))
                     || !parts().any(|d| matches!(d.kind, Kind::Resistance { .. }))
-                    || parts().any(|d| capacitive.contains(&d.p) || capacitive.contains(&d.n))
+                    || bypasses.iter().any(|&(p, n)| on_path(p) && on_path(n))
                 {
                     continue;
                 }

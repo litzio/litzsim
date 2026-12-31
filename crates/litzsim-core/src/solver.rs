@@ -1185,7 +1185,7 @@ fn source_paths(devices: &[Device<'_>], size: usize, step: f64) -> Vec<Warning> 
         }
     }
     warnings.extend(finite_switch::inrush_warning(
-        devices, size, &attached, step,
+        devices, size, &attached, &sources, step,
     ));
     warnings
 }
