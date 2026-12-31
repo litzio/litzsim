@@ -2292,6 +2292,33 @@ fn sine_extrema_find_the_pulse_between_individual_crests() {
 }
 
 #[test]
+fn sine_extrema_find_the_narrow_line_voltage_pulse_at_a_grounded_neutral() {
+    let mut input = series_rectifier();
+    let vf = 1.732;
+    input["parts"]["D"]["parameters"]["forwardVoltage_V"] = json!(vf);
+    input["parts"]["V"]["parameters"]["phase_deg"] = json!(-120);
+    input["parts"]["W"] = input["parts"]["S"].clone();
+    input["parts"]["W"]["parameters"]["phase_deg"] = json!(120);
+    input["parts"]["Z"] = json!({"type":"resistor","parameters":{"resistance_ohm":1000}});
+    input["nets"]["gnd"] = json!(["G.ref", "S.n", "V.n", "W.n", "Z.n"]);
+    input["nets"]["offset"] = json!(["V.p", "R.n"]);
+    input["nets"]["third"] = json!(["W.p", "Z.p"]);
+
+    // The line voltage peaks at T/6. Both edges fall between 152 and 171 us.
+    let [fine, coarse] = [1e-6, 19e-6].map(|h| {
+        input["simulation"]["timeStep_s"] = json!(h);
+        diode_edges(&checked_sources_wave(&input, &[]), "D", vf)
+    });
+    let ([(on, true), (off, false)], [(start, true), (end, false)]) =
+        (fine.as_slice(), coarse.as_slice())
+    else {
+        panic!("{fine:?} vs {coarse:?}")
+    };
+    close(*start, *on, 19e-9);
+    close(*end, *off, 19e-9);
+}
+
+#[test]
 fn sine_extrema_keep_the_same_pulse_with_voltage_measurements() {
     let input = series_rectifier();
     let expected = diode_edges(&checked_sources_wave(&input, &["S", "V"]), "D", 1.3);

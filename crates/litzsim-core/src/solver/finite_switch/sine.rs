@@ -1,5 +1,6 @@
 //! Search-only extrema of a sin(2πft) + b cos(2πft).
-use super::{Device, Kind, same_clock_time};
+use super::{Device, Kind, Node, same_clock_time};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Extrema {
     sources: Vec<(f64, f64)>,
@@ -61,31 +62,40 @@ impl Extrema {
     }
 }
 
-// Walk maximal chains of directly connected sine sources. Ground and
-// every current path (including a transformer secondary) end a chain.
-// Start only at an outer terminal, so closed rings have no starting point.
 fn add_series_extrema(devices: &[Device], step: f64, sources: &mut Vec<(f64, f64)>) {
-    let mut terminals = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    let mut terminals = BTreeMap::<Node, Vec<usize>>::new();
     for (i, d) in devices.iter().enumerate() {
         // Voltmeters, node probes and voltage sensors draw no current.
         if matches!(d.kind, Kind::Voltmeter) {
             continue;
         }
-        for node in [d.p, d.n].into_iter().flatten() {
+        for node in [d.p, d.n] {
             terminals.entry(node).or_default().push(i);
         }
         if let Some((p, n, _)) = d.transformer() {
-            for node in [p, n].into_iter().flatten() {
+            for node in [p, n] {
                 terminals.entry(node).or_default().push(i);
             }
         }
     }
-    let neighbor = |i, node: Option<usize>| {
-        let &[x, y] = terminals.get(&node?)?.as_slice() else {
+    let other_terminal = |i, node| {
+        let &[x, y] = terminals.get(&node)?.as_slice() else {
             return None;
         };
         let other = if i == x { y } else { x };
-        (other != i && matches!(devices[other].kind, Kind::Sine(..))).then_some(other)
+        (other != i).then_some(other)
+    };
+    // Keep maximal untapped chains, including those driving dynamic loads.
+    // Ground ends a chain. Closed rings have no starting point.
+    let neighbor = |i, node: Node| {
+        node?;
+        other_terminal(i, node).filter(|&j| matches!(devices[j].kind, Kind::Sine(..)))
+    };
+    let mut emit = |f: f64, a: f64, b: f64| {
+        if (a != 0. || b != 0.) && a.is_finite() && b.is_finite() {
+            let phase = b.atan2(a * f.signum()) / std::f64::consts::PI;
+            sources.push((2. * f.abs(), 0.5 - phase));
+        }
     };
     for (first, d) in devices.iter().enumerate() {
         let Kind::Sine(_, f, _) = d.kind else {
@@ -122,19 +132,83 @@ fn add_series_extrema(devices: &[Device], step: f64, sources: &mut Vec<(f64, f64
                 }
                 // Both ends walk the same chain. Emit only once, never for
                 // a single source, a shorted chain or an exact cancellation.
-                if first < i
-                    && start != exit
-                    && (a != 0. || b != 0.)
-                    && a.is_finite()
-                    && b.is_finite()
-                {
-                    let phase = b.atan2(a * f.signum()) / std::f64::consts::PI;
-                    sources.push((rate, 0.5 - phase));
+                if first < i && start != exit {
+                    emit(f, a, b);
                 }
                 break;
             }
         }
     }
+
+    // A blocked diode and its series resistors form a fixed divider.
+    // Only look for line voltages across such loads, not every phase pair.
+    let mut pairs = BTreeSet::new();
+    for (i, d) in devices.iter().enumerate() {
+        if !matches!(d.kind, Kind::Diode(_)) {
+            continue;
+        }
+        let end = |mut node| {
+            let mut prev = i;
+            while let Some(j) = other_terminal(prev, node) {
+                let part = &devices[j];
+                if !matches!(
+                    part.kind,
+                    Kind::Resistance { input: None, .. } | Kind::Ammeter
+                ) {
+                    break;
+                }
+                node = if node == part.p { part.n } else { part.p };
+                prev = j;
+            }
+            node
+        };
+        let (p, n) = (end(d.p), end(d.n));
+        if p != n
+            && pairs.insert((p.min(n), p.max(n)))
+            && let Some((f, a, b)) = tapped_voltage(devices, &terminals, p, n, step)
+        {
+            emit(f, a, b);
+        }
+    }
+}
+
+// Ideal voltage drops add along the path even through a grounded or
+// branched neutral. A path without an internal tap was already emitted.
+fn tapped_voltage(
+    devices: &[Device],
+    terminals: &BTreeMap<Node, Vec<usize>>,
+    start: Node,
+    end: Node,
+    step: f64,
+) -> Option<(f64, f64, f64)> {
+    let mut seen = BTreeSet::from([start]);
+    let mut stack = vec![(start, None, 0., 0., false)];
+    while let Some((node, frequency, a, b, tapped)) = stack.pop() {
+        let attached = &terminals[&node];
+        let tapped = tapped || (node != start && (node.is_none() || attached.len() > 2));
+        for &i in attached {
+            let d = &devices[i];
+            let Kind::Sine(x, f, y) = d.kind else {
+                continue;
+            };
+            if d.series_resistance != 0.
+                || frequency.is_some_and(|v| v != f)
+                || 2. * f.abs() * step > 64.
+            {
+                continue;
+            }
+            let (sign, next) = if node == d.p { (1., d.n) } else { (-1., d.p) };
+            if !seen.insert(next) {
+                continue;
+            }
+            let (a, b) = (a + sign * x, b + sign * y);
+            if next == end {
+                return tapped.then_some((f, a, b));
+            }
+            stack.push((next, Some(f), a, b, tapped));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
