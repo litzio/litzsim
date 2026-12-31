@@ -1,4 +1,5 @@
 mod extrema;
+pub(super) use extrema::Probes;
 pub(super) mod injection;
 pub(super) mod sides;
 mod startup;

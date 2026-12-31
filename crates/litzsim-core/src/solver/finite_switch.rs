@@ -1420,7 +1420,7 @@ fn crossing(
 // the cloned controller measures its interval from the last control boundary.
 // `left` is the solution at `start`. Only comparators that drive the power
 // stage (`power`) or only observers (`!power`) are searched.
-type ComparatorCandidate = (usize, usize, bool, f64, f64, [f64; 2]);
+type ComparatorCandidate = (usize, usize, bool, f64, f64, control::Probes);
 
 fn comparator_edges<'a>(
     control: &Control<'a>,
@@ -1468,7 +1468,7 @@ fn comparator_edges<'a>(
     {
         let high = control.gate_high("comparator", output, start)?;
         let probes = trial.extrema(index, start, end);
-        if probes[0] < end || difference != 0. && (difference > 0.) != high {
+        if probes.interior(end) || difference != 0. && (difference > 0.) != high {
             candidates.push((index, output, high, difference, 0., probes));
         }
     }
@@ -1495,22 +1495,20 @@ fn comparator_edges<'a>(
         let mut initial = sign * before;
         let mut limit = end;
         let mut margin = sign * after;
-        for at in probes {
-            if at < end {
-                differences_at(trial, at, left, differences, None)?;
-                let value = sign * differences[index];
-                if value < 0. {
-                    limit = at;
-                    margin = value;
-                    break;
-                }
-                // A tie at the grid boundary may already have switched the
-                // output before the raw zero. Start at the last confirmed
-                // interior level so we cannot rediscover that old crossing.
-                if value > 0. {
-                    lower = at;
-                    initial = value;
-                }
+        for at in probes.times(end) {
+            differences_at(trial, at, left, differences, None)?;
+            let value = sign * differences[index];
+            if value < 0. {
+                limit = at;
+                margin = value;
+                break;
+            }
+            // A tie at the grid boundary may already have switched the
+            // output before the raw zero. Start at the last confirmed
+            // interior level so we cannot rediscover that old crossing.
+            if value > 0. {
+                lower = at;
+                initial = value;
             }
         }
         if margin >= 0. {
@@ -1525,7 +1523,7 @@ fn comparator_edges<'a>(
                 at,
                 &rows.x,
                 differences,
-                (probes[0] < end && initial > 0.).then_some(index),
+                (probes.interior(end) && initial > 0.).then_some(index),
             )?;
             Ok(sign * differences[index])
         };

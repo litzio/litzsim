@@ -140,6 +140,61 @@ fn ramp_comparator(kind: &str, slope: f64, input: &str) -> Value {
     })
 }
 
+#[test]
+fn comparator_finds_ripple_pulses_on_a_triangle() {
+    // Roots of triangle(t) = bias + 0.1*sin(2*pi*f*t). In the second case
+    // only the fifth ripple period crosses, even within a single 10 us step.
+    for (hz, bias, stop, expected) in [
+        (
+            100_000.,
+            0.43,
+            100e-6,
+            &[16.877547e-6, 19.261059e-6, 24.121598e-6, 79.635408e-6][..],
+        ),
+        (500_000., 0.27, 10e-6, &[9.315620440e-6, 9.727920202e-6][..]),
+    ] {
+        let mut case = ramp_comparator("sin", TAU * hz, "in");
+        let parts = &mut case["parts"];
+        parts["RAMP"]["parameters"]["finalValue"] = json!(100.);
+        parts["REF"] = constant(bias);
+        parts["GAIN"] = json!({"type":"gain", "parameters":{"gain":0.1}});
+        parts["SUM"] = json!({"type":"sum", "parameters":{"inputs":"++","iconShape":"round"}});
+        parts["TRI"] = json!({"type":"carrier","parameters":{
+            "waveform":0,"frequency_Hz":10000,"amplitude_pp":1,"offset":0.5,"phase_deg":0
+        }});
+        case["nets"]["trig"] = json!(["TRIG.out", "GAIN.in"]);
+        case["nets"]["reference"] = json!(["REF.out", "SUM.in2"]);
+        case["nets"]["ripple"] = json!(["GAIN.out", "SUM.in1"]);
+        case["nets"]["threshold"] = json!(["SUM.out", "CMP.minus"]);
+        case["nets"]["carrier"] = json!(["TRI.out", "CMP.plus"]);
+        for step in [5e-6, 10e-6] {
+            case["simulation"] = json!({"timeStep_s":step,"stopTime_s":stop});
+            let doc = Document::from_bytes(&serde_json::to_vec(&case).unwrap()).unwrap();
+            let (wave, warnings, applied) =
+                litzsim_core::solver::simulate_with_details(&doc, |_| false).unwrap();
+            assert_eq!(applied.applied_s, step);
+            assert_eq!(warnings.len(), usize::from(step == 10e-6));
+            if let Some(warning) = warnings.first() {
+                assert_eq!(warning.code, "coarseTimeStep");
+            }
+            let output = column(&wave, "CMP_out");
+            let mut level = 0.;
+            let mut edges = Vec::new();
+            for row in wave.rows() {
+                if row[output] != level {
+                    level = row[output];
+                    edges.push((row[0], level));
+                }
+            }
+            assert_eq!(edges.len(), expected.len(), "{hz} {step}: {edges:?}");
+            for (i, &(at, level)) in edges.iter().enumerate() {
+                assert_eq!(level, if i % 2 == 0 { 1. } else { 0. });
+                assert!((at - expected[i]).abs() <= 1e-12, "{hz} {step}: {edges:?}");
+            }
+        }
+    }
+}
+
 fn sine_comparator(hz: f64, threshold: f64, step: f64) -> Waveform {
     let mut case = ramp_comparator("sin", TAU * hz, "in");
     case["parts"]["RAMP"]["parameters"]["finalValue"] = json!(20.);
