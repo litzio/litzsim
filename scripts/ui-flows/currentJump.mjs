@@ -28,6 +28,8 @@ export async function run(page, work, log, expect, evidence) {
   let circuit = page.getByRole("tabpanel", { name: /^circuit\.litzsim(?:,|$)/ });
   const execute = async name => {
     circuit = await openCase(page, work, circuit, name);
+    const parts = button(circuit, "부품");
+    if (await parts.getAttribute("aria-pressed") === "true") await parts.click();
     await button(circuit, "실행").click();
     await waitForRun(circuit);
   };
@@ -42,16 +44,23 @@ export async function run(page, work, log, expect, evidence) {
   log(await card.innerText());
   const wave = page.getByRole("tabpanel", { name: "파형 · short.litzsim" });
   log(await checkTrace(page, wave, log, "SW1_A"));
-  for (const viewport of viewports) {
+  const fit = async viewport => {
     await page.setViewportSize(viewport);
+    await button(circuit, "전체 보기").click();
+    await expect(circuit.locator('[data-part="SW1"]')).toBeInViewport();
+  };
+  for (const viewport of viewports) {
+    await fit(viewport);
     await expect(card).toBeVisible();
     await shot("notice-" + viewport.width);
   }
   await closeCard(card);
   await button(circuit, "SW1 보기").click();
+  await expect(circuit.locator('[data-part="SW1"][data-selected]')).toBeInViewport();
   for (const viewport of viewports) {
-    await page.setViewportSize(viewport);
+    await fit(viewport);
     await expect(circuit.locator('[data-part="SW1"][data-selected]')).toBeInViewport();
+    await expect(card).toHaveCount(0);
     await shot("selected-" + viewport.width);
   }
 
@@ -60,8 +69,17 @@ export async function run(page, work, log, expect, evidence) {
   await expect(meter).toContainText(/51회 중 처음 .*최대 498\.595 µs에 -24\.51 µA → -121\.93 kA/);
   await expect(page.getByText(/X2\/D.. 전류 크기/)).toHaveCount(4);
   log(await meter.innerText());
+  const bridge = page.getByRole("tabpanel", { name: "파형 · bridge.litzsim" });
+  log(await checkTrace(page, bridge, log, "X2/Dah_A"));
   await shot("meters");
   await closeCard(meter);
   await button(circuit, "X2/Dah 보기").click();
-  await expect(circuit.locator('[data-part="Dah"][data-selected]')).toBeInViewport();
+  const selected = circuit.locator('[data-part="Dah"][data-selected]');
+  await expect(selected).toBeInViewport();
+  for (const close of (await button(page, "알림 닫기").all()).reverse()) await close.click();
+  // Show both terminals and the direction of the selected ammeter.
+  await selected.hover();
+  await page.mouse.wheel(0, -950);
+  await expect.poll(async () => (await selected.boundingBox())?.height).toBeGreaterThan(40);
+  await expect(meter).toHaveCount(0);
 }
